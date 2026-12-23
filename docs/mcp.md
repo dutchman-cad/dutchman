@@ -1345,9 +1345,13 @@ and a `note` added. A history can be long, so:
   it first, then ask for the range you need. `summary` cannot be combined with `from` or `to`.
 - A reply over 1 MiB, the size of the largest request the server reads, is refused with a message
   that says to ask for fewer steps or the summary.
-- Assemblies and OpenSCAD scripts cannot be handed to a module yet, and the tool says so.
+- An assembly is refused, and the tool says to use one of its part files: its folder has a history
+  for each part, and there is no one history to return here. OpenSCAD scripts cannot be handed to a
+  module yet, and the tool says so.
 
-`module_write` takes the name of an installed module in `with`. It starts only a module that
+`module_write` takes the name of an installed module in `with`. An assembly goes only to a module
+whose `info` says `"assemblies": true` ([What a module gets for an assembly](module-assembly.md));
+for any other it is refused before the module starts. It starts only a module that
 Dutchman installed and that has not changed since: the module's record must hold the SHA-256 of
 the program (`usable: true` in `list_modules`). A path, a module that is not in the per-user
 modules folder, a program somebody put there, and one that changed are refused before anything

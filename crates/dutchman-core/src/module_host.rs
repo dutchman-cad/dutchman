@@ -114,6 +114,8 @@ pub struct ModuleInfo {
     pub reads: Vec<String>,
     /// The extensions it writes, lowercase, without the dot.
     pub writes: Vec<String>,
+    /// Whether it takes an assembly: a folder per part and an `assembly.json`.
+    pub assemblies: bool,
     pub author: Option<String>,
     pub homepage: Option<String>,
 }
@@ -315,6 +317,8 @@ pub struct InfoFields {
     /// What the module reads.
     pub extensions: Result<Vec<String>, String>,
     pub writes: Result<Vec<String>, String>,
+    /// Whether it takes an assembly: a folder per part and an `assembly.json`.
+    pub assemblies: Result<bool, String>,
     pub homepage: Result<Option<String>, String>,
     pub display_name: Result<Option<String>, String>,
     pub author: Result<Option<String>, String>,
@@ -396,6 +400,13 @@ pub fn info_fields(value: &Value, name: &str) -> Result<InfoFields, String> {
             Ok(homepage)
         }
     });
+    let assemblies = match object.get("assemblies") {
+        None => Ok(false),
+        Some(Value::Bool(takes)) => Ok(*takes),
+        Some(_) => Err(format!(
+            "the {label} gave `assemblies` as something other than true or false"
+        )),
+    };
     Ok(InfoFields {
         schema,
         name: said_name,
@@ -403,6 +414,7 @@ pub fn info_fields(value: &Value, name: &str) -> Result<InfoFields, String> {
         version,
         extensions,
         writes,
+        assemblies,
         homepage,
         display_name: text_field(object, "display_name", 80, &label),
         author: text_field(object, "author", 120, &label),
@@ -418,6 +430,7 @@ fn parse_info(value: &Value, name: &str) -> Result<ModuleInfo, String> {
     let version = fields.version?;
     let reads = fields.extensions?;
     let writes = fields.writes?;
+    let assemblies = fields.assemblies?;
     let homepage = fields.homepage?;
     Ok(ModuleInfo {
         name: name.to_owned(),
@@ -426,6 +439,7 @@ fn parse_info(value: &Value, name: &str) -> Result<ModuleInfo, String> {
         interface,
         reads,
         writes,
+        assemblies,
         author: fields.author?,
         homepage,
     })
@@ -1565,6 +1579,18 @@ mod tests {
         assert!(bare.reads.is_empty() && bare.writes.is_empty() && bare.author.is_none());
     }
 
+    #[test]
+    fn a_module_takes_assemblies_only_when_it_says_so() {
+        assert!(!parse_info(&good(), "demo").unwrap().assemblies);
+        let mut said = good();
+        said["assemblies"] = json!(true);
+        assert!(parse_info(&said, "demo").unwrap().assemblies);
+        said["assemblies"] = json!("yes");
+        assert!(parse_info(&said, "demo")
+            .unwrap_err()
+            .contains("true or false"));
+    }
+
     fn broken(change: impl FnOnce(&mut Value)) -> String {
         let mut value = good();
         change(&mut value);
@@ -1724,6 +1750,7 @@ mod tests {
             interface: 1,
             reads: Vec::new(),
             writes: vec!["abc".to_owned()],
+            assemblies: false,
             author: None,
             homepage: None,
         }

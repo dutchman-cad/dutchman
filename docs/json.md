@@ -2672,7 +2672,7 @@ See [Check a module you wrote](modules.md#check-a-module-you-wrote).
 
 The ids are `program.found`, `program.name`, `info.run`, `info.time`, `info.size`, `info.json`,
 `info.schema`, `info.name`, `info.interface`, `info.version`, `info.reads`, `info.writes`,
-`info.text`, `write.run`, `write.time`, `write.reply_size`, `write.disk`, `write.reply`,
+`info.assemblies`, `info.text`, `write.run`, `write.time`, `write.reply_size`, `write.disk`, `write.reply`,
 `file.exists`, `file.only`, `file.plain`, `file.content`, `handover.untouched`, `steps.known`,
 `steps.complete`, `steps.once`, `steps.values`, `steps.text`, `refusal.exit`, `refusal.message`,
 `future.field`, and `future.kind`. A new version can add points; read an id you do not know as a
@@ -2685,7 +2685,7 @@ point like the others. The example shows three of them.
   "module": {"name": "workpiece", "version": "0.3.0"},
   "program": "./target/debug/dutchman-workpiece",
   "design": null,
-  "counts": {"passed": 30, "failed": 1, "not_checked": 1},
+  "counts": {"passed": 31, "failed": 1, "not_checked": 1},
   "points": [
     {"id": "info.version", "title": "`version` is a SemVer version", "result": "passed", "message": null},
     {"id": "steps.complete", "title": "Every step in history.json is reported", "result": "failed", "message": "2 of 5 steps are not in the reply, such as Pad, Fillet. Report every step: mapped, frozen, or dropped, with a reason for the last two."},

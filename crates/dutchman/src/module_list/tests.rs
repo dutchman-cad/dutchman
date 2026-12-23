@@ -30,6 +30,7 @@ fn module_info(name: &str, version: &str, interface: u64) -> ModuleInfo {
         interface,
         reads: Vec::new(),
         writes: Vec::new(),
+        assemblies: false,
         author: None,
         homepage: None,
     }

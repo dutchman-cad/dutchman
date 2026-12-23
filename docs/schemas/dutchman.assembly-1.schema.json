@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dutchman-cad/dutchman/blob/main/docs/schemas/dutchman.assembly-1.schema.json",
+  "title": "dutchman.assembly/1",
+  "description": "An assembly as Dutchman hands it to a module that writes: which part folder each instance uses and where it is placed. Explained in docs/module-assembly.md. A reader ignores fields it does not know.",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "source",
+    "units",
+    "parts",
+    "own_part",
+    "instances",
+    "held",
+    "joints",
+    "joints_in_source"
+  ],
+  "properties": {
+    "schema": {
+      "const": "dutchman.assembly/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "format"
+      ],
+      "properties": {
+        "format": {
+          "type": "string"
+        }
+      }
+    },
+    "units": {
+      "type": "object",
+      "required": [
+        "length",
+        "angle"
+      ],
+      "properties": {
+        "length": {
+          "const": "mm"
+        },
+        "angle": {
+          "const": "rad"
+        }
+      }
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/part"
+      }
+    },
+    "own_part": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The id of the part that holds the assembly's own loose bodies."
+    },
+    "instances": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/instance"
+      }
+    },
+    "held": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "description": "Paths of instance ids, from the top assembly down, that the source holds where they are."
+    },
+    "joints": {
+      "const": "not_described"
+    },
+    "joints_in_source": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "held_in_source": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many held paths the file records. `held` has those whose every id names one instance."
+    }
+  },
+  "$defs": {
+    "part": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "state",
+        "folder"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "part",
+            "assembly"
+          ]
+        },
+        "definition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "handed_over",
+            "unread"
+          ]
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Relative to the folder holding assembly.json. Null when unread."
+        },
+        "steps": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "integer"
+            },
+            "unread": {
+              "type": "integer"
+            }
+          }
+        },
+        "reason": {
+          "type": "string",
+          "description": "Only when unread."
+        },
+        "history_withheld": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only when handed over. Why the part's history.json holds no steps: the source keeps one history for the whole design, and we do not know which steps are this part's. Null when the history is the part's own."
+        }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": [
+        "origin",
+        "x_axis",
+        "y_axis",
+        "z_axis"
+      ],
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/vec3"
+        },
+        "x_axis": {
+          "$ref": "#/$defs/vec3"
+        },
+        "y_axis": {
+          "$ref": "#/$defs/vec3"
+        },
+        "z_axis": {
+          "$ref": "#/$defs/vec3"
+        }
+      }
+    },
+    "vec3": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "instance": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "part",
+        "state"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "part": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "placed",
+            "unread"
+          ]
+        },
+        "placement": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/frame"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mirrored": {
+          "const": true
+        },
+        "reason": {
+          "type": "string",
+          "description": "Only when unread."
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only on a left-out placement."
+        },
+        "stage": {
+          "type": "string",
+          "description": "Only on a left-out placement."
+        }
+      }
+    }
+  }
+}

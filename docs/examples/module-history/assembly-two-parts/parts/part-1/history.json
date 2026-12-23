@@ -1,0 +1,23 @@
+{
+  "bodies": [
+    {
+      "id": "body-1",
+      "kind": "solid"
+    }
+  ],
+  "notes": [],
+  "parameters": [],
+  "reason": "the file holds no feature history",
+  "schema": "dutchman.history/1",
+  "sketches": [],
+  "source": {
+    "format": "inventor_part",
+    "name": "block"
+  },
+  "state": "none",
+  "steps": [],
+  "units": {
+    "angle": "rad",
+    "length": "mm"
+  }
+}

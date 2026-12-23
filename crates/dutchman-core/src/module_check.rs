@@ -119,6 +119,10 @@ const POINTS: &[(&str, &str)] = &[
         "`writes` lists the extensions it writes, and none that Dutchman writes itself",
     ),
     (
+        "info.assemblies",
+        "`assemblies` is true or false, or left out",
+    ),
+    (
         "info.text",
         "`display_name`, `author`, and `homepage` are plain text, and `homepage` is a web address",
     ),
@@ -409,6 +413,7 @@ fn info_points(
         _ => Ok(()),
     });
     set("info.writes", &writes);
+    set("info.assemblies", &unit(&fields.assemblies));
     let text = unit(&fields.homepage)
         .and(unit(&fields.display_name))
         .and(unit(&fields.author));

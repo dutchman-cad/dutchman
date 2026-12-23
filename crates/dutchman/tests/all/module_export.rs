@@ -261,13 +261,28 @@ fn a_folder_with_something_in_it_is_left_alone() {
 
 #[cfg(feature = "freecad")]
 #[test]
-fn an_assembly_is_refused_with_what_to_do() {
+fn an_assembly_gets_a_folder_and_an_assembly_json() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
-    let out = export("core_design_product.FCStd", &dir.path().join("out"));
-    assert!(!out.status.success());
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("Use one of its part files"), "{said}");
+    let folder = dir.path().join("out");
+    let out = export("core_design_product.FCStd", &folder);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let manifest = read(&folder.join("manifest.json"));
+    assert_eq!(manifest["kind"], "assembly");
+    let assembly = read(&folder.join("assembly.json"));
+    assert_eq!(assembly["schema"], "dutchman.assembly/1");
+    assert_eq!(assembly["joints"], "not_described");
+    assert!(!assembly["instances"].as_array().unwrap().is_empty());
+    for part in assembly["parts"].as_array().unwrap() {
+        match part["folder"].as_str() {
+            Some(folder_name) => assert!(folder.join(folder_name).join("manifest.json").is_file()),
+            None => assert!(!part["reason"].as_str().unwrap().is_empty()),
+        }
+    }
 }
 
 #[test]

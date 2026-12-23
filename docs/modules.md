@@ -497,6 +497,10 @@ Dutchman is strict about these, and says what to fix:
 - `extensions` (what it reads) and `writes` (what it writes) are optional lists. Each entry is 1 to
   16 characters of `a-z`, `0-9`, and `.`, shown in lowercase without a leading dot, and a list has
   at most 64. A module may not claim `sc` or `solidcraft`: Dutchman writes those itself.
+- `assemblies` is optional: `true` says that the module takes an assembly, which it then gets as a
+  folder per part (see [What a module gets for an assembly](module-assembly.md)). Without it, or
+  with `false`, `module write` refuses an assembly before it starts the module, and says to use one
+  of the part files.
 - `display_name`, `author`, and `homepage` are optional text for people. `homepage` must start with
   `https://` or `http://`.
 - The reply is at most 1 MiB and must arrive within 15 seconds. Dutchman remembers a good answer per

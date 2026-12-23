@@ -8,8 +8,10 @@ use crate::module_shape;
 use dutchman_core::design_history::handover;
 use dutchman_core::module_check::{self, Checked, Verdict};
 use dutchman_core::module_host::{self, Outcome, Written};
-use dutchman_core::{Error, Format, Report, Severity};
+use dutchman_core::{Error, Format, Model, Report, Severity};
 use serde_json::{json, Value};
+
+mod assembly;
 
 /// The schema name of the folder's manifest.
 pub const HANDOVER: &str = "dutchman.handover/1";
@@ -128,6 +130,16 @@ pub fn run(command: &Command) -> Result<String, Failure> {
         Action::Export { input, out } => {
             let manifest = export(input, out)?;
             let count = |state: &str| manifest.pointer(state).and_then(Value::as_u64).unwrap_or(0);
+            if manifest.get("kind").and_then(Value::as_str) == Some("assembly") {
+                return Ok(format!(
+                    "Wrote {}: an assembly of {} parts ({} not readable) and {} instances ({} not placed). The steps of the parts are in their folders.",
+                    out.display(),
+                    count("/parts/total"),
+                    count("/parts/unread"),
+                    count("/instances/total"),
+                    count("/instances/unread"),
+                ));
+            }
             Ok(format!(
                 "Wrote {}: {} steps, {} of them not readable yet.",
                 out.display(),
@@ -181,7 +193,8 @@ fn check(with: &str, file: Option<&Path>, json: bool) -> Result<String, Failure>
     let folder = scratch.path().join("handover");
     match file {
         Some(file) => {
-            export(file, &folder).map_err(refuse)?;
+            // The check does not know yet whether the module takes assemblies: a part is checked.
+            export_for(file, &folder, false).map_err(refuse)?;
         }
         None => module_check::sample_handover(&folder).map_err(refuse)?,
     }
@@ -345,8 +358,16 @@ pub fn write_program(
         .tempdir()
         .map_err(|err| format!("could not make a temporary folder: {err}"))?;
     let folder = scratch.path().join("handover");
-    export(input, &folder)?;
-    module_host::write(program, &info, &folder, &output, force, limits)
+    let manifest = export_for(input, &folder, info.assemblies)?;
+    let mut written = module_host::write(program, &info, &folder, &output, force, limits)?;
+    if manifest.get("kind").and_then(Value::as_str) == Some("assembly") {
+        // The module answers for the steps of the root history.json, not for those of the parts.
+        written.notes.push(module_host::Note {
+            severity: Severity::Info,
+            message: "this was an assembly. The step counts and the history word above are for the assembly file's own history.json only. Dutchman does not count the steps of the part folders.".to_owned(),
+        });
+    }
+    Ok(written)
 }
 
 /// The program of a module that Dutchman installed and that has not changed since: a regular file
@@ -532,20 +553,22 @@ fn write_header(input: &Path, chosen: &Chosen, ok: bool) -> Value {
     })
 }
 
-/// What a design file gives, as far as handing it to a module goes.
+/// What a design file gives, as far as handing it to a module goes. An assembly is given only
+/// when `assemblies` says the module it is for takes assemblies.
 fn read_design(
     format: Format,
     input: &Path,
     report: &mut Report,
+    assemblies: bool,
 ) -> Result<dutchman_core::Model, String> {
     let model = dutchman_core::read(format, input, report).map_err(|err| err.to_string())?;
-    if model.assembly.is_some() {
+    if model.assembly.is_some() && !assemblies {
         return Err(
-            "this is an assembly, and handing assemblies to a module is not supported yet. Use one of its part files."
+            "this is an assembly, and the module does not say in `info` that it takes assemblies. Use one of its part files."
                 .to_owned(),
         );
     }
-    if model.openscad.is_some() {
+    if model.assembly.is_none() && model.openscad.is_some() {
         return Err("handing an OpenSCAD script to a module is not supported yet.".to_owned());
     }
     Ok(model)
@@ -564,7 +587,8 @@ fn format_of(input: &Path) -> Result<Format, String> {
 pub fn history_of(input: &Path) -> Result<Value, String> {
     let format = format_of(input)?;
     let mut report = Report::default();
-    let model = read_design(format, input, &mut report)?;
+    // The history of one part: an assembly is refused, as it has no one history to give.
+    let model = read_design(format, input, &mut report, false)?;
     Ok(handover::history(
         &model.ir,
         format.id(),
@@ -575,11 +599,40 @@ pub fn history_of(input: &Path) -> Result<Value, String> {
 
 /// Reads `input` and writes the folder a module gets for it. Returns the manifest.
 pub fn export(input: &Path, out: &Path) -> Result<Value, String> {
+    export_for(input, out, true)
+}
+
+/// [`export`], refusing an assembly unless the module it is for takes assemblies.
+fn export_for(input: &Path, out: &Path, assemblies: bool) -> Result<Value, String> {
     let format = format_of(input)?;
     prepare(out)?;
     let mut report = Report::default();
-    let model = read_design(format, input, &mut report)?;
-    let mut history = handover::history(&model.ir, format.id(), &model.name, &report);
+    let model = read_design(format, input, &mut report, assemblies)?;
+    hand_over(
+        &model,
+        format.id(),
+        &mut report,
+        out,
+        &mut assembly::Share::new(),
+    )
+}
+
+/// Writes the folder for a design that is read: a part, or an assembly with a folder per part.
+/// `share` is what the whole export may still use, and where it is in the assembly.
+fn hand_over(
+    model: &Model,
+    format_id: &str,
+    report: &mut Report,
+    out: &Path,
+    share: &mut assembly::Share,
+) -> Result<Value, String> {
+    if let Some(parts) = &model.assembly {
+        return assembly::export(model, parts, format_id, report, out, share);
+    }
+    let mut history = handover::history(&model.ir, format_id, &model.name, report);
+    if !share.owned {
+        assembly::withhold(&mut history);
+    }
     let steps = history.get("steps").and_then(Value::as_array);
     let unread = steps
         .into_iter()
@@ -589,13 +642,13 @@ pub fn export(input: &Path, out: &Path) -> Result<Value, String> {
         "schema": HANDOVER,
         "dutchman": env!("CARGO_PKG_VERSION"),
         "name": model.name,
-        "source": {"format": format.id()},
+        "source": {"format": format_id},
         "units": {"length": "mm", "angle": "rad"},
         "history": HISTORY,
         "steps": {"total": steps.map_or(0, Vec::len), "unread": unread.count()},
     });
     // The shape is the module's check and its fallback, but a file of sketches has none.
-    match dutchman_solidcraft::restate_step(&model, &mut report) {
+    match dutchman_solidcraft::restate_step(model, report) {
         Ok(step) => {
             module_shape::describe_bodies(&mut history, Some(&step));
             write(&out.join(SHAPE), step.as_bytes())?;

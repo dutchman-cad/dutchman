@@ -1,0 +1,144 @@
+{
+  "held": [
+    [
+      "instance-1"
+    ]
+  ],
+  "held_in_source": 1,
+  "instances": [
+    {
+      "id": "instance-1",
+      "name": "block:1",
+      "part": "part-1",
+      "placement": {
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "x_axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "y_axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "z_axis": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "state": "placed",
+      "visible": true
+    },
+    {
+      "id": "instance-2",
+      "name": "block:2",
+      "part": "part-1",
+      "placement": {
+        "origin": [
+          30.0,
+          0.0,
+          0.0
+        ],
+        "x_axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "y_axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "z_axis": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "state": "placed",
+      "visible": true
+    },
+    {
+      "id": "instance-3",
+      "name": "bracket:1",
+      "part": "part-2",
+      "placement": {
+        "origin": [
+          60.0,
+          0.0,
+          0.0
+        ],
+        "x_axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "y_axis": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "z_axis": [
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "state": "placed",
+      "visible": false
+    },
+    {
+      "file": "cover.ipt",
+      "id": "left-out-1",
+      "name": "cover:1",
+      "part": null,
+      "reason": "cover.ipt: not found at its stored path or in the project folder",
+      "stage": "input",
+      "state": "unread"
+    }
+  ],
+  "joints": "not_described",
+  "joints_in_source": 0,
+  "name": "frame",
+  "own_part": null,
+  "parts": [
+    {
+      "definition": null,
+      "folder": "parts/part-1",
+      "history_withheld": null,
+      "id": "part-1",
+      "identity": "file block.ipt",
+      "kind": "part",
+      "name": "block",
+      "state": "handed_over",
+      "steps": {
+        "total": 0,
+        "unread": 0
+      }
+    },
+    {
+      "definition": null,
+      "folder": null,
+      "id": "part-2",
+      "identity": "file bracket.ipt",
+      "kind": "part",
+      "name": "bracket",
+      "reason": "handing an OpenSCAD script to a module is not supported yet.",
+      "state": "unread"
+    }
+  ],
+  "schema": "dutchman.assembly/1",
+  "source": {
+    "format": "inventor_assembly"
+  },
+  "units": {
+    "angle": "rad",
+    "length": "mm"
+  }
+}

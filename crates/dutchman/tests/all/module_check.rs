@@ -151,3 +151,32 @@ fn a_program_that_refuses_is_started_and_its_words_are_shown() {
     assert_eq!(point(&report, "file.exists")["result"], "not_checked");
     assert_eq!(report["ok"], false);
 }
+
+#[cfg(unix)]
+#[test]
+fn assemblies_in_info_must_be_true_or_false() {
+    use std::os::unix::fs::PermissionsExt;
+    for (said, result) in [("true", "passed"), ("\"yes\"", "failed")] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("dutchman-scripted");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\ncase \"$1\" in\n  info) echo '{{\"schema\":\"dutchman.module-info/1\",\"name\":\"scripted\",\"version\":\"1.2.3\",\"interface\":1,\"writes\":[\"txt\"],\"assemblies\":{said}}}';;\n  write) echo '{{\"ok\":false}}'; exit 1;;\nesac\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut report = Value::Null;
+        for _ in 0..30 {
+            report = json_of(&check(&[program.to_str().unwrap(), "--json"]));
+            if !report.to_string().contains("busy") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(
+            point(&report, "info.assemblies")["result"],
+            result,
+            "{said}"
+        );
+    }
+}

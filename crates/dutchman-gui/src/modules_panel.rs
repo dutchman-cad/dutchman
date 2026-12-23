@@ -1783,6 +1783,7 @@ mod tests {
                 interface: 1,
                 reads: Vec::new(),
                 writes: Vec::new(),
+                assemblies: false,
                 author: None,
                 homepage: None,
             })
