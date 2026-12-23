@@ -34270,53 +34270,33 @@ fn unresolved_revolve_does_not_take_extra_regions_needed_by_later_cuts_and_a_fil
 }
 
 #[test]
-fn unresolved_revolve_synthetic_control_has_more_regions_than_its_stored_loop() {
+fn a_revolve_of_more_regions_than_its_stored_loop_is_refused() {
     let _integration_test = crate::parallel_test();
-    use dutchman_solidcraft::{CliEvaluator, SolidCraftEvaluator};
-    let Some(cli) = solidcraft() else { return };
-    // The control is written for the newest design format; older releases can't evaluate it.
-    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
-        < dutchman_solidcraft::SolidCraftVersion::V0_44_0
-    {
-        eprintln!("skipped: the control needs SolidCraft 0.44 or newer");
-        return;
-    }
-    // An explicit all-regions control reproduces the old native-pick assumption.
-    // The later cuts keep the notch curves solid in the shared sketch.
-    let (bytes, report) = written_with(
+    // The whole sketch as the profile. Its notch touches the rectangle, so the curves don't
+    // settle what SolidCraft would fill, and nothing here proves the result.
+    let (document, report) = convert(
         &unresolved_revolve_before_trimmed_cuts(true),
         &SolidCraftWriter::new()
             .verification(Verification::Off)
             .replay(Verification::Off),
     );
-    let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
-    let document: Value =
-        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
-    let revolve = document["features"]
+    let ring = &report.outcome().unwrap().features[1];
+    assert_eq!(
+        ring.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    assert!(
+        ring.reason
+            .as_deref()
+            .is_some_and(|why| why.contains("its sketch doesn't say which of its loops are holes")),
+        "{report:?}"
+    );
+    assert!(document["features"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["type"] == "revolve")
-        .unwrap_or_else(|| panic!("{report:?}"));
-    let result = CliEvaluator::new(cli)
-        .run(
-            &bytes,
-            &[
-                // The revolve sits in the hidden partial history with its body-building
-                // features suppressed, so turn it on before measuring what it makes.
-                json!({"command":"timeline.suppress","params":{"feature":revolve["id"],"suppressed":false}}),
-                json!({"command":"timeline.roll_to","params":{"feature":revolve["id"]}}),
-                json!({"command":"document.inspect","params":{}}),
-            ],
-            std::time::Duration::from_secs(120),
-            "synthetic shared sketch",
-        )
-        .unwrap();
-    assert_eq!(
-        result[2]["bodies"].as_array().unwrap().len(),
-        2,
-        "{result:?}"
-    );
+        .all(|f| f["type"] != "revolve"));
 }
 
 #[test]
