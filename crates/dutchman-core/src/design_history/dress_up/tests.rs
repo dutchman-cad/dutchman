@@ -35,7 +35,15 @@ fn shell_keeps_removed_faces_and_wall_side() {
 fn offset_keeps_signed_distance_in_move_face_row() {
     let design = json!({});
     let binder = Binder::new(&design);
-    let (row, _) = project("offset", &operands("offset"), "f", &[state()], None, &binder).unwrap();
+    let (row, _) = project(
+        "offset",
+        &operands("offset"),
+        "f",
+        &[state()],
+        None,
+        &binder,
+    )
+    .unwrap();
     assert_eq!(row["kind"], "move_face");
     assert_eq!(
         row["value"]["motion"],
@@ -59,7 +67,15 @@ fn missing_or_ambiguous_input_never_uses_final_geometry() {
     let binder = Binder::new(&design);
     for family in ["shell", "draft", "offset"] {
         assert!(project(family, &operands(family), "f", &[], None, &binder).is_err());
-        assert!(project(family, &operands(family), "f", &[state(), state()], None, &binder).is_err());
+        assert!(project(
+            family,
+            &operands(family),
+            "f",
+            &[state(), state()],
+            None,
+            &binder
+        )
+        .is_err());
         let mut missing = state();
         missing["faces"] = json!([]);
         assert!(project(family, &operands(family), "f", &[missing], None, &binder).is_err());
@@ -137,11 +153,16 @@ fn independently_stated_pull_is_not_an_implicit_neutral_normal() {
     let mut op = operands("draft");
     op["pull"] =
         json!({"inputs":[],"after":[],"resolved_in":{},"resolved":{"x":0.0,"y":0.0,"z":1.0}});
-    assert!(
-        project("draft", &op, "f", &[state()], None, &Binder::new(&json!({})))
-            .unwrap_err()
-            .contains("a pull direction of its own")
-    );
+    assert!(project(
+        "draft",
+        &op,
+        "f",
+        &[state()],
+        None,
+        &Binder::new(&json!({}))
+    )
+    .unwrap_err()
+    .contains("a pull direction of its own"));
 }
 
 #[test]
@@ -152,7 +173,15 @@ fn resolved_draft_faces_keep_input_membership_checks() {
         "resolved":[{"kind":"face","value":"face"}]}]}});
     op["sets"][0]["faces"] = selection.clone();
     op["neutral"]["inputs"][0]["reference"]["value"] = selection;
-    assert!(project("draft", &op, "f", &[state()], None, &Binder::new(&json!({}))).is_ok());
+    assert!(project(
+        "draft",
+        &op,
+        "f",
+        &[state()],
+        None,
+        &Binder::new(&json!({}))
+    )
+    .is_ok());
     let mut state = state();
     state["faces"] = json!([]);
     assert!(project("draft", &op, "f", &[state], None, &Binder::new(&json!({}))).is_err());

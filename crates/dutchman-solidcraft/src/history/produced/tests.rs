@@ -47,7 +47,12 @@ fn cylinder(center: [f64; 2], radius: f64) -> Value {
 fn found(surface: Value, change: impl FnOnce(&mut Value, &mut Vec<Value>)) -> Result<V3, String> {
     let (mut sketch, mut entities, swept) = square();
     change(&mut sketch, &mut entities);
-    point(&surface, &sketch, &entities.iter().collect::<Vec<_>>(), &swept)
+    point(
+        &surface,
+        &sketch,
+        &entities.iter().collect::<Vec<_>>(),
+        &swept,
+    )
 }
 
 #[test]
@@ -105,7 +110,13 @@ fn a_side_of_a_symmetric_sweep_is_picked_at_its_middle() {
     swept.base = -4.0;
     let entities: Vec<&Value> = entities.iter().collect();
     let side = plane([0.0, 10.0, 0.0], [0.0, 1.0, 0.0]);
-    assert_eq!(point(&side, &sketch, &entities, &swept), Ok([5.0, 10.0, 0.0]));
+    assert_eq!(
+        point(&side, &sketch, &entities, &swept),
+        Ok([5.0, 10.0, 0.0])
+    );
     let cap = plane([0.0, 0.0, -4.0], [0.0, 0.0, 1.0]);
-    assert_eq!(point(&cap, &sketch, &entities, &swept).map(|p| p[2]), Ok(-4.0));
+    assert_eq!(
+        point(&cap, &sketch, &entities, &swept).map(|p| p[2]),
+        Ok(-4.0)
+    );
 }

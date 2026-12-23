@@ -120,9 +120,7 @@ fn point(
             if facing > ALIGNED {
                 return Err(NONE.to_owned());
             }
-            let off = |p: P2| {
-                dot(minus(at(p, 0.0), origin), normal).abs()
-            };
+            let off = |p: P2| dot(minus(at(p, 0.0), origin), normal).abs();
             let mut found = Vec::new();
             for geometry in curves()? {
                 match kind(geometry).as_deref() {
@@ -138,7 +136,9 @@ fn point(
                     }
                     Some("arc" | "circle") => {}
                     // Another curve could be straight and lie on the plane too.
-                    _ => return Err("its extrude's profile has curves this can't compare".to_owned()),
+                    _ => {
+                        return Err("its extrude's profile has curves this can't compare".to_owned())
+                    }
                 }
             }
             found
@@ -165,7 +165,9 @@ fn point(
                         }
                     }
                     Some("line") => continue,
-                    _ => return Err("its extrude's profile has curves this can't compare".to_owned()),
+                    _ => {
+                        return Err("its extrude's profile has curves this can't compare".to_owned())
+                    }
                 };
                 let (Some(c), Some(r)) =
                     (p2(geometry.get("center")), number(geometry.get("radius")))
