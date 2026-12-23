@@ -463,7 +463,8 @@ const PLACE_OPTIONS: &[&str] = &[
 const PLACE_SET_OPTIONS: &[&str] = &["f3d:insert_members"];
 
 /// A placement that states its own pose is read only as a stored matrix in the parent's
-/// frame: the occurrence's pose lives in the assembly and the step moves no body. A
+/// frame: the occurrence's pose lives in the assembly and the step moves no body. FreeCAD
+/// states the frame that the matrix gives beside it, as `resolved`. A
 /// placement built from inputs or from steps other than a stored matrix, a base other than
 /// the parent, or a base with no placement is refused by name.
 fn fixed_placement(value: &Value) -> Result<(), String> {
@@ -483,7 +484,7 @@ fn fixed_placement(value: &Value) -> Result<(), String> {
         );
     }
     let fixed = placement.get("inputs").is_none_or(|inputs| !stated(inputs))
-        && ["solution", "mode", "resolved", "resolved_in"]
+        && ["solution", "mode", "resolved_in"]
             .iter()
             .all(|key| placement.get(*key).is_none_or(|v| !stated(v)))
         && placement
