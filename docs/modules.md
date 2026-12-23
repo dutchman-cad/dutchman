@@ -566,7 +566,7 @@ The desktop app has the same steps behind a button (see [Write a design for anot
 program](desktop.md#write-a-design-for-another-program)). It offers a module only when the record
 of what Dutchman installed says it writes something, starts nothing until the button is pressed,
 asks before replacing a file, and has a **Cancel** that stops the module: the module is killed
-the way it is at the time limit, and nothing is kept.
+the way it is at the time limit, with the programs it started, and nothing is kept.
 
 ### Limits
 
@@ -576,6 +576,13 @@ the way it is at the time limit, and nothing is kept.
 | Time for `info` | 15 seconds. |
 | Files the module leaves while it runs | 4 GiB and 100,000 files, measured about every 250 milliseconds, and also at the end. A module over the limit is stopped. |
 | The reply on standard output | 16 MiB for `write`, 1 MiB for `info`. A longer reply is an error, not a cut one: the module is stopped. |
+
+When Dutchman stops a module (for one of these limits, a **Cancel**, or Ctrl+C in the terminal), it
+also ends the programs the module started. There is no warning first, so a module can't clean up.
+On Linux and macOS the module and its programs are one process group, and a program that moves to
+another group or session is not ended. On Windows they are in one job object. A program that is
+still running after the module ended normally, and that no longer holds the module's output open,
+is left alone. The electronics module is stopped the same way.
 
 ### What the module gets
 

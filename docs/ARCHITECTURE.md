@@ -556,7 +556,8 @@ form from an already anonymous report. No UI types or I/O enter this module.
 
 Hostile input comes back as an error, never a panic: workspace lints deny `unwrap`,
 `expect`, `panic!`, `todo!`, `unreachable!` and slice indexing outside tests; `unsafe` is
-forbidden. Inputs are size-checked before opening (`MAX_INPUT_BYTES`), cadmpeg decodes
+forbidden, except for the generated plugin interface and the Windows calls for the console
+(`dutchman-multicall`) and for job objects (`dutchman-launcher`). Inputs are size-checked before opening (`MAX_INPUT_BYTES`), cadmpeg decodes
 run under its `DecodePolicy` resource limits (salvage mode, desktop ceilings), and a panic
 inside cadmpeg is caught wherever Dutchman calls it (decoding, STEP restatement, cutting a
 component's geometry out). A test feeds every fixture, cut short and corrupted in several

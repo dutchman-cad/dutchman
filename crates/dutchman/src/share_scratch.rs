@@ -13,6 +13,7 @@ pub(super) fn install_handler() -> Result<(), String> {
                     stop.store(true, Ordering::Relaxed);
                     return;
                 }
+                dutchman_core::stop_modules();
                 dutchman_core::safe_output::cancel_pending();
                 if let Ok(message) = BATCH_RESUME.lock() {
                     if let Some(message) = message.as_ref() {

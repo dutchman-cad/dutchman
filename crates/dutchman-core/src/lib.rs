@@ -49,6 +49,7 @@ pub mod module_check;
 pub mod module_host;
 pub mod module_package;
 mod module_process;
+mod module_tree;
 mod names;
 #[cfg(feature = "onshape")]
 mod onshape;
@@ -73,6 +74,7 @@ pub mod time;
 mod up_axis;
 mod zip_limits;
 pub use module::{BoardBodies, BoardMask, CopperLayers};
+pub use module_tree::stop_modules;
 pub use part_positions::{PartPositionCounts, PartPositions, PlacementAssumption};
 pub use refusal::{
     classify as classify_refusal, clean as clean_refusal, Refusal,

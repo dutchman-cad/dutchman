@@ -1827,6 +1827,7 @@ dependencies = [
  "flate2",
  "icu_normalizer",
  "roxmltree 0.21.3",
+ "rustix 1.1.6",
  "semver",
  "serde",
  "serde_json",
@@ -1899,6 +1900,7 @@ version = "0.6.2"
 dependencies = [
  "semver",
  "serde_json",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
