@@ -245,10 +245,14 @@ fn a_thin_extrude_of_nested_loops_writes_every_curve_and_no_region() {
             );
             let document = document(&output);
             let features = document["features"].as_array().unwrap();
-            // One sketch and one extrude: no stored body stands in for the walls.
+            // One sketch and one extrude build the walls. The original geometry follows them,
+            // switched off, as after every history that isn't checked: it stands in for nothing.
             assert_eq!(
-                features.iter().map(|f| &f["type"]).collect::<Vec<_>>(),
-                ["sketch", "extrude"],
+                features
+                    .iter()
+                    .map(|f| (f["type"].as_str().unwrap(), f["suppressed"] == true))
+                    .collect::<Vec<_>>(),
+                [("sketch", false), ("extrude", false), ("import", true)],
                 "{name}"
             );
             let (sketch, extrude) = (&features[0], &features[1]);
