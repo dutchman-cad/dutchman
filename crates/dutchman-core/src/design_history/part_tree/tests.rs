@@ -663,3 +663,26 @@ fn rows_never_depend_on_an_object_without_a_row() {
     };
     assert_eq!(placement.dependencies, [id("A")]);
 }
+
+#[test]
+fn a_boolean_of_a_sketch_is_refused_and_ranked_last() {
+    let (mut sketch, entities) = square_sketch(1, 1);
+    sketch["owner"] = json!(id("Sketch"));
+    let owner = json!({"id": id("Sketch"), "name": "Sketch", "native_ref": id("Sketch"),
+        "definition": {"operation": {"kind": "sketch", "value": sketch["id"]}}});
+    let design = document(
+        vec![
+            cube("A"),
+            boolean("Mix", "compound", None, &["Sketch", "A"]),
+            owner,
+            cube("X"),
+            cube("Y"),
+            boolean("Z", "join", Some("X"), &["Y"]),
+        ],
+        vec![(sketch, entities)],
+    );
+    let tree = arrange(&design, &["Mix", "Z"]).unwrap();
+    assert!(tree.refusals[&id("Mix")].contains("makes no solid"));
+    assert!(!tree.steps.contains_key(&id("Mix")));
+    assert_eq!(order(&tree), ["X", "Y", "Z", "A", "Sketch", "Mix"]);
+}

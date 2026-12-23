@@ -194,7 +194,7 @@ pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 pub const CODE_UNUSED_OBJECT: &str = "design-history/unused-object";
 /// A FreeCAD Part object that only holds one other object, so no row stands for it.
 pub const CODE_GROUPED_OBJECT: &str = "design-history/grouped-object";
-/// A FreeCAD compound written as a join, whose objects are not shown to be apart.
+/// A FreeCAD compound that can only be written as a join, whose objects are not shown to be apart.
 pub const CODE_JOINED_COMPOUND: &str = "design-history/compound-may-overlap";
 /// The source property of the rows that join such a compound: a writer keeps them only when it
 /// compares their result with the source.
@@ -355,7 +355,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 Severity::Degraded,
                 name,
                 CODE_JOINED_COMPOUND,
-                "written as a join, but its objects are not shown to be apart: if they touch or overlap, the shape differs",
+                "can only be written as a join, and its objects are not shown to be apart: if they touch or overlap, the shape differs",
             );
         }
         plan.part_tree = Some(tree);

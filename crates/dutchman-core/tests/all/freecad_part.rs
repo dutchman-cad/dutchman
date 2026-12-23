@@ -223,18 +223,10 @@ fn a_skewed_part_cylinder_is_not_written_straight() {
 }
 
 #[test]
-fn part_objects_inside_a_placed_part_are_not_arranged_as_a_tree() {
-    // The container places its objects, which the tree does not follow.
+fn a_part_cut_inside_a_placed_part_is_not_rebuilt_without_its_place() {
+    // The container places its objects, which the tree does not follow, so the cut's objects
+    // stay unresolved and the cut is not an editable step.
     let (document, _) = read("part-placed.FCStd");
-    for row in document["model"]["features"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let id = row["id"].as_str().unwrap();
-        assert!(
-            !id.contains("/placement/") && !id.contains("/copy/"),
-            "{row}"
-        );
-    }
+    let rows = features(&document);
+    assert_eq!(operation(named(&rows, "Cut"))["kind"], "native");
 }

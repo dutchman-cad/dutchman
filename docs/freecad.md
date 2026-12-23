@@ -136,14 +136,16 @@ arranges the tree by what each object uses:
   touch nor overlap. Dutchman compares the boxes around them, from the sizes and positions in
   the file. When the boxes do not show the objects apart, the report says so, and the join stays
   only if a SolidCraft check matches the result with the original. Without that check, the
-  history stops at the compound.
+  history stops at the compound. An extrusion or a revolution has no box here, so a compound
+  that holds one is never shown to be apart, however far apart its objects are.
 - A hidden object that no shown object uses is left out, with an Info note. A shown object
   that has no shape, such as a fillet that fails to compute, is refused.
-- An object that is not supported yet stops only the objects that use it. The others come
-  first in the history, and the report names the object and its reason. The document's
-  original geometry then stays visible, with the finished steps as a partial history.
-- A step that the chosen SolidCraft version cannot hold, such as a copy or a move before 0.45,
-  and a compound join that no check compared, stop every step after them.
+- An object that is refused while the tree is arranged, such as an unsupported primitive or a
+  Boolean of a sketch, stops only the objects that use it. The others come first in the
+  history, and the report names the object and its reason. The document's original geometry
+  then stays visible, with the finished steps as a partial history.
+- A step that is refused later, while it is written for SolidCraft, stops every step after it.
+  So do a copy or a move before SolidCraft 0.45, and a compound join that no check compared.
 
 These are not supported yet, and the report gives the reason: a cylinder or a cone that turns
 through part of a circle, a skewed cylinder, part of a sphere or a torus, other primitives (wedge, ellipsoid,

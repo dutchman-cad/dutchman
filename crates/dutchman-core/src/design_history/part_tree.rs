@@ -295,13 +295,25 @@ impl Tree {
                     healthy.insert(id);
                 }
                 Some(Role::Boolean(boolean)) => {
-                    match boolean
+                    // A sketch or a datum has no body to combine.
+                    let flat = boolean
                         .shapes
                         .iter()
-                        .find(|shape| !healthy.contains(*shape))
-                    {
+                        .find(|shape| matches!(roles.get(*shape), Some(Role::Aside)));
+                    let broken = boolean
+                        .shapes
+                        .iter()
+                        .find(|shape| !healthy.contains(*shape));
+                    match flat.or(broken) {
                         None => {
                             healthy.insert(id);
+                        }
+                        Some(shape) if flat.is_some() => {
+                            let name = name_of(&features, shape);
+                            faults.insert(
+                                id,
+                                format!("it uses {name}, which makes no solid, and that is not supported yet"),
+                            );
                         }
                         Some(shape) => {
                             let name = name_of(&features, shape);

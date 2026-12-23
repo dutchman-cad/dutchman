@@ -1360,6 +1360,12 @@ jobs:
           for module in history assembly topological_edges drawing drawing_rotation; do
             cargo test --locked -p dutchman-solidcraft --test all "${module}::"
           done
+      # SolidCraft 0.18.2 has no move step, which these replays need.
+      - name: Replay FreeCAD Part histories in SolidCraft
+        if: matrix.solidcraft.version == 'newest'
+        run: |
+          export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
+          cargo test --locked -p dutchman-solidcraft --test all "freecad_part::"
       - name: Test written-design comparison in SolidCraft
         if: matrix.solidcraft.version == 'newest'
         env:
