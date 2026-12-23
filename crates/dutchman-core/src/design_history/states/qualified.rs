@@ -416,11 +416,14 @@ const ASSUMED: &str = "dutchman.assumed-states";
 /// The bodies and steps of which the stored states of one document say nothing, for the readers
 /// that have the document and not the losses of its decode.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct AssumedStates {
     /// The bodies that every state holds as the design ends with them.
     inherited: Listed,
     /// The steps whose own state is not known.
     unread: Listed,
+    /// The steps whose state was inferred, and may hold a change of another step.
+    inferred: Listed,
 }
 
 /// The ids some losses name.
@@ -448,6 +451,7 @@ impl AssumedStates {
                     &mut found.inherited
                 }
                 "f3d/history.state-unread" => &mut found.unread,
+                "f3d/history.state-inferred" => &mut found.inferred,
                 _ => continue,
             };
             let Some(Reading::Named(forms)) = reading(&code) else {
@@ -459,7 +463,7 @@ impl AssumedStates {
                 .and_then(|text| text.split_once(": "))
                 .and_then(|(_, text)| forms.iter().find_map(|form| named(form, text)));
             match said {
-                Some((Names::Bodies | Names::Missing, ids)) => {
+                Some((Names::Bodies | Names::Missing | Names::Inferred, ids)) => {
                     list.ids.extend(ids.into_iter().map(str::to_owned));
                 }
                 // The state before a step is meant, not its own.
@@ -496,12 +500,18 @@ impl AssumedStates {
         serde_json::from_str(value).unwrap_or_else(|_| Self {
             inherited: any(),
             unread: any(),
+            inferred: any(),
         })
     }
 
     /// Whether every state holds `body` as the design ends with it, whatever a step did to it.
     pub(crate) fn inherits(&self, body: &str) -> bool {
         self.inherited.holds(body)
+    }
+
+    /// Whether the state after `step` was inferred, so that it may hold another step's change.
+    pub(crate) fn inferred(&self, step: &str) -> bool {
+        self.inferred.holds(step)
     }
 
     /// Whether the state after `step` is not known, so that it may have changed any body.

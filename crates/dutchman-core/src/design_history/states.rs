@@ -1262,9 +1262,14 @@ impl<'a> StateIndex<'a> {
 
     /// Whether each body of `ids` stood right after `feature` exactly as the final geometry holds
     /// it, with every record it reaches. A later step that lists such a body as its result left
-    /// it, in the end, as this feature made it. `false` when no state says.
+    /// it, in the end, as this feature made it. `false` when no state says, when the source
+    /// inferred that state, or when it gave one of them to every state as the design ends with it.
     pub fn stands_as_final(&self, feature: &str, ids: &[&str]) -> bool {
-        if ids.is_empty() || self.omits_bodies(feature) {
+        if ids.is_empty()
+            || self.omits_bodies(feature)
+            || self.assumed.inferred(feature)
+            || ids.iter().any(|id| self.assumed.inherits(id))
+        {
             return false;
         }
         let Some((then, last)) = self
@@ -1282,32 +1287,23 @@ impl<'a> StateIndex<'a> {
         })
     }
 
-    /// The bodies `ids` in the state right after `feature`, in that order, when each of them
-    /// [stands there as final](Self::stands_as_final). [`Self::made_by`] leaves such bodies out.
-    /// `None` too when the state before `feature` holds one already, or when the source gave one
-    /// to every state as the design ends with it, which says nothing of how it stood here.
-    pub fn final_bodies_after(&self, feature: &str, ids: &[&str]) -> Option<Vec<StateBody>> {
-        if ids.iter().any(|id| self.assumed.inherits(id)) || !self.stands_as_final(feature, ids) {
-            return None;
-        }
-        let place = self.outputs.places.get(feature)?;
-        if self
-            .held_before(place)
-            .is_some_and(|before| ids.iter().any(|id| before.contains(*id)))
-        {
-            return None;
-        }
-        let (evaluation, held, _) = bodies(self, place.scope, &place.after)?;
-        ids.iter()
-            .map(|id| {
-                Some(StateBody {
-                    id: (*id).to_owned(),
-                    name: held.get(*id)?.clone(),
-                    evaluation: evaluation.clone(),
-                    state_of: Some((*id).to_owned()),
-                })
-            })
-            .collect()
+    /// Whether the state right before `feature` holds `body` already, so that the feature did not
+    /// make it. `false` when no state says.
+    pub fn held_already(&self, feature: &str, body: &str) -> bool {
+        self.outputs
+            .places
+            .get(feature)
+            .and_then(|place| self.held_before(place))
+            .is_some_and(|before| before.contains(body))
+    }
+
+    /// Whether `body` has in its state every record it reaches in the final geometry, and no
+    /// other.
+    pub fn is_final(&self, body: &StateBody) -> bool {
+        self.records(&body.evaluation)
+            .and_then(|then| body_records(&then)?.remove(&body.id))
+            .zip(body_records(&self.ir.geometry).and_then(|mut last| last.remove(&body.id)))
+            .is_some_and(|(then, last)| then == last)
     }
 
     /// The records of the state right after `feature`. `None` when no state says.
@@ -1378,7 +1374,9 @@ impl<'a> StateIndex<'a> {
     /// `body` as it stood right after `feature`: from the feature's own captured result, or else
     /// from the nearest state stored after it. `leaving` names the later steps, in order, that
     /// leave the body as it is, and `changer` the first one after them that may change it, whose
-    /// input state still counts. A state of another scope says nothing.
+    /// input state still counts. A step whose own state the source could not read counts as one
+    /// that may change it. A state of another scope says nothing, and neither does any state of a
+    /// body the source gave to all of them as the design ends with it.
     pub fn settled_body(
         &self,
         feature: &str,
@@ -1389,6 +1387,14 @@ impl<'a> StateIndex<'a> {
         let Some(place) = self.outputs.places.get(feature) else {
             return SettledBody::Missing;
         };
+        if self.assumed.inherits(body) {
+            return SettledBody::Missing;
+        }
+        let known = leaving
+            .iter()
+            .take_while(|id| !self.assumed.unread(id))
+            .count();
+        let changer = leaving.get(known).copied().or(changer);
         let tools = self
             .evaluations
             .tools
@@ -1417,6 +1423,7 @@ impl<'a> StateIndex<'a> {
         };
         let between = leaving
             .iter()
+            .take(known)
             .filter_map(|id| same_scope(id))
             .flat_map(|other| [&other.before, &other.after]);
         let last = changer.and_then(same_scope).map(|other| &other.before);
@@ -1432,6 +1439,12 @@ impl<'a> StateIndex<'a> {
                 continue;
             }
             read = Some(position);
+            // From an inferred state on, the states can hold a change whose step is not known.
+            // That step may come later, and would then apply twice.
+            if matches!(position, Position::After(Member::Feature(id)) if self.assumed.inferred(id.as_str()))
+            {
+                return SettledBody::Missing;
+            }
             match self.sole_shape(self.evaluations.states_at(place.scope, position), body) {
                 Shape::Held(held) => return SettledBody::Held(held),
                 Shape::Conflicting => return SettledBody::Conflicting,

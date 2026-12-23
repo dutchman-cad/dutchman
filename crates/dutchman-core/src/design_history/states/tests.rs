@@ -3047,42 +3047,84 @@ fn a_sole_result_is_refused_without_one_current_state_of_its_own_step() {
     absent(&history(|_, _| vec![state(1, 1, &geometry)]), 1);
 }
 
-/// A body the state before a step holds was not made by it, and one the source gave to every
-/// state shows nothing of the step.
+/// `ir` as the decode that stated `losses` leaves it.
+fn with_losses(ir: &CadIr, losses: &[cadmpeg_ir::report::loss::LossNote]) -> CadIr {
+    let mut wire = crate::ir_wire::to_value(ir).unwrap();
+    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    super::AssumedStates::record(&mut ir, losses);
+    ir
+}
+
 #[test]
-fn a_final_body_held_before_or_given_to_every_state_is_not_shown_after_a_step() {
-    const BODY: &str = "synthetic:cube:body#0";
+fn a_body_held_before_a_step_is_known_as_such() {
     let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
     let ir = history(|_, _| vec![state(1, 1, &geometry), state(2, 2, &geometry)]);
     let index = super::StateIndex::new(&ir);
-    assert!(index.final_bodies_after(&feature_id(1), &[BODY]).is_some());
-    assert!(index.stands_as_final(&feature_id(2), &[BODY]));
-    assert_eq!(index.final_bodies_after(&feature_id(2), &[BODY]), None);
+    assert!(!index.held_already(&feature_id(1), CUBE));
+    assert!(index.held_already(&feature_id(2), CUBE));
+}
 
-    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
-    for (code, said, shown) in [
-        ("history.state-body-inherited", BODY, false),
-        ("history.state-member-body-inherited", BODY, false),
+/// A body the source gave to every state shows nothing of any step.
+#[test]
+fn a_body_given_to_every_state_is_no_evidence() {
+    let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+    let ir = history(|_, _| vec![state(1, 1, &geometry)]);
+    let given = |body: &str| {
+        format!("scope {SCOPE}: the states after its timeline items hold the current bodies {body} as the current geometry does, also before the item that makes them: they lie in no model blob with a history, and no timeline item is joined to them.")
+    };
+    for (code, text, shown) in [
+        ("history.state-body-inherited", given(CUBE), false),
+        ("history.state-member-body-inherited", given(CUBE), false),
         (
             "history.state-body-inherited",
-            "synthetic:other:body#0",
+            given("synthetic:other:body#0"),
             true,
         ),
+        // Words that no longer read can mean any body.
+        (
+            "history.state-body-inherited",
+            format!("scope {SCOPE}: some bodies are inherited."),
+            false,
+        ),
     ] {
-        let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
-        let text = format!("scope {SCOPE}: the states after its timeline items hold the current bodies {said} as the current geometry does, also before the item that makes them: they lie in no model blob with a history, and no timeline item is joined to them.");
-        super::AssumedStates::record(&mut ir, &[loss_of(code, text)]);
+        let ir = with_losses(&ir, &[loss_of(code, text.clone())]);
         let index = super::StateIndex::new(&ir);
-        let found = index.final_bodies_after(&feature_id(1), &[BODY]);
-        assert_eq!(found.is_some(), shown, "{code}: {said}");
+        assert_eq!(
+            index.stands_as_final(&feature_id(1), &[CUBE]),
+            shown,
+            "{text}"
+        );
+        let settled = index.settled_body(&feature_id(1), &[], None, CUBE);
+        assert_eq!(
+            matches!(settled, super::SettledBody::Held(_)),
+            shown,
+            "{text}"
+        );
     }
-    // Words that no longer read can mean any body.
-    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
-    let text = format!("scope {SCOPE}: some bodies are inherited.");
-    super::AssumedStates::record(&mut ir, &[loss_of("history.state-body-inherited", text)]);
-    let index = super::StateIndex::new(&ir);
-    assert_eq!(index.final_bodies_after(&feature_id(1), &[BODY]), None);
+}
+
+/// The states from an inferred one on can hold the change of a step that comes later, and a step
+/// whose state is not read may have changed the body itself.
+#[test]
+fn an_assumed_state_settles_no_body() {
+    let ir = |at: u32| cut_after_a_sketch(|ir| vec![state(1, at, &cube_at(ir, 3.0))]);
+    let sketch = feature_id(2);
+    let held = |ir: &CadIr| matches!(settled(ir), super::SettledBody::Held(_));
+    let inferred = loss_of(
+        "history.state-inferred",
+        format!("scope {SCOPE}: the states after features {sketch} are inferred: no timeline item joins the states of BREP.x after state 1."),
+    );
+    let unread = loss_of(
+        "history.state-unread",
+        format!("scope {SCOPE}: the state after feature {sketch} is not stated: its scope tail is not read."),
+    );
+    for loss in [inferred, unread] {
+        assert!(held(&ir(2)));
+        assert!(!held(&with_losses(&ir(2), std::slice::from_ref(&loss))));
+        // The state before that step still counts.
+        assert!(held(&with_losses(&ir(1), &[loss])));
+    }
 }
 
 /// The loss a Fusion decode states, with `message`.
@@ -3583,19 +3625,6 @@ fn a_body_stands_as_final_only_when_every_record_matches() {
             index.stands_as_final(&feature_id(1), &["synthetic:cube:body#0"]),
             expected,
             "moved {moved}, renamed {renamed}"
-        );
-        // `made_by` leaves out a body that stands as final; this gives it with its state.
-        let body = expected.then(|| {
-            vec![super::StateBody {
-                id: "synthetic:cube:body#0".to_owned(),
-                name: ir.geometry.bodies[0].name.clone(),
-                evaluation: "test:design:evaluation#1".to_owned(),
-                state_of: Some("synthetic:cube:body#0".to_owned()),
-            }]
-        });
-        assert_eq!(
-            index.final_bodies_after(&feature_id(1), &["synthetic:cube:body#0"]),
-            body
         );
         assert!(!index.stands_as_final(&feature_id(2), &["synthetic:cube:body#0"]));
         assert!(!index.stands_as_final(&feature_id(1), &[]));

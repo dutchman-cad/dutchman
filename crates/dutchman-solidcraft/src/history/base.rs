@@ -3,8 +3,8 @@
 //! timeline, so the features after them keep their history.
 //!
 //! When the source keeps a base feature's own body (a history body, which cadmpeg gives when a
-//! later feature changes it), that body is imported and the later features rebuild on it. Beside
-//! such a body, one the stored state shows already as the design ends is imported from that state.
+//! later feature changes it), that body is imported and the later features rebuild on it. The
+//! same goes for a body in the nearest state stored before a step that may change it.
 //! Otherwise the bodies are the design's as it ends, so a base body a later feature changes is
 //! imported changed already. A later join, cut or intersection re-applies to it without changing
 //! the shape: those features are kept but marked as re-applied, not rebuilt, and the base feature as
@@ -65,6 +65,13 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    if let Some(earlier) = earlier_holder(feature, &ids, ctx) {
+        return Err(format!(
+            "the earlier base feature \"{}\" already holds one of its bodies; importing that body \
+             again would double it, and leaving it out is not supported yet",
+            name(earlier).unwrap_or("?")
+        ));
+    }
     if ids.len() > 1 {
         let found = stored_bodies(feature, &ids, ctx);
         let produced = found.iter().any(|body| matches!(body, Stored::Proven(_)));
@@ -76,6 +83,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         let nests = found
             .into_iter()
             .map(|body| match body {
+                Stored::Settled(nest) if produced && doubtful(feature, &nest, ctx) => None,
                 Stored::Proven(nest) | Stored::Settled(nest) => Some(nest),
                 Stored::Missing | Stored::Conflicting => None,
             })
@@ -100,6 +108,40 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
     }
     place(feature, &ids, ctx)
+}
+
+/// The active base feature before `feature` that holds one of the bodies `ids` too.
+fn earlier_holder<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Option<&'a Value> {
+    let at = feature.get("ordinal").and_then(Value::as_u64)?;
+    ctx.arena("features").iter().find(|row| {
+        super::operation_kind(row) == Some("base_feature")
+            && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && row
+                .get("ordinal")
+                .and_then(Value::as_u64)
+                .is_some_and(|other| other < at)
+            && super::operation(row)
+                .pointer("/bodies/value/bodies")
+                .and_then(Value::as_array)
+                .is_some_and(|held| {
+                    held.iter()
+                        .any(|held| held.as_str().is_some_and(|held| ids.contains(&held)))
+                })
+    })
+}
+
+/// Whether `nest`, beside bodies the base feature `feature` is proven to have made, may not be as
+/// the feature left it: the model held it before, or it already is as the design ends although a
+/// later step changes it in a way that would apply twice.
+fn doubtful(feature: &Value, nest: &StoredBody, ctx: &Context) -> bool {
+    let Some((id, states)) = feature.get("id").and_then(Value::as_str).zip(ctx.states()) else {
+        return true;
+    };
+    let changes = later_rows(feature, &[nest.id.as_str()], ctx, |row, ids| {
+        outputs_any(row, ids) || moves_any(row, ids)
+    });
+    states.held_already(id, &nest.id)
+        || (changes.iter().any(|row| !reapplies_to(row, ctx)) && states.is_final(nest))
 }
 
 /// [`place`], after the state a later step's input or the base feature's end stores could not
@@ -618,6 +660,17 @@ fn settled(feature: &Value, id: &str, body: &str, ctx: &Context) -> Stored {
         leaving.extend(step);
     }
     match states.settled_body(id, &leaving, changer, body) {
+        // A body that already stands where a later move leaves it would move twice.
+        SettledBody::Held(nest)
+            if !later_rows(feature, &[body], ctx, |row, ids| {
+                super::operation_kind(row) == Some("move_body")
+                    && (outputs_any(row, ids) || moves_any(row, ids))
+            })
+            .is_empty()
+                && states.is_final(&nest) =>
+        {
+            Stored::Missing
+        }
         SettledBody::Held(nest) => Stored::Settled(nest),
         SettledBody::Conflicting => Stored::Conflicting,
         SettledBody::Missing => Stored::Missing,
