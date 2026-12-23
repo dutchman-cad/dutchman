@@ -534,6 +534,9 @@ jobs:
           shared-key: clippy-linux-debug
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The SketchUp reader is off in default builds. The other features are what the workspace
+      # turns on in dutchman-core, so this checks it as the line above does, with the reader.
+      - run: cargo clippy -p dutchman-core --features import-skp,freecad,write-failure-tests --all-targets --locked -- -D warnings
 
   # The plugin build: the core libraries must keep compiling for WebAssembly, so a native-only
   # change (a thread, a process, a platform call) fails here instead of in the plugin.
@@ -850,6 +853,9 @@ jobs:
       # the platform, and on another OS it would rebuild every crate a second time.
       - if: matrix.os == 'ubuntu-latest'
         run: cargo test --locked -p dutchman --no-default-features
+      # The SketchUp reader is off in default builds, so nothing above compiles it.
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo test --locked -p dutchman-core --features import-skp,freecad,write-failure-tests --lib sketchup
 
   # The tests on Linux ARM64, as test runs them. GitHub's ARM runners are sometimes shut down
   # mid-job (exit code 143, "The runner has received a shutdown signal") or freeze until the

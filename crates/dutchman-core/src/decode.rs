@@ -963,6 +963,29 @@ fn decode_native(
     if format == Format::OpenScad {
         return crate::openscad::read(path, bytes, report);
     }
+    #[cfg(feature = "import-skp")]
+    if format == Format::SketchUp {
+        let mut ir = crate::sketchup::read(bytes, report)?;
+        if ir.geometry.bodies.is_empty() {
+            return Err(Error::Decode(no_geometry_message(format)));
+        }
+        validate_decoded(&mut ir, depth, &policy, bytes.len() as u64, report)?;
+        return Ok(Model {
+            ir: ir.into(),
+            fidelity: None,
+            name: design_name(path),
+            source_file: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        });
+    }
     let catalog = InputCatalog::with_builtins();
     let selection = Phase::new(
         progress.and_then(|p| p.members.clone()),

@@ -1,0 +1,1165 @@
+//! SketchUp files (`.skp`), read by the `dutchman-skp` crate.
+//!
+//! The crate returns planar faces, parts, and placements in millimeters. This module states them
+//! as the neutral model: every body is a planar B-rep, solid when its faces close (its cavities
+//! as inner shells) and a sheet when they don't. Colors are appearance bindings on faces, tags are
+//! presentation layers, and hidden bodies and placements are marked not visible. The unit the file
+//! shows lengths in is stated on each component definition; every length stays in millimeters.
+//!
+//! A component is one definition however often it is placed, except where placements give its
+//! unpainted faces different colors: the model has no color for one placement that a writer
+//! keeps, so each color then has its own definition.
+//!
+//! The crate marks a body hidden or tagged only when all its faces agree, so a single hidden face
+//! shows, and faces that differ in tag leave their body untagged.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use cadmpeg_ir::appearance::{Appearance, AppearanceBinding, AppearanceTarget};
+use cadmpeg_ir::design::units::{UnitSymbol, UnitSystem};
+use cadmpeg_ir::geometry::analytic::{LineCurve, PlaneSurface};
+use cadmpeg_ir::geometry::{
+    derive_reference_direction, Curve, CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry,
+    Surface, SurfaceGeometry,
+};
+use cadmpeg_ir::ids::{
+    AppearanceBindingId, AppearanceId, BodyId, CoedgeId, CurveId, EdgeId, FaceId, Identity,
+    IdentityKey, LayerId, LoopId, OccurrenceId, PointId, ProductDefinitionId, RegionId, ShellId,
+    SurfaceId, VertexId,
+};
+use cadmpeg_ir::math::{Point3, Vector3};
+use cadmpeg_ir::presentation::{PresentationItem, PresentationLayer};
+use cadmpeg_ir::products::{ExternalDocument, Occurrence, ProductDefinition, Storage};
+use cadmpeg_ir::references::InstanceTarget;
+use cadmpeg_ir::topology::{
+    Body, BodyKind, Coedge, Color, Edge, EdgeCarrier, EdgeEnds, Face, FaceLoops, Loop,
+    LoopBoundary, LoopRing, Point, Region, Sense, Shell, Vertex,
+};
+use cadmpeg_ir::transform::Transform;
+use cadmpeg_ir::units::FinitePoint3;
+use cadmpeg_ir::{identity_key, identity_namespace, CadIr};
+
+use crate::{Error, Report, Severity, MAX_INPUT_BYTES};
+
+/// Code for a face too thin to have a plane.
+pub const FACE_DEGENERATE: &str = "sketchup/face-degenerate";
+/// Code for tags, which a SolidCraft design has no place for.
+pub const TAGS_NOT_WRITTEN: &str = "sketchup/tags-not-written";
+/// Code for faces whose tag the file does not name.
+pub const TAG_UNNAMED: &str = "sketchup/tag-unnamed";
+/// Code for what the file holds that is not read, such as texts and textures.
+pub const LEFT_OUT: &str = "sketchup/left-out";
+/// Code for bodies that stay surfaces, as their faces do not close.
+pub const OPEN_BODIES: &str = "sketchup/open-bodies";
+/// Code for components repeated so that each color has its own.
+pub const COPIED_FOR_COLOR: &str = "sketchup/copied-for-color";
+/// Code for placements that could not be given their own color.
+pub const COLOR_LIMIT: &str = "sketchup/color-limit";
+
+/// Faces that copies made for their colors may add, as painted copies multiply a small file.
+const MOST_REPAINTED_FACES: usize = 1_000_000;
+
+/// RGBA as the crate states it.
+type Paint = [u8; 4];
+
+macro_rules! id {
+    ($type:ident, $kind:literal, $key:expr) => {
+        $type::compose(&identity_namespace!("skp", "model", $kind), $key)
+    };
+}
+
+/// Reads the file into the neutral model, before Dutchman's own checks.
+pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<CadIr, Error> {
+    let limits = dutchman_skp::Limits {
+        max_bytes: MAX_INPUT_BYTES,
+        ..Default::default()
+    };
+    let document = dutchman_skp::read(bytes, &limits)
+        .and_then(|document| document.with_rigid_placements(&limits))
+        .map_err(refusal)?;
+    build(&document, report)
+}
+
+fn refusal(error: dutchman_skp::Error) -> Error {
+    use dutchman_skp::Error as Skp;
+    Error::SketchUp(match error {
+        Skp::Unreadable(why) => format!(
+            "This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy. Details: {why}"
+        ),
+        Skp::Incomplete { .. } => format!(
+            "This SketchUp file is not converted, as part of the design would be missing: {error}. Save it from a newer SketchUp and convert that copy."
+        ),
+        Skp::Empty => "This SketchUp file has no faces, so there is nothing to convert.".to_owned(),
+        Skp::NoFaces(left_out) => no_faces(&left_out),
+        other => format!("This SketchUp file is not converted: {other}."),
+    })
+}
+
+/// The refusal for a file that holds something, but no face.
+fn no_faces(left_out: &dutchman_skp::LeftOut) -> String {
+    let mut steps = Vec::new();
+    if left_out.edges > 0 {
+        steps.push("make faces from the edges");
+    }
+    if left_out.unplaced_components > 0 {
+        steps.push("place the components in the model");
+    }
+    if steps.is_empty() {
+        steps.push("add faces to the model");
+    }
+    format!(
+        "This SketchUp file has no faces to convert. It holds only {left_out}. In SketchUp, {}, save the file, and convert it again.",
+        steps.join(" or ")
+    )
+}
+
+fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr, Error> {
+    let mut ir = CadIr::empty();
+    let mut written = Definitions {
+        unit: document.unit.map(unit_symbol),
+        ..Definitions::default()
+    };
+    let needs_paint = needs_paint(document);
+    let root_at = match document.root {
+        Some(part) => written.add(&mut ir, document, part, None, root())?,
+        None => {
+            written.list.push(root());
+            written.list.len() - 1
+        }
+    };
+    let mut tags: BTreeMap<&str, BTreeSet<InstanceTarget<PresentationItem>>> = BTreeMap::new();
+    // The color each instance hands down, the definition it places, and the first instance that
+    // places each definition: every copy holds the same children, so the first states them.
+    let mut paints: Vec<Option<Paint>> = Vec::with_capacity(document.instances.len());
+    let mut placed_as = Vec::with_capacity(document.instances.len());
+    let mut first_copy = HashMap::new();
+    for (index, instance) in document.instances.iter().enumerate() {
+        let above = instance
+            .parent
+            .and_then(|at| paints.get(at).copied().flatten());
+        let paint = instance.color.or(above);
+        paints.push(paint);
+        let owner = match instance.parent {
+            None => Some(root_at),
+            Some(parent) => placed_as
+                .get(parent)
+                .copied()
+                .filter(|above| first_copy.get(above) == Some(&parent)),
+        };
+        let Some(owner) = owner else {
+            placed_as.push(usize::MAX);
+            continue;
+        };
+        let paint = paint.filter(|_| needs_paint.get(instance.part) == Some(&true));
+        let definition = written.placed(&mut ir, document, instance.part, paint)?;
+        placed_as.push(definition);
+        first_copy.entry(definition).or_insert(index);
+        let occurrence = id!(OccurrenceId, "occurrence", index as u64);
+        let mut placed = Occurrence::new(
+            occurrence.clone(),
+            definition_id(definition),
+            Some(transform(&instance.transform)?),
+        );
+        placed.name = instance.name.clone();
+        placed.visible = Some(!instance.hidden);
+        ir.model.occurrences.push(placed);
+        if let Some(tag) = &instance.layer {
+            tags.entry(tag).or_default().insert(InstanceTarget::new(
+                PresentationItem::Occurrence {
+                    occurrence: occurrence.clone(),
+                },
+            ));
+        }
+        if let Some(owner) = written.list.get_mut(owner) {
+            owner.occurrences.push(occurrence);
+        }
+    }
+    for (body, tag) in &written.tagged {
+        tags.entry(tag)
+            .or_default()
+            .insert(InstanceTarget::new(PresentationItem::Body {
+                body: body.clone(),
+            }));
+    }
+    for (index, (name, items)) in tags.into_iter().enumerate() {
+        ir.model.presentation_layers.push(PresentationLayer {
+            id: LayerId::from(Identity::compose(
+                &identity_namespace!("skp", "model", "layer"),
+                index as u64,
+            )),
+            name: name.to_owned(),
+            parent: None,
+            description: None,
+            visible: None,
+            items,
+            native_ref: None,
+        });
+    }
+    ir.model.product_definitions = std::mem::take(&mut written.list);
+    written.report(&ir, document.unnamed_tags, report);
+    report_open(document, report);
+    report_left_out(&document.left_out, report);
+    ir.finalize();
+    Ok(ir)
+}
+
+fn unit_symbol(unit: dutchman_skp::Unit) -> UnitSymbol {
+    use dutchman_skp::Unit;
+    match unit {
+        Unit::Inch => UnitSymbol::In,
+        Unit::Foot => UnitSymbol::Ft,
+        Unit::Millimeter => UnitSymbol::Mm,
+        Unit::Centimeter => UnitSymbol::Cm,
+        Unit::Meter => UnitSymbol::M,
+        Unit::Yard => UnitSymbol::Yd,
+    }
+}
+
+/// One note for the bodies that stay surfaces: how many, why, and where to look in the first.
+/// Each component counts once, however often it is placed.
+fn report_open(document: &dutchman_skp::Document, report: &mut Report) {
+    use dutchman_skp::OpenReason;
+
+    let mut reasons: BTreeMap<OpenReason, usize> = BTreeMap::new();
+    let mut first = None;
+    for (index, part) in document.parts.iter().enumerate() {
+        for open in part.bodies.iter().filter_map(|body| body.open) {
+            *reasons.entry(open.reason).or_default() += 1;
+            first.get_or_insert((index, part, open.at));
+        }
+    }
+    let Some((index, part, at)) = first else {
+        return;
+    };
+    let count: usize = reasons.values().sum();
+    let mut reasons: Vec<_> = reasons.into_iter().collect();
+    // The most common first; the sort keeps the reader's order between equals.
+    reasons.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    let why: Vec<String> = reasons
+        .into_iter()
+        .map(|(reason, count)| {
+            let what = match reason {
+                OpenReason::ManyFaces => {
+                    "an edge shared by three or more faces, such as at a wall inside"
+                }
+                OpenReason::OneFace => "an edge that has only one face, such as at a gap",
+                OpenReason::FaceTwice => "a face that runs along one of its edges twice",
+                OpenReason::OneSided => "a surface that has only one side",
+                OpenReason::NoVolume => "a flat shell that encloses no space",
+            };
+            format!("{count} with {what}")
+        })
+        .collect();
+    let stay = if count == 1 {
+        "body stays a surface, not a solid, as its faces do not close"
+    } else {
+        "bodies stay surfaces, not solids, as their faces do not close"
+    };
+    let name: String = part
+        .name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    let place = if document.root == Some(index) {
+        "the loose geometry".to_owned()
+    } else if name.is_empty() {
+        "a part with no name".to_owned()
+    } else {
+        format!("the part \"{name}\"")
+    };
+    // To a tenth of a millimeter. Adding zero drops the sign of a negative zero.
+    let [x, y, z] = at.map(|value| (value * 10.0).round() / 10.0 + 0.0);
+    report.push_coded(
+        Severity::Degraded,
+        "bodies",
+        OPEN_BODIES,
+        format!(
+            "{count} {stay}: {}. To find the first, look in {place} at ({x}, {y}, {z}) mm, in its own coordinates.",
+            why.join("; ")
+        ),
+    );
+}
+
+/// One note for what the file holds that is not read.
+fn report_left_out(left_out: &dutchman_skp::LeftOut, report: &mut Report) {
+    if *left_out == dutchman_skp::LeftOut::default() {
+        return;
+    }
+    let mut text = format!("not read from the file: {left_out}");
+    if left_out.edges > 0 {
+        text.push_str("; the edges counted are those that no face uses");
+    }
+    if left_out.textures > 0 {
+        text.push_str("; a textured material keeps only its color");
+    }
+    report.push_coded(Severity::Info, "contents", LEFT_OUT, text);
+}
+
+/// Which parts show the color they are placed with: those with an unpainted face, their own or
+/// in an unpainted placement inside them.
+fn needs_paint(document: &dutchman_skp::Document) -> Vec<bool> {
+    let mut needs: Vec<bool> = document
+        .parts
+        .iter()
+        .map(|part| {
+            let mut faces = part.bodies.iter().flat_map(|body| body.all_faces());
+            faces.any(|face| face.color.is_none())
+        })
+        .collect();
+    // Children come after their parents, and every copy of a part holds the same ones.
+    for instance in document.instances.iter().rev() {
+        if instance.color.is_some() || needs.get(instance.part) != Some(&true) {
+            continue;
+        }
+        let above = instance.parent.and_then(|at| document.instances.get(at));
+        if let Some(flag) = above.and_then(|above| needs.get_mut(above.part)) {
+            *flag = true;
+        }
+    }
+    needs
+}
+
+/// The definitions written so far, and what to say about them.
+#[derive(Default)]
+struct Definitions {
+    list: Vec<ProductDefinition>,
+    /// The definition for each part in each color it is placed with.
+    by_look: HashMap<(usize, Option<Paint>), usize>,
+    /// The first definition of each part.
+    first: HashMap<usize, usize>,
+    /// The appearances stated so far.
+    paints: BTreeSet<Paint>,
+    tagged: Vec<(BodyId, String)>,
+    degenerate: usize,
+    copies: usize,
+    repainted_faces: usize,
+    unpainted_copies: usize,
+    /// The unit the file shows lengths in, for each component definition. The root definition
+    /// does not state it, as writers would then take it for a component of its own.
+    unit: Option<UnitSymbol>,
+}
+
+impl Definitions {
+    /// The definition that places `part` with `paint`, made the first time it is asked for.
+    fn placed(
+        &mut self,
+        ir: &mut CadIr,
+        document: &dutchman_skp::Document,
+        part: usize,
+        paint: Option<Paint>,
+    ) -> Result<usize, Error> {
+        if let Some(&at) = self.by_look.get(&(part, paint)) {
+            return Ok(at);
+        }
+        let source = document.parts.get(part).ok_or_else(missing_part)?;
+        if let Some(&first) = self.first.get(&part) {
+            let faces = source.bodies.iter().flat_map(|body| body.all_faces());
+            let faces = self.repainted_faces.saturating_add(faces.count());
+            if faces > MOST_REPAINTED_FACES {
+                self.unpainted_copies += 1;
+                return Ok(first);
+            }
+            self.repainted_faces = faces;
+            self.copies += 1;
+        }
+        let mut definition =
+            ProductDefinition::new(definition_id(self.list.len()), Storage::Embedded);
+        definition.source_name = Some(source.name.clone()).filter(|name| !name.is_empty());
+        definition.units = self.unit.map(|length| UnitSystem {
+            length,
+            angle: None,
+            mass: None,
+            time: None,
+        });
+        let at = self.add(ir, document, part, paint, definition)?;
+        self.by_look.insert((part, paint), at);
+        self.first.entry(part).or_insert(at);
+        Ok(at)
+    }
+
+    /// Adds `definition` with the bodies of `part`.
+    fn add(
+        &mut self,
+        ir: &mut CadIr,
+        document: &dutchman_skp::Document,
+        part: usize,
+        paint: Option<Paint>,
+        mut definition: ProductDefinition,
+    ) -> Result<usize, Error> {
+        let source = document.parts.get(part).ok_or_else(missing_part)?;
+        let number = self.list.len();
+        for (at, body) in source.bodies.iter().enumerate() {
+            let key = IdentityKey::from(number as u64).colon(at as u64);
+            self.degenerate += add_body(ir, &key, body, paint, &mut self.paints)?;
+            let body_id = id!(BodyId, "body", key);
+            if let Some(tag) = &body.layer {
+                self.tagged.push((body_id.clone(), tag.clone()));
+            }
+            definition.bodies.push(body_id);
+        }
+        self.list.push(definition);
+        Ok(number)
+    }
+
+    fn report(&self, ir: &CadIr, unnamed_tags: usize, report: &mut Report) {
+        let mut say =
+            |count: usize, severity: Severity, subject: &str, code: &str, one: &str, many: &str| {
+                if count > 0 {
+                    let text = if count == 1 { one } else { many };
+                    report.push_coded(severity, subject, code, format!("{count} {text}"));
+                }
+            };
+        say(
+            self.degenerate,
+            Severity::Dropped,
+            "faces",
+            FACE_DEGENERATE,
+            "face left out: too thin to have a plane",
+            "faces left out: too thin to have a plane",
+        );
+        say(
+            ir.model.presentation_layers.len(),
+            Severity::Degraded,
+            "tags",
+            TAGS_NOT_WRITTEN,
+            "SketchUp tag is not in a SolidCraft design, which has no tags; what it hides stays hidden",
+            "SketchUp tags are not in a SolidCraft design, which has no tags; what they hide stays hidden",
+        );
+        say(
+            unnamed_tags,
+            Severity::Degraded,
+            "tags",
+            TAG_UNNAMED,
+            "face has a tag the file does not name: it is untagged, and shows even if SketchUp hides the tag",
+            "faces have a tag the file does not name: they are untagged, and show even if SketchUp hides the tag",
+        );
+        say(
+            self.copies,
+            Severity::Info,
+            "components",
+            COPIED_FOR_COLOR,
+            "extra copy of a component is written, as it is placed in more than one color",
+            "extra copies of components are written, as they are placed in more than one color",
+        );
+        say(
+            self.unpainted_copies,
+            Severity::Degraded,
+            "colors",
+            COLOR_LIMIT,
+            "component color is shown as on an earlier copy: its own would take too many faces",
+            "component colors are shown as on earlier copies: their own would take too many faces",
+        );
+    }
+}
+
+fn missing_part() -> Error {
+    Error::SketchUp(
+        "This SketchUp file is not converted: a component places a missing part.".to_owned(),
+    )
+}
+
+fn root() -> ProductDefinition {
+    ProductDefinition::root(
+        id!(
+            ProductDefinitionId,
+            "product-definition",
+            identity_key!("document")
+        ),
+        ExternalDocument::default(),
+    )
+}
+
+fn definition_id(part: usize) -> ProductDefinitionId {
+    id!(ProductDefinitionId, "product-definition", part as u64)
+}
+
+/// From column-major 4 x 4 to rows.
+fn transform(m: &[f64; 16]) -> Result<Transform, Error> {
+    let &[a, b, c, _, d, e, f, _, g, h, i, _, x, y, z, _] = m;
+    Transform::affine([[a, d, g, x], [b, e, h, y], [c, f, i, z]])
+        .ok_or_else(|| Error::SketchUp("a component has no usable placement".to_owned()))
+}
+
+/// The corners and edges of one body, each stated once and shared by the faces that meet there.
+#[derive(Default)]
+struct Shared {
+    vertices: HashMap<[u64; 3], usize>,
+    /// Edge number and its lower-numbered corner first, by its two corners.
+    edges: HashMap<(usize, usize), usize>,
+    /// The coedges around each edge, as places in the model's coedge list.
+    around: Vec<Vec<usize>>,
+}
+
+/// Adds a body and returns how many faces had no plane. Unpainted faces take `paint`.
+fn add_body(
+    ir: &mut CadIr,
+    key: &IdentityKey,
+    body: &dutchman_skp::Body,
+    paint: Option<Paint>,
+    paints: &mut BTreeSet<Paint>,
+) -> Result<usize, Error> {
+    let region = id!(RegionId, "region", key.clone());
+    let body_id = id!(BodyId, "body", key.clone());
+    let mut shells = Vec::with_capacity(body.cavities.len() + 1);
+    let mut dropped = 0;
+    // The outside first, then each cavity, whose faces already look into the hollow.
+    for (number, faces) in std::iter::once(&body.faces)
+        .chain(&body.cavities)
+        .enumerate()
+    {
+        let shell_key = if number == 0 {
+            key.clone()
+        } else {
+            key.clone().colon(number as u64)
+        };
+        let shell = id!(ShellId, "shell", shell_key.clone());
+        let lost = add_shell(ir, &shell_key, &shell, faces, paint, paints)?;
+        dropped += lost;
+        if number == 0 || lost < faces.len() {
+            ir.geometry
+                .shells
+                .push(Shell::new(shell.clone(), region.clone()));
+            shells.push(shell);
+        }
+    }
+    ir.geometry
+        .regions
+        .push(Region::new(region, body_id.clone(), shells));
+    ir.geometry.bodies.push(Body {
+        id: body_id,
+        kind: if body.closed && dropped == 0 {
+            BodyKind::Solid
+        } else {
+            BodyKind::Sheet
+        },
+        transform: None,
+        name: None,
+        color: None,
+        visible: Some(!body.hidden),
+        unstated: None,
+    });
+    Ok(dropped)
+}
+
+/// Adds the faces of one shell, joined along their edges, and returns how many had no plane.
+fn add_shell(
+    ir: &mut CadIr,
+    key: &IdentityKey,
+    shell: &ShellId,
+    faces: &[dutchman_skp::Face],
+    paint: Option<Paint>,
+    paints: &mut BTreeSet<Paint>,
+) -> Result<usize, Error> {
+    let mut shared = Shared::default();
+    let mut dropped = 0;
+    for (index, face) in faces.iter().enumerate() {
+        let face_key = key.clone().colon(index as u64);
+        if !add_face(ir, key, face_key.clone(), shell, face, &mut shared)? {
+            dropped += 1;
+        } else if let Some(color) = face.color.or(paint) {
+            paint_face(ir, face_key, color, paints);
+        }
+    }
+    for around in &shared.around {
+        let next = around.iter().cycle().skip(1);
+        let ring: Vec<_> = around
+            .iter()
+            .zip(next)
+            .filter_map(|(&at, &next)| {
+                let next = ir.geometry.coedges.get(next)?.id.clone();
+                Some((at, next))
+            })
+            .collect();
+        for (at, next) in ring {
+            if let Some(coedge) = ir.geometry.coedges.get_mut(at) {
+                coedge.radial_next = next;
+            }
+        }
+    }
+    Ok(dropped)
+}
+
+/// Binds the appearance of `paint` to a face. A binding, not the face's own color, is what every
+/// writer reads.
+fn paint_face(ir: &mut CadIr, key: IdentityKey, paint: Paint, paints: &mut BTreeSet<Paint>) {
+    let appearance = id!(
+        AppearanceId,
+        "appearance",
+        u64::from(u32::from_be_bytes(paint))
+    );
+    if paints.insert(paint) {
+        ir.model.appearances.push(Appearance {
+            id: appearance.clone(),
+            name: None,
+            asset_guid: None,
+            library_id: None,
+            visual_guid: None,
+            physical_token: None,
+            schema: None,
+            category: None,
+            base_color: color(paint),
+            properties: BTreeMap::new(),
+            textures: Vec::new(),
+        });
+    }
+    ir.model.appearance_bindings.push(AppearanceBinding {
+        id: id!(AppearanceBindingId, "appearance-binding", key.clone()),
+        target: InstanceTarget::new(AppearanceTarget::Face(id!(FaceId, "face", key))),
+        appearance,
+        precedence: None,
+        source_entity_id: None,
+        visible: None,
+        channels: BTreeMap::new(),
+        native_ref: None,
+    });
+}
+
+/// Adds a face, or returns false when its outer loop has no area.
+fn add_face(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    key: IdentityKey,
+    shell: &ShellId,
+    face: &dutchman_skp::Face,
+    shared: &mut Shared,
+) -> Result<bool, Error> {
+    let Some((normal, origin)) = normal(&face.outer).zip(face.outer.first().copied()) else {
+        return Ok(false);
+    };
+    let surface = id!(SurfaceId, "surface", key.clone());
+    let plane = PlaneSurface::try_new(point(origin), normal, derive_reference_direction(normal))
+        .map_err(geometry)?;
+    ir.geometry.surfaces.push(Surface {
+        id: surface.clone(),
+        geometry: SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(plane)),
+        source_object: None,
+    });
+    let face_id = id!(FaceId, "face", key.clone());
+    let mut loops = Vec::with_capacity(face.holes.len() + 1);
+    for (index, points) in std::iter::once(&face.outer).chain(&face.holes).enumerate() {
+        let loop_key = key.clone().colon(index as u64);
+        if let Some(added) = add_loop(ir, body, loop_key, &face_id, points, shared)? {
+            loops.push(added);
+        }
+    }
+    let mut loops = loops.into_iter();
+    let Some(outer) = loops.next() else {
+        return Ok(false);
+    };
+    ir.geometry.faces.push(Face {
+        id: face_id,
+        shell: shell.clone(),
+        surface,
+        sense: Sense::Forward,
+        loops: FaceLoops::Classified {
+            outer,
+            inner: loops.collect(),
+        },
+        name: None,
+        color: None,
+        tolerance: None,
+    });
+    Ok(true)
+}
+
+fn add_loop(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    key: IdentityKey,
+    face: &FaceId,
+    points: &[dutchman_skp::Point],
+    shared: &mut Shared,
+) -> Result<Option<LoopId>, Error> {
+    let mut corners = Vec::with_capacity(points.len());
+    for &at in points {
+        let corner = (vertex(ir, body, at, shared)?, at);
+        if corners.last().map(|last: &(usize, _)| last.0) != Some(corner.0) {
+            corners.push(corner);
+        }
+    }
+    while corners.len() > 1 && corners.first().map(|c| c.0) == corners.last().map(|c| c.0) {
+        corners.pop();
+    }
+    if corners.len() < 3 {
+        return Ok(None);
+    }
+    let loop_id = id!(LoopId, "loop", key.clone());
+    let mut ring = Vec::with_capacity(corners.len());
+    let next = corners.iter().cycle().skip(1);
+    for (index, (&start, &end)) in corners.iter().zip(next).enumerate() {
+        let edge = edge(ir, body, start, end, shared)?;
+        let coedge = id!(CoedgeId, "coedge", key.clone().colon(index as u64));
+        if let Some(around) = shared.around.get_mut(edge) {
+            around.push(ir.geometry.coedges.len());
+        }
+        ir.geometry.coedges.push(Coedge {
+            id: coedge.clone(),
+            owner_loop: loop_id.clone(),
+            edge: id!(EdgeId, "edge", body.clone().colon(edge as u64)),
+            radial_next: coedge.clone(),
+            sense: if start.0 < end.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            },
+            pcurves: Vec::new(),
+            use_curve: None,
+        });
+        ring.push(coedge);
+    }
+    ir.geometry.loops.push(Loop {
+        id: loop_id.clone(),
+        face: face.clone(),
+        boundary: LoopBoundary::Ring(LoopRing::new(ring, Vec::new()).map_err(geometry)?),
+    });
+    Ok(Some(loop_id))
+}
+
+fn vertex(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    at: dutchman_skp::Point,
+    shared: &mut Shared,
+) -> Result<usize, Error> {
+    let count = shared.vertices.len();
+    // Adding zero makes the two zeros one.
+    let bits = at.map(|value| (value + 0.0).to_bits());
+    let index = *shared.vertices.entry(bits).or_insert(count);
+    if index == count {
+        let key = body.clone().colon(index as u64);
+        let position = FinitePoint3::new(point(at)).ok_or_else(|| geometry("no position"))?;
+        let point = id!(PointId, "point", key.clone());
+        ir.geometry
+            .points
+            .push(Point::new(point.clone(), position, None));
+        ir.geometry.vertices.push(Vertex {
+            id: id!(VertexId, "vertex", key),
+            point,
+            tolerance: None,
+        });
+    }
+    Ok(index)
+}
+
+/// The edge between two corners, running from the lower-numbered one.
+fn edge(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    start: (usize, dutchman_skp::Point),
+    end: (usize, dutchman_skp::Point),
+    shared: &mut Shared,
+) -> Result<usize, Error> {
+    let (from, to) = if start.0 < end.0 {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    let count = shared.edges.len();
+    let index = *shared.edges.entry((from.0, to.0)).or_insert(count);
+    if index == count {
+        shared.around.push(Vec::new());
+        let along = minus(to.1, from.1);
+        let length = along.norm();
+        let unit = Vector3::new(along.x / length, along.y / length, along.z / length);
+        let key = body.clone().colon(index as u64);
+        let curve = id!(CurveId, "curve", key.clone());
+        let line = LineCurve::try_new(point(from.1), unit).map_err(geometry)?;
+        ir.geometry.curves.push(Curve {
+            id: curve.clone(),
+            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Line(line)),
+            parameter_range: None,
+            source_object: None,
+        });
+        let corner = |at: usize| id!(VertexId, "vertex", body.clone().colon(at as u64));
+        ir.geometry.edges.push(Edge {
+            id: id!(EdgeId, "edge", key),
+            carrier: EdgeCarrier::new(Some(curve), Some([0.0, length])).map_err(geometry)?,
+            ends: Some(EdgeEnds::new(corner(from.0), corner(to.0))),
+            tolerance: None,
+        });
+    }
+    Ok(index)
+}
+
+/// The unit normal a loop winds counterclockwise about.
+fn normal(points: &[dutchman_skp::Point]) -> Option<Vector3> {
+    let base = *points.first()?;
+    let mut sum = Vector3::new(0.0, 0.0, 0.0);
+    let mut size = 0.0_f64;
+    for pair in points.windows(2) {
+        let &[a, b] = pair else { continue };
+        let (a, b) = (minus(a, base), minus(b, base));
+        sum = Vector3::new(
+            sum.x + a.y * b.z - a.z * b.y,
+            sum.y + a.z * b.x - a.x * b.z,
+            sum.z + a.x * b.y - a.y * b.x,
+        );
+        size = size.max(b.norm());
+    }
+    let length = sum.norm();
+    (length.is_finite() && length > size * size * 1e-12)
+        .then(|| Vector3::new(sum.x / length, sum.y / length, sum.z / length))
+}
+
+fn color([r, g, b, a]: [u8; 4]) -> Option<Color> {
+    let part = |value: u8| f64::from(value) / 255.0;
+    Color::new(part(r), part(g), part(b), part(a))
+}
+
+fn point([x, y, z]: dutchman_skp::Point) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn minus([a, b, c]: dutchman_skp::Point, [x, y, z]: dutchman_skp::Point) -> Vector3 {
+    Vector3::new(a - x, b - y, c - z)
+}
+
+fn geometry(why: impl std::fmt::Display) -> Error {
+    Error::SketchUp(format!(
+        "a face of this SketchUp file could not be stated: {why}"
+    ))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::Format;
+
+    /// Our own CC0 fixture: a 100 x 60 x 40 mm box in a group moved by 10, 20, 30 mm.
+    const BOX: &[u8] = include_bytes!("../tests/fixtures/sketchup_box_group.skp");
+
+    #[test]
+    fn a_box_group_is_one_solid_in_one_placed_part() {
+        let mut report = Report::default();
+        let path = Path::new("box.skp");
+        let model = crate::source::decode_source_bytes(
+            Format::SketchUp,
+            path,
+            BOX,
+            false,
+            &mut report,
+            None,
+        )
+        .unwrap();
+        let geometry = &model.ir.geometry;
+        assert_eq!(geometry.bodies.len(), 1);
+        assert_eq!(geometry.bodies[0].kind, BodyKind::Solid);
+        let counts = [
+            &geometry.faces.len(),
+            &geometry.edges.len(),
+            &geometry.vertices.len(),
+        ];
+        assert_eq!(counts, [&6, &12, &8]);
+        let [placed] = model.ir.model.occurrences.as_slice() else {
+            panic!("one placement expected");
+        };
+        let at = placed.transform.unwrap().affine_rows().map(|row| row[3]);
+        for (at, wanted) in at.iter().zip([10.0, 20.0, 30.0]) {
+            assert!((at - wanted).abs() < 1e-9);
+        }
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+    }
+
+    const RED: Paint = [255, 0, 0, 255];
+    const BLUE: Paint = [0, 0, 255, 128];
+    const HERE: [f64; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+
+    /// The faces of a cube from `low` to `high`, looking outward.
+    fn cube(low: f64, high: f64) -> Vec<dutchman_skp::Face> {
+        let corner = |bits: usize| [1, 2, 4].map(|bit| if bits & bit == 0 { low } else { high });
+        [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ]
+        .map(|side| dutchman_skp::Face {
+            outer: side.map(corner).to_vec(),
+            holes: Vec::new(),
+            color: None,
+        })
+        .to_vec()
+    }
+
+    fn part(faces: Vec<dutchman_skp::Face>) -> dutchman_skp::Part {
+        dutchman_skp::Part {
+            name: "Block".to_owned(),
+            guid: None,
+            bodies: vec![dutchman_skp::Body {
+                faces,
+                cavities: Vec::new(),
+                cylinders: Vec::new(),
+                closed: true,
+                open: None,
+                layer: None,
+                hidden: false,
+            }],
+        }
+    }
+
+    fn placed(part: usize, parent: Option<usize>, color: Option<Paint>) -> dutchman_skp::Instance {
+        dutchman_skp::Instance {
+            part,
+            parent,
+            name: None,
+            transform: HERE,
+            layer: None,
+            hidden: false,
+            color,
+        }
+    }
+
+    fn colors_of(ir: &CadIr, definition: usize) -> BTreeSet<String> {
+        let prefix = format!("#{definition}:");
+        ir.model
+            .appearance_bindings
+            .iter()
+            .filter(|binding| binding.id.as_str().contains(&prefix))
+            .map(|binding| binding.appearance.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn unpainted_faces_take_the_nearest_placement_color() {
+        let mut faces = cube(0.0, 1.0);
+        faces[0].color = Some(RED);
+        let document = dutchman_skp::Document {
+            parts: vec![
+                dutchman_skp::Part {
+                    name: "Group".to_owned(),
+                    guid: None,
+                    bodies: Vec::new(),
+                },
+                part(faces),
+            ],
+            instances: vec![
+                placed(0, None, Some(BLUE)),
+                placed(1, Some(0), None),
+                placed(1, None, None),
+                placed(1, None, Some(BLUE)),
+            ],
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        let ir = build(&document, &mut report).unwrap();
+        // The root, the group, the block in blue, and the block unpainted.
+        assert_eq!(ir.model.product_definitions.len(), 4);
+        assert_eq!(ir.geometry.bodies.len(), 2);
+        assert_eq!(ir.model.occurrences.len(), 4);
+        assert_eq!(ir.model.appearances.len(), 2);
+        assert_eq!(colors_of(&ir, 2).len(), 2);
+        assert_eq!(colors_of(&ir, 3).len(), 1);
+        assert_eq!(ir.model.appearance_bindings.len(), 7);
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(COPIED_FOR_COLOR)));
+    }
+
+    #[test]
+    fn a_fully_painted_part_is_one_definition_however_it_is_placed() {
+        let mut faces = cube(0.0, 1.0);
+        for face in &mut faces {
+            face.color = Some(RED);
+        }
+        let document = dutchman_skp::Document {
+            parts: vec![part(faces)],
+            instances: vec![placed(0, None, None), placed(0, None, Some(BLUE))],
+            ..Default::default()
+        };
+        let ir = build(&document, &mut Report::default()).unwrap();
+        assert_eq!(ir.geometry.bodies.len(), 1);
+        assert_eq!(ir.model.appearances.len(), 1);
+    }
+
+    #[test]
+    fn a_cavity_is_an_inner_shell_of_its_solid() {
+        let mut hollow = part(cube(0.0, 10.0));
+        let mut inner = cube(2.0, 8.0);
+        for face in &mut inner {
+            face.outer.reverse();
+        }
+        hollow.bodies[0].cavities = vec![inner];
+        let document = dutchman_skp::Document {
+            parts: vec![hollow],
+            root: Some(0),
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        let ir = build(&document, &mut report).unwrap();
+        assert_eq!(ir.geometry.bodies[0].kind, BodyKind::Solid);
+        assert_eq!(ir.geometry.regions.len(), 1);
+        assert_eq!(ir.geometry.regions[0].stated_shells().count(), 2);
+        assert_eq!(ir.geometry.shells.len(), 2);
+        assert_eq!(ir.geometry.faces.len(), 12);
+        assert_eq!(ir.geometry.edges.len(), 24);
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+    }
+
+    #[test]
+    fn tags_and_hidden_state_are_kept_and_what_is_lost_is_said() {
+        let mut block = part(cube(0.0, 1.0));
+        block.bodies[0].layer = Some("Walls".to_owned());
+        block.bodies[0].hidden = true;
+        let mut instance = placed(0, None, None);
+        instance.layer = Some("Walls".to_owned());
+        instance.hidden = true;
+        let document = dutchman_skp::Document {
+            parts: vec![block],
+            instances: vec![instance],
+            unnamed_tags: 3,
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        let ir = build(&document, &mut report).unwrap();
+        assert_eq!(ir.geometry.bodies[0].visible, Some(false));
+        assert_eq!(ir.model.occurrences[0].visible, Some(false));
+        let [layer] = ir.model.presentation_layers.as_slice() else {
+            panic!("one tag expected");
+        };
+        assert_eq!(layer.name, "Walls");
+        assert_eq!(layer.items.len(), 2);
+        let codes: Vec<_> = report
+            .losses()
+            .iter()
+            .filter_map(|loss| loss.code.as_deref())
+            .collect();
+        assert_eq!(codes, [TAGS_NOT_WRITTEN, TAG_UNNAMED]);
+    }
+
+    /// A block with one face gone, so that it stays open for `reason`.
+    fn open_part(name: &str, reason: dutchman_skp::OpenReason) -> dutchman_skp::Part {
+        let mut faces = cube(0.0, 1.0);
+        faces.pop();
+        let mut open = part(faces);
+        open.name = name.to_owned();
+        open.bodies[0].closed = false;
+        open.bodies[0].open = Some(dutchman_skp::Open {
+            reason,
+            many_faces: 0,
+            one_face: 4,
+            face_twice: 0,
+            at: [25.4, 12.7, -0.01],
+        });
+        open
+    }
+
+    fn details(report: &Report, code: &str) -> Vec<String> {
+        report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some(code))
+            .map(|loss| loss.detail.clone())
+            .collect()
+    }
+
+    #[test]
+    fn open_bodies_are_one_note_that_says_why_and_where() {
+        use dutchman_skp::OpenReason;
+        let document = dutchman_skp::Document {
+            parts: vec![
+                open_part("Lid", OpenReason::ManyFaces),
+                open_part("Box", OpenReason::OneFace),
+                open_part("Tray", OpenReason::OneFace),
+            ],
+            instances: (0..3).map(|at| placed(at, None, None)).collect(),
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        let ir = build(&document, &mut report).unwrap();
+        assert!(ir.geometry.bodies.iter().all(|b| b.kind == BodyKind::Sheet));
+        assert_eq!(
+            details(&report, OPEN_BODIES),
+            [
+                "3 bodies stay surfaces, not solids, as their faces do not close: \
+              2 with an edge that has only one face, such as at a gap; \
+              1 with an edge shared by three or more faces, such as at a wall inside. \
+              To find the first, look in the part \"Lid\" at (25.4, 12.7, 0) mm, \
+              in its own coordinates."
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_not_read_is_one_note_with_counts() {
+        let document = dutchman_skp::Document {
+            parts: vec![part(cube(0.0, 1.0))],
+            root: Some(0),
+            left_out: dutchman_skp::LeftOut {
+                edges: 42,
+                textures: 2,
+                scenes: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        build(&document, &mut report).unwrap();
+        assert_eq!(report.losses().len(), 1);
+        assert_eq!(
+            details(&report, LEFT_OUT),
+            [
+                "not read from the file: 42 edges, 2 textures, and 1 scene; \
+              the edges counted are those that no face uses; \
+              a textured material keeps only its color"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_without_faces_says_what_it_holds_and_what_to_do() {
+        let left_out = dutchman_skp::LeftOut {
+            edges: 42,
+            unplaced_components: 1,
+            ..Default::default()
+        };
+        let said = refusal(dutchman_skp::Error::NoFaces(left_out)).to_string();
+        assert!(
+            said.contains("42 edges and 1 component placed nowhere"),
+            "{said}"
+        );
+        assert!(
+            said.contains("make faces from the edges or place the components in the model"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn the_display_unit_is_stated_and_changes_no_geometry() {
+        let mut document = dutchman_skp::Document {
+            parts: vec![part(cube(0.0, 10.0))],
+            instances: vec![placed(0, None, None)],
+            ..Default::default()
+        };
+        let plain = build(&document, &mut Report::default()).unwrap();
+        document.unit = Some(dutchman_skp::Unit::Foot);
+        let feet = build(&document, &mut Report::default()).unwrap();
+        assert!(plain.geometry.points.iter().eq(feet.geometry.points.iter()));
+        let units: Vec<_> = feet
+            .model
+            .product_definitions
+            .iter()
+            .filter_map(|definition| definition.units.as_ref().map(|units| units.length))
+            .collect();
+        assert_eq!(units, [UnitSymbol::Ft]);
+    }
+
+    #[test]
+    fn a_damaged_file_says_what_to_do() {
+        let mut report = Report::default();
+        // The start of a packed file, cut off.
+        let error = read(b"PK\x03\x04", &mut report).unwrap_err();
+        // The SketchUp reader is our own, so no other project is named.
+        assert_eq!((error.kind(), error.upstream()), ("decode", None));
+        let error = error.to_string();
+        assert!(error.contains("save it again"), "{error}");
+    }
+}

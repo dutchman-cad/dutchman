@@ -13,6 +13,9 @@ pub fn converts(format: Format) -> &'static str {
     if format == Format::FreeCadDocument && format.codec_id().is_none() {
         return "left out of this build (the `freecad` feature); release builds convert them: https://dutchmancad.xyz/download";
     }
+    if format == Format::SketchUp && format.codec_id().is_none() {
+        return "left out of this build (the `import-skp` feature, not in release builds yet)";
+    }
     if format.needs_module() {
         return "placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs)";
     }
@@ -35,6 +38,9 @@ pub fn converts(format: Format) -> &'static str {
         }
         Format::OpenScad => {
             "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report"
+        }
+        Format::SketchUp => {
+            "groups and components as placed parts; closed groups as solids, open ones as surfaces, all with flat faces; tags, colors, and textures are not carried yet"
         }
         Format::InventorAssembly | Format::SolidWorksAssembly => {
             "placed parts and sub-assemblies, read from their files in the project"

@@ -269,6 +269,18 @@
       "words": "reads geometry"
     },
     {
+      "converts": "left out of this build (the `import-skp` feature, not in release builds yet)",
+      "extension": "skp",
+      "extensions": [
+        "skp"
+      ],
+      "id": "sketchup",
+      "level": null,
+      "name": "SketchUp model (.skp)",
+      "status": "not_supported",
+      "words": "recognized, not read yet"
+    },
+    {
       "converts": "varies by build",
       "extension": "PcbDoc",
       "extensions": [

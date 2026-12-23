@@ -48,6 +48,9 @@ pub enum Error {
     /// The input is in a known format but its contents could not be decoded.
     #[error("cannot read this design: {0}")]
     Decode(String),
+    /// A SketchUp file could not be read. Its reader is Dutchman's own.
+    #[error("cannot read this design: {0}")]
+    SketchUp(String),
     /// Structured, anonymous facts from cadmpeg's model checks.
     #[error("cannot read this design: {message}")]
     Checks { message: String, facts: CheckFacts },
@@ -90,7 +93,7 @@ impl Error {
             | Error::Assembly(_)
             // An empty export is the file itself, not something the reader failed at.
             | Error::EmptyExport(_) => Stage::Input,
-            Error::NotSupportedYet { .. } | Error::Decode(_) | Error::Module(_) => Stage::Decode,
+            Error::NotSupportedYet { .. } | Error::Decode(_) | Error::SketchUp(_) | Error::Module(_) => Stage::Decode,
             Error::NoGeometry(_) | Error::Checks { .. } => Stage::Project,
             Error::Encode(_) | Error::Restate(_) => Stage::Write,
         }
@@ -101,7 +104,7 @@ impl Error {
         match self {
             // These formats are refused by Dutchman before calling a reader.
             Error::NotSupportedYet {
-                format: Format::FreeCadDocument | Format::Iges,
+                format: Format::FreeCadDocument | Format::Iges | Format::SketchUp,
             } => None,
             Error::NotSupportedYet { .. }
             | Error::Decode(_)
@@ -166,7 +169,7 @@ impl Error {
             Self::NotSupportedYet { .. } => "not_supported_yet",
             Self::OutputExists { .. } => "output_exists",
             Self::WrongOutputExtension { .. } => "wrong_output_extension",
-            Self::Decode(_) | Self::EmptyExport(_) => "decode",
+            Self::Decode(_) | Self::SketchUp(_) | Self::EmptyExport(_) => "decode",
             Self::Checks { .. } => "cadmpeg_checks",
             Self::MemoryBudget(_) => "memory_budget",
             Self::Encode(_) => "encode",
