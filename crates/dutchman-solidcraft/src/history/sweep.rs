@@ -155,7 +155,13 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .pointer("/orientation/kind")
         .and_then(Value::as_str)
     {
-        None | Some("corrected_frenet") => {}
+        Some("corrected_frenet") => {}
+        // Nothing says how the source turns the section, so it may meet a corner as below.
+        None => {
+            if let Some(plane) = profile_plane.filter(|_| planar_path(definition.get("path"))) {
+                super::path_corner::check(definition.get("path"), plane, ctx)?;
+            }
+        }
         // Along a path in one plane, keeping the section's angle to the path tangent is the
         // rotation-minimizing sweep, up to a sharp corner the section does not meet squarely.
         Some("follow_path") if planar_path(definition.get("path")) => {

@@ -1688,8 +1688,10 @@ path is still not mapped. That includes a Fusion sweep that runs forward from a 
 along its path: it stops where the ends of the path's sketch curves are on different sides of
 the profile's plane.
 
-A sweep whose profile is not square to the start of its path stops the history when the path has a
-sharp corner. After such a corner SolidCraft builds the walls and the end face at another angle
+A sweep whose profile follows its path, or whose source does not state how the profile turns, stops
+the history when the profile is not square to the start of the path and the path has a sharp
+corner. When both ends of a path lie in the profile's plane, the profile has to be square to both.
+After such a corner SolidCraft builds the walls and the end face at another angle
 than Fusion does. Drawing the profile square to the path, or rounding the corner in the path,
 keeps the step editable.
 

@@ -1278,8 +1278,17 @@ fn a_circular_section_needs_one_open_path_of_sketch_curves() {
 /// A square profile following a path of two lines, the first along Z when `slant` is 0 and the
 /// second turned a further `turn`, both in degrees.
 fn cornered_sweep(slant: f64, turn: f64) -> Model {
+    cornered_sweep_turning(slant, turn, Some("follow_path"))
+}
+
+/// [`cornered_sweep`] with the way its section turns, or none stated.
+fn cornered_sweep_turning(slant: f64, turn: f64, orientation: Option<&str>) -> Model {
     let base = sweep_history(|definition| {
-        definition["orientation"] = json!({"kind": "follow_path"});
+        if let Some(orientation) = orientation {
+            definition["orientation"] = json!({"kind": orientation});
+        } else if let Some(fields) = definition.as_object_mut() {
+            fields.remove("orientation");
+        }
         definition["path"]["value"]["curves"] =
             json!(["f3d:model:sketch-entity#21", "f3d:model:sketch-entity#22"]);
     });
@@ -1324,6 +1333,39 @@ fn a_profile_at_a_slant_to_a_path_with_a_corner_stops_the_history() {
             .iter()
             .any(|f| f["type"] == "sweep");
         assert_eq!(swept, mapped, "{slant} {turn}: {}", history_line(&report));
+        assert_eq!(
+            history_line(&report).contains("when the path has a sharp corner"),
+            !mapped,
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn a_sweep_that_does_not_say_how_its_profile_turns_stops_at_a_skewed_corner() {
+    let _integration_test = crate::parallel_test();
+    for (orientation, slant, mapped) in [
+        (None, 10.0, false),
+        (None, 0.0, true),
+        // Another program's rotation-minimizing sweep is what SolidCraft builds.
+        (Some("corrected_frenet"), 10.0, true),
+    ] {
+        let (document, report) = convert(
+            &cornered_sweep_turning(slant, 30.0, orientation),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let swept = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "sweep");
+        assert_eq!(
+            swept,
+            mapped,
+            "{orientation:?} {slant}: {}",
+            history_line(&report)
+        );
         assert_eq!(
             history_line(&report).contains("when the path has a sharp corner"),
             !mapped,
