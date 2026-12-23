@@ -15355,6 +15355,15 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
 
 /// An earlier cube followed by another extrusion using its top face as an end or start.
 fn face_ended_extrude(from_face: bool, offset: f64, resolved: bool) -> Model {
+    face_ended_extrude_with(from_face, offset, resolved, |_| {})
+}
+
+fn face_ended_extrude_with(
+    from_face: bool,
+    offset: f64,
+    resolved: bool,
+    change: impl FnOnce(&mut Value),
+) -> Model {
     let mut model = cube_with_history(10.0, whole_sketch(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let selection = if resolved {
@@ -15385,6 +15394,7 @@ fn face_ended_extrude(from_face: bool, offset: f64, resolved: bool) -> Model {
             "kind": "to_face", "face": selection, "offset": offset
         });
     }
+    change(&mut next["definition"]["value"]["value"]);
     wire["model"]["features"].as_array_mut().unwrap().push(next);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
@@ -17320,6 +17330,29 @@ fn solidcraft_rebuilds_face_ended_and_face_started_extrudes() {
         assert_eq!(actual.len(), 2);
         assert!((actual[0] - expected).abs() < 1e-4, "{actual:?}");
         assert!((actual[1] - 1000.0).abs() < 1e-4, "{actual:?}");
+    }
+}
+
+#[test]
+fn an_extrude_extended_to_a_face_ends_at_that_faces_plane() {
+    let _integration_test = crate::parallel_test();
+    let model = face_ended_extrude_with(false, -0.5, false, |definition| {
+        definition["extent"]["side"]["termination"]["extend"] = json!(true);
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(history_line(&report).starts_with("3 of 3 features rebuilt"));
+    // From 12 mm down to the top face at 10 mm, stopping 0.5 mm short of it.
+    let extent = &document["features"][2]["extent"];
+    assert_eq!(extent["distance"], "1.5 mm");
+    assert!(extent.get("to").is_none() && extent.get("to_offset").is_none());
+    if let Some(cli) = solidcraft() {
+        let mut actual = volumes(&cli, &written(&model).0);
+        actual.sort_by(f64::total_cmp);
+        assert_eq!(actual.len(), 2);
+        assert!((actual[0] - 150.0).abs() < 1e-4, "{actual:?}");
     }
 }
 

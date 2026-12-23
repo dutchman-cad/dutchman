@@ -1997,6 +1997,12 @@ fn side(
         Some("to_face" | "to_shape") => {
             let shape = termination.get("kind").and_then(Value::as_str) == Some("to_shape");
             let selection = termination.get(if shape { "target" } else { "face" });
+            if termination.get("extend") == Some(&Value::Bool(true)) {
+                let offset = number(termination.get("offset")).unwrap_or(0.0);
+                if let Ok(side) = extended_side(ctx, feature, selection, normal, travel, offset) {
+                    return Ok(side);
+                }
+            }
             if shape {
                 let faces = selection.and_then(|selection| {
                     match selection.get("kind").and_then(Value::as_str) {
@@ -2129,6 +2135,33 @@ fn side(
         Some(other) => Err(format!("{other} extrude ends are not mapped yet")),
         None => Err("its extent is malformed".to_owned()),
     }
+}
+
+/// An end that runs on to the whole surface of its target. A plane along the sketch is met at
+/// one blind distance wherever the profile is, so the face's bounds do not matter. A To Object
+/// pick is not used: it names the bounded face.
+fn extended_side(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+    normal: [f64; 3],
+    travel: [f64; 3],
+    offset: f64,
+) -> Result<Side, String> {
+    let (mut point, plane_normal) = super::faces::target_plane(ctx, feature, selection)?;
+    if dot(plane_normal, normal).abs() < ALONG_NORMAL {
+        return Err(
+            "an extrude extended to a plane not parallel to its sketch is not supported yet: \
+             its end has no single distance, and SolidCraft is not proven to run a To Object \
+             end past the face's bounds"
+                .to_owned(),
+        );
+    }
+    // A translated offset moves the limit farther along its own side's travel.
+    for (coordinate, along) in point.iter_mut().zip(travel) {
+        *coordinate += along * offset;
+    }
+    Ok(Side::ToPlane(point))
 }
 
 fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
@@ -2629,6 +2662,67 @@ mod tests {
             assert!(!sole_unnamed_seed(&[seed.clone(), json!({"type":kind})]));
         }
         assert!(!sole_unnamed_seed(&[]));
+    }
+
+    #[test]
+    fn an_extended_plane_end_is_the_plane_whatever_the_face_bounds() {
+        // The state gives the face's plane and no trim at all.
+        let feature = json!({"id": "feature"});
+        let model = |surface: Value| {
+            json!({"feature_input_topologies": [{
+                "id": "input", "input_of": "feature", "faces": ["face"],
+                "face_geometry": [{"face": "face", "surface": surface}]
+            }]})
+        };
+        let plane = |normal: [f64; 3]| {
+            json!({"kind": "plane", "origin": {"x": 40.0, "y": -3.0, "z": 7.0},
+                "normal": {"x": normal[0], "y": normal[1], "z": normal[2]}})
+        };
+        let end = |surface: Value, forward: bool, offset: f64| {
+            let extent = json!({"kind": "one_sided", "side": {"termination": {
+                "kind": "to_face", "extend": true, "offset": offset,
+                "face": {"kind": "historical", "value": {"state": "input", "faces": ["face"]}}
+            }}});
+            let model = model(surface);
+            super::extent(
+                &feature,
+                Some(&extent),
+                forward,
+                &mut Context::testing(&model),
+                [0.0, 0.0, 1.0],
+            )
+        };
+        for (normal, forward, offset, height) in [
+            ([0.0, 0.0, 1.0], true, 0.0, 7.0),
+            ([0.0, 0.0, -1.0], true, 2.0, 9.0),
+            ([0.0, 0.0, 1.0], false, 2.0, 5.0),
+            ([0.0, 0.0, 1.0], true, -2.0, 5.0),
+        ] {
+            let out = end(plane(normal), forward, offset).unwrap();
+            assert_eq!(
+                out.get(PLANE_END),
+                Some(&json!({"x": 40.0, "y": -3.0, "z": height}))
+            );
+            assert!(!out.contains_key("to") && !out.contains_key("to_offset"));
+        }
+        let refused = |surface: Value| {
+            let model = model(surface);
+            let face =
+                json!({"kind": "historical", "value": {"state": "input", "faces": ["face"]}});
+            let up = [0.0, 0.0, 1.0];
+            super::extended_side(
+                &Context::testing(&model),
+                &feature,
+                Some(&face),
+                up,
+                up,
+                0.0,
+            )
+            .err()
+            .unwrap()
+        };
+        assert!(refused(plane([0.0, 1.0, 1.0])).contains("not parallel to its sketch"));
+        assert!(refused(json!({"kind": "cylinder"})).contains("curved (cylinder) surface"));
     }
 
     #[test]
