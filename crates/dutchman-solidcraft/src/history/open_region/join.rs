@@ -183,6 +183,55 @@ impl Region {
             .all(|(s, t)| self.contains(add(a, mul(d, (s + t) * 0.5))))
     }
 
+    /// The intervals of the first coordinate at which this section holds the whole range
+    /// `low..high` of the second, or with `any`, some of it.
+    pub(in crate::history) fn across(&self, (low, high): (f64, f64), any: bool) -> Vec<(f64, f64)> {
+        let mut at = Vec::new();
+        curve_heights(self.curves.iter(), &|p| p[0], &mut at);
+        at.sort_by(f64::total_cmp);
+        let (Some(&min), Some(&max)) = (at.first(), at.last()) else {
+            return Vec::new();
+        };
+        for h in [low, high] {
+            let edge = line([min - 1.0, h], [max + 1.0, h], 0);
+            for c in &self.curves {
+                at.extend(intersections(&edge, c).into_iter().map(|p| p[0]));
+            }
+        }
+        at.sort_by(f64::total_cmp);
+        at.dedup_by(|x, y| (*x - *y).abs() <= EPS);
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        for (&from, &to) in at.iter().zip(at.iter().skip(1)) {
+            let w = (from + to) * 0.5;
+            let found = if any {
+                self.meets_upright(w, low, high)
+            } else {
+                self.contains_segment([w, low], [w, high])
+            };
+            if !found {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if last.1 >= from - EPS => last.1 = to,
+                _ => out.push((from, to)),
+            }
+        }
+        out
+    }
+
+    /// Whether some length of the segment from `low` to `high` at `w` lies in the material.
+    fn meets_upright(&self, w: f64, low: f64, high: f64) -> bool {
+        let edge = line([w, low], [w, high], 0);
+        let mut at = vec![low, high];
+        for c in &self.curves {
+            at.extend(intersections(&edge, c).into_iter().map(|p| p[1]));
+        }
+        at.sort_by(f64::total_cmp);
+        at.iter()
+            .zip(at.iter().skip(1))
+            .any(|(s, t)| t - s > EPS && self.contains([w, (s + t) * 0.5]))
+    }
+
     /// The first distance along the unit direction `d` at which `p` is in the material.
     fn entry(&self, p: P, d: P) -> Option<f64> {
         if self.contains(p) {
@@ -877,6 +926,28 @@ mod tests {
             (0.0, 4.0),
         );
         assert!(enclose_join(&bulge(1.0), Some("right"), &stacked).is_ok());
+    }
+    #[test]
+    fn a_section_across_counts_full_height_for_material_and_any_for_a_cut() {
+        // An L: the foot is 1 high from 0 to 4, the upright reaches 5 from 0 to 1.
+        let l = region(&[&[
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 5.0],
+            [0.0, 5.0],
+        ]]);
+        for (range, any, end) in [
+            ((0.5, 3.0), false, 1.0),
+            ((0.5, 3.0), true, 4.0),
+            ((2.0, 3.0), true, 1.0),
+        ] {
+            let found = l.across(range, any);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].0.abs() < 1e-6 && (found[0].1 - end).abs() < 1e-6);
+        }
+        assert!(l.across((6.0, 7.0), true).is_empty());
     }
     #[test]
     fn a_base_profile_with_a_spline_is_not_used() {

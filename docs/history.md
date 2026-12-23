@@ -1592,11 +1592,16 @@ file stores no result there, the meeting point must lie outside the measured bod
 before the cut. Otherwise the original geometry stays, with a reason.
 
 An open profile join uses no helper rectangle. It closes on the material that earlier rebuilt
-extrudes and cuts left. Those steps have closed profiles of lines, arcs, and circles, run
-parallel to the join, and have no draft and no thin wall. An extrude has a straight fixed depth,
-and a cut has a fixed depth or runs through everything. The material is taken in the order of
-the history at every height of the join, so the closing edge can lie on walls of several steps,
-including walls that a later cut made. When that material does not close the profile, the join
+extrudes, cuts, and base contour flanges left. Extrudes and cuts have closed profiles of lines,
+arcs, and circles, and have no draft and no thin wall. An extrude has a straight fixed depth,
+and a cut has a fixed depth or runs through everything. A contour flange's section is its chain
+of lines, with the stated thickness on the stated side and a bend at each corner, over the width
+of the flange; a flange attached to edges or with arcs in its section is not read, and the
+reason says so. A step runs along the join or square to it. Of a step square to the join,
+material counts where it fills the join's whole depth, and a cut counts where it reaches any of
+that depth. The material is taken in the order of the history at every height of the join, so
+the closing edge can lie on walls of several steps, including walls that a later cut made.
+When that material does not close the profile, the join
 closes inside one of those extrudes as it was made, which must hold the join's whole depth. The
 open ends run on along their own direction until they are inside the material, and the closing
 edge is straight or on a line parallel to the chord of the profile. The whole closing edge must

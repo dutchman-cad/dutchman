@@ -9,6 +9,8 @@ mod join;
 mod lobes;
 
 use clearance::Piece;
+#[cfg(test)]
+pub(super) use join::Stock;
 pub(super) use join::{enclose_join, Layer, Material, Region};
 pub(super) use lobes::narrowed;
 pub(crate) use lobes::{second_parts, Stop};
