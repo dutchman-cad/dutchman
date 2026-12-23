@@ -193,7 +193,7 @@
   },
   "web.assembly.more": {
     "source": "  and {count} more causes (--json lists them all)",
-    "text": "  und {count} weitere Ursachen (--json listet alle auf)"
+    "text": "  und weitere Ursachen: {count} (--json listet alle auf)"
   },
   "web.plan.assembly_one": {
     "source": "{count} assembly",
@@ -241,7 +241,7 @@
   },
   "web.plan.fallbacks": {
     "source": "{count} same-name STEP exports kept as fallbacks",
-    "text": "{count} gleichnamige STEP-Exporte als Ersatz behalten"
+    "text": "gleichnamige STEP-Exporte als Ersatz behalten: {count}"
   },
   "web.converts.iges": {
     "source": "SolidCraft imports IGES itself (File > Import)",

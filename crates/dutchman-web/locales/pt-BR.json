@@ -177,23 +177,23 @@
   },
   "web.assembly.all": {
     "source": "assembly: all {placements} placements placed",
-    "text": "montagem: todos os {placements} posicionamentos inseridos"
+    "text": "montagem: instâncias posicionadas: todas ({placements})"
   },
   "web.assembly.placed": {
     "source": "assembly: {placed} of {placements} placements placed",
-    "text": "montagem: {placed} de {placements} posicionamentos inseridos"
+    "text": "montagem: instâncias posicionadas: {placed} de {placements}"
   },
   "web.assembly.empty": {
     "source": "{empty} placed empty",
-    "text": "{empty} inseridos vazios"
+    "text": "posicionadas vazias: {empty}"
   },
   "web.assembly.left": {
     "source": "{left} left out:",
-    "text": "{left} deixados de fora:"
+    "text": "deixadas de fora ({left}):"
   },
   "web.assembly.more": {
     "source": "  and {count} more causes (--json lists them all)",
-    "text": "  e mais {count} causas (--json lista todas)"
+    "text": "  e mais causas: {count} (--json lista todas)"
   },
   "web.plan.assembly_one": {
     "source": "{count} assembly",
@@ -241,7 +241,7 @@
   },
   "web.plan.fallbacks": {
     "source": "{count} same-name STEP exports kept as fallbacks",
-    "text": "{count} exportações STEP de mesmo nome mantidas como alternativa"
+    "text": "exportações STEP de mesmo nome mantidas como alternativa: {count}"
   },
   "web.converts.iges": {
     "source": "SolidCraft imports IGES itself (File > Import)",
@@ -277,7 +277,7 @@
   },
   "web.converts.onshape": {
     "source": "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet",
-    "text": "um Part Studio raiz e seus estúdios Derived capturados, baixados com o CAD Lifeboat e convertidos offline; geometria e histórico editável onde os recursos são convertidos; instâncias de montagem nas posições salvas; posicionamentos ainda não são compatíveis"
+    "text": "um Part Studio raiz e seus estúdios Derived capturados, baixados com o CAD Lifeboat e convertidos offline; geometria e histórico editável onde os recursos são convertidos; instâncias de montagem nas posições salvas; os posicionamentos (mates) ainda não são compatíveis"
   },
   "web.converts.openscad": {
     "source": "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report",

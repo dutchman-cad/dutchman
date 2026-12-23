@@ -4,4 +4,4 @@
 <p class="error">{{ message }}</p>
 <p><a href="{{ home }}">{{ t.w("web.back") }}</a></p>
 {% endblock %}
-{% block languages %}{% set to = home %}{% include "languages.html" %}{% endblock %}
+{% block languages %}{% set to = switch %}{% include "languages.html" %}{% endblock %}

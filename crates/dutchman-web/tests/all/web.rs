@@ -1240,3 +1240,13 @@ async fn results_are_translated_and_the_report_is_not() {
     let (_, _, after) = send(&app, get_as(&format!("/jobs/{job}/report.json"), "zh-CN")).await;
     assert_eq!(after, english);
 }
+
+#[tokio::test]
+async fn changing_the_language_stays_on_a_job_page_that_failed() {
+    let data = tempfile::tempdir().unwrap();
+    let app = server(data.path());
+    let (status, _, body) = send(&app, get("/jobs/0123456789abcdef0123456789abcdef")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let page = text(&body);
+    assert!(page.contains("href=\"?lang=fr\""), "{page}");
+}

@@ -177,23 +177,23 @@
   },
   "web.assembly.all": {
     "source": "assembly: all {placements} placements placed",
-    "text": "ensamblaje: colocadas las {placements} ubicaciones"
+    "text": "ensamblaje: posiciones colocadas: todas ({placements})"
   },
   "web.assembly.placed": {
     "source": "assembly: {placed} of {placements} placements placed",
-    "text": "ensamblaje: colocadas {placed} de {placements} ubicaciones"
+    "text": "ensamblaje: posiciones colocadas: {placed} de {placements}"
   },
   "web.assembly.empty": {
     "source": "{empty} placed empty",
-    "text": "{empty} colocadas vacías"
+    "text": "colocadas vacías: {empty}"
   },
   "web.assembly.left": {
     "source": "{left} left out:",
-    "text": "{left} omitidas:"
+    "text": "omitidas ({left}):"
   },
   "web.assembly.more": {
     "source": "  and {count} more causes (--json lists them all)",
-    "text": "  y {count} causas más (--json las muestra todas)"
+    "text": "  y más causas: {count} (--json las muestra todas)"
   },
   "web.plan.assembly_one": {
     "source": "{count} assembly",
@@ -229,11 +229,11 @@
   },
   "web.plan.drawing_one": {
     "source": "{count} drawing",
-    "text": "{count} dibujo"
+    "text": "{count} plano"
   },
   "web.plan.drawing_many": {
     "source": "{count} drawings",
-    "text": "{count} dibujos"
+    "text": "{count} planos"
   },
   "web.plan.with_parts": {
     "source": "converting assemblies with their parts",
@@ -241,7 +241,7 @@
   },
   "web.plan.fallbacks": {
     "source": "{count} same-name STEP exports kept as fallbacks",
-    "text": "{count} exportaciones STEP del mismo nombre conservadas como alternativa"
+    "text": "exportaciones STEP del mismo nombre conservadas como alternativa: {count}"
   },
   "web.converts.iges": {
     "source": "SolidCraft imports IGES itself (File > Import)",
@@ -257,7 +257,7 @@
   },
   "web.converts.drawing": {
     "source": "a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written",
-    "text": "un informe de lo encontrado; todavía no se admite la lectura de hojas y vistas, así que no se escribe ningún dibujo"
+    "text": "un informe de lo encontrado; todavía no se admite la lectura de hojas y vistas, así que no se escribe ningún plano"
   },
   "web.converts.nothing": {
     "source": "nothing yet; reading geometry is not supported yet",
@@ -277,7 +277,7 @@
   },
   "web.converts.onshape": {
     "source": "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet",
-    "text": "un Part Studio raíz y sus estudios Derived capturados, descargados con CAD Lifeboat y convertidos sin conexión; geometría e historial editable donde las operaciones se trasladan; instancias de ensamblaje en sus posiciones guardadas; las relaciones de posición todavía no se admiten"
+    "text": "un Part Studio raíz y sus estudios Derived capturados, descargados con CAD Lifeboat y convertidos sin conexión; geometría e historial editable donde las operaciones se trasladan; instancias de ensamblaje en sus posiciones guardadas; las relaciones de posición (mates) todavía no se admiten"
   },
   "web.converts.openscad": {
     "source": "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report",
@@ -309,7 +309,7 @@
   },
   "web.converts.solid_edge_assembly": {
     "source": "the bodies the file holds; component placements aren't read yet, so none are written",
-    "text": "los cuerpos que contiene el archivo; las ubicaciones de los componentes todavía no se leen, así que no se escribe ninguna"
+    "text": "los cuerpos que contiene el archivo; las posiciones de los componentes todavía no se leen, así que no se escribe ninguna"
   },
   "web.converts.step": {
     "source": "geometry through STEP; solids and surfaces SolidCraft can import",

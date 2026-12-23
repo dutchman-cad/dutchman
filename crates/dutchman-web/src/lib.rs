@@ -288,6 +288,8 @@ struct ProblemPage<'a> {
     message: &'a str,
     /// The page's address, `<base>/`.
     home: &'a str,
+    /// Where the language links lead, before their `?lang=`.
+    switch: &'a str,
 }
 
 /// This build's version, for the page header and footer.
@@ -351,11 +353,23 @@ impl Problem {
 
     /// The page for a browser, under the server's `base` path.
     fn page(self, t: Words, base: &str) -> Response {
+        self.page_switching(t, base, "")
+    }
+
+    /// The page answering a form, whose address cannot be opened again: a change of language
+    /// goes to the start page.
+    fn page_after_post(self, t: Words, base: &str) -> Response {
+        self.page_switching(t, base, &format!("{base}/"))
+    }
+
+    /// `switch` is the address the language links add their choice to; empty for this page.
+    fn page_switching(self, t: Words, base: &str, switch: &str) -> Response {
         render(
             ProblemPage {
                 t,
                 message: &t.message(&self.message),
                 home: &format!("{base}/"),
+                switch,
             },
             self.status,
         )
@@ -373,7 +387,7 @@ async fn convert_page(
 ) -> Response {
     match convert(&app, form, true).await {
         Ok((job, _)) => Redirect::to(&format!("jobs/{job}")).into_response(),
-        Err(problem) => problem.page(t, &app.config.base_path),
+        Err(problem) => problem.page_after_post(t, &app.config.base_path),
     }
 }
 
@@ -948,7 +962,7 @@ async fn guard_origin(State(app): State<Shared>, request: Request, next: Next) -
         return if api {
             problem.json()
         } else {
-            problem.page(words(&request), base)
+            problem.page_after_post(words(&request), base)
         };
     }
     next.run(request).await

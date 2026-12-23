@@ -177,23 +177,23 @@
   },
   "web.assembly.all": {
     "source": "assembly: all {placements} placements placed",
-    "text": "assemblage : les {placements} positionnements sont tous placés"
+    "text": "assemblage : positionnements placés : tous ({placements})"
   },
   "web.assembly.placed": {
     "source": "assembly: {placed} of {placements} placements placed",
-    "text": "assemblage : {placed} positionnements placés sur {placements}"
+    "text": "assemblage : positionnements placés : {placed} sur {placements}"
   },
   "web.assembly.empty": {
     "source": "{empty} placed empty",
-    "text": "{empty} placés vides"
+    "text": "placés vides : {empty}"
   },
   "web.assembly.left": {
     "source": "{left} left out:",
-    "text": "{left} omis :"
+    "text": "omis ({left}) :"
   },
   "web.assembly.more": {
     "source": "  and {count} more causes (--json lists them all)",
-    "text": "  et {count} autres causes (--json les liste toutes)"
+    "text": "  et d'autres causes : {count} (--json les liste toutes)"
   },
   "web.plan.assembly_one": {
     "source": "{count} assembly",
@@ -241,7 +241,7 @@
   },
   "web.plan.fallbacks": {
     "source": "{count} same-name STEP exports kept as fallbacks",
-    "text": "{count} exports STEP de même nom conservés comme solution de repli"
+    "text": "exports STEP de même nom conservés comme solution de repli : {count}"
   },
   "web.converts.iges": {
     "source": "SolidCraft imports IGES itself (File > Import)",

@@ -167,28 +167,69 @@ fn page_words_follow_the_converter() {
     }
 }
 
-/// A message's template must still be what the code that raises it writes.
+/// The string literals of Rust source, with their escapes and line continuations resolved.
+fn literals(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '/' if chars.peek() == Some(&'/') => while chars.next().is_some_and(|c| c != '\n') {},
+            // A quote as a character, `'"'`, opens no string.
+            '\'' if chars.peek() == Some(&'"') => {
+                chars.next();
+            }
+            '"' => {
+                let mut literal = String::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => match chars.next() {
+                            Some('\n') => while chars.next_if(|c| c.is_whitespace()).is_some() {},
+                            Some(escaped) => literal.push(escaped),
+                            None => {}
+                        },
+                        other => literal.push(other),
+                    }
+                }
+                found.push(literal);
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// `text` with every `{…}` placeholder emptied, so two spellings of one sentence compare.
+fn shape(text: &str) -> String {
+    text.split('{')
+        .enumerate()
+        .map(|(index, piece)| match piece.split_once('}') {
+            Some((_, rest)) if index > 0 => format!("{{}}{rest}"),
+            _ => piece.to_owned(),
+        })
+        .collect()
+}
+
+/// A message's template must still be, whole, what the code that raises it writes.
 #[test]
 fn every_server_message_is_still_in_the_code() {
-    let code = [
+    let code: BTreeSet<String> = [
         include_str!("../lib.rs"),
         include_str!("../upload.rs"),
         include_str!("../save.rs"),
         include_str!("../../../dutchman-serve/src/upload.rs"),
         include_str!("../../../dutchman-solidcraft/src/verify.rs"),
     ]
-    .concat();
+    .into_iter()
+    .flat_map(literals)
+    .map(|literal| shape(&literal))
+    .collect();
     let english: BTreeMap<String, String> = serde_json::from_str(PAGES.0).unwrap();
     for (id, text) in english
         .iter()
         .filter(|(id, _)| id.starts_with("web.problem."))
     {
-        let longest = text
-            .split('{')
-            .map(|piece| piece.split_once('}').map_or(piece, |(_, rest)| rest))
-            .max_by_key(|piece| piece.len())
-            .unwrap();
-        assert!(code.contains(longest), "{id}: {longest}");
+        assert!(code.contains(&shape(text)), "{id}: {text}");
     }
     let words = Words::new(Lang::De);
     assert_eq!(
@@ -289,4 +330,41 @@ fn a_value_is_filled_once_and_chinese_takes_no_extra_space() {
     );
     assert_eq!(fill("下载 {name}", &[("name", "零件")]), "下载零件");
     assert_eq!(fill("下载 {name}", &[("name", "a.sc")]), "下载 a.sc");
+}
+
+#[test]
+fn chinese_reasons_end_in_a_chinese_stop_and_names_keep_their_spaces() {
+    let flattened = json!({"ok": true, "mode": "import",
+        "verification": {"status": "flattened", "reason": "loft is not mapped yet"}});
+    assert_eq!(
+        card(Lang::ZhCn, flattened).outcome,
+        "无历史的几何体：暂未支持映射 loft。"
+    );
+    let stopped = json!({"ok": true, "mode": "partial_history", "history": {"features": [
+        {"status": "mapped", "name": "支架 左: 草图 一"},
+        {"status": "blocked", "name": "支架 左: 圆角 二", "reason": "loft is not mapped yet"}]}});
+    let outcome = card(Lang::ZhCn, stopped).outcome;
+    assert!(outcome.starts_with("支架 左："), "{outcome}");
+    assert!(outcome.contains("圆角 二"), "{outcome}");
+    assert!(!outcome.ends_with('.'), "{outcome}");
+}
+
+#[test]
+fn everything_missing_from_the_geometry_is_translated() {
+    let parts = [
+        "2 of 8 faces are missing from \"支架 左\".",
+        "1 of 4 faces is missing from \"Base\".",
+    ];
+    let message = format!("{} {} 1 more part is incomplete.", parts[0], parts[1]);
+    let result = json!({"ok": true, "mode": "import", "missing_geometry": {
+        "message": message, "parts": [{"message": parts[0]}, {"message": parts[1]}]}});
+    let german = card(Lang::De, result.clone()).outcome;
+    assert!(
+        german.ends_with("1 weiteres Teil ist unvollständig."),
+        "{german}"
+    );
+    let chinese = card(Lang::ZhCn, result).outcome;
+    assert!(chinese.contains("\"支架 左\""), "{chinese}");
+    assert!(!chinese.contains("more part"), "{chinese}");
+    assert!(!chinese.contains("。 "), "{chinese}");
 }

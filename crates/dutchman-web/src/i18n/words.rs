@@ -293,10 +293,13 @@ impl Words {
                 text = text.replace(&board, &translated);
             }
         }
-        let retried = Self::english("result.retried_memory");
-        text = text.replace(retried, self.w("result.retried_memory"));
         if let Some(translated) = self.head(&text) {
             text = translated;
+        }
+        let retried = Self::english("result.retried_memory");
+        self.put(&mut text, retried, self.w("result.retried_memory"));
+        if let Some((english, translated)) = self.missing_geometry(report) {
+            self.put(&mut text, &english, &translated);
         }
         // The notes the presenter put into the sentence.
         let string = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
@@ -316,7 +319,6 @@ impl Words {
         .into_iter()
         .flatten()
         .collect();
-        notes.extend(rows("/missing_geometry/parts").filter_map(|p| string(p.get("message"))));
         notes.extend(
             rows("/losses")
                 .filter_map(|loss| loss.get("message")?.as_str()?.strip_prefix("flattened: "))
@@ -327,28 +329,88 @@ impl Words {
         notes.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         notes.dedup();
         for note in notes.iter().filter(|note| !note.is_empty()) {
-            let translated = self.sentence(note);
-            if translated != *note {
-                text = text.replace(note.as_str(), &translated);
-            }
+            self.put(&mut text, note, &self.sentence(note));
         }
-        self.joined(&text)
+        text
     }
 
-    /// Without the space English puts between two sentences, when both are Chinese.
-    fn joined(&self, text: &str) -> String {
+    /// Replaces the converter's `english` in `text` with its translation. In Chinese the seams
+    /// follow: a full stop after it is a Chinese one, and no space stays between it and a
+    /// Chinese sentence beside it. The rest of `text`, names included, is left as it is.
+    fn put(&self, text: &mut String, english: &str, translated: &str) {
+        if translated == english {
+            return;
+        }
         if !self.chinese() {
-            return text.to_owned();
+            *text = text.replace(english, translated);
+            return;
         }
-        let mut pieces = text.split(' ');
+        let mut pieces = text.split(english);
         let mut out = pieces.next().unwrap_or_default().to_owned();
-        for piece in pieces {
-            if !(out.ends_with(is_wide) && piece.starts_with(is_wide)) {
-                out.push(' ');
+        for after in pieces {
+            if translated.starts_with(is_wide) {
+                if let Some(before) = out.strip_suffix(' ') {
+                    if before.ends_with(is_wide) {
+                        out.pop();
+                    }
+                }
             }
-            out.push_str(piece);
+            out.push_str(translated);
+            // A reason arrives without its full stop, which the English around it adds.
+            let after = match after.strip_prefix('.') {
+                Some(rest) if rest.is_empty() || rest.starts_with(' ') => {
+                    if !out.ends_with('\u{3002}') {
+                        out.push('\u{3002}');
+                    }
+                    rest
+                }
+                _ => after,
+            };
+            let joins = out.ends_with(is_wide);
+            out.push_str(
+                after
+                    .strip_prefix(' ')
+                    .filter(|next| joins && next.starts_with(is_wide))
+                    .unwrap_or(after),
+            );
         }
-        out
+        *text = out;
+    }
+
+    /// The missing geometry message and its translation. The report joins a sentence for each
+    /// part, and then what else is left out, with spaces; each is translated on its own, so
+    /// nothing of one part's sentence can move to another's.
+    fn missing_geometry(&self, report: &Value) -> Option<(String, String)> {
+        /// The parts the message names; the rest are only counted.
+        const NAMED: usize = 3;
+        let message = json::missing_geometry_message(report)?;
+        let mut rest = message.as_str();
+        let mut said = Vec::new();
+        for part in report
+            .pointer("/missing_geometry/parts")?
+            .as_array()?
+            .iter()
+            .take(NAMED)
+        {
+            let part = part.get("message")?.as_str()?;
+            rest = rest.strip_prefix(part)?.trim_start();
+            said.push(self.sentence(part));
+        }
+        // What follows the parts names nothing, so a full stop ends each sentence.
+        said.extend(
+            rest.split_inclusive(". ")
+                .map(|more| self.sentence(more.trim_end())),
+        );
+        let mut joined = String::new();
+        for sentence in said.iter().filter(|sentence| !sentence.is_empty()) {
+            let seamless =
+                self.chinese() && joined.ends_with(is_wide) && sentence.starts_with(is_wide);
+            if !joined.is_empty() && !seamless {
+                joined.push(' ');
+            }
+            joined.push_str(sentence);
+        }
+        Some((message, joined))
     }
 
     /// A loss's message, which may stand for several notes: "13 notes: …".
