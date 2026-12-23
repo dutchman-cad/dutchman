@@ -5152,11 +5152,11 @@ fn placements_it_cannot_map_are_refused_by_name() {
         ),
         (
             json!({"kind":"component_pattern","value":{}}),
-            "repeating components along a layout is not supported yet",
+            "the copies it makes are not resolved",
         ),
         (
             json!({"kind":"mirror_components","value":{}}),
-            "mirroring components across a plane is not supported yet",
+            "the copies it makes are not resolved",
         ),
     ] {
         // These deliberately incomplete operands test the projection's named
@@ -6696,5 +6696,210 @@ fn a_sweep_or_loft_note_names_a_recorded_recipe() {
             "{}",
             note.detail
         );
+    }
+}
+
+/// The id of a placed component of [`component_step`].
+fn placed(n: usize) -> String {
+    format!("test:model:occurrence#{n}")
+}
+
+/// A pick of each placed component `seeds` names, in the component that holds the step.
+fn component_seeds(seeds: &[usize]) -> Value {
+    let picks: Vec<Value> = seeds
+        .iter()
+        .map(|n| {
+            json!({"target": {"kind": "component"}, "context": {"kind": "occurrence", "value": [
+                {"occurrence": {"kind": "occurrence", "value": placed(*n)}}]}})
+        })
+        .collect();
+    json!({"at": {"kind": "current"}, "picks": {"kind": "named", "value": picks}})
+}
+
+/// Component 0 repeated along Y: `count` counted by the layout, and `copies` stated.
+fn component_pattern(count: u32, copies: &[usize]) -> Value {
+    let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    let instances: Vec<Value> = copies
+        .iter()
+        .enumerate()
+        .map(|(at, n)| json!({"index": [at + 1], "occurrences": [placed(*n)]}))
+        .collect();
+    json!({"kind": "component_pattern", "value": {"seeds": component_seeds(&[0]),
+        "layout": {"kind": "linear", "value": {"first": {
+            "direction": {"inputs": [], "after": [], "resolved_in": {}, "resolved": xyz([0.0, 1.0, 0.0])},
+            "run": {"spacing": {"kind": "pitch", "value": {"count": lit(json!(count)), "pitch": lit(json!(20.0))}},
+                "increments": []}}}},
+        "instances": instances, "native_options": {}, "source_settings": {}}})
+}
+
+/// Component 0 mirrored across the plane x = 5 into component 1.
+fn mirrored_component() -> Value {
+    let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    json!({"kind": "mirror_components", "value": {"seeds": component_seeds(&[0]),
+        "plane": {"inputs": [], "after": [], "resolved_in": {}, "resolved": {
+            "origin": xyz([5.0, 0.0, 0.0]), "normal": xyz([1.0, 0.0, 0.0]), "x_axis": xyz([0.0, 1.0, 0.0])}},
+        "results": [{"occurrence": placed(1)}], "native_options": {}, "source_settings": {}}})
+}
+
+/// A body, `operation`, and a later body, in a design that places three components. `change`
+/// edits their occurrence rows.
+fn component_step(operation: Value, change: impl Fn(&mut Vec<Value>)) -> CadIr {
+    let ir = design_only(
+        vec![
+            feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
+            feature(2, "Copied", operation),
+            feature(
+                3,
+                "Later profile",
+                json!({"kind":"sketch","value":sketch_id(2)}),
+            ),
+            feature(4, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 3)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let mut occurrences: Vec<Value> = (0..3)
+        .map(|n| {
+            json!({"id": placed(n), "prototype": "test:model:definition#part", "overrides": [],
+                "transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 20.0 * n as f64], [0.0, 0.0, 1.0, 0.0]]})
+        })
+        .collect();
+    change(&mut occurrences);
+    let definitions = wire["model"]["product_definitions"].as_array_mut().unwrap();
+    let owner = definitions
+        .iter_mut()
+        .find(|definition| definition["id"] == SCOPE)
+        .unwrap();
+    owner["occurrences"] = occurrences.iter().map(|row| row["id"].clone()).collect();
+    definitions.push(
+        json!({"id": "test:model:definition#part", "storage": {"kind": "embedded"},
+        "bom_properties": {}, "bodies": [], "occurrences": [], "instance_bodies": []}),
+    );
+    wire["model"]["occurrences"] = json!(occurrences);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+#[test]
+fn component_patterns_and_mirrors_let_the_history_go_on() {
+    let turned = {
+        let mut operation = mirrored_component();
+        operation["value"]["results"][0]["orientation"] =
+            json!({"kind": "seed_axes", "value": {"reversed": "x"}});
+        operation["value"]["native_options"] =
+            json!({"test:mode": {"kind": "integer", "value": lit(json!(2))}});
+        operation
+    };
+    for (operation, says) in [
+        (
+            component_pattern(3, &[1, 2]),
+            vec![
+                "2 copies are placed",
+                "not editable",
+                "the layout (\"linear\")",
+            ],
+        ),
+        (
+            mirrored_component(),
+            vec![
+                "1 mirrored copy is placed",
+                "not editable",
+                "the mirror plane",
+            ],
+        ),
+        (
+            turned,
+            vec!["how each copy is turned", "the source options test:mode"],
+        ),
+    ] {
+        let mut ir = component_step(operation, |_| {});
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 0, "{report:?}");
+        let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
+        assert_eq!(
+            kinds,
+            ["sketch", "extrude", "insert_component", "sketch", "extrude"]
+        );
+        let notes: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some(super::CODE_COPIES))
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].subject, "Copied");
+        for what in says {
+            assert!(
+                notes[0].detail.contains(what),
+                "{what}: {}",
+                notes[0].detail
+            );
+        }
+    }
+}
+
+#[test]
+fn component_copies_that_are_not_placed_are_refused_by_name() {
+    type Change = fn(&mut Vec<Value>);
+    let twice = component_pattern(3, &[1, 1]);
+    let cases: [(Value, Change, &str); 7] = [
+        (
+            component_pattern(3, &[1, 2]),
+            |rows| {
+                rows.pop();
+            },
+            "copy 2 of 2 is not among the components the design places",
+        ),
+        (
+            component_pattern(3, &[1, 2]),
+            |rows| rows[1]["suppressed"] = json!(true),
+            "copy 1 of 2 is suppressed",
+        ),
+        (
+            mirrored_component(),
+            |rows| {
+                rows[1].as_object_mut().unwrap().remove("transform");
+            },
+            "the source states no placement for copy 1 of 1",
+        ),
+        (
+            mirrored_component(),
+            |rows| rows[1]["transform"][0][0] = json!(2.0),
+            "the placement of copy 1 of 1 is not usable",
+        ),
+        (
+            component_pattern(4, &[1, 2]),
+            |_| {},
+            "leaves out 1 of the 3 copies its layout counts",
+        ),
+        (
+            component_pattern(2, &[1, 2]),
+            |_| {},
+            "it states 2 copies and its layout counts 1",
+        ),
+        (twice, |_| {}, "the same copy twice"),
+    ];
+    for (operation, change, reason) in cases {
+        let ir = component_step(operation, change);
+        let mut report = Report::default();
+        let (_, written) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 1, "{reason}");
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some(super::CODE_FEATURE)
+                    && loss.detail.contains(reason)),
+            "{reason}: {report:?}"
+        );
+
+        // A component's part of the document holds no occurrences; it keeps the refusal.
+        let mut part = ir.clone();
+        super::component_steps::refuse_unplaced(&mut part.design.features, &ir).unwrap();
+        part.model.occurrences.clear();
+        part.fragment = true;
+        let mut report = Report::default();
+        let (_, written) = super::project(&part, &mut report).unwrap();
+        assert_eq!(written.unprojected, 1, "{reason}");
     }
 }

@@ -499,6 +499,16 @@ fn instances(instances: Option<&Value>) -> Result<Vec<Value>, String> {
     }
 }
 
+/// The layout of components repeated along a line, in a grid or about an axis, as [`layout`]
+/// writes it for features. Every other layout is refused.
+pub(super) fn grid(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    match kind(layout) {
+        Some("linear") => linear(payload(layout), Vec::new(), binder),
+        Some("circular") => circular(payload(layout), binder),
+        _ => Err("its layout is not a grid or a circle".to_owned()),
+    }
+}
+
 fn layout(
     layout: &Value,
     omitted: Vec<Value>,
@@ -1268,6 +1278,13 @@ fn mirror(layout: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
             json!({"kind": "mirror", "plane_origin": xyz(origin), "plane_normal": xyz(normal)}),
         );
     }
+    stated_mirror(layout)
+}
+
+/// A mirror whose plane the source states itself, not only through a picked face.
+pub(super) fn stated_mirror(layout: &Value) -> Result<Value, String> {
+    refuse_stated(layout, &["plane", "stitch_tolerance", "native"], &[])?;
+    let plane = layout.get("plane");
     let origin = resolved(plane, "origin", "mirror plane")?;
     let normal = resolved(plane, "normal", "mirror plane")?;
     Ok(json!({"kind": "mirror", "plane_origin": xyz(origin), "plane_normal": xyz(normal)}))

@@ -839,6 +839,9 @@ pub enum VersionGate {
     /// starts at the default target, which is inside the support window. Older targets keep the
     /// original geometry.
     FlangeMaterialOutside,
+    /// Component patterns and mirrored components that follow their original. New work, so it
+    /// starts at the oldest release checked, inside the support window.
+    ComponentSteps,
     /// A coil of hollow section, written as an outer coil and a coil cut along it. SolidCraft
     /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
     /// window.
@@ -891,6 +894,7 @@ impl VersionGate {
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
             | Self::FlangeMaterialOutside
+            | Self::ComponentSteps
             | Self::HollowCoil => SolidCraftVersion::V0_60_0,
         }
     }

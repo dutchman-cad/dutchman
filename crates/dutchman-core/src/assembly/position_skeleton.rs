@@ -135,6 +135,7 @@ fn level<'a>(
         return Err("part positions nest too deeply".to_owned());
     }
     let mut assembly = Assembly {
+        repeats: Vec::new(),
         own_part: None,
         parts: Default::default(),
         definitions: Vec::new(),

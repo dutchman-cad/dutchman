@@ -42,6 +42,7 @@ fn placed_twice() -> Model {
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
+            repeats: Vec::new(),
             own_part: None,
             joints: Vec::new(),
             left_out: Vec::new(),
@@ -722,6 +723,7 @@ fn nested() -> Model {
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
+            repeats: Vec::new(),
             own_part: None,
             joints: Vec::new(),
             left_out: Vec::new(),
@@ -3096,6 +3098,7 @@ fn composed_written_placements_equal_the_assemblys_world_placements() {
     let top = Model {
         name: "top2".to_owned(),
         assembly: Some(Assembly {
+            repeats: Vec::new(),
             own_part: None,
             joints: Vec::new(),
             left_out: Vec::new(),
@@ -3156,6 +3159,7 @@ fn frame_with_cube_at(name: &str, y: f64) -> Model {
     Model {
         name: name.to_owned(),
         assembly: Some(Assembly {
+            repeats: Vec::new(),
             own_part: None,
             joints: Vec::new(),
             left_out: Vec::new(),
@@ -3201,6 +3205,7 @@ fn layout_variants_and_a_mirrored_instance_write_at_their_world_placements() {
     let top = Model {
         name: "variants".to_owned(),
         assembly: Some(Assembly {
+            repeats: Vec::new(),
             own_part: None,
             joints: Vec::new(),
             left_out: Vec::new(),
@@ -3293,6 +3298,7 @@ fn holder(
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
+            repeats: Vec::new(),
             own_part: None,
             joints: Vec::new(),
             left_out: Vec::new(),

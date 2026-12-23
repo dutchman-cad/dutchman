@@ -1099,6 +1099,14 @@ transform, and each component as a product definition.
   Joints touching a mirrored component are left out with a note and the placed pose retained.
   Tiny numeric drift in placements is corrected. Non-finite, scaled, or sheared placements
   beyond tolerance are left out with a Dropped note naming the occurrence index and kind.
+- **Component patterns and mirrored components** place each copy once, where the source puts
+  it, and the history goes on past the step. For SolidCraft 0.60 or newer, a grid or circular
+  pattern of one component is written as a component pattern, and an opposite-hand copy as a
+  mirrored component that follows its original and the mirror plane, but only where that gives
+  the placements the source states. Otherwise the copies stay in place, and the report says
+  the step is not editable, why, and what is not kept. A step with a copy that is suppressed,
+  left out, or has no resolved placement is not supported yet: the report names the step and
+  the copy, and the history stops there.
 - **Components inside components** become sub-assemblies: a component that holds others
   becomes a SolidCraft component with them beneath it, placed by occurrences inside it, and its
   own bodies as one more component at its origin. cadmpeg places the components a design's root

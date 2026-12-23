@@ -290,6 +290,7 @@ fn unmapped_history_two_bodies_and_assemblies_are_refused() {
     let part = pad();
     let assembly = Model {
         assembly: Some(dutchman_core::Assembly {
+            repeats: Vec::new(),
             own_part: None,
             parts: vec![part.clone()].into(),
             placements: Vec::new(),

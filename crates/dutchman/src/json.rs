@@ -3527,6 +3527,7 @@ mod compact_loss_tests {
 
         fn assembly(parts: Vec<Model>) -> Assembly {
             Assembly {
+                repeats: Vec::new(),
                 own_part: None,
                 parts: parts.into(),
                 definitions: Vec::new(),

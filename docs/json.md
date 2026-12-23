@@ -354,6 +354,9 @@ shown; a name, ID, number, or list is left out and only the operand is named.
 `design-history/not-projected`
 (Degraded) says the whole history is not projected yet (several scopes, a configuration, or
 a root that is not one timeline), so conversion keeps the final geometry.
+`design-history/component-copies-placed` (Degraded, subject the step's name) says how many copies
+a component pattern or mirror step made, that they are placed but the step is not editable, and
+what is not kept; a step the writer keeps editable has an Info loss without a code instead.
 `design-history/parts-unbound` (Degraded) says how many final bodies have no
 producer binding; timeline rows remain, but part identities and colors are unbound.
 `design-history/rolled-back` (Degraded) says the source rolled its history back and the

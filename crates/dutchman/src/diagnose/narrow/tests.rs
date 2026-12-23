@@ -398,6 +398,7 @@ fn assembly(names: &[&str]) -> Model {
         })
         .collect();
     model.assembly = Some(Assembly {
+        repeats: Vec::new(),
         own_part: None,
         parts: parts.into(),
         definitions: Vec::new(),

@@ -1285,6 +1285,18 @@ impl Report {
         });
     }
 
+    /// Takes back one loss recorded under `code` for `subject`: a writer that keeps what the
+    /// reader said would be lost.
+    pub fn withdraw(&mut self, subject: &str, code: &str) {
+        if let Some(at) = self
+            .losses
+            .iter()
+            .position(|loss| loss.subject == subject && loss.code.as_deref() == Some(code))
+        {
+            self.losses.remove(at);
+        }
+    }
+
     /// What to tell the person about a result that is neither a failure nor a loss.
     pub fn result_note(&self) -> Option<&str> {
         self.result_note.as_deref()

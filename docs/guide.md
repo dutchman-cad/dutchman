@@ -525,6 +525,11 @@ needed. Non-finite, scaled, or sheared placements beyond tolerance are left out 
 Dropped `placements` note naming the occurrence index and kind. Check those placements
 in the source and convert again. Tiny numeric drift is corrected.
 
+A step that patterns or mirrors components no longer ends the history once all its copies are
+placed. With SolidCraft 0.60 or newer the step stays editable where it gives the same placements
+as the source. Otherwise the report says that the copies are placed but the step is not
+editable, and what is not kept.
+
 The count takes in every placement the assembly and its sub-assemblies record, each
 sub-assembly as often as it is placed. Each cause names the file and how many placements it
 cost. A part not found usually means its project folder is elsewhere: give it with

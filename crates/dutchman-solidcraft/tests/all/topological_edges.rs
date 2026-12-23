@@ -732,6 +732,7 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
             let mut source = part.clone();
             if assembly {
                 source.assembly = Some(dutchman_core::Assembly {
+                    repeats: Vec::new(),
                     own_part: None,
                     parts: vec![part.clone()].into(),
                     definitions: Vec::new(),

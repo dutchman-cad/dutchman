@@ -40,6 +40,7 @@ mod body_targets;
 mod boolean_scope;
 mod carrier;
 mod coil;
+pub(crate) mod component_steps;
 pub(crate) mod configuration;
 mod construction;
 pub(crate) mod datum;
@@ -100,6 +101,7 @@ use crate::{Report, Severity};
 
 use json::{kind, payload, text};
 
+pub use component_steps::CODE_COPIES;
 pub use parameters::Parameter;
 pub(crate) use split::{
     CONSUMED as SPLIT_TOOLS_CONSUMED, CONSUMED_CODE as SPLIT_TOOLS_CONSUMED_CODE,
@@ -589,6 +591,7 @@ fn project_planned<'a>(
             .bodies
             .iter()
             .all(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid);
+    plan.unplaced_copies = component_steps::unplaced(ir);
     let outputs_index = states::StateIndex::new(ir);
     // Both lists are read once, so the check below stays linear in the feature count.
     let referenced = referenced_by_others(&plan.features);
@@ -922,6 +925,8 @@ struct Plan<'a> {
     constructions: BTreeSet<String>,
     /// The target lists that name bodies by the steps that made them.
     body_targets: body_targets::BodyTargets,
+    /// Why a step that repeats or mirrors components has a copy the assembly does not place.
+    unplaced_copies: BTreeMap<String, String>,
     result_topologies: Vec<Value>,
     /// The flat faces of the one new solid each loft made, for lofts with a section whose
     /// source names its sketch and not the region.
@@ -1317,6 +1322,7 @@ impl<'a> Plan<'a> {
             saves_sheet: false,
             constructions: BTreeSet::new(),
             body_targets: body_targets::BodyTargets::default(),
+            unplaced_copies: BTreeMap::new(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
@@ -1958,6 +1964,19 @@ impl<'a> Plan<'a> {
         let built = self
             .body_targets
             .restrict(id, built, &self.result_topologies);
+        if built.is_ok()
+            && header.suppressed != Some(true)
+            && component_steps::makes_components(kind(operation))
+        {
+            if let Some(note) = component_steps::note(operation, binder) {
+                report.push_coded(
+                    Severity::Degraded,
+                    &header.name,
+                    component_steps::CODE_COPIES,
+                    note,
+                );
+            }
+        }
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let evaluated = binder.evaluated();

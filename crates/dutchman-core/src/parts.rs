@@ -676,6 +676,7 @@ pub fn with_neighbours(
         .collect();
     let mut view = owner.clone();
     view.assembly = Some(Assembly {
+        repeats: Vec::new(),
         own_part: assembly
             .own_part
             .and_then(|part| moved.get(part).copied().flatten()),

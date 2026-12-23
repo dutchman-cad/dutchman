@@ -155,6 +155,20 @@ fn wrap(doc: &mut Value) -> Result<(), Error> {
             }
         }
     }
+    // A mirror states its plane in the coordinates of the component that holds it.
+    for mirror in root
+        .get_mut("assembly")
+        .and_then(|v| v.get_mut("mirrors"))
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if mirror.get("frame").and_then(Value::as_u64) == Some(0) {
+            if let Some(fields) = mirror.as_object_mut() {
+                fields.insert("frame".into(), json!(component));
+            }
+        }
+    }
     root.entry("components")
         .or_insert_with(|| json!([]))
         .as_array_mut()
@@ -206,12 +220,15 @@ mod tests {
         let mut doc = json!({"next_id":8,"components":[{"id":2,"parent":0}],
             "occurrences":[{"id":3,"parent":0,"component":2,"name":"Part:1"}, {"id":4,"parent":0,"component":2,"name":"Part:2"}, {"id":5,"parent":0,"component":2,"name":"Part (copy)/two"}],"features":[fillet.clone()],
             "visibility":{"hidden_occurrences":[[3]],"hidden_sketches":[1],"hidden_bodies":["Body", "Body (Part:2)", "Body (Part (copy)/two)", "Body (name)", "Local (name)"]},"params":{"r":"2 mm"},
-            "assembly":{"joints":[{"a":{"occurrence":[3],"snap":{"origin":[1,2,3]}},"b":{"occurrence":[]}}]}});
+            "assembly":{"joints":[{"a":{"occurrence":[3],"snap":{"origin":[1,2,3]}},"b":{"occurrence":[]}}],
+                "mirrors":[{"frame":0,"source":3,"occurrence":4},{"frame":2,"source":3,"occurrence":4}]}});
         wrap(&mut doc).unwrap();
         assert_eq!(doc["features"][0], fillet);
         assert_eq!(doc["visibility"]["hidden_occurrences"], json!([[9, 3]]));
         assert_eq!(doc["occurrences"][0]["parent"], 8);
         assert_eq!(doc["components"][0]["parent"], 8);
+        assert_eq!(doc["assembly"]["mirrors"][0]["frame"], 8);
+        assert_eq!(doc["assembly"]["mirrors"][1]["frame"], 2);
         assert_eq!(doc["params"]["r"], "2 mm");
         assert_eq!(
             doc["visibility"]["hidden_bodies"],

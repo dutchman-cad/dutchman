@@ -9447,6 +9447,7 @@ fn assembly_of_histories() -> Model {
         merge_bodies: false,
         openscad: None,
         assembly: Some(dutchman_core::Assembly {
+            repeats: Vec::new(),
             own_part: None,
             joints: Vec::new(),
             left_out: Vec::new(),

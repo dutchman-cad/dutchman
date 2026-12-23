@@ -61,6 +61,7 @@ fn components_without_exportable_geometry_have_no_planned_history() {
         let mut model = cube.clone();
         model.ir.geometry.bodies.clear();
         model.assembly = Some(Assembly {
+            repeats: Vec::new(),
             own_part: None,
             parts: vec![cube.clone(), empty].into(),
             definitions: Vec::new(),

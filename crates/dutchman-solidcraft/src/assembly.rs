@@ -18,13 +18,14 @@ const MAX_HIDDEN_PATHS: usize = 4096;
 
 use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::placement::{compose, rigid, IDENTITY};
-use dutchman_core::{Assembly, Motion};
+use dutchman_core::{Assembly, ComponentRepeat, Motion};
 use dutchman_core::{
     Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, PartHistory, Report,
     Severity, Stage,
 };
 use serde_json::{json, Value};
 
+use crate::component_steps::{self, At, Kept};
 use crate::container::{split_import, Container};
 use crate::document::{column_major, component_name, feature_name, import_feature, Live, ORIGINAL};
 use crate::repeats::{self, PartPath};
@@ -276,6 +277,7 @@ pub(crate) fn write(
             }
         }
     }
+    let mirrors = builder.component_steps(assembly, &top);
     let groups = builder.timeline_groups();
     history::base::store(&mut builder.features, &mut builder.container)?;
     let mut doc = json!({
@@ -310,8 +312,12 @@ pub(crate) fn write(
             json!({"active": first.get("name"), "rules": builder.sheet_rules}),
         );
     }
-    if let (false, Some(fields)) = (joints.is_empty(), doc.as_object_mut()) {
-        fields.insert("assembly".to_owned(), json!({"joints": joints}));
+    if let (false, Some(fields)) = (joints.is_empty() && mirrors.is_empty(), doc.as_object_mut()) {
+        let mut assembly = json!({"joints": joints});
+        if let (false, Some(assembly)) = (mirrors.is_empty(), assembly.as_object_mut()) {
+            assembly.insert("mirrors".to_owned(), json!(mirrors));
+        }
+        fields.insert("assembly".to_owned(), assembly);
     }
     let (hidden_occurrences, left_shown) = hidden_paths(
         &builder.occurrences,
@@ -1668,6 +1674,154 @@ impl Builder<'_> {
         out
     }
 
+    /// Keeps the source's component patterns and mirrors editable where the placed copies agree
+    /// with them: a pattern as a feature, and a mirror as the row this returns. The copies are
+    /// placed either way, and are never placed again here.
+    fn component_steps(&mut self, assembly: &Assembly, top: &[Option<u64>]) -> Vec<Value> {
+        let mut mirrors = Vec::new();
+        let mut driven = BTreeSet::new();
+        let mut rest = assembly.repeats.as_slice();
+        while let Some(first) = rest.first() {
+            let (step, after) = rest.split_at(first.of.clamp(1, rest.len()));
+            rest = after;
+            let kept: Result<Vec<_>, String> = step
+                .iter()
+                .map(|step| self.component_step(step, assembly, top, &driven))
+                .collect();
+            let kept = match kept {
+                Ok(kept) => kept,
+                Err(why) => {
+                    self.report.push(
+                        Severity::Info,
+                        &first.name,
+                        format!("the step that copied its components is not editable: {why}"),
+                    );
+                    continue;
+                }
+            };
+            self.report
+                .withdraw(&first.name, dutchman_core::design_history::CODE_COPIES);
+            let mirrored = kept.len();
+            for (holder, source, copies, kept) in kept {
+                driven.extend(copies.iter().copied());
+                match kept {
+                    Kept::Mirror(row) => mirrors.push(row),
+                    Kept::Pattern(layout) => {
+                        let id = self.id();
+                        let mut feature = json!({
+                            "id": id,
+                            "name": first.name,
+                            "type": "pattern",
+                            "suppressed": false,
+                            "features": [],
+                            "components": [source],
+                            "occurrences": copies,
+                            "pattern": layout,
+                        });
+                        if let (true, Some(fields)) = (holder != 0, feature.as_object_mut()) {
+                            fields.insert("component".to_owned(), json!(holder));
+                        }
+                        self.features.push(feature);
+                        self.report.push(
+                            Severity::Info,
+                            &first.name,
+                            format!(
+                                "the component pattern is editable; {} {word_copy} the original and the layout",
+                                copies.len(),
+                                word_copy = if copies.len() == 1 { "copy follows" } else { "copies follow" }
+                            ),
+                        );
+                    }
+                }
+            }
+            if first.layout.get("kind").and_then(Value::as_str) == Some("mirror") {
+                self.report.push(
+                    Severity::Info,
+                    &first.name,
+                    format!(
+                        "{mirrored} mirrored {word_copy} the original and the mirror plane when either moves; a change to the original's shape does not reach a mirrored copy",
+                        word_copy = if mirrored == 1 { "copy follows" } else { "copies follow" }
+                    ),
+                );
+            }
+        }
+        mirrors
+    }
+
+    /// What one original and its copies are written as: the component that holds them, the
+    /// original's component, the copies' occurrences, and the step.
+    fn component_step(
+        &self,
+        step: &ComponentRepeat,
+        assembly: &Assembly,
+        top: &[Option<u64>],
+        driven: &BTreeSet<u64>,
+    ) -> Result<(u64, u64, Vec<u64>, Kept), String> {
+        if !crate::VersionGate::ComponentSteps.supported(self.writer.resolved_version()) {
+            return Err("it needs SolidCraft 0.60 or newer".to_owned());
+        }
+        let unplaced = || "one of its components is not placed".to_owned();
+        let at = |path: &[usize]| {
+            let (occurrence, _) = self.resolve(path, top)?;
+            let (component, transform) = *self.placements.get(&occurrence)?;
+            Some(At {
+                occurrence,
+                component,
+                transform,
+            })
+        };
+        let (_, holder) = step.source.split_last().ok_or_else(unplaced)?;
+        let source = at(&step.source).ok_or_else(unplaced)?;
+        let mut copies = Vec::with_capacity(step.copies.len());
+        for path in &step.copies {
+            if path.split_last().ok_or_else(unplaced)?.1 != holder {
+                return Err(
+                    "its copies are not in the component that holds the original".to_owned(),
+                );
+            }
+            // A joint or a hold places the copy too, and the two could disagree after a change.
+            let jointed = self.writer.joints
+                && assembly
+                    .joints
+                    .iter()
+                    .any(|joint| joint.a.starts_with(path) || joint.b.starts_with(path));
+            if jointed || assembly.held.contains(path) {
+                return Err("a joint or a ground also places one of its copies".to_owned());
+            }
+            let copy = at(path).ok_or_else(unplaced)?;
+            if driven.contains(&copy.occurrence) {
+                return Err("another step also places one of its copies".to_owned());
+            }
+            copies.push(copy);
+        }
+        let component = if holder.is_empty() {
+            0
+        } else {
+            at(holder).ok_or_else(unplaced)?.component
+        };
+        let siblings = self
+            .occurrences
+            .iter()
+            .filter(|row| {
+                row.get("parent").and_then(Value::as_u64) == Some(component)
+                    && row.get("component").and_then(Value::as_u64) == Some(source.component)
+            })
+            .count();
+        // Standing the design up moved the components at its top, and their step with them.
+        let layout = if component == 0 && self.writer.should_stand_up() {
+            component_steps::moved(&step.layout, &dutchman_core::placement::STAND_UP_Y_TO_Z)
+        } else {
+            step.layout.clone()
+        };
+        let kept = component_steps::keep(&layout, component, source, &copies, siblings)?;
+        Ok((
+            component,
+            source.component,
+            copies.iter().map(|copy| copy.occurrence).collect(),
+            kept,
+        ))
+    }
+
     /// Grounds each held placement: held where it is in what holds it, as a design's root
     /// component is held by the document, or by the occurrence that inserts the design.
     fn hold(&mut self, held: &[Vec<usize>], top: &[Option<u64>]) {
@@ -2955,6 +3109,7 @@ mod prepare_tests {
         let mut second = part.clone();
         second.name = "Forced panic".to_owned();
         model.assembly = Some(Assembly {
+            repeats: Vec::new(),
             parts: vec![part, second].into(),
             placements: vec![
                 dutchman_core::Placement {
@@ -3049,6 +3204,7 @@ mod prepare_tests {
         let mut second = part.clone();
         second.name = "Right".to_owned();
         model.assembly = Some(Assembly {
+            repeats: Vec::new(),
             parts: vec![part, second].into(),
             placements: vec![
                 dutchman_core::Placement {

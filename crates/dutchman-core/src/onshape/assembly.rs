@@ -89,6 +89,7 @@ pub(super) fn read(
         studios: &studios,
         template: &template,
         assembly: Assembly {
+            repeats: Vec::new(),
             own_part: None,
             parts: Default::default(),
             definitions: Vec::new(),

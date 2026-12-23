@@ -14,6 +14,7 @@ mod assembly;
 // Advisory comparisons include native CLI snapshots; conversion checks use the evaluator.
 #[cfg(not(target_family = "wasm"))]
 pub mod compare;
+mod component_steps;
 mod container;
 mod document;
 pub mod drawing;
@@ -3601,9 +3602,9 @@ struct Compared {
 }
 
 impl Compared {
-    /// What `walk` says about the steps `history` keeps. `end`: every body they make matches the
-    /// ones the source stores where the history stops, which confirms all of them but those that
-    /// differ from their own state.
+    /// What `walk` says about the steps `history` keeps. `end`: every body they make has the
+    /// shape of the ones the source stores where the history stops, which confirms all of them
+    /// but those that differ from their own state.
     fn of(history: &history::History, walk: Option<&StateWalk>, end: bool) -> Self {
         // `sources` still lists the features that were cut off.
         let kept: history::Confirmed = history
