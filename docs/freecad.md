@@ -165,6 +165,21 @@ available; a dependent magnitude parameter drives each negative distance in Soli
 Unnamed positional sketch parameters keep stable one-based `ConstraintN` labels, so
 expressions and signed-distance bindings remain editable.
 
+## Sketches made with carbon copy
+
+FreeCAD stores a carbon copy as ordinary lines and constraints in the new sketch. The copy
+converts like any other sketch: on its own plane (parallel, rotated, or on a face), with
+construction lines kept as construction lines, and with lines added to the copy closing the
+profile. The only link FreeCAD keeps to the original sketch is an expression on each copied
+dimension, such as `Sketch.Constraints.Width` for a named one and `Sketch.Constraints[10]` for
+an unnamed one. Both become shared SolidCraft parameters: change the dimension in the original
+sketch, and the copy follows. As in FreeCAD, lines added to the original later don't appear in
+the copy.
+
+When a copied dimension names a constraint that isn't there, or that the file saved with
+another value, it keeps its own saved value. The report then says how many dimensions of the
+sketch no longer follow the original (`freecad/sketch-copy`).
+
 ## Spreadsheet parameters and expressions
 
 Numeric spreadsheet cells become editable SolidCraft parameters. Aliases keep their names;
@@ -181,9 +196,7 @@ Unsupported functions, conditionals (`? :`), unresolved or ambiguous references,
 use the saved scalar value when available, with a specific reason. A formula with neither
 a supported expression nor a scalar value is dropped with that reason.
 
-Only bindings supplied by the decoder can be restored. Named sketch constraint bindings
-saved as `.Constraints.width` are not projected by the current decoder; their dimensions
-retain their evaluated values. Non-sketch feature dimensions such as pad depth are fixed
+Only bindings supplied by the decoder can be restored. Non-sketch feature dimensions such as pad depth are fixed
 scalars in the current neutral model, without parameter links to their geometry inputs;
 a live formula in the parameter table alone cannot drive those dimensions. Object-label
 references also need an unambiguous decoded label identity. A verified initial volume checks the saved shape; it does not prove that
@@ -518,7 +531,7 @@ even when its timeline reports success.
 
 ## What's left out
 
-- Associative sketch references from external geometry and carbon copies are not supported yet; the report names the sketch. Stored geometry can still convert.
+- Associative sketch references from external geometry are not supported yet; the report names the sketch. Stored geometry can still convert.
 - Spreadsheet grids, formatting, and text cells are left out. Numeric cells and aliases follow the parameter rules above.
-- Source expression bindings that the decoder cannot resolve, including named sketch constraints, are left out; saved dimension values can still convert.
+- Source expression bindings that the decoder cannot resolve are left out; saved dimension values can still convert.
 - Assembly3 and Assembly4 solver and attachment behavior is not supported yet. Stored App::Link placements can still convert; workbench properties are reported by object name.

@@ -3215,6 +3215,7 @@ the subject. They describe omitted relationships, even when stored geometry conv
 | Code | Detail left out |
 | --- | --- |
 | `freecad/sketch-reference` | Associative external geometry or carbon-copy sketch references. |
+| `freecad/sketch-copy` | Dimensions of a copied sketch that no longer follow the original sketch; they keep their saved values. |
 | `freecad/spreadsheet-layout` | Spreadsheet grid, formatting, and text cells; numeric parameters can still convert. |
 | `freecad/expression-binding` | Source bindings the decoder does not resolve; supported formulas and saved scalar values can still convert. |
 | `freecad/assembly-workbench` | Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert. |
