@@ -383,6 +383,9 @@ impl Selections<'_> {
                 }
                 return Ok(super::sketch::whole_loops_as_profiles(selected));
             }
+            if kind(target) == Some("spatial_sketch_entity") {
+                return Err(self.spatial_stop(picks, path).into());
+            }
             if !matches!(kind(target), Some("sketch" | "sketch_entity")) {
                 return Err(format!(
                     "a loft section or path pick of kind {} is not supported yet; it does not identify one sketch profile",
@@ -418,6 +421,26 @@ impl Selections<'_> {
             );
         }
         Ok(json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves}}))
+    }
+
+    /// Why curves of a 3D sketch stop the loft. SolidCraft's solid loft takes its sections from
+    /// flat sketches and faces: it finds no closed profile in a 3D sketch.
+    fn spatial_stop(&self, picks: &[Value], path: bool) -> &'static str {
+        if path {
+            return "a loft guided by curves of a 3D sketch is not supported yet";
+        }
+        let curves: Option<Vec<&Value>> = picks
+            .iter()
+            .map(|pick| {
+                let target = pick.get("target")?;
+                self.entities.get(payload(target).as_str()?).copied()
+            })
+            .collect();
+        match curves.and_then(|curves| super::spatial::closes(&curves)) {
+            Some(true) => "a loft section that is a closed outline in a 3D sketch is not supported yet: SolidCraft's solid loft takes sections from flat sketches and faces only",
+            Some(false) => "a loft section picked from a 3D sketch is not supported yet: its whole curves do not form a closed outline, and the file does not say which piece of each curve it uses",
+            None => "a loft section picked from a 3D sketch is not supported yet",
+        }
     }
 }
 
