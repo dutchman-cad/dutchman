@@ -23,9 +23,6 @@ pub(super) fn project(
         "split" if feature.starts_with("onshape:") => {
             return super::split::project(operation, feature, plan, sketches);
         }
-        "split" if feature.starts_with("onshape:") => {
-            return super::split::project(operation, feature, plan, sketches);
-        }
         "combine" | "split" => {
             let normalized = normalize_unread(operation)?;
             let label = kind(&normalized).ok_or("its split kind is missing")?;

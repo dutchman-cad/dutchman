@@ -340,3 +340,55 @@ fn an_incomplete_split_still_stops_the_history_with_the_note() {
         "{text}"
     );
 }
+
+#[test]
+fn a_split_of_a_face_partitions_it_and_keeps_its_body_whole() {
+    let faces = |plan: &mut Plan| {
+        plan.input_topologies[0]["faces"] = json!(["top", "round", "wall-face"]);
+    };
+    let of = |tools: Value, target: &str, kept: Value| {
+        let mut operation = split(tools, kept);
+        operation["value"]["mode"]["targets"] = picks(open(), target);
+        operation
+    };
+    let as_faces = json!({"kind": "all", "value": {"form": "faces"}});
+    let expected = |tool: Value| {
+        json!({"kind": "split_face", "value": {
+            "targets": {"kind": "historical", "value": {"state": "before", "faces": ["top"], "native": "design input faces"}},
+            "tool": tool,
+            "method": {"kind": "surface_intersection", "extend": true}, "pieces": "all",
+        }})
+    };
+    let plane = json!({"kind": "plane", "value": {"plane": "onshape:model:feature#3"}});
+    // The source's own words decide; without them, what the pick names.
+    for kept in [all(), as_faces.clone()] {
+        let (row, dependencies) =
+            run_with(&of(datum_tool(), "TOP", kept), &design(), faces).unwrap();
+        assert_eq!(row, expected(plane.clone()));
+        assert_eq!(dependencies, ["onshape:model:feature#3"]);
+    }
+    // A tool or a target that is not matched is handed on, never replaced by the body.
+    let (row, _) = run_with(
+        &of(wall_tool("off"), "TOP", as_faces.clone()),
+        &design(),
+        faces,
+    )
+    .unwrap();
+    assert_eq!(row["value"]["tool"], json!({"kind": "unresolved"}));
+    let (row, _) = run_with(&of(datum_tool(), "GONE", as_faces), &design(), faces).unwrap();
+    assert_eq!(row["kind"], "split_face");
+    assert_eq!(row["value"]["targets"], json!({"kind": "unresolved"}));
+    let one_side = of(datum_tool(), "TOP", side(false));
+    assert!(run_with(&one_side, &design(), faces)
+        .unwrap_err()
+        .contains("one side of split faces"));
+}
+
+#[test]
+fn a_split_into_bodies_says_so_or_says_nothing() {
+    let whole = run(&split(datum_tool(), all())).unwrap();
+    let stated = json!({"kind": "all", "value": {"form": "bodies"}});
+    assert_eq!(run(&split(datum_tool(), stated)).unwrap(), whole);
+    let regions = json!({"kind": "all", "value": {"form": "regions"}});
+    assert!(run(&split(datum_tool(), regions)).is_err());
+}
