@@ -917,7 +917,7 @@ On a base that is not one plain rectangle, the whole outline must stay on the sh
 the flange's edge, so an edge that ends at an inward corner keeps the geometry. A bend that cuts
 the sheet back (material inside or outside, not one that starts at the edge) also needs a square
 corner with a straight edge at both ends, and a sheet at least that deep behind the whole edge.
-Two flanges on neighbouring edges need a square corner between them. For an Onshape flange step
+Two flanges on neighboring edges need a square corner between them. For an Onshape flange step
 on such edges, the sheet's minimal clearance becomes the gap of its SolidCraft rule (times the
 square root of 2, because SolidCraft measures across the corner's diagonal), and a round or
 rectangular corner relief keeps its size. This needs SolidCraft 0.69.0 or newer, right-angle walls
