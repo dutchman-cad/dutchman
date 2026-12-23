@@ -133,6 +133,17 @@ impl Sketches<'_> {
                     .insert("interval".into(), json!([0.0, 1.0]));
             }
             candidates.push(ring);
+        } else if let (1, Some((id, geometry))) = (curves.len(), curves.first_key_value()) {
+            if kind(geometry) != Some("nurbs") {
+                return Err(REFUSAL.into());
+            }
+            simple_closed_spline(geometry)?;
+            // The control polygon bounds the curve, but does not say which side of it a
+            // point lies on.
+            if point.is_some() {
+                return Err("its native sketch profile is one spline and its pick states a point; which side of the spline that point lies on is not proven".into());
+            }
+            candidates.push(json!([{"entity":id,"reversed":false}]));
         } else {
             return Err(REFUSAL.into());
         }
@@ -199,6 +210,91 @@ impl Sketches<'_> {
         let v = [ny * uz - nz * uy, nz * ux - nx * uz, nx * uy - ny * ux];
         Ok(Some([dot(d, u), dot(d, v)]))
     }
+}
+/// Proves that a spline bounds exactly one region: it starts and ends at one point, and its
+/// control polygon is convex and turns once. With positive weights and unbroken knots a line
+/// then meets the curve no more often than the polygon, so the curve can't cross itself. A
+/// spline that fails this can still be simple; it is refused all the same.
+fn simple_closed_spline(geometry: &Value) -> Result<(), String> {
+    const UNPROVEN: &str = "its native sketch profile is one spline that is not proven free of self-crossings; resolved boundary curves are needed";
+    // Turns this small, in radians, are a straight continuation.
+    const STRAIGHT: f64 = 1e-9;
+    let curve = geometry.get("curve").ok_or(REFUSAL)?;
+    let degree = curve
+        .get("degree")
+        .and_then(Value::as_u64)
+        .and_then(|d| usize::try_from(d).ok())
+        .filter(|d| (1..=9).contains(d))
+        .ok_or(REFUSAL)?;
+    let rows = curve
+        .pointer("/poles/points")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() > degree && rows.len() <= 500)
+        .ok_or(REFUSAL)?;
+    let rational = curve.pointer("/poles/kind").and_then(Value::as_str) == Some("rational");
+    let poles = rows
+        .iter()
+        .map(|row| {
+            if !rational {
+                return uv(row);
+            }
+            if scalar(row, "weight")? <= 0.0 {
+                return Err(REFUSAL.into());
+            }
+            uv(row.get("point").ok_or(REFUSAL)?)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let knots = curve
+        .get("knots")
+        .and_then(Value::as_array)
+        .and_then(|knots| knots.iter().map(Value::as_f64).collect::<Option<Vec<_>>>())
+        .filter(|knots| knots.len() == poles.len() + degree + 1)
+        .ok_or(REFUSAL)?;
+    // Full end knots put the curve's ends on the first and last poles, and no inner knot
+    // repeats often enough to break the curve apart.
+    let knot = |i: usize| knots.get(i).copied().ok_or(REFUSAL);
+    let count = poles.len();
+    if knots.iter().any(|k| !k.is_finite())
+        || knots.windows(2).any(|w| w.first() > w.get(1))
+        || knot(0)? != knot(degree)?
+        || knot(count)? != knot(count + degree)?
+    {
+        return Err(UNPROVEN.into());
+    }
+    for i in 1..count {
+        if knot(i)? >= knot(i + degree)? {
+            return Err(UNPROVEN.into());
+        }
+    }
+    if poles.first() != poles.last() {
+        return Err("its native sketch profile is one spline whose ends are not proven to meet; a closed boundary is needed".into());
+    }
+    let edges: Vec<Point> = poles
+        .iter()
+        .zip(poles.iter().skip(1))
+        .filter(|(a, b)| distance(**a, **b) > EPS)
+        .map(|([ax, ay], [bx, by])| [bx - ax, by - ay])
+        .collect();
+    let mut orientation: Option<bool> = None;
+    let mut total = 0.0;
+    for ([ax, ay], [bx, by]) in edges.iter().zip(edges.iter().cycle().skip(1)) {
+        let turn = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+        total += turn;
+        if turn.abs() <= STRAIGHT {
+            continue;
+        }
+        // A reversal folds the polygon onto itself; turns both ways make it concave.
+        if std::f64::consts::PI - turn.abs() <= STRAIGHT
+            || orientation.is_some_and(|sign| sign != (turn > 0.0))
+        {
+            return Err(UNPROVEN.into());
+        }
+        orientation = Some(turn > 0.0);
+    }
+    if orientation.is_none() || (total.abs() - std::f64::consts::TAU).abs() > 1e-6 {
+        return Err(UNPROVEN.into());
+    }
+    Ok(())
 }
 fn uv(value: &Value) -> Result<Point, String> {
     let u = scalar(value, "u")?;

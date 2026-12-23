@@ -343,6 +343,12 @@ parameter. Edge-flange height, angle, and radius retain an unambiguous bound
 parameter as an expression; numeric sheet-rule values retain the resolved value
 and the source binding in the report.
 
+An extrude, revolve, or loft section whose native pick names only its sketch maps when that
+sketch holds one spline and no other curve, and the spline is proven to bound one region: its
+ends meet and its control polygon is convex and turns once. A spline that is open, that is not
+proven free of self-crossings, or whose pick also states a point remains refused, as does a
+spline beside other curves.
+
 Loft sections that name one earlier sketch and native profile names use the same
 profile selection proof as extrusions. The selected profile must still pass replay
 and geometry verification. Native selection records without a mapped profile
