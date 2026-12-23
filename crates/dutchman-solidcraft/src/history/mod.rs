@@ -691,6 +691,28 @@ impl History {
         Some(!after.contains(&Growth::Rounds))
     }
 
+    /// What the features written for source row `row` do to the bodies before them, in a word for
+    /// a message, when they join, cut or intersect.
+    pub(crate) fn boolean_of(&self, row: usize) -> Option<&'static str> {
+        self.features.iter().rev().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            if self.sources.get(&id) != Some(&row) {
+                return None;
+            }
+            match (
+                feature.get("type").and_then(Value::as_str)?,
+                feature.get("operation").and_then(Value::as_str),
+            ) {
+                ("sketch", _) => None,
+                ("hole", _) => Some("hole"),
+                (_, Some("join")) => Some("join"),
+                (_, Some("cut")) => Some("cut"),
+                (_, Some("intersect")) => Some("intersection"),
+                _ => None,
+            }
+        })
+    }
+
     /// Where the source stores the bodies at the point this history ends, when its last
     /// feature that isn't a sketch says. An earlier feature's count can't speak for a later one.
     pub(crate) fn stored_bodies_at_end(&self) -> Option<&[crate::verify::StoredBody]> {
@@ -1273,6 +1295,8 @@ pub(crate) struct Context<'a> {
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
     pattern_features: BTreeMap<String, Vec<String>>,
+    /// Source ids of hollow coils, each written as an outer coil and a cut along it.
+    hollow_coils: BTreeSet<String>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
     native_loft_replay_required: bool,
@@ -1377,6 +1401,7 @@ impl<'a> Context<'a> {
             feature_ids: BTreeMap::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
+            hollow_coils: BTreeSet::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
             native_loft_replay_required: false,
@@ -2457,9 +2482,13 @@ fn map_into(
             .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
         };
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
-        // refuses the feature when it replays.
+        // refuses the feature when it replays. A hollow coil brings the body it cuts.
+        let brings_body = ctx
+            .extra
+            .iter()
+            .any(|extra| extra.get("operation").and_then(Value::as_str) == Some("new_body"));
         let mapped = mapped.and_then(|mapped| match &mapped {
-            Mapped::Feature(built) if !builds && cuts_a_body(built) => Err(
+            Mapped::Feature(built) if !builds && !brings_body && cuts_a_body(built) => Err(
                 "it cuts or intersects a body, and no earlier feature in the history builds one"
                     .to_owned(),
             ),

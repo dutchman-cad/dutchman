@@ -29,7 +29,8 @@ history, with no flattened-history warning.
     drill points on plain drilled holes, and on counterbores and countersinks for SolidCraft
     0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
     when that face contains the hole's boundary and placements;
-  - sweeps, lofts, and coils;
+  - sweeps, lofts, and coils; a coil of hollow round section that makes a new body becomes two
+    features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer;
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
     booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
@@ -190,6 +191,14 @@ marked `body_unchecked`, and the reason states the measured difference. A stored
 error is above 1e-4 can show a difference but can't confirm a shape. When only the whole replay
 differs, the history stops after the last confirmed step. If that is the last step of all, it is
 given up, and the history stops after the confirmed one before it.
+
+A join, cut, intersection, or hole can be given the wrong body and change nothing, by less than the
+table can show. So the states on both sides of such a step are compared with each other too. When
+the step leaves every rebuilt body as it was (volumes within 1e-7, boxes within 1e-6 mm) and the
+source's states show a body's volume changed by more than 1e-6 of it plus the errors stated for
+both volumes, the history stops at that step, and the reason gives the two volumes. The replay must
+also hold that body as it was before the step. A step that changes nothing in the source either
+stays. Nothing is said where either state is missing or the body's volume isn't known in both.
 
 The stored states of a design are measured once, the first time a partial history or an
 unresolved profile needs them. A history that maps and matches without them doesn't measure them.
@@ -599,6 +608,8 @@ profiles) is not mapped yet either: the source can loft the filled outer loop wh
 read as a ring, so whether an inner loop is a hole is not known.
 A loft section that is an open curve chain (a surface loft through arcs, for example) is not
 supported yet: SolidCraft lofts take closed profiles only.
+A loft section that states how the surface has to leave it (tangent, curvature continuous, or
+normal to its profile) is not supported yet either.
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
 and text without solved outlines still prevent history replay.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
@@ -628,8 +639,8 @@ on an unchanged rectangular base sheet. An edge flange needs its own CADIR input
 with edge midpoint, tangent, and end vertices; each midpoint must identify exactly one edge
 of the rebuilt base sheet. Fixed outer-face heights, angles between zero and 180 degrees,
 inside/outside bend placement, and positive bend radii map. Inner-face heights, partial widths,
-object-ended heights, adjacent/tangent bend placement, and picks on already modified sheets
-keep the geometry and report the reason. Final-body edges alone never select a flange.
+object-ended heights, adjacent/tangent bend placement, flanges flipped to the other side of the
+sheet, and picks on already modified sheets keep the geometry and report the reason. Final-body edges alone never select a flange.
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
 stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's
