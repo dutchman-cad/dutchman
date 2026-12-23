@@ -878,7 +878,7 @@ report the reason, because their other placements put the wall somewhere else. S
 measures a flange height from where the outer faces meet, so a height measured from the inner
 faces is written as the equal outer height, without a link to its parameter. A stated K-factor
 must be the base sheet's. A flange that stops a stated distance short of the ends of one edge of
-the base sheet maps too, on SolidCraft 0.60 or newer; the reliefs beside those ends are the ones
+the base sheet maps too, on SolidCraft 0.69.0 or newer; the reliefs beside those ends are the ones
 SolidCraft cuts by the sheet's rule. After it, a flange on a side that shares a corner with its side
 keeps the geometry. Other partial widths and tangent bend placement (except the FreeCAD walls
 below), object-ended heights, adjacent bend placement,

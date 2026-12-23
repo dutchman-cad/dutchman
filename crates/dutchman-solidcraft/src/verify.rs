@@ -718,7 +718,9 @@ pub enum VersionGate {
     /// Trimmed regions whose boundary is pinched where a hole touches the outer boundary from
     /// inside, named by one interior point; older releases pick a different region there.
     PinchedRegion,
-    /// Sketch dimensions from a point or circle to the edge of a circle or arc.
+    /// Sketch dimensions from a point or circle to the edge of a circle or arc. SolidCraft has
+    /// had them since 0.60.0; the gate starts at the default target, which is inside the support
+    /// window.
     SketchCircleDistance,
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
@@ -845,7 +847,8 @@ pub enum VersionGate {
     /// original geometry.
     FlangeMaterialOutside,
     /// An edge flange that stops short of the ends of its edge (`start_setback` and
-    /// `end_setback`). SolidCraft 0.60 has both.
+    /// `end_setback`). SolidCraft has had both since 0.60.0; the gate starts at the default
+    /// target, which is inside the support window.
     FlangeSetback,
     /// A coil of hollow section, written as an outer coil and a coil cut along it. SolidCraft
     /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
@@ -867,7 +870,6 @@ impl VersionGate {
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
             Self::DirectedThroughHoleSide => SolidCraftVersion::V0_60_0,
-            Self::SketchCircleDistance => SolidCraftVersion::V0_60_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -903,7 +905,8 @@ impl VersionGate {
             | Self::SlantedPlaneExtent
             | Self::DatumPointedHoleEnd
             | Self::FlangeMaterialOutside
-            | Self::FlangeSetback => SolidCraftVersion::V0_69_0,
+            | Self::FlangeSetback
+            | Self::SketchCircleDistance => SolidCraftVersion::V0_69_0,
         }
     }
 

@@ -220,11 +220,11 @@ a curve. Which of them Dutchman receives depends on what the Onshape reader stat
 
 | Relation | Written as | Kept as a named loss |
 |---|---|---|
-| Offset | Lines: parallel and line distance. Concentric circles or arcs: concentric and the gap between them (SolidCraft 0.60.0 or newer). The distance keeps its parameter | Pairs that do not show the stated distance, other curve kinds |
+| Offset | Lines: parallel and line distance. Concentric circles or arcs: concentric and the gap between them (SolidCraft 0.69.0 or newer). The distance keeps its parameter | Pairs that do not show the stated distance, other curve kinds |
 | Circular sketch pattern | Point and radius associations about the center or the Origin | An open angle, a count held by a parameter, a copy that is not the turned seed |
 | Linear sketch pattern | Point associations measured along the pattern line, so copies follow it | A second direction, a count or pitch held by a parameter |
 | Distance across a centerline, or between two parallel lines | Half the parameter, as a line distance | A value that is not twice the solved distance |
-| Point to circle, or circle to circle | Distance to the circle's edge (SolidCraft 0.60.0 or newer) | A value that is not the solved gap, a point on the center, crossing circles |
+| Point to circle, or circle to circle | Distance to the circle's edge (SolidCraft 0.69.0 or newer) | A value that is not the solved gap, a point on the center, crossing circles |
 | Concentric with the Origin, horizontal or vertical with the Origin | The center or point tied to the Origin point | A point that is not solved there |
 | End of an elliptical arc | The end point of its conic | |
 | Symmetric | Points, lines, circles (with equal radii), and arcs mirrored about a sketch line, a sketch axis, or a default plane seen edge-on (a fixed construction line). A pair a pattern or coincidence already holds is not constrained again | A pair that does not mirror in the solved sketch, a mirror about a point, or other curve kinds |

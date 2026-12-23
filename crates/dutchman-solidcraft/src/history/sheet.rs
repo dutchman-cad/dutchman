@@ -1313,7 +1313,7 @@ fn wall(
         _ => return Err("a flange spanning only part of its edge is not supported yet".to_owned()),
     };
     if setbacks.is_some() && !crate::VersionGate::FlangeSetback.supported(ctx.target_version) {
-        return Err("a flange that stops short of its edge's ends needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned());
+        return Err("a flange that stops short of its edge's ends needs SolidCraft 0.69.0 or newer; choose a newer target to keep this feature editable".to_owned());
     }
     let height = number(definition.pointer("/height/value"))
         .filter(|v| *v > 0.0)
@@ -4432,9 +4432,9 @@ mod stacked_tests {
         let model = inputs(&[&[FRONT]]);
         let mut ctx = Context::testing(&model);
         let features = sheet(&mut ctx);
-        ctx.target_version = "0.59.0".parse().unwrap();
+        ctx.target_version = "0.68.0".parse().unwrap();
         let why = set_back(&mut ctx, &features, 0, [5.0, 10.0], [0.0, 0.0, 2.0]).unwrap_err();
-        assert!(why.contains("SolidCraft 0.60.0"), "{why}");
+        assert!(why.contains("SolidCraft 0.69.0"), "{why}");
     }
 
     #[test]

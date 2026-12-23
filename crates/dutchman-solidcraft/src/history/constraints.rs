@@ -325,7 +325,7 @@ impl Mapper<'_, '_> {
                 "equal_distance" => "requires two resolved point pairs for equal-length construction carriers",
                 "polar_distance" => "requires resolved points and a displacement matching their solved positions",
                 "rectangular_pattern" | "circular_pattern" | "linear_pattern" => "requires resolved matching instances, no driving count or span parameters, and at most 500 instances per direction",
-                "offset" => "requires pairs of parallel lines, or of concentric circles or arcs, at the stated distance; concentric pairs need SolidCraft 0.60.0 or newer",
+                "offset" => "requires pairs of parallel lines, or of concentric circles or arcs, at the stated distance; concentric pairs need SolidCraft 0.69.0 or newer",
                 "projected_copy" => "requires matching resolved point or curve carriers; no external projection link can be reconstructed",
                 "spline_group" => "SolidCraft has no source spline helper group constraint",
                 "text_frame" | "text_path" | "text" => "the source text has no mapped SolidCraft text link",
@@ -333,7 +333,7 @@ impl Mapper<'_, '_> {
                 "native" if definition.get("outside").is_some() =>
                     "SolidCraft holds no link from this sketch to that geometry",
                 "symmetric" => "its pair does not mirror in the solved sketch about a sketch line, or about a default plane seen edge-on",
-                "distance_loci" => "its operands or value cannot be expressed; a distance to a circle or arc must match the solved gap and needs SolidCraft 0.60.0 or newer",
+                "distance_loci" => "its operands or value cannot be expressed; a distance to a circle or arc must match the solved gap and needs SolidCraft 0.69.0 or newer",
                 "native" if matches!(definition.get("native_kind").and_then(Value::as_str),
                     Some("angle_difference" | "scalar_equality")) =>
                     "solver scalar identities have no sketch entity binding",
@@ -3046,7 +3046,7 @@ mod tests {
             &shapes,
             vec![offset("a", "b"), offset("inner", "outer")],
             2.0,
-            "0.60.0",
+            "0.69.0",
         );
         assert!(report.losses().is_empty(), "{:?}", report.losses());
         assert_eq!(
@@ -3057,11 +3057,11 @@ mod tests {
         assert_eq!(out[1]["param"], "gap");
         assert_eq!(out[2]["circles"], "nested");
         for (pair, stated, target) in [
-            (offset("a", "b"), 3.0, "0.60.0"),
-            (offset("a", "slanted"), 5.0, "0.60.0"),
-            (offset("inner", "aside"), 2.0, "0.60.0"),
-            (offset("inner", "outer"), 2.0, "0.59.0"),
-            (offset("a", "inner"), 2.0, "0.60.0"),
+            (offset("a", "b"), 3.0, "0.69.0"),
+            (offset("a", "slanted"), 5.0, "0.69.0"),
+            (offset("inner", "aside"), 2.0, "0.69.0"),
+            (offset("inner", "outer"), 2.0, "0.68.0"),
+            (offset("a", "inner"), 2.0, "0.69.0"),
         ] {
             let (out, report) = run_on(&shapes, vec![pair.clone()], stated, target);
             assert!(out.is_empty(), "{pair} {out:?}");
@@ -3089,7 +3089,7 @@ mod tests {
             ("c", "far", 12.0, "circle_circle_distance"),
             ("in", "c", 2.0, "circle_circle_distance"),
         ] {
-            let (out, report) = run_on(&shapes, vec![between(a, b)], stated, "0.60.0");
+            let (out, report) = run_on(&shapes, vec![between(a, b)], stated, "0.69.0");
             assert!(report.losses().is_empty(), "{:?}", report.losses());
             assert_eq!(types(&out), [written]);
             assert_eq!(out[0]["value"], stated);
@@ -3097,9 +3097,9 @@ mod tests {
         }
         for (a, b, stated, target) in [
             // The farthest distance, not the gap.
-            ("p", "c", 13.0, "0.60.0"),
-            ("middle", "c", 5.0, "0.60.0"),
-            ("p", "c", 3.0, "0.59.0"),
+            ("p", "c", 13.0, "0.69.0"),
+            ("middle", "c", 5.0, "0.69.0"),
+            ("p", "c", 3.0, "0.68.0"),
         ] {
             let (out, report) = run_on(&shapes, vec![between(a, b)], stated, target);
             assert!(out.is_empty(), "{out:?}");
@@ -3120,12 +3120,12 @@ mod tests {
             json!({"kind":"linear_pattern","line":"rail","reversed":false,"pitch":pitch,
                 "seed":["seed","end"],"instances":[{"index":1,"entities":["copy","end1"]}]})
         };
-        let (out, report) = run_on(&shapes, vec![pattern(4.0)], 0.0, "0.60.0");
+        let (out, report) = run_on(&shapes, vec![pattern(4.0)], 0.0, "0.69.0");
         assert!(report.losses().is_empty(), "{:?}", report.losses());
         assert_eq!(types(&out), ["pattern_point", "pattern_point"]);
         assert_eq!(out[0]["directions"][0][1], json!([4.0, 0.0]));
         assert_eq!(out[0]["offset"], json!([0.0, 0.0]));
-        let (out, report) = run_on(&shapes, vec![pattern(5.0)], 0.0, "0.60.0");
+        let (out, report) = run_on(&shapes, vec![pattern(5.0)], 0.0, "0.69.0");
         assert!(out.is_empty(), "{out:?}");
         assert_eq!(report.losses().len(), 1);
     }
@@ -3138,7 +3138,7 @@ mod tests {
         ];
         let pattern = json!({"kind":"circular_pattern","pattern":{"center":{"kind":"origin"},
             "seed":["seed"],"instances":[{"angle":PI,"entities":["copy"]}]}});
-        let (out, report) = run_on(&shapes, vec![pattern], 0.0, "0.60.0");
+        let (out, report) = run_on(&shapes, vec![pattern], 0.0, "0.69.0");
         assert!(report.losses().is_empty(), "{:?}", report.losses());
         assert_eq!(types(&out), ["pattern_radius", "pattern_point"]);
     }
@@ -3150,9 +3150,9 @@ mod tests {
             json!({"kind":"same_coordinate","relation":{"axis":"v",
                 "first":locus("entity",p),"second":{"kind":"origin"}}})
         };
-        let (out, _) = run_on(&shapes, vec![level("level")], 0.0, "0.60.0");
+        let (out, _) = run_on(&shapes, vec![level("level")], 0.0, "0.69.0");
         assert_eq!(types(&out), ["horizontal_points"]);
-        let (out, report) = run_on(&shapes, vec![level("above")], 0.0, "0.60.0");
+        let (out, report) = run_on(&shapes, vec![level("above")], 0.0, "0.69.0");
         assert!(out.is_empty(), "{out:?}");
         assert_eq!(report.losses().len(), 1);
     }
@@ -3184,7 +3184,7 @@ mod tests {
         ];
         let tie = json!({"kind":"coincident_loci",
             "loci":[locus("start","e"), locus("start","l")]});
-        let (out, report) = run_on(&shapes, vec![tie], 0.0, "0.60.0");
+        let (out, report) = run_on(&shapes, vec![tie], 0.0, "0.69.0");
         // The conic's end and the line's end are one point already.
         assert!(report.losses().is_empty(), "{:?}", report.losses());
         assert!(out.is_empty(), "{out:?}");
@@ -3228,13 +3228,13 @@ mod tests {
             ("c", "d", vec!["equal", "symmetric"]),
             ("e", "f", vec!["symmetric", "symmetric", "symmetric"]),
         ] {
-            let (out, report) = run_on(&shapes, vec![mirrored(a, b, about_line())], 0.0, "0.60.0");
+            let (out, report) = run_on(&shapes, vec![mirrored(a, b, about_line())], 0.0, "0.69.0");
             assert!(report.losses().is_empty(), "{a} {b} {:?}", report.losses());
             assert_eq!(types(&out), written, "{a} {b}");
             assert!(out.iter().all(|row| row.get("mirrored").is_none()));
         }
         for (a, b) in [("p", "low"), ("c", "wide"), ("a", "long"), ("p", "c")] {
-            let (out, report) = run_on(&shapes, vec![mirrored(a, b, about_line())], 0.0, "0.60.0");
+            let (out, report) = run_on(&shapes, vec![mirrored(a, b, about_line())], 0.0, "0.69.0");
             assert!(out.is_empty(), "{a} {b} {out:?}");
             assert_eq!(report.losses().len(), 1);
         }
@@ -3251,12 +3251,12 @@ mod tests {
         ];
         let once = mirrored("p", "q", about_line());
         let back = mirrored("q", "p", about_line());
-        let (out, _) = run_on(&shapes, vec![once, back], 0.0, "0.60.0");
+        let (out, _) = run_on(&shapes, vec![once, back], 0.0, "0.69.0");
         assert_eq!(types(&out), ["symmetric"]);
         assert_eq!(out[0]["id"], "k1");
         // Mirrored lines that meet on the line share one point, which stays on it.
         let halves = mirrored("left", "right", about_line());
-        let (out, report) = run_on(&shapes, vec![halves], 0.0, "0.60.0");
+        let (out, report) = run_on(&shapes, vec![halves], 0.0, "0.69.0");
         assert!(report.losses().is_empty(), "{:?}", report.losses());
         assert_eq!(types(&out), ["symmetric", "point_on_curve"]);
         let held = [
