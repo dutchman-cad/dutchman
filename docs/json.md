@@ -647,7 +647,8 @@ separate from an extrude's end-cap area proof, which `profile_unverified` contin
 A failed or unavailable check blocks the feature with `its inferred profile region could not be confirmed by
 the source body check`. Trimmed regions select interior points from their directed boundary
 intervals; an unclosed or ambiguous boundary blocks with `its trimmed profile boundary does not
-close unambiguously or has no unambiguous interior point`. These add no report fields.
+close unambiguously or has no unambiguous interior point`, followed by a colon and the case that
+stopped it. These add no report fields.
 
 Retained sketch loops beside a historical-face fallback are candidate regions, not an exact
 selection. When the fallback cannot map or its replay differs, a unique loop subset may be kept

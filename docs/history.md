@@ -1083,7 +1083,14 @@ proof still applies; no tolerance or budget changes.
 A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
 region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
 side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
-newer; older targets pick the hole too, so they keep the refusal. When a
+newer; older targets pick the hole too, so they keep the refusal. When the target is SolidCraft 0.60 or
+newer, so is a region whose boundary several holes touch at one point each, one with holes that touch each
+other, and one whose boundary runs along a line both ways because the line ends inside the region or
+joins a hole to its edge; pieces whose ends miss each other by at most 0.001 mm are then joined at the
+point between them. Everything else is refused,
+and the reason ends with the case: a gap, pieces that run along each other, pieces that cross where
+they aren't divided, loops that touch in more than one point, separate areas that touch in a point,
+or no point clear of the border. When a
 native profile selection can't be resolved, Dutchman tries the selected curves and then the whole
 sketch, and keeps the feature only when SolidCraft's body check confirms it; the loss
 `history/profile-region-inferred` says so. Otherwise the feature stays blocked with its reason.

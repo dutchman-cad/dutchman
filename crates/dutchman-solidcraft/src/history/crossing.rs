@@ -610,9 +610,14 @@ fn region_uses(
                         let ring = ring.as_array()?;
                         // A boundary that doesn't close leaves the curves finishing it unknown.
                         // Only an outer boundary may be pinched, as in the point pick.
-                        let flags = [pinch && index == 0];
+                        let rims = [if pinch && index == 0 {
+                            Rim::Outer
+                        } else {
+                            Rim::Plain
+                        }];
                         if ring.is_empty()
-                            || sampled_trimmed_rings(&[ring], entities, false, &flags).is_none()
+                            || sampled_trimmed_rings(&[ring], entities, false, &rims, false)
+                                .is_none()
                         {
                             return None;
                         }
@@ -973,6 +978,437 @@ fn ring_under_at(
     (out.len() >= 3 && simple).then_some((out, sagitta + join + removed))
 }
 
+/// Which boundary of a region a ring is, for what may touch it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Rim {
+    /// The target release can't tell regions apart that touch in a point: no contact at all.
+    Plain,
+    /// The region's outer boundary: a hole may touch it from inside.
+    Outer,
+    /// The boundary of one of its holes: another hole may touch it from outside.
+    Hole,
+}
+
+/// Why a boundary's pieces don't settle one region. The text continues a refusal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Unsettled {
+    Unread,
+    TooMany,
+    Open,
+    TooClose,
+    Overlap,
+    Crosses,
+    TwoSided,
+    TouchesTwice,
+    Apart,
+    Inexact,
+    NoArea,
+    OldTarget,
+    Charts,
+    NoPoint,
+}
+
+impl Unsettled {
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::Unread => "a piece of the boundary can't be followed yet",
+            Self::TooMany => "the boundary has more pieces or points than can be checked yet",
+            Self::Open => "one piece of the boundary doesn't start where the one before it ends",
+            Self::TooClose => "parts of the boundary are too close together to tell apart",
+            Self::Overlap => "two pieces of the boundary run along each other",
+            Self::Crosses => {
+                "pieces of the boundary cross or touch at a point where they aren't divided"
+            }
+            Self::TwoSided => {
+                "a curve with the region on both sides doesn't lie inside the region"
+            }
+            Self::TouchesTwice => {
+                "loops of the boundary touch in more than one point, which divides the region"
+            }
+            Self::Apart => "the boundary goes around separate areas that touch only in a point",
+            Self::Inexact => {
+                "loops of the boundary touch, and one has a curve whose contacts can't be checked yet"
+            }
+            Self::NoArea => "the boundary encloses no area",
+            Self::OldTarget => {
+                "choose SolidCraft 0.60 or newer as the target to select a region with this boundary"
+            }
+            Self::Charts => "its arcs can be read in two ways that give different regions",
+            Self::NoPoint => {
+                "no point inside the region is clear of its border and of the other picked regions"
+            }
+        }
+    }
+}
+
+/// One boundary use, run in the direction the boundary takes it.
+struct Run<'a> {
+    id: &'a str,
+    /// The curve parameters it runs from and to.
+    span: (f64, f64),
+    /// Its exact curve, for a line, circle or arc.
+    exact: Option<Piece>,
+    points: Vec<P2>,
+}
+
+fn run_of<'a>(
+    use_: &'a Value,
+    entities: &[&Value],
+    reading: fn(f64) -> f64,
+    refined: bool,
+) -> Option<(Run<'a>, f64)> {
+    let id = use_.get("entity")?.as_str()?;
+    let geometry = entity_named(entities, id)?.get("geometry")?;
+    let (from, to) = range(use_)?;
+    let mut points = use_samples_at(use_, entities, reading, refined)?;
+    let sagitta = if geometry.get("kind")?.as_str()? == "ellipse" {
+        let segments = points.len().checked_sub(1).filter(|count| *count > 0)?;
+        let step = (to - from).abs() / segments as f64;
+        number(geometry.get("major_radius"))? * (1.0 - (step / 2.0).cos())
+    } else {
+        chord_error(geometry, (to - from).abs(), points.len())?
+    };
+    let reversed = use_.get("reversed").and_then(Value::as_bool) == Some(true);
+    if reversed {
+        points.reverse();
+    }
+    let run = Run {
+        id,
+        span: if reversed { (to, from) } else { (from, to) },
+        exact: use_piece(use_, entities, reading),
+        points,
+    };
+    Some((run, sagitta))
+}
+
+/// Whether two exact pieces run along each other for more than `tol`.
+fn run_along(a: Piece, b: Piece, tol: f64) -> bool {
+    match (a, b) {
+        (Piece::Line(p, q), Piece::Line(r, s)) => {
+            let u = subtract(q, p);
+            let length = u[0].hypot(u[1]);
+            if length <= tol {
+                return false;
+            }
+            let at = |point: P2| {
+                let to = subtract(point, p);
+                (to[0] * u[0] + to[1] * u[1]) / length
+            };
+            let off = |point: P2| determinant(u, subtract(point, p)).abs() / length;
+            let (from, to) = (at(r).min(at(s)), at(r).max(at(s)));
+            off(r) <= tol && off(s) <= tol && to.min(length) - from.max(0.0) > tol
+        }
+        (Piece::Arc(c, r, start, sweep), Piece::Arc(d, s, other, turn)) => {
+            if super::sketch::distance(c, d) > tol || (r - s).abs() > tol {
+                return false;
+            }
+            // The second arc begins `ahead` of the first one's start, or a full turn less.
+            let ahead = (other - start).rem_euclid(std::f64::consts::TAU);
+            let behind = ahead - std::f64::consts::TAU;
+            [ahead, behind]
+                .iter()
+                .any(|from| (sweep.min(from + turn) - from.max(0.0)) * r.abs() > tol)
+        }
+        _ => false,
+    }
+}
+
+/// Whether two runs meet only where both of them end. `reach` is how far from such an end a
+/// contact may lie. Exact pieces are compared exactly; any other curve by its samples.
+fn meet_only_at(a: &Run<'_>, b: &Run<'_>, ends: &[P2], reach: f64) -> Result<(), Unsettled> {
+    let allowed = |p: P2| {
+        ends.iter()
+            .any(|end| super::sketch::distance(p, *end) <= reach)
+    };
+    if let (Some(p), Some(q)) = (a.exact, b.exact) {
+        let tol = RING_CLOSES / 10.0;
+        if run_along(p, q, tol) {
+            return Err(Unsettled::Overlap);
+        }
+        return if meetings(p, q, tol).into_iter().all(allowed) {
+            Ok(())
+        } else {
+            Err(Unsettled::Crosses)
+        };
+    }
+    let (low, high) = (
+        a.span.0.min(a.span.1).max(b.span.0.min(b.span.1)),
+        a.span.0.max(a.span.1).min(b.span.0.max(b.span.1)),
+    );
+    if a.id == b.id && high - low > EPS * high.abs().max(low.abs()).max(1.0) {
+        return Err(Unsettled::Overlap);
+    }
+    for (p, q) in chords(&a.points) {
+        for (r, s) in chords(&b.points) {
+            match intersection(p, q, r, s) {
+                Err(()) => return Err(Unsettled::Overlap),
+                Ok(Some((t, _))) if !allowed(along(p, q, t)) => return Err(Unsettled::Crosses),
+                Ok(_) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The chords of an open run of points, without any too short to have a direction.
+fn chords(points: &[P2]) -> impl Iterator<Item = (P2, P2)> + '_ {
+    points
+        .iter()
+        .zip(points.iter().skip(1))
+        .map(|(a, b)| (*a, *b))
+        .filter(|(a, b)| super::sketch::distance(*a, *b) > EPS)
+}
+
+/// Whether `ring` holds a run of points that is known to meet it at most in single points: read
+/// at the place farthest from the ring. `None` when no place is clear of it by `error`.
+fn holds(ring: &[P2], points: &[P2], error: f64) -> Option<bool> {
+    let clearance = |p: P2| {
+        edges(ring)
+            .map(|(a, b)| distance_to_edge(p, a, b))
+            .fold(f64::INFINITY, f64::min)
+    };
+    points
+        .iter()
+        .copied()
+        .chain(chords(points).map(|(a, b)| along(a, b, 0.5)))
+        .map(|p| (clearance(p), p))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|(room, _)| room.is_finite() && *room > error + EPS)
+        .map(|(_, p)| inside(p, ring))
+}
+
+/// Split a closed walk into its simple loops at the points it comes back to, leaving out each
+/// use of a curve it runs along both ways. `starts` and `ends` name each run's end points.
+/// `None` when the walk doesn't come apart, as when two of its loops share two points.
+fn simple_walks(
+    starts: &[usize],
+    ends: &[usize],
+    twins: &[Option<usize>],
+) -> Option<Vec<Vec<usize>>> {
+    let mut loops = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for (run, end) in ends.iter().enumerate() {
+        let twin = twins.get(run).copied().flatten();
+        if twin.is_some_and(|twin| twin < run) {
+            // Back along a curve: everything since must have closed.
+            if open.pop() != twin {
+                return None;
+            }
+            continue;
+        }
+        open.push(run);
+        if let Some(from) = open.iter().rposition(|run| starts.get(*run) == Some(end)) {
+            let closed = open.split_off(from);
+            if closed
+                .iter()
+                .any(|run| twins.get(*run).copied().flatten().is_some())
+            {
+                return None;
+            }
+            loops.push(closed);
+        }
+    }
+    open.is_empty().then_some(loops)
+}
+
+/// One boundary whose pieces settle a region although its plain polygon meets itself. Ends that
+/// miss each other within [`RING_CLOSES`] are joined at the point between them. Then every
+/// contact between the exact pieces must be at a point where the boundary itself divides them:
+/// where it touches itself there, or runs along one curve both ways, the loops must share no
+/// second point, and each must lie where a hole or a cut of this one region can. The ring
+/// returned is the whole boundary: by the even-odd rule its inside is the region.
+fn settled_ring(
+    uses: &[Value],
+    entities: &[&Value],
+    reading: fn(f64) -> f64,
+    refined: bool,
+    rim: Rim,
+) -> Result<(Vec<P2>, f64), Unsettled> {
+    if uses.is_empty() || uses.len() > MAX_LINES {
+        return Err(Unsettled::TooMany);
+    }
+    let mut runs = Vec::with_capacity(uses.len());
+    let (mut sagitta, mut count): (f64, usize) = (0.0, 0);
+    for use_ in uses {
+        let (run, bound) = run_of(use_, entities, reading, refined).ok_or(Unsettled::Unread)?;
+        sagitta = sagitta.max(bound);
+        count += run.points.len();
+        if count > MAX_POINTS {
+            return Err(Unsettled::TooMany);
+        }
+        runs.push(run);
+    }
+
+    // The point between each run's end and the next one's start.
+    let mut corners: Vec<P2> = Vec::new();
+    let mut ends = Vec::with_capacity(runs.len());
+    let mut moved: f64 = 0.0;
+    for (run, next) in runs.iter().zip(runs.iter().cycle().skip(1)) {
+        let (Some(&a), Some(&b)) = (run.points.last(), next.points.first()) else {
+            return Err(Unsettled::Unread);
+        };
+        if super::sketch::distance(a, b) > RING_CLOSES {
+            return Err(Unsettled::Open);
+        }
+        let middle = along(a, b, 0.5);
+        let near = |reach: f64| {
+            corners
+                .iter()
+                .position(|corner| super::sketch::distance(*corner, middle) <= reach)
+        };
+        let at = match near(RING_CLOSES / 10.0) {
+            Some(at) => at,
+            None if near(RING_CLOSES).is_some() => return Err(Unsettled::TooClose),
+            None => {
+                corners.push(middle);
+                corners.len() - 1
+            }
+        };
+        let corner = corners.get(at).copied().ok_or(Unsettled::Unread)?;
+        moved = moved
+            .max(super::sketch::distance(a, corner))
+            .max(super::sketch::distance(b, corner));
+        ends.push(at);
+    }
+    let starts: Vec<usize> = ends
+        .last()
+        .into_iter()
+        .chain(ends.iter().take(ends.len().saturating_sub(1)))
+        .copied()
+        .collect();
+    for ((run, start), end) in runs.iter_mut().zip(&starts).zip(&ends) {
+        if let (Some(point), Some(corner)) = (run.points.first_mut(), corners.get(*start)) {
+            *point = *corner;
+        }
+        if let (Some(point), Some(corner)) = (run.points.last_mut(), corners.get(*end)) {
+            *point = *corner;
+        }
+    }
+    let error = sagitta + moved + 2.0 * EPS;
+
+    // A curve the boundary runs along both ways has the region on both of its sides.
+    let same = |a: f64, b: f64| (a - b).abs() <= EPS * a.abs().max(b.abs()).max(1.0);
+    let mut twins: Vec<Option<usize>> = vec![None; runs.len()];
+    let mut cuts = 0;
+    for (i, a) in runs.iter().enumerate() {
+        for (j, b) in runs.iter().enumerate().skip(i + 1) {
+            let back = a.id == b.id && same(a.span.0, b.span.1) && same(a.span.1, b.span.0);
+            if back && twins.get(i) == Some(&None) && twins.get(j) == Some(&None) {
+                if let Some(twin) = twins.get_mut(i) {
+                    *twin = Some(j);
+                }
+                if let Some(twin) = twins.get_mut(j) {
+                    *twin = Some(i);
+                }
+                cuts += 1;
+                continue;
+            }
+            let shared: Vec<P2> = [starts.get(i), ends.get(i)]
+                .into_iter()
+                .flatten()
+                .filter(|end| Some(*end) == starts.get(j) || Some(*end) == ends.get(j))
+                .filter_map(|end| corners.get(*end).copied())
+                .collect();
+            let adjacent = j == i + 1 || (i == 0 && j + 1 == runs.len());
+            let reach = RING_CLOSES / if adjacent { 1.0 } else { 10.0 };
+            meet_only_at(a, b, &shared, reach)?;
+        }
+        // Only a sampled curve can cross itself.
+        if a.exact.is_none() {
+            let closed = starts.get(i) == ends.get(i);
+            let own: Vec<(P2, P2)> = chords(&a.points).collect();
+            for (k, (p, q)) in own.iter().enumerate() {
+                for (l, (r, s)) in own.iter().enumerate().skip(k + 2) {
+                    let joined = closed && k == 0 && l + 1 == own.len();
+                    if !joined && !intersection(*p, *q, *r, *s).is_ok_and(|hit| hit.is_none()) {
+                        return Err(Unsettled::Crosses);
+                    }
+                }
+            }
+        }
+    }
+
+    // Loops that meet in single points only: one more curve than corners for each.
+    let loops = simple_walks(&starts, &ends, &twins).ok_or(Unsettled::TouchesTwice)?;
+    if loops.is_empty() {
+        return Err(Unsettled::NoArea);
+    }
+    if loops.len() + corners.len() != runs.len() - cuts + 1 {
+        return Err(Unsettled::TouchesTwice);
+    }
+    if loops.len() > 1 || cuts > 0 {
+        if rim == Rim::Plain {
+            return Err(Unsettled::OldTarget);
+        }
+        if runs.iter().any(|run| run.exact.is_none()) {
+            return Err(Unsettled::Inexact);
+        }
+    }
+    let mut rings = Vec::with_capacity(loops.len());
+    for members in &loops {
+        let mut ring: Vec<P2> = members
+            .iter()
+            .filter_map(|run| runs.get(*run))
+            .flat_map(|run| run.points.iter().copied())
+            .collect();
+        ring.dedup_by(|a, b| super::sketch::distance(*a, *b) <= EPS);
+        ring.pop();
+        if ring.len() < 3 || signed_area(edges(&ring)).abs() <= EPS {
+            return Err(Unsettled::NoArea);
+        }
+        rings.push(ring);
+    }
+    let outer = match rim {
+        Rim::Hole => None,
+        Rim::Plain | Rim::Outer => rings
+            .iter()
+            .enumerate()
+            .max_by(|a, b| {
+                let area = |ring: &[P2]| signed_area(edges(ring)).abs();
+                area(a.1).total_cmp(&area(b.1))
+            })
+            .map(|(index, _)| index),
+    };
+    for (i, ring) in rings.iter().enumerate() {
+        for (j, other) in rings.iter().enumerate() {
+            if i != j && holds(ring, other, error).ok_or(Unsettled::TooClose)? != (outer == Some(i))
+            {
+                return Err(Unsettled::Apart);
+            }
+        }
+        for (run, twin) in runs.iter().zip(&twins) {
+            if twin.is_some()
+                && holds(ring, &run.points, error).ok_or(Unsettled::TooClose)? != (outer == Some(i))
+            {
+                return Err(Unsettled::TwoSided);
+            }
+        }
+    }
+    let mut out: Vec<P2> = runs
+        .iter()
+        .flat_map(|run| run.points.iter().copied())
+        .collect();
+    out.dedup_by(|a, b| super::sketch::distance(*a, *b) <= EPS);
+    out.pop();
+    Ok((out, error))
+}
+
+/// Why one boundary's pieces settle no region: what stops the source's own reading, unless
+/// another reading of its arcs gets further than finding the pieces apart. `None` when at least
+/// one reading settles it.
+pub(super) fn unsettled(uses: &[Value], entities: &[&Value], rim: Rim) -> Option<Unsettled> {
+    let mut why = Unsettled::Open;
+    for reading in READINGS {
+        match settled_ring(uses, entities, reading, false, rim) {
+            Ok(_) => return None,
+            Err(Unsettled::Open) => {}
+            Err(case) if why == Unsettled::Open => why = case,
+            Err(_) => {}
+        }
+    }
+    Some(why)
+}
+
 fn area_and_centre(ring: &[P2]) -> (f64, P2) {
     let (mut area, mut x, mut y) = (0.0, 0.0, 0.0);
     for (a, b) in edges(ring) {
@@ -993,13 +1429,15 @@ fn area_and_centre(ring: &[P2]) -> (f64, P2) {
 /// solved chart already distinguish the two half-discs, and unrelated carriers cannot settle a
 /// legacy chart whose surviving readings disagree.
 /// Refined rings and a bound on their chord and actual endpoint displacement errors.
-/// `pinched` says, ring by ring, which may be pinched where a hole touches the outer boundary
-/// (see [`ring_under_at`]); a ring it leaves out may not.
+/// `rims` says, ring by ring, what may touch it; a ring it leaves out may not be touched. An
+/// outer boundary may be pinched where a hole touches it (see [`ring_under_at`]). With `settle`,
+/// a ring that doesn't close as a plain polygon is also read by [`settled_ring`].
 pub(super) fn sampled_trimmed_rings(
     uses: &[&[Value]],
     entities: &[&Value],
     refined: bool,
-    pinched: &[bool],
+    rims: &[Rim],
+    settle: bool,
 ) -> Option<(Vec<Vec<P2>>, f64)> {
     if uses.is_empty()
         || uses.len() > MAX_LINES
@@ -1042,11 +1480,11 @@ pub(super) fn sampled_trimmed_rings(
             .iter()
             .filter_map(|index| uses.get(*index).copied())
             .collect();
-        let flags: Vec<bool> = component
+        let own: Vec<Rim> = component
             .iter()
-            .map(|index| pinched.get(*index).copied().unwrap_or(false))
+            .map(|index| rims.get(*index).copied().unwrap_or(Rim::Plain))
             .collect();
-        let (rings, bound) = rings_under_readings(&boundaries, entities, refined, &flags)?;
+        let (rings, bound) = rings_under_readings(&boundaries, entities, refined, &own, settle)?;
         error = error.max(bound);
         for (index, ring) in component.into_iter().zip(rings) {
             *out.get_mut(index)? = Some(ring);
@@ -1059,15 +1497,20 @@ fn rings_under_readings(
     uses: &[&[Value]],
     entities: &[&Value],
     refined: bool,
-    pinched: &[bool],
+    rims: &[Rim],
+    settle: bool,
 ) -> Option<(Vec<Vec<P2>>, f64)> {
     let read = |reading: fn(f64) -> f64| {
         let rings = uses
             .iter()
             .enumerate()
             .map(|(index, uses)| {
-                let pinch = pinched.get(index).copied().unwrap_or(false);
-                ring_under_at(uses, entities, reading, refined, pinch)
+                let rim = rims.get(index).copied().unwrap_or(Rim::Plain);
+                ring_under_at(uses, entities, reading, refined, rim == Rim::Outer).or_else(|| {
+                    settle
+                        .then(|| settled_ring(uses, entities, reading, refined, rim).ok())
+                        .flatten()
+                })
             })
             .collect::<Option<Vec<_>>>()?;
         let error = rings.iter().map(|(_, error)| *error).fold(0.0, f64::max);
@@ -1173,7 +1616,10 @@ pub(super) fn trimmed_bounds(
     entities: &[&Value],
     at: impl Fn(P2) -> f64,
 ) -> Option<(f64, f64)> {
-    ring_under(uses, entities, |t| t)?;
+    // The bounds are those of the pieces, whichever way the boundary touches itself.
+    if ring_under(uses, entities, |t| t).is_none() {
+        settled_ring(uses, entities, |t| t, false, Rim::Outer).ok()?;
+    }
     let mut low = f64::INFINITY;
     let mut high = f64::NEG_INFINITY;
     for use_ in uses {
@@ -3679,7 +4125,7 @@ mod tests {
 
     /// The ring of a region's directed boundary uses, as the point pick reads it unpinched.
     fn trimmed_ring(uses: &[Value], entities: &[&Value]) -> Option<Vec<P2>> {
-        sampled_trimmed_rings(&[uses], entities, false, &[])?
+        sampled_trimmed_rings(&[uses], entities, false, &[], false)?
             .0
             .pop()
     }
@@ -4127,9 +4573,14 @@ mod tests {
                 "parameter_range": [-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2]}),
             json!({"entity": "diameter", "reversed": false, "parameter_range": [0.0, 1.0]}),
         ];
-        let (rings, error) =
-            sampled_trimmed_rings(&[&uses], &entities.iter().collect::<Vec<_>>(), true, &[])
-                .unwrap();
+        let (rings, error) = sampled_trimmed_rings(
+            &[&uses],
+            &entities.iter().collect::<Vec<_>>(),
+            true,
+            &[],
+            false,
+        )
+        .unwrap();
         assert!(error >= RING_CLOSES);
         assert!(narrow_interior_point(rings.first().unwrap(), &[], error).is_none());
     }
@@ -4506,7 +4957,8 @@ mod tests {
             ];
             for refined in [false, true] {
                 let (rings, error) =
-                    sampled_trimmed_rings(&[&uses], &entities, refined, &[false]).unwrap();
+                    sampled_trimmed_rings(&[&uses], &entities, refined, &[Rim::Plain], false)
+                        .unwrap();
                 assert!(error < 1e-3);
                 // The cap above the level line: two thirds of its width times its height.
                 assert!((ring_area(&rings[0]) - 1.0 / 6.0).abs() < 1e-3);
@@ -4521,6 +4973,8 @@ mod tests {
             json!({"entity":"hill","parameter_range":[0.25,1.5],"reversed":false}),
             json!({"entity":"level","parameter_range":[0.375,0.625],"reversed":true}),
         ];
-        assert!(sampled_trimmed_rings(&[&outside], &entities, false, &[false]).is_none());
+        assert!(
+            sampled_trimmed_rings(&[&outside], &entities, false, &[Rim::Plain], true).is_none()
+        );
     }
 }

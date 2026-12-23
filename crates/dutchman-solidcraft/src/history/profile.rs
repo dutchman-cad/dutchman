@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
+use super::crossing::{Rim, Unsettled};
 use super::sketch::{Curve, Mapped, Shape, P2};
 use super::Context;
 
@@ -1707,9 +1708,13 @@ fn regions(
             .iter()
             .any(|region| region.get("kind").and_then(Value::as_str) == Some("trimmed"))
         {
-            let points = region_points(regions, ctx, sketch, mapped).ok_or(
-                "its trimmed profile boundary does not close unambiguously or has no unambiguous interior point",
-            )?;
+            let points = region_points(regions, ctx, sketch, mapped).ok_or_else(|| {
+                format!(
+                    "its trimmed profile boundary does not close unambiguously or has no \
+                     unambiguous interior point: {}",
+                    unsettled_case(regions, ctx, sketch).text()
+                )
+            })?;
             return Ok(json!({"type": "points", "points": points}));
         }
         curves(outers)
@@ -1986,13 +1991,21 @@ fn region_points(
     sketch: &str,
     mapped: &Mapped,
 ) -> Option<Vec<P2>> {
-    let original = region_points_at(regions, ctx, sketch, mapped, false);
+    let original = region_points_at(regions, ctx, sketch, mapped, false, false);
     if let Some(points) = &original {
         if let Some(points) = points.iter().copied().collect::<Option<Vec<_>>>() {
             return Some(points);
         }
     }
-    let refined = region_points_at(regions, ctx, sketch, mapped, true)?;
+    // Only a boundary no plain polygon closes is read by how its pieces meet, so every region
+    // that had a point keeps it.
+    let branched = crate::VersionGate::BranchedRegion.supported(ctx.target_version);
+    let refined = [(true, false), (true, true), (false, true)]
+        .into_iter()
+        .filter(|(_, settle)| branched || !settle)
+        .find_map(|(refined, settle)| {
+            region_points_at(regions, ctx, sketch, mapped, refined, settle)
+        })?;
     refined
         .into_iter()
         .enumerate()
@@ -2005,42 +2018,85 @@ fn region_points(
         .collect()
 }
 
+/// The outer boundary of a trimmed region and then its holes, each with what may touch it.
+fn trimmed_rims(region: &Value, gate: bool) -> Option<Vec<(&[Value], Rim)>> {
+    let rim = |rim: Rim| if gate { rim } else { Rim::Plain };
+    let outer = region.get("outer_boundary")?.as_array()?;
+    std::iter::once(Some((outer.as_slice(), rim(Rim::Outer))))
+        .chain(
+            region
+                .get("hole_boundaries")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|hole| Some((hole.as_array()?.as_slice(), rim(Rim::Hole)))),
+        )
+        .collect()
+}
+
+/// Which case keeps these regions from being named by points, for the refusal.
+fn unsettled_case(regions: &[Value], ctx: &Context, sketch: &str) -> Unsettled {
+    let entities = sketch_entities(ctx, sketch);
+    let read = |rims: &[(&[Value], Rim)], refined: bool, settle: bool| {
+        let (uses, rims): (Vec<&[Value]>, Vec<Rim>) = rims.iter().copied().unzip();
+        super::crossing::sampled_trimmed_rings(&uses, &entities, refined, &rims, settle)
+    };
+    let newer = !crate::VersionGate::BranchedRegion.supported(ctx.target_version);
+    let mut all = Vec::new();
+    for region in regions
+        .iter()
+        .filter(|region| region.get("kind").and_then(Value::as_str) == Some("trimmed"))
+    {
+        // The case is the boundary's own, whatever the target release can select.
+        let Some(rims) = trimmed_rims(region, true) else {
+            return Unsettled::Unread;
+        };
+        for (uses, rim) in &rims {
+            if let Some(case) = super::crossing::unsettled(uses, &entities, *rim) {
+                return case;
+            }
+        }
+        if newer {
+            let closes = read(&rims, false, false).or_else(|| read(&rims, true, false));
+            let Some((rings, _)) = closes else {
+                return Unsettled::OldTarget;
+            };
+            if let Some((outer, holes)) = rings.split_first() {
+                if holes
+                    .iter()
+                    .any(|hole| super::crossing::rings_cross(outer, hole))
+                {
+                    return Unsettled::OldTarget;
+                }
+            }
+        }
+        all.extend(rims);
+    }
+    if read(&all, false, true).is_none() {
+        return Unsettled::Charts;
+    }
+    Unsettled::NoPoint
+}
+
+/// `settle` also reads a boundary whose plain polygon doesn't close by how its pieces meet.
 fn region_points_at(
     regions: &[Value],
     ctx: &Context,
     sketch: &str,
     mapped: &Mapped,
     refined: bool,
+    settle: bool,
 ) -> Option<Vec<Option<P2>>> {
     let entities = sketch_entities(ctx, sketch);
-    fn boundary(region: &Value) -> Option<&[Value]> {
-        region
-            .get("outer_boundary")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-    }
-    let boundaries = regions
+    let gate = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
+    let (boundaries, rims): (Vec<&[Value]>, Vec<Rim>) = regions
         .iter()
         .filter(|region| region.get("kind").and_then(Value::as_str) == Some("trimmed"))
-        .map(|region| {
-            let holes = region
-                .get("hole_boundaries")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|hole| hole.as_array().map(Vec::as_slice));
-            std::iter::once(boundary(region))
-                .chain(holes)
-                .collect::<Option<Vec<_>>>()
-        })
-        .collect::<Option<Vec<_>>>()?;
-    // Only a region's outer boundary may be pinched where a hole touches it from inside.
-    let gate = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
-    let pinched: Vec<bool> = boundaries
-        .iter()
-        .flat_map(|rings| (0..rings.len()).map(|index| gate && index == 0))
-        .collect();
-    let boundaries: Vec<&[Value]> = boundaries.into_iter().flatten().collect();
+        .map(|region| trimmed_rims(region, gate))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .unzip();
     let mut used: BTreeSet<&str> = boundaries
         .iter()
         .flat_map(|uses| uses.iter())
@@ -2075,10 +2131,12 @@ fn region_points_at(
     let (resolved, mut error) = if boundaries.is_empty() {
         (Vec::new(), 0.0)
     } else {
-        super::crossing::sampled_trimmed_rings(&boundaries, &entities, refined, &pinched)?
+        super::crossing::sampled_trimmed_rings(&boundaries, &entities, refined, &rims, settle)?
     };
     if !refined {
-        error = super::crossing::boundary_error(&used_entities)?;
+        // Ends joined at the point between them moved by what the reading itself measured.
+        let read = if settle { error } else { 0.0 };
+        error = super::crossing::boundary_error(&used_entities)? + read;
     }
     let mut resolved = resolved.into_iter();
     let mut rings = Vec::with_capacity(regions.len());
@@ -2132,7 +2190,7 @@ fn region_points_at(
     // and endpoint can move). Thus 3d bounds the emitted boundary displacement,
     // including endpoint-reference merges farther apart than the position tolerance.
     // Add this to sampling/closure error, rather than taking their maximum.
-    if refined {
+    if refined || settle {
         let displacement = mapped.point_displacement * 3.0;
         if !displacement.is_finite() || displacement < 0.0 {
             return None;
@@ -2162,7 +2220,7 @@ fn region_points_at(
                 .filter(|other| super::crossing::ring_area(other) < area)
                 .map(Vec::as_slice),
         );
-        let point = if refined {
+        let point = if refined || settle {
             super::crossing::narrow_interior_point(ring, &others, error)
         } else {
             super::crossing::interior_point(ring, &others, error)
@@ -2795,6 +2853,252 @@ mod tests {
         assert!(selection
             .unwrap_err()
             .contains("does not close unambiguously"));
+    }
+
+    /// A sketch of these lines and circles, every one solid, on the ground plane.
+    fn drawing(curves: &[(&str, Value)]) -> (Value, Mapped) {
+        let entities: Vec<Value> = curves
+            .iter()
+            .map(|(id, geometry)| {
+                json!({"id": id, "sketch": "s", "geometry": geometry, "endpoint_refs": [],
+                    "construction": false})
+            })
+            .collect();
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let (_, mapped) = super::super::sketch::synthesized(1, "Test", frame, &entities).unwrap();
+        let model = json!({
+            "sketches": [{"id": "s", "profiles": [], "placement": {"kind": "resolved", "frame": {
+                "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}],
+            "sketch_entities": entities,
+        });
+        (model, mapped)
+    }
+
+    fn straight(a: P2, b: P2) -> Value {
+        json!({"kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}})
+    }
+
+    fn round(center: P2, radius: f64) -> Value {
+        json!({"kind": "circle", "center": {"u": center[0], "v": center[1]}, "radius": radius})
+    }
+
+    fn along_line(id: &str) -> Value {
+        json!({"entity": id, "parameter_range": [0.0, 1.0], "reversed": false})
+    }
+
+    fn back_along(id: &str) -> Value {
+        json!({"entity": id, "parameter_range": [0.0, 1.0], "reversed": true})
+    }
+
+    fn turn(id: &str, from: f64, to: f64) -> Value {
+        json!({"entity": id, "parameter_range": [from, to], "reversed": false})
+    }
+
+    /// What one trimmed region of this sketch is named by: its point, or the refusal.
+    fn picked_for(
+        curves: &[(&str, Value)],
+        outer: &[Value],
+        holes: &[Vec<Value>],
+        target: &str,
+    ) -> Result<P2, String> {
+        let (model, mapped) = drawing(curves);
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = target.parse().unwrap();
+        ctx.sketches.insert("s".to_owned(), mapped);
+        let (_, selection) = super::profile(
+            Some(
+                &json!({"kind": "sketch_regions", "value": {"sketch": "s", "regions": [
+                {"kind": "trimmed", "outer_boundary": outer, "hole_boundaries": holes}]}}),
+            ),
+            &ctx,
+        )?;
+        let points = selection["points"].as_array().unwrap();
+        assert_eq!(points.len(), 1, "{selection}");
+        Ok([
+            points[0][0].as_f64().unwrap(),
+            points[0][1].as_f64().unwrap(),
+        ])
+    }
+
+    fn picked(
+        curves: &[(&str, Value)],
+        outer: &[Value],
+        holes: &[Vec<Value>],
+    ) -> Result<P2, String> {
+        picked_for(curves, outer, holes, "0.69.0")
+    }
+
+    const PI: f64 = std::f64::consts::PI;
+
+    /// A 20 mm square whose left and right sides are divided halfway up.
+    fn divided_square() -> Vec<(&'static str, Value)> {
+        vec![
+            ("bottom", straight([0.0, 0.0], [20.0, 0.0])),
+            ("right low", straight([20.0, 0.0], [20.0, 10.0])),
+            ("right high", straight([20.0, 10.0], [20.0, 20.0])),
+            ("top", straight([20.0, 20.0], [0.0, 20.0])),
+            ("left high", straight([0.0, 20.0], [0.0, 10.0])),
+            ("left low", straight([0.0, 10.0], [0.0, 0.0])),
+        ]
+    }
+
+    #[test]
+    fn pieces_that_overshoot_their_corner_within_tolerance_close_there() {
+        let square = |over: f64| {
+            vec![
+                ("bottom", straight([0.0, 0.0], [10.0 + over, 0.0])),
+                ("right", straight([10.0, -over], [10.0, 10.0])),
+                ("top", straight([10.0, 10.0], [0.0, 10.0])),
+                ("left", straight([0.0, 10.0], [0.0, 0.0])),
+            ]
+        };
+        let around = ["bottom", "right", "top", "left"].map(along_line);
+        let [x, y] = picked(&square(0.0005), &around, &[]).unwrap();
+        assert!(x > 0.0 && x < 10.0 && y > 0.0 && y < 10.0, "{x} {y}");
+        let why = picked(&square(0.005), &around, &[]).unwrap_err();
+        assert!(why.contains("doesn't start where the one before"), "{why}");
+    }
+
+    #[test]
+    fn two_holes_that_each_touch_the_outer_boundary_once_leave_one_region() {
+        let mut curves = divided_square();
+        curves.push(("east", round([16.0, 10.0], 4.0)));
+        curves.push(("west", round([4.0, 10.0], 4.0)));
+        let around = [
+            along_line("bottom"),
+            along_line("right low"),
+            turn("east", 0.0, 2.0 * PI),
+            along_line("right high"),
+            along_line("top"),
+            along_line("left high"),
+            turn("west", PI, 3.0 * PI),
+            along_line("left low"),
+        ];
+        let [x, y] = picked(&curves, &around, &[]).unwrap();
+        assert!(x > 0.0 && x < 20.0 && y > 0.0 && y < 20.0, "{x} {y}");
+        assert!((x - 16.0).hypot(y - 10.0) > 4.0, "{x} {y}");
+        assert!((x - 4.0).hypot(y - 10.0) > 4.0, "{x} {y}");
+        for older in ["0.53.0", "0.59.0"] {
+            let why = picked_for(&curves, &around, &[], older).unwrap_err();
+            assert!(why.contains("choose SolidCraft 0.60 or newer"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_curve_with_the_region_on_both_sides_leaves_its_region_whole() {
+        // A line that ends inside the square: the boundary runs along it and back.
+        let mut curves = divided_square();
+        curves.push(("cut", straight([20.0, 10.0], [8.0, 10.0])));
+        let around = |cut: [Value; 2]| {
+            let [there, back] = cut;
+            vec![
+                along_line("bottom"),
+                along_line("right low"),
+                there,
+                back,
+                along_line("right high"),
+                along_line("top"),
+                along_line("left high"),
+                along_line("left low"),
+            ]
+        };
+        let both = around([along_line("cut"), back_along("cut")]);
+        let [x, y] = picked(&curves, &both, &[]).unwrap();
+        assert!(x > 0.0 && x < 20.0 && y > 0.0 && y < 20.0, "{x} {y}");
+        assert!((y - 10.0).abs() > 1e-3 || x < 8.0, "on the cut: {x} {y}");
+
+        // The same line outside the square borders nothing of it.
+        curves.pop();
+        curves.push(("cut", straight([20.0, 10.0], [32.0, 10.0])));
+        let why = picked(&curves, &both, &[]).unwrap_err();
+        assert!(why.contains("region on both sides"), "{why}");
+    }
+
+    #[test]
+    fn a_line_that_joins_a_hole_to_the_outer_boundary_keeps_the_hole_out() {
+        let mut curves = divided_square();
+        curves.push(("bridge", straight([20.0, 10.0], [14.0, 10.0])));
+        curves.push(("hole", round([10.0, 10.0], 4.0)));
+        let around = [
+            along_line("bottom"),
+            along_line("right low"),
+            along_line("bridge"),
+            turn("hole", 0.0, 2.0 * PI),
+            back_along("bridge"),
+            along_line("right high"),
+            along_line("top"),
+            along_line("left high"),
+            along_line("left low"),
+        ];
+        let [x, y] = picked(&curves, &around, &[]).unwrap();
+        assert!(x > 0.0 && x < 20.0 && y > 0.0 && y < 20.0, "{x} {y}");
+        assert!((x - 10.0).hypot(y - 10.0) > 4.0, "{x} {y}");
+    }
+
+    #[test]
+    fn two_holes_that_touch_each_other_are_one_hole_boundary() {
+        let mut curves = divided_square();
+        curves.push(("near", round([7.0, 10.0], 3.0)));
+        curves.push(("far", round([13.0, 10.0], 3.0)));
+        let around = [
+            "bottom",
+            "right low",
+            "right high",
+            "top",
+            "left high",
+            "left low",
+        ]
+        .map(along_line);
+        let holes = [vec![turn("near", 0.0, 2.0 * PI), turn("far", PI, 3.0 * PI)]];
+        let [x, y] = picked(&curves, &around, &holes).unwrap();
+        assert!(x > 0.0 && x < 20.0 && y > 0.0 && y < 20.0, "{x} {y}");
+        assert!((x - 7.0).hypot(y - 10.0) > 3.0, "{x} {y}");
+        assert!((x - 13.0).hypot(y - 10.0) > 3.0, "{x} {y}");
+        // As an outer boundary the same two circles go around two separate areas.
+        let why = picked(&curves, &holes[0], &[]).unwrap_err();
+        assert!(why.contains("separate areas"), "{why}");
+    }
+
+    #[test]
+    fn a_hole_that_divides_its_region_stays_refused() {
+        // The circle touches both long sides: what is left is two areas, and nothing says which.
+        let curves = [
+            ("bottom", straight([0.0, 0.0], [20.0, 0.0])),
+            ("right low", straight([20.0, 0.0], [20.0, 20.0])),
+            ("right high", straight([20.0, 20.0], [20.0, 40.0])),
+            ("top", straight([20.0, 40.0], [0.0, 40.0])),
+            ("left high", straight([0.0, 40.0], [0.0, 20.0])),
+            ("left low", straight([0.0, 20.0], [0.0, 0.0])),
+            ("circle", round([10.0, 20.0], 10.0)),
+        ];
+        let around = [
+            along_line("bottom"),
+            along_line("right low"),
+            turn("circle", 0.0, PI),
+            turn("circle", PI, 2.0 * PI),
+            along_line("right high"),
+            along_line("top"),
+            along_line("left high"),
+            along_line("left low"),
+        ];
+        let why = picked(&curves, &around, &[]).unwrap_err();
+        assert!(why.contains("touch in more than one point"), "{why}");
+    }
+
+    #[test]
+    fn pieces_of_two_curves_that_run_along_each_other_stay_refused() {
+        // The right side goes past the corner, and another line comes back over it.
+        let curves = [
+            ("bottom", straight([0.0, 0.0], [10.0, 0.0])),
+            ("right", straight([10.0, 0.0], [10.0, 14.0])),
+            ("over", straight([10.0, 14.0], [10.0, 10.0])),
+            ("top", straight([10.0, 10.0], [0.0, 10.0])),
+            ("left", straight([0.0, 10.0], [0.0, 0.0])),
+        ];
+        let around = ["bottom", "right", "over", "top", "left"].map(along_line);
+        let why = picked(&curves, &around, &[]).unwrap_err();
+        assert!(why.contains("run along each other"), "{why}");
     }
 
     #[test]
