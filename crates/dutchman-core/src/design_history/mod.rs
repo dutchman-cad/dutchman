@@ -430,11 +430,13 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     }
     plan.index_input_states();
     // Read from the states themselves: a state too large to sample has no topology row,
-    // and still holds its bodies.
+    // and still holds its bodies. Resolving a state is expensive, and a feature after a
+    // possible body is refused without it.
     plan.stored_inputs = plan
         .order
         .members
         .iter()
+        .filter(|id| !plan.after_possible_body.contains(*id))
         .filter(|id| {
             plan.features
                 .get(*id)
@@ -697,7 +699,8 @@ struct Plan {
     input_topologies: Vec<Value>,
     /// Features whose only input topology holds exactly one body.
     single_body_inputs: BTreeSet<String>,
-    /// Unread joins whose stored input state holds a body, cannot be read or is ambiguous.
+    /// Unread joins without an earlier possible body whose stored input state holds a body,
+    /// cannot be read or is ambiguous.
     stored_inputs: BTreeSet<String>,
     /// Features with an earlier possible body producer in their component.
     after_possible_body: BTreeSet<String>,
