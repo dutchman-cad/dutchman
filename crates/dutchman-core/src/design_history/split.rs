@@ -4,7 +4,7 @@
 //! step, and can keep one side only. The kept side is carried as a direction in model space,
 //! so the writer never has to know which way the source's tool was oriented.
 
-use super::body::{combine_selection, earlier_results, historical, input_bodies};
+use super::body::{combine_selection, earlier_results, input_bodies};
 use super::json::{kind, literal, payload, text, vector, xyz};
 use super::ops::{refuse_stated, stated};
 use super::{sketch::Sketches, Plan};
@@ -76,10 +76,7 @@ pub(super) fn project(
     let state = input_state(feature, plan)?;
     let state = state.as_deref();
     if cuts_faces(mode, state) {
-        if consumed {
-            return Err("splitting faces by a surface it uses up is not supported yet".into());
-        }
-        return face_split(mode, feature, plan, sketches, state);
+        return Err("splitting faces is not supported yet".into());
     }
     match mode.get("method").and_then(kind) {
         Some("intersect") => {}
@@ -127,43 +124,6 @@ fn cuts_faces(mode: &Value, state: Option<&Value>) -> bool {
                 held(pick, state, "body").is_none() && held(pick, state, "face").is_some()
             })
     })
-}
-
-/// A split of faces. It changes no volume, so targets or a tool that can't be used are handed
-/// on as such: the writer leaves the step out with its reason and the history goes on.
-fn face_split(
-    mode: &Value,
-    feature: &str,
-    plan: &Plan,
-    sketches: &Sketches<'_>,
-    state: Option<&Value>,
-) -> Projection {
-    if kept(mode.get("kept"), "faces")?.is_some() {
-        return Err("keeping one side of split faces is not supported yet".into());
-    }
-    let targets = historical(mode.get("targets"), feature, plan)
-        .unwrap_or_else(|_| json!({"kind": "unresolved"}));
-    let tools = mode.get("tools").unwrap_or(&Value::Null);
-    let (tool, dependencies, whole) = match tool(Some(tools), feature, plan, sketches, state) {
-        Ok(tool) if kind(&tool.row) == Some("plane") => (tool.row, tool.dependencies, true),
-        // A picked face cuts along its whole plane only where the source extends it.
-        Ok(tool) if kind(&tool.row) == Some("frame") => (
-            json!({"kind": "plane", "value": {"frame": payload(&tool.row)}}),
-            tool.dependencies,
-            kind(tools) == Some("plane") || tools.get("extend").and_then(kind) == Some("extended"),
-        ),
-        _ => (json!({"kind": "unresolved"}), Vec::new(), true),
-    };
-    let method = match mode.get("method").and_then(kind) {
-        Some("intersect") => json!({"kind": "surface_intersection", "extend": whole}),
-        _ => json!({"kind": "projection"}),
-    };
-    Ok((
-        json!({"kind": "split_face", "value": {
-            "targets": targets, "tool": tool, "method": method, "pieces": "all",
-        }}),
-        dependencies,
-    ))
 }
 
 /// `None` keeps every piece, in the stated `form`. `Some(false)` keeps the side the tool's normal points to and

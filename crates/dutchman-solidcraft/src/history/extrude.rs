@@ -2491,7 +2491,12 @@ fn side(
         Some("to_face" | "to_shape") => {
             let shape = termination.get("kind").and_then(Value::as_str) == Some("to_shape");
             let selection = termination.get(if shape { "target" } else { "face" });
-            if termination.get("extend") == Some(&Value::Bool(true)) {
+            // An Onshape end keeps the bounded face it picks.
+            let onshape = feature
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("onshape:"));
+            if !onshape && termination.get("extend") == Some(&Value::Bool(true)) {
                 let offset = number(termination.get("offset")).unwrap_or(0.0);
                 if let Ok(side) = extended_side(ctx, feature, selection, normal, offset) {
                     return Ok(side);
