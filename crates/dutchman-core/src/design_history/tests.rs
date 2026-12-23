@@ -1935,6 +1935,50 @@ fn each_component_projects_its_own_history_under_its_definition() {
     assert!(rows.iter().all(|row| operation(row)["kind"] != "native"));
 }
 
+/// A base feature that states no component, listed by the timeline of one that doesn't hold
+/// its body, belongs to the definition that does. Left with the timeline's own component, it
+/// is replayed beside that component's bodies as one body too many.
+#[test]
+fn a_base_feature_belongs_to_the_definition_that_holds_its_body() {
+    const HOLDER: &str = "test:design:product-definition#3";
+    let body = "synthetic:cube:body#0";
+    let base = json!({"kind":"stored","value":{
+        "bodies":[body],"tessellations":[],"origin":{"kind":"base"},
+        "native_options":{},"source_settings":{}}});
+    let ir = two_scopes(
+        vec![
+            feature(1, "Carried in", base),
+            feature(2, "First block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(3, "Second block", extrude(2, Some(blind(6.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        &[3],
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+        definition["bodies"] = json!([]);
+    }
+    let owners = |wire: &Value| {
+        let mut ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+        project(&mut ir, &mut Report::default()).unwrap();
+        rows(&ir)
+            .iter()
+            .filter(|row| row["name"] == "Carried in" || row["name"] == "First block")
+            .map(|row| owner(row).unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // Nothing holds the body: the timeline's component is all there is to go by.
+    assert_eq!(owners(&wire), [SCOPE, SCOPE]);
+    wire["model"]["product_definitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id":HOLDER,"storage":{"kind":"embedded"},"bom_properties":{},
+            "bodies":[body],"occurrences":[],"instance_bodies":[]}),
+        );
+    assert_eq!(owners(&wire), [HOLDER, SCOPE]);
+}
+
 #[test]
 fn a_design_of_one_scope_leaves_its_rows_unowned() {
     let mut ir = block(Some(blind(5.0)));
