@@ -17,6 +17,8 @@ const NEAR: f64 = crate::tolerances::CAP_PLANE_MM;
 const ALIGNED: f64 = 1e-6;
 const MANY: &str = "its removed face's surface fits more than one face of its extrude";
 const NONE: &str = "its removed face's surface fits no face of its extrude";
+const TRIMMED: &str = "a fillet or chamfer may have trimmed its removed face past the point \
+                       Dutchman picks on it";
 
 /// A mapped blind extrude that made a new body.
 #[derive(Clone)]
@@ -31,7 +33,16 @@ pub(super) struct Swept {
     pub(super) loops: Option<Vec<usize>>,
 }
 
-/// One point on each face that `value` names (`{feature, surfaces}`).
+/// What fillets and chamfers since the extrude can have trimmed from its faces.
+#[derive(Clone, Copy, Default)]
+struct Trim {
+    /// How far (mm) they reach from an edge between faces at a right angle.
+    reach: f64,
+    /// Whether that holds only where the profile's corners are right angles.
+    square_only: bool,
+}
+
+/// One point on each face that `value` names (`{feature, surfaces, reach, square_only}`).
 pub(super) fn points(value: &Value, ctx: &Context) -> Result<Vec<V3>, String> {
     let swept = value
         .get("feature")
@@ -47,9 +58,13 @@ pub(super) fn points(value: &Value, ctx: &Context) -> Result<Vec<V3>, String> {
         .and_then(Value::as_array)
         .filter(|surfaces| !surfaces.is_empty())
         .ok_or("its removed faces are not given")?;
+    let trim = Trim {
+        reach: number(value.get("reach")).ok_or(TRIMMED)?,
+        square_only: value.get("square_only").and_then(Value::as_bool) != Some(false),
+    };
     let mut points: Vec<V3> = Vec::new();
     for surface in surfaces {
-        let point = point(surface, sketch, &entities, swept)?;
+        let point = point(surface, sketch, &entities, swept, trim)?;
         if points.contains(&point) {
             return Err("its removed faces name one face twice".to_owned());
         }
@@ -58,12 +73,14 @@ pub(super) fn points(value: &Value, ctx: &Context) -> Result<Vec<V3>, String> {
     Ok(points)
 }
 
-/// A point on the one face of `swept` that lies on `surface`.
+/// A point on the one face of `swept` that lies on `surface`, clear of everything `trim` can
+/// have taken from that face.
 fn point(
     surface: &Value,
     sketch: &Value,
     entities: &[&Value],
     swept: &Swept,
+    trim: Trim,
 ) -> Result<V3, String> {
     const MALFORMED: &str = "its removed face's surface is malformed";
     let end = &swept.end;
@@ -86,6 +103,8 @@ fn point(
             .ok_or("its extrude's profile is not in the sketch")?,
     };
     let middle = (swept.base + end.height) / 2.0;
+    // From the middle of a side face to either of its caps.
+    let half_span = (end.height - swept.base).abs() / 2.0;
     let curves = || {
         wanted
             .iter()
@@ -115,13 +134,19 @@ fn point(
                 } else {
                     swept.base
                 };
-                return Ok(at(cap_point(&wanted, entities)?, height));
+                let inside = cap_point(&wanted, entities)?;
+                if trim.reach > 0.0 {
+                    let profile = curves()?;
+                    let clearance = cap_clearance(inside, &profile).ok_or(TRIMMED)?;
+                    clear_of_blends(clearance, trim, &profile)?;
+                }
+                return Ok(at(inside, height));
             }
             if facing > ALIGNED {
                 return Err(NONE.to_owned());
             }
             let off = |p: P2| dot(minus(at(p, 0.0), origin), normal).abs();
-            let mut found = Vec::new();
+            let mut found: Vec<(V3, f64)> = Vec::new();
             for geometry in curves()? {
                 match kind(geometry).as_deref() {
                     Some("line") => {
@@ -131,7 +156,9 @@ fn point(
                             return Err("its extrude's profile curves are not all known".to_owned());
                         };
                         if off(a) <= NEAR && off(b) <= NEAR {
-                            found.push(at([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], middle));
+                            let middle_point = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                            let clearance = (super::sketch::distance(a, b) / 2.0).min(half_span);
+                            found.push((at(middle_point, middle), clearance));
                         }
                     }
                     Some("arc" | "circle") => {}
@@ -150,17 +177,21 @@ fn point(
                 return Err(NONE.to_owned());
             }
             let center = [dot(from, end.x), dot(from, end.y)];
-            let mut found = Vec::new();
+            let mut found: Vec<(V3, f64)> = Vec::new();
             for geometry in curves()? {
-                let angle = match kind(geometry).as_deref() {
+                // The angle of the point, and how much of the circle the face turns through
+                // on each side of it; a whole circle has no edge along the sweep.
+                let (angle, half_turn) = match kind(geometry).as_deref() {
                     // Clear of the angle where a whole circle starts.
-                    Some("circle") => 1.0,
+                    Some("circle") => (1.0, f64::INFINITY),
                     Some("arc") => {
                         match (
                             number(geometry.get("start_angle")),
                             number(geometry.get("end_angle")),
                         ) {
-                            (Some(start), Some(stop)) => (start + stop) / 2.0,
+                            (Some(start), Some(stop)) => {
+                                ((start + stop) / 2.0, (stop - start).abs() / 2.0)
+                            }
                             _ => return Err(MALFORMED.to_owned()),
                         }
                     }
@@ -175,7 +206,8 @@ fn point(
                     return Err("its extrude's profile curves are not all known".to_owned());
                 };
                 if super::sketch::distance(c, center) <= NEAR && (r - radius).abs() <= NEAR {
-                    found.push(at([c[0] + r * angle.cos(), c[1] + r * angle.sin()], middle));
+                    let on = [c[0] + r * angle.cos(), c[1] + r * angle.sin()];
+                    found.push((at(on, middle), (r * half_turn).min(half_span)));
                 }
             }
             found
@@ -183,10 +215,130 @@ fn point(
         _ => return Err("its removed face is neither a plane nor a cylinder".to_owned()),
     };
     match found.as_slice() {
-        [point] => Ok(*point),
+        [(point, clearance)] => {
+            if trim.reach > 0.0 {
+                clear_of_blends(*clearance, trim, &curves()?)?;
+            }
+            Ok(*point)
+        }
         [] => Err(NONE.to_owned()),
         _ => Err(MANY.to_owned()),
     }
+}
+
+/// Refuses a point that the blends may have trimmed away: its clearance to every edge of the
+/// untrimmed face must exceed all they reach, made longer by the sharpest corner of `profile`.
+fn clear_of_blends(clearance: f64, trim: Trim, profile: &[&Value]) -> Result<(), String> {
+    let factor = corner_factor(profile, trim.square_only).ok_or(TRIMMED)?;
+    if clearance > trim.reach * factor + NEAR {
+        Ok(())
+    } else {
+        Err(TRIMMED.to_owned())
+    }
+}
+
+/// The angles an arc starts at and turns through, the turn signed.
+fn arc_turn(geometry: &Value) -> Option<(f64, f64)> {
+    let start = number(geometry.get("start_angle"))?;
+    let stop = number(geometry.get("end_angle"))?;
+    Some((start, stop - start))
+}
+
+/// How far `p` is from the nearest curve of the profile. `None` for a curve not measured here.
+fn cap_clearance(p: P2, profile: &[&Value]) -> Option<f64> {
+    profile.iter().try_fold(f64::INFINITY, |nearest, geometry| {
+        let away = match geometry.get("kind").and_then(Value::as_str)? {
+            "line" => super::crossing::distance_to_edge(
+                p,
+                p2(geometry.get("start"))?,
+                p2(geometry.get("end"))?,
+            ),
+            kind @ ("arc" | "circle") => {
+                let c = p2(geometry.get("center"))?;
+                let r = number(geometry.get("radius"))?;
+                let to_circle = (super::sketch::distance(p, c) - r).abs();
+                if kind == "circle" {
+                    to_circle
+                } else {
+                    let (start, turn) = arc_turn(geometry)?;
+                    let angle = (p[1] - c[1]).atan2(p[0] - c[0]);
+                    let along = ((angle - start) * turn.signum()).rem_euclid(std::f64::consts::TAU);
+                    if along <= turn.abs() {
+                        to_circle
+                    } else {
+                        [start, start + turn]
+                            .into_iter()
+                            .map(|a| {
+                                let end = [c[0] + r * a.cos(), c[1] + r * a.sin()];
+                                super::sketch::distance(p, end)
+                            })
+                            .fold(f64::INFINITY, f64::min)
+                    }
+                }
+            }
+            _ => return None,
+        };
+        Some(nearest.min(away))
+    })
+}
+
+/// How much farther than at a right angle a blend can reach along a face, at the sharpest
+/// corner of `profile`. `None` when the profile's corners can't all be told, when a curved side
+/// meets the next at an angle, or when `square_only` and a corner is not a right angle.
+fn corner_factor(profile: &[&Value], square_only: bool) -> Option<f64> {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    /// How far (radians) a corner may be from smooth or square.
+    const TURN: f64 = 1e-3;
+    // Each end of each open curve: where it is, the way the curve leaves it, and whether it
+    // is straight.
+    let mut ends: Vec<(P2, P2, bool)> = Vec::new();
+    for geometry in profile {
+        match geometry.get("kind").and_then(Value::as_str)? {
+            "line" => {
+                let (a, b) = (p2(geometry.get("start"))?, p2(geometry.get("end"))?);
+                let length = super::sketch::distance(a, b);
+                if length <= NEAR {
+                    return None;
+                }
+                let way = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+                ends.push((a, way, true));
+                ends.push((b, [-way[0], -way[1]], true));
+            }
+            "arc" => {
+                let c = p2(geometry.get("center"))?;
+                let r = number(geometry.get("radius"))?;
+                let (start, turn) = arc_turn(geometry)?;
+                for (angle, sign) in [(start, turn.signum()), (start + turn, -turn.signum())] {
+                    let end = [c[0] + r * angle.cos(), c[1] + r * angle.sin()];
+                    let way = [-sign * angle.sin(), sign * angle.cos()];
+                    ends.push((end, way, false));
+                }
+            }
+            "circle" => {}
+            _ => return None,
+        }
+    }
+    let mut factor = 1.0_f64;
+    for (index, &(at, way, straight)) in ends.iter().enumerate() {
+        let mut met = ends
+            .iter()
+            .enumerate()
+            .filter(|(other, end)| *other != index && super::sketch::distance(end.0, at) <= NEAR);
+        let (Some((_, &(_, next, next_straight))), None) = (met.next(), met.next()) else {
+            return None;
+        };
+        let corner = (way[0] * next[0] + way[1] * next[1])
+            .clamp(-1.0, 1.0)
+            .acos();
+        if corner > PI - TURN {
+            continue;
+        }
+        if !straight || !next_straight || (square_only && (corner - FRAC_PI_2).abs() > TURN) {
+            return None;
+        }
+        factor = factor.max(1.0 / (corner / 2.0).tan());
+    }
+    factor.is_finite().then_some(factor)
 }
 
 fn minus(a: V3, b: V3) -> V3 {

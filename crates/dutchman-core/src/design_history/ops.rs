@@ -122,7 +122,7 @@ pub(super) fn project(
             payload(operation),
             feature,
             &plan.input_topologies,
-            sole_earlier_extrude(feature, plan),
+            shell_producer(feature, plan).as_ref(),
             binder,
         ),
         Some("sheet_metal") => {
@@ -644,13 +644,26 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
         "picks":{"kind":"unread"}}}})
 }
 
+/// The extrude whose faces a feature may name, and how far the fillets and chamfers between
+/// them can have trimmed those faces.
+fn shell_producer<'p>(feature: &str, plan: &'p Plan) -> Option<super::dress_up::Producer<'p>> {
+    let (id, blends) = sole_earlier_extrude(feature, plan)?;
+    // A binder of its own: these dimensions drive nothing in the feature being read.
+    let binder = Binder::new(&plan.design);
+    Some(super::dress_up::Producer {
+        id,
+        trim: blend_trim(&blends, &binder),
+    })
+}
+
 /// The one extrude whose body a feature meets: the only step before it that makes a body, and
 /// a new one. Fillets and chamfers between them trim that body's faces and leave each on its
-/// surface. A later step that could move one of its faces rules it out too, as the source
-/// states a face's surface only as the design ends.
-fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<&'p str> {
+/// surface, so they are returned with it. A later step that could move one of its faces rules
+/// it out too, as the source states a face's surface only as the design ends.
+fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<(&'p str, Vec<&'p Value>)> {
     let position = plan.positions.get(feature)?;
     let mut producer = None;
+    let mut blends = Vec::new();
     for (id, at) in &plan.positions {
         if id == feature {
             continue;
@@ -662,6 +675,9 @@ fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<&'p str> {
             continue;
         }
         if matches!(kind, "fillet" | "chamfer") {
+            if at < position {
+                blends.push(operation);
+            }
             continue;
         }
         if at > position {
@@ -680,7 +696,83 @@ fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<&'p str> {
             return None;
         }
     }
-    producer
+    Some((producer?, blends))
+}
+
+/// The sum of everything `blends` set back from an edge between faces at a right angle, and
+/// whether one of those setbacks holds only at a right angle. `None` when any size or law is
+/// one this does not read.
+fn blend_trim(blends: &[&Value], binder: &Binder<'_>) -> Option<(f64, bool)> {
+    let mut trim = (0.0, false);
+    for operation in blends {
+        let fillet = kind(operation)? == "fillet";
+        let value = payload(operation);
+        let (rows, typed) = match value.get("sets").and_then(Value::as_array) {
+            Some(sets) => (sets, true),
+            None => (value.get("groups").and_then(Value::as_array)?, false),
+        };
+        if rows.is_empty() {
+            return None;
+        }
+        for row in rows {
+            let weight = if typed {
+                row.pointer("/section/weight")
+            } else {
+                row.get("tangency_weight").filter(|v| !v.is_null())
+            };
+            if let Some(weight) = weight {
+                if binder.number(weight).ok()? != 1.0 {
+                    return None;
+                }
+            }
+            let section = row.get("section");
+            if section
+                .and_then(|section| section.get("profile"))
+                .is_some_and(|profile| super::json::kind(profile) != Some("circular"))
+            {
+                return None;
+            }
+            let law = match (typed, fillet) {
+                (true, true) => section?.get("size")?,
+                (true, false) => row.get("size")?,
+                (false, true) => row.get("radius")?,
+                (false, false) => row.get("spec")?,
+            };
+            let fields = if typed { payload(law) } else { law };
+            let read = |dimension: Option<&Value>| {
+                let number = binder.number(dimension?).ok()?.abs();
+                number.is_finite().then_some(number)
+            };
+            let one = |name: &str| {
+                read(if typed {
+                    Some(fields)
+                } else {
+                    fields.get(name)
+                })
+            };
+            let setback = match (super::json::kind(law)?, fillet) {
+                ("radius" | "constant", true) => one("radius")?,
+                // No setback of a chord-length fillet exceeds its chord times the corner
+                // factor the writer applies.
+                ("chord" | "chordal", true) => one("chord_length")?,
+                ("distance", false) => one("distance")?,
+                ("distances" | "two_distances", false) => {
+                    read(fields.get("first"))?.max(read(fields.get("second"))?)
+                }
+                ("distance_angle", false) => {
+                    let angle = read(fields.get("angle"))?;
+                    if angle >= std::f64::consts::FRAC_PI_2 {
+                        return None;
+                    }
+                    trim.1 = true;
+                    read(fields.get("distance"))? * angle.tan().max(1.0)
+                }
+                _ => return None,
+            };
+            trim.0 += setback;
+        }
+    }
+    Some(trim)
 }
 
 /// An unread join is unambiguous only before any possible body-producing feature.
@@ -3683,7 +3775,39 @@ mod sole_extrude_tests {
             plan.positions.insert((*id).to_owned(), at);
             plan.features.insert((*id).to_owned(), row.clone());
         }
-        sole_earlier_extrude("shell", &plan).map(str::to_owned)
+        sole_earlier_extrude("shell", &plan).map(|(id, _)| id.to_owned())
+    }
+
+    #[test]
+    fn the_setbacks_before_a_shell_add_up_and_an_unread_one_stops_it() {
+        let trim = |blends: &[Value]| {
+            let blends: Vec<&Value> = blends.iter().collect();
+            blend_trim(&blends, &Binder::new(&Value::Null))
+        };
+        let mm = |value: f64| json!({"kind":"literal","value":value});
+        let chamfer =
+            |size: Value| json!({"kind":"chamfer","value":{"sets":[{"edges":{},"size":size}]}});
+        let fillet = |size: Value| {
+            json!({"kind":"fillet","value":{"sets":[{"kind":"edges","edges":{},
+                "section":{"size":size}}]}})
+        };
+        assert_eq!(trim(&[]), Some((0.0, false)));
+        let distance = chamfer(json!({"kind":"distance","value":mm(3.0)}));
+        let radius = fillet(json!({"kind":"radius","value":mm(2.0)}));
+        assert_eq!(trim(&[distance.clone(), radius]), Some((5.0, false)));
+        let grouped = json!({"kind":"chamfer","value":{"groups":[{"edges":{},
+            "spec":{"kind":"two_distances","first":mm(1.0),"second":mm(4.0)}}]}});
+        assert_eq!(trim(&[grouped]), Some((4.0, false)));
+        let angled = chamfer(json!({"kind":"distance_angle",
+            "value":{"distance":mm(2.0),"angle":mm(0.5)}}));
+        assert_eq!(trim(&[angled]), Some((2.0, true)));
+        for unread in [
+            chamfer(json!({"kind":"native","value":"x"})),
+            fillet(json!({"kind":"variable","value":{}})),
+            json!({"kind":"fillet","value":{}}),
+        ] {
+            assert_eq!(trim(&[distance.clone(), unread]), None);
+        }
     }
 
     #[test]

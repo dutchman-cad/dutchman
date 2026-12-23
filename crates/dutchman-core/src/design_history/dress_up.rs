@@ -5,12 +5,21 @@ use super::parameters::Binder;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+/// The extrude that made the body a shell meets.
+pub(super) struct Producer<'p> {
+    pub(super) id: &'p str,
+    /// What the fillets and chamfers after it can have trimmed from each of its faces (mm),
+    /// and whether that holds only where its faces meet at right angles. `None` when one of
+    /// their sizes is not read.
+    pub(super) trim: Option<(f64, bool)>,
+}
+
 pub(super) fn project(
     family: &str,
     op: &Value,
     feature: &str,
     topologies: &[Value],
-    sole_extrude: Option<&str>,
+    sole_extrude: Option<&Producer<'_>>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
     let faces = match family {
@@ -265,14 +274,14 @@ pub(super) fn project(
     };
     Ok((
         json!({"kind": if family == "offset" { "move_face" } else { family }, "value": row}),
-        producer.map(str::to_owned).into_iter().collect(),
+        producer.map(|p| p.id.to_owned()).into_iter().collect(),
     ))
 }
 
 /// Faces that the source names only by the extrude that made them. The name states no cap or
 /// side, so each pick carries the surface the source states for it. The writer matches that
 /// surface against the faces of the rebuilt extrude.
-fn produced_faces(selection: &Value, producer: &str) -> Result<Value, String> {
+fn produced_faces(selection: &Value, producer: &Producer<'_>) -> Result<Value, String> {
     const UNNAMED: &str = "shell requires faces from its own input topology";
     super::ops::refuse_stated(selection, &["at", "picks", "native"], &[])?;
     let picks = selection
@@ -302,7 +311,7 @@ fn produced_faces(selection: &Value, producer: &str) -> Result<Value, String> {
         {
             return Err(UNNAMED.into());
         }
-        if name.get("feature").and_then(Value::as_str) != Some(producer) {
+        if name.get("feature").and_then(Value::as_str) != Some(producer.id) {
             return Err("its removed face was not made by the extrude before it".into());
         }
         let surface = pick
@@ -314,7 +323,14 @@ fn produced_faces(selection: &Value, producer: &str) -> Result<Value, String> {
             )?;
         surfaces.push(surface.clone());
     }
-    Ok(json!({"kind":"produced","value":{"feature":producer,"surfaces":surfaces}}))
+    let (reach, square_only) = producer.trim.ok_or(
+        "a fillet or chamfer between its extrude and it has a size that is not read, so its \
+         removed face cannot be found by its surface",
+    )?;
+    Ok(
+        json!({"kind":"produced","value":{"feature":producer.id,"surfaces":surfaces,
+        "reach":reach,"square_only":square_only}}),
+    )
 }
 fn single_set(op: &Value) -> Result<&Value, String> {
     match op.get("sets").and_then(Value::as_array).map(Vec::as_slice) {

@@ -209,7 +209,11 @@ fn produced(change: impl FnOnce(&mut Value)) -> Result<(Value, Vec<String>), Str
             "normal":{"x":0.0,"y":0.0,"z":1.0}}}}]}});
     change(&mut op);
     let design = json!({});
-    project("shell", &op, "f", &[], Some("block"), &Binder::new(&design))
+    let block = Producer {
+        id: "block",
+        trim: Some((0.0, false)),
+    };
+    project("shell", &op, "f", &[], Some(&block), &Binder::new(&design))
 }
 
 #[test]
@@ -251,4 +255,28 @@ fn a_face_that_its_name_and_surface_do_not_settle_is_refused() {
         .unwrap_err(),
         "shell requires faces from its own input topology"
     );
+}
+
+#[test]
+fn a_named_face_is_refused_when_a_blend_before_the_shell_has_an_unread_size() {
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"face","feature":"block"}}},
+        "witness":{"surface":{"kind":"plane","origin":{"x":0.0,"y":0.0,"z":4.0},
+            "normal":{"x":0.0,"y":0.0,"z":1.0}}}}]}});
+    let mut op = operands("shell");
+    op["removed"] = selection;
+    let block = Producer {
+        id: "block",
+        trim: None,
+    };
+    let why = project(
+        "shell",
+        &op,
+        "f",
+        &[],
+        Some(&block),
+        &Binder::new(&json!({})),
+    )
+    .unwrap_err();
+    assert!(why.contains("a size that is not read"), "{why}");
 }
