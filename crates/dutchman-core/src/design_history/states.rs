@@ -1210,6 +1210,24 @@ fn sample_input(state: &StoredState) -> Option<Value> {
                     {
                         fields.insert("ends_vertices".to_owned(), ends.clone());
                     }
+                    // Faces that run on tangentially leave a blend nothing to take.
+                    if let [first, second] = beside.as_slice() {
+                        let surface = |face: &str| {
+                            let id = text(faces.get(face)?, "surface")?;
+                            surfaces.get(id.as_str())?.pointer("/geometry/value")
+                        };
+                        let tangent = first != second
+                            && placement(edge_body)
+                                .zip(surface(first))
+                                .zip(surface(second))
+                                .zip(fields.get("interior"))
+                                .is_some_and(|(((transform, a), b), point)| {
+                                    crate::input_edges::tangent_faces(transform, a, b, point)
+                                });
+                        if tangent {
+                            fields.insert("smooth".to_owned(), json!(true));
+                        }
+                    }
                 }
                 sampled.push(sample);
             }
