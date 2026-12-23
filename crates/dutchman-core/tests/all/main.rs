@@ -2,6 +2,7 @@ mod alibre;
 mod archive_parallel;
 mod camtools_cc0;
 mod decode;
+mod freecad_external_geometry;
 mod freecad_links;
 mod onshape;
 mod preflight;

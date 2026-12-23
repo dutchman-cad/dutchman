@@ -38,6 +38,7 @@ pub(crate) mod configuration;
 mod datum;
 mod dress_up;
 mod extent;
+pub(crate) mod external_geometry;
 mod helix;
 pub mod hidden;
 mod hole;
@@ -556,6 +557,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             ),
         }
     }
+    external_geometry::annotate(ir, &outputs_index, &design, &mut out.entities);
     // 3D sketches no timeline row binds stay reference geometry the same way: a later feature
     // may name their curves, and an owner whose own sketch has no stated plane still leaves them.
     for record in json::rows(&design, "spatial_sketches") {

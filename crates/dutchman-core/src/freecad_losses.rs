@@ -1,7 +1,11 @@
 //! Name unsupported FreeCAD relationships from cadmpeg records, never native bytes.
+use crate::design_history::external_geometry::LINK_PROPERTY;
 use crate::{Report, Severity};
+use cadmpeg_ir::design::dimension::Dimension;
+use cadmpeg_ir::design::options::NativeOption;
 use cadmpeg_ir::CadIr;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 pub(crate) fn record(ir: &CadIr, report: &mut Report) {
     let Some(native) = ir.native.namespace("fcstd") else {
@@ -10,6 +14,15 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
     let Some(objects) = native.arenas().get("objects") else {
         return;
     };
+    let stated: BTreeSet<&str> = ir
+        .design
+        .sketch_entities
+        .iter()
+        .filter_map(|entity| match entity.source_settings.get(LINK_PROPERTY)? {
+            NativeOption::Text(Dimension::Literal(property)) => Some(property.as_str()),
+            _ => None,
+        })
+        .collect();
     for object in objects {
         let name = object
             .field("name")
@@ -49,6 +62,12 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
             if !populated {
                 continue;
             }
+            // The design layer states these references, so the writer says what became of each.
+            if property_name.as_str() == Some("ExternalGeometry")
+                && (!links_something(property) || stated.contains(property.id()))
+            {
+                continue;
+            }
             match property_name.as_str() {
                 Some("ExternalGeometry" | "CarbonCopy") => emit("freecad/sketch-reference", "associative sketch reference (external geometry or carbon copy)"),
                 Some("ExpressionEngine") => emit("freecad/expression-binding", "source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert"),
@@ -57,4 +76,15 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
             }
         }
     }
+}
+
+/// Whether a link list property holds a link; an empty list is saved with its own tag.
+fn links_something(property: &cadmpeg_ir::native::NativeRecord) -> bool {
+    property.field("values").is_none_or(|values| {
+        values.as_array().is_some_and(|values| {
+            values
+                .iter()
+                .any(|value| value.get("tag").and_then(Value::as_str) == Some("Link"))
+        })
+    })
 }
