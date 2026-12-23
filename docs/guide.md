@@ -2159,6 +2159,13 @@ opens as an open surface, or when SolidCraft can't measure a volume for it.
 With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
 we couldn't read. Faces that SolidCraft merges are not missing.
 
+Many files also keep a preview of the part for the screen. With SolidCraft installed, we compare
+the result with it, since we can miss a whole body without noticing. When the preview is clearly
+larger, or has clearly more area, the result is partial too: "geometry is missing from "Cover":
+the preview in the file has an area of 900.0 mm², the result only 700.0 mm². Export the part as
+STEP from the program that made it to get the whole shape." We don't compare them when the
+preview may show something else, such as another configuration or hidden bodies.
+
 A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
 code. The result line then starts with "incomplete" and names the part.
 

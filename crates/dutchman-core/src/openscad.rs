@@ -138,6 +138,7 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: Some(Arc::new(document)),
     })

@@ -116,6 +116,8 @@ impl Copies<'_> {
                     assembly: None,
                     source_step: part.source_step.clone(),
                     configuration_geometry: Default::default(),
+                    // A reflection keeps the sides of the box and the area.
+                    preview: part.preview,
                     merge_bodies: part.merge_bodies,
                     openscad: part.openscad.clone(),
                 };
@@ -593,5 +595,53 @@ mod tests {
         {
             assert_eq!(after.sense, reverse(before.sense));
         }
+    }
+
+    /// Fails when the copies lose the measures: a part whose history was partly kept is judged
+    /// by its copy, and would never be compared with its display mesh.
+    #[test]
+    fn copies_and_mirrored_copies_keep_the_measures_of_the_display_mesh() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/synthetic_cube.ipt");
+        let mut part = dutchman_core::read(
+            dutchman_core::Format::InventorPart,
+            &path,
+            &mut Report::default(),
+        )
+        .unwrap();
+        part.preview = Some(dutchman_core::Preview {
+            size: [1.0, 2.0, 3.0],
+            area: 22.0,
+            corners: [1.0, 2.0, 3.0],
+            apart: 0.0,
+        });
+        let expected = part.preview;
+        let place = |transform| dutchman_core::Placement {
+            unproven: false,
+            name: None,
+            part: 0,
+            transform,
+            hidden: false,
+        };
+        let plain = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let assembly = Assembly {
+            own_part: None,
+            parts: vec![part],
+            definitions: vec![],
+            identities: vec![],
+            placements: vec![place(plain), place(MIRROR_X)],
+            joints: vec![],
+            left_out: vec![],
+            held: vec![],
+            joint_notes: vec![],
+            stored_placements: vec![],
+        };
+        let prepared = prepare(&assembly, true, &mut Report::default()).unwrap();
+        assert_eq!(prepared.parts.len(), 2);
+        assert!(prepared.parts.iter().all(|part| part.preview == expected));
     }
 }

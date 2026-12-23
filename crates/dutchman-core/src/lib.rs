@@ -56,6 +56,8 @@ pub mod parts;
 pub mod placement;
 mod plain_notes;
 pub mod preflight;
+mod preview;
+pub use preview::{Preview, PREVIEW_CORNER_MM};
 mod progress;
 pub mod progress_words;
 mod refusal;
@@ -121,6 +123,9 @@ pub struct Model {
     /// Resolved configuration geometry retained before selecting the saved state.
     pub configuration_geometry:
         std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>>,
+    /// The measures of the part's display mesh, taken before the mesh was released; see
+    /// [`Model::display_preview`].
+    pub preview: Option<Preview>,
 }
 
 impl Model {
@@ -208,10 +213,10 @@ impl Model {
 }
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::{
-    AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
-    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry, Mode,
-    Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
-    HISTORY_CUT,
+    AppearanceLoss, Area, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput,
+    FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss,
+    MissingGeometry, Mode, Outcome, OutputMatch, PartHistory, PreviewArea, PreviewSize, Report,
+    RestImported, Severity, Size, SourceError, Stage, HISTORY_CUT,
 };
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native

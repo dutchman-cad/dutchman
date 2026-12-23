@@ -2724,6 +2724,12 @@ pub(crate) struct Opened {
     pub faces: Option<u64>,
     /// The valid volumes together, in cubic millimeters.
     pub volume: f64,
+    /// The sides of the box around all bodies, in millimeters; `None` when SolidCraft gives no
+    /// box for one of them.
+    pub size: Option<[f64; 3]>,
+    /// The areas of all bodies together, in square millimeters; `None` when SolidCraft gives
+    /// none for one of them.
+    pub area: Option<f64>,
     /// SolidCraft says that it left out or couldn't import some of the geometry.
     pub omitted: bool,
 }
@@ -2752,6 +2758,28 @@ impl Opened {
                 .zip(body.faces)
                 .map(|(all, faces)| all.saturating_add(faces));
         }
+        opened.area = eval
+            .bodies
+            .iter()
+            .map(|body| body.area.filter(|area| area.is_finite()))
+            .sum::<Option<f64>>()
+            .filter(|_| !eval.bodies.is_empty());
+        let mut boxes = eval.bodies.iter().map(|body| body.bounds);
+        opened.size = boxes
+            .next()
+            .flatten()
+            .and_then(|first| {
+                boxes.try_fold(first, |(low, high), next| {
+                    let (next_low, next_high) = next?;
+                    let least = |axis: usize| Some(low.get(axis)?.min(*next_low.get(axis)?));
+                    let most = |axis: usize| Some(high.get(axis)?.max(*next_high.get(axis)?));
+                    Some((
+                        [least(0)?, least(1)?, least(2)?],
+                        [most(0)?, most(1)?, most(2)?],
+                    ))
+                })
+            })
+            .map(|(low, high)| [high[0] - low[0], high[1] - low[1], high[2] - low[2]]);
         opened
     }
 }
@@ -5914,8 +5942,30 @@ mod cli_tests {
                 closed_without_volume: 1,
                 faces: Some(15),
                 volume: 1000.0,
+                size: None,
+                area: None,
                 omitted: true,
             }
+        );
+        // The box goes around all bodies and the areas add up; both are unknown when one body
+        // has none.
+        let measured = |second: serde_json::Value| {
+            let eval = parse(&serde_json::json!({"bodies": [
+                {"volume_mm3": 6.0, "area_mm2": 22.0, "bbox": {"min": [0, 0, 0], "max": [1, 2, 3]}},
+                second,
+            ]}))
+            .unwrap();
+            let opened = super::Opened::of(&eval);
+            (opened.size, opened.area)
+        };
+        assert_eq!(
+            measured(serde_json::json!({"volume_mm3": 4.0, "area_mm2": 18.0,
+                "bbox": {"min": [-4, 0, 0], "max": [0, 1, 1]}})),
+            (Some([5.0, 2.0, 3.0]), Some(40.0))
+        );
+        assert_eq!(
+            measured(serde_json::json!({"volume_mm3": 1.0})),
+            (None, None)
         );
         // An older SolidCraft that doesn't count faces leaves the count open.
         let eval = parse(&serde_json::json!({"bodies": [{"volume_mm3": 1.0}]})).unwrap();
