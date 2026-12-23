@@ -42,6 +42,10 @@ class World:
         self.normal = None  # the outward normal of the picked face, when a test needs one
         self.setback = 0.0
         self.flip_xz = False  # an XZ plane whose second axis points the other way
+        self.solid = None  # (faces, edges) of the first body, for tests of picks
+        self.face_turn = 0.0  # degrees Fusion turns a sketch made on a face
+        self.face_mirrored = False  # a face sketch whose normal points into the solid
+        self.angle_sense = 1  # which way setByAngle and setByTangent count
         self.rejected_expressions = set()
         self.made_parameters = []  # user parameters, in order
         self.refused_names = {'H', 'R', 'T', 'W', 'A', 'mm', 'in', 'PI', 'deg', 'Gauss'}
@@ -113,6 +117,10 @@ class Vector3D(Strict):
 
 class ValueInput(Strict):
     _fields = ('text',)
+
+    @staticmethod
+    def createByReal(number):
+        return ValueInput(text=repr(float(number)))
 
     @staticmethod
     def createByString(text):
@@ -518,7 +526,7 @@ class Plane(Strict):
 
 
 class PlaneGeometry(Strict):
-    _fields = ('normal',)
+    _fields = ('normal', 'origin')
 
 
 class Sketch(Deletable):
@@ -576,8 +584,21 @@ class Sketches(Strict):
 
     def add(self, plane):
         WORLD.log('sketches.add', plane)
-        x, y = Vector3D.create(*plane.x), Vector3D.create(*plane.y)
-        sketch = Sketch(xDirection=x, yDirection=y, origin=plane.origin, curves=[],
+        if isinstance(plane, FlatFace):
+            sketch = self.addWithoutEdges(plane)
+            for one, two in zip(plane.corners, plane.corners[1:] + plane.corners[:1]):
+                sketch.curve(startSketchPoint=sketch_point(sketch.modelToSketchSpace(one)),
+                             endSketchPoint=sketch_point(sketch.modelToSketchSpace(two)))
+            return sketch
+        return self.made(plane.origin, plane.x, plane.y)
+
+    def addWithoutEdges(self, face):
+        WORLD.log('sketches.addWithoutEdges', face)
+        return self.made(*face.sketch_frame())
+
+    def made(self, origin, x, y):
+        x, y = Vector3D.create(*x), Vector3D.create(*y)
+        sketch = Sketch(xDirection=x, yDirection=y, origin=origin, curves=[],
                         isComputeDeferred=False, healthState=0)
         sketch.sketchCurves = SketchCurves(
             sketchLines=Lines(sketch=sketch), sketchCircles=Circles(sketch=sketch),
@@ -602,6 +623,49 @@ class PlaneInput(Strict):
         self.made = (origin, base.x, base.y, n)
         return 'setByOffset' not in WORLD.reject
 
+    def finish(self, origin, normal):
+        x = _unit(_cross(normal, (0, 0, 1) if abs(normal[2]) < 0.9 else (1, 0, 0)))
+        self.made = (origin, x, _cross(normal, x), Vector3D.create(*normal))
+        return True
+
+    def setByTwoPlanes(self, a, b):
+        WORLD.log('setByTwoPlanes')
+        return self.finish(*middle_of(plane_of(a), plane_of(b)))
+
+    def setByAngle(self, line, angle, base):
+        WORLD.log('setByAngle', angle.text)
+        point, along = line_of(line)
+        normal = spun(plane_of(base)[1], along, WORLD.angle_sense * degrees_of(angle.text))
+        return self.finish(point, _unit(normal))
+
+    def setByTangent(self, face, angle, base):
+        WORLD.log('setByTangent', angle.text)
+        surface = face.geometry
+        axis = _xyz(surface.axis)
+        start = plane_of(base)[1]
+        if abs(_dot(start, axis)) > 1e-9:
+            return False
+        normal = spun(start, axis, WORLD.angle_sense * degrees_of(angle.text))
+        origin = tuple(o + surface.radius * n for o, n in zip(_xyz(surface.origin), normal))
+        return self.finish(origin, normal)
+
+    def setByDistanceOnPath(self, path, distance):
+        WORLD.log('setByDistanceOnPath', float(distance.text))
+        path = path[1] if isinstance(path, tuple) else path
+        a, along = line_of(path)
+        line = path.worldGeometry if isinstance(path, Curve) else None
+        end = _xyz(line.endPoint) if line else _xyz(path.endVertex.geometry)
+        t = float(distance.text)
+        return self.finish(tuple(a[i] + (end[i] - a[i]) * t for i in range(3)), along)
+
+    def setByTwoEdges(self, a, b):
+        WORLD.log('setByTwoEdges')
+        (oa, da), (ob, db) = line_of(a), line_of(b)
+        normal = _cross(da, db)
+        if math.hypot(*normal) < 1e-9:
+            normal = _cross(da, [ob[i] - oa[i] for i in range(3)])
+        return self.finish(oa, _unit(normal))
+
     def setByThreePoints(self, a, b, c):
         WORLD.log('setByThreePoints')
         # The points are drawn on the XY plane's sketch, so their places are model places.
@@ -620,6 +684,67 @@ class PlaneInput(Strict):
         return True
 
 
+def _unit(v):
+    size = math.sqrt(sum(value * value for value in v))
+    return tuple(value / size for value in v)
+
+
+def _cross(u, v):
+    return (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+
+
+def _dot(u, v):
+    return sum(a * b for a, b in zip(u, v))
+
+
+def _xyz(p):
+    return (p.x, p.y, p.z)
+
+
+def plane_of(entity):
+    """(point, unit normal) of a construction plane or a flat face, in cm."""
+    if isinstance(entity, FlatFace):
+        return _xyz(entity.pointOnFace), entity.normal
+    return _xyz(entity.geometry.origin), _xyz(entity.geometry.normal)
+
+
+def line_of(entity):
+    """(point, unit direction) of an edge, sketch line, or construction axis."""
+    if isinstance(entity, Axis):
+        return _xyz(entity.geometry.origin), _xyz(entity.geometry.direction)
+    if isinstance(entity, Curve):
+        line = entity.worldGeometry
+        a, b = _xyz(line.startPoint), _xyz(line.endPoint)
+    else:
+        a, b = _xyz(entity.startVertex.geometry), _xyz(entity.endVertex.geometry)
+    return a, _unit([b[i] - a[i] for i in range(3)])
+
+
+def spun(v, axis, degrees):
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    across = _cross(axis, v)
+    return tuple(v[i] * c + across[i] * s + axis[i] * _dot(axis, v) * (1 - c) for i in range(3))
+
+
+def middle_of(first, second):
+    (oa, na), (ob, nb) = first, second
+    if math.hypot(*_cross(na, nb)) < 1e-9:
+        height = _dot([ob[i] - oa[i] for i in range(3)], na)
+        return tuple(oa[i] + na[i] * height / 2 for i in range(3)), na
+    along = _unit(_cross(na, nb))
+    # A point of both planes.
+    da, db = _dot(oa, na), _dot(ob, nb)
+    second_axis, third = _cross(nb, along), _cross(along, na)
+    point = tuple((da * second_axis[i] + db * third[i]) / _dot(na, second_axis) for i in range(3))
+    sense = 1 if _dot(na, nb) > 0 else -1
+    return point, _unit([na[i] + sense * nb[i] for i in range(3)])
+
+
+def degrees_of(text):
+    """An angle text of the runtime, with numbers or parameters inside."""
+    return math.degrees(WORLD.compute(text))
+
+
 def evaluate(text):
     """Offsets in the tests are numbers with a unit, possibly negated."""
     sign = 1
@@ -634,7 +759,8 @@ def evaluate(text):
 
 def plane(origin, x, y, normal):
     return Plane(origin=origin, x=x, y=y, healthState=0,
-                 geometry=PlaneGeometry(normal=Vector3D.create(*normal)))
+                 geometry=PlaneGeometry(normal=Vector3D.create(*normal),
+                                        origin=Point3D.create(*origin)))
 
 
 class ConstructionPlanes(Strict):
@@ -656,29 +782,41 @@ class Axis(Deletable):
     _fields = ('name', 'healthState', 'geometry')
 
 
-def axis(direction):
+def axis(direction, origin=(0, 0, 0)):
     return Axis(healthState=0, geometry=AxisGeometry(direction=Vector3D.create(*direction),
-                                                     origin=Point3D.create()))
+                                                     origin=Point3D.create(*origin)))
 
 
 class AxisInput(Strict):
-    _fields = ()
+    _fields = ('made',)
+
+    def finish(self, origin, direction):
+        self.made = (origin, _unit(direction))
+        return True
 
     def setByTwoPoints(self, a, b):
         WORLD.log('setByTwoPoints')
-        return True
+        # A sketch point of the XY sketch is at its model place, as a vertex is.
+        first, second = _xyz(a.geometry), _xyz(b.geometry)
+        return self.finish(first, [second[i] - first[i] for i in range(3)])
 
     def setByEdge(self, edge):
         WORLD.log('setByEdge')
-        return True
+        return self.finish(*line_of(edge))
 
     def setByCircularFace(self, face):
         WORLD.log('setByCircularFace')
-        return True
+        return self.finish(_xyz(face.geometry.origin), _xyz(face.geometry.axis))
 
     def setByTwoPlanes(self, a, b):
         WORLD.log('setByTwoPlanes')
-        return True
+        (oa, na), (ob, nb) = plane_of(a), plane_of(b)
+        point = middle_of((oa, na), (ob, nb))[0]
+        return self.finish(point, _cross(na, nb))
+
+    def setByPerpendicularAtPoint(self, face, point):
+        WORLD.log('setByPerpendicularAtPoint')
+        return self.finish(_xyz(point.geometry), plane_of(face)[1])
 
 
 class ConstructionAxes(Strict):
@@ -688,7 +826,8 @@ class ConstructionAxes(Strict):
         return AxisInput()
 
     def add(self, spec):
-        return self.design.timeline.add(axis((0, 0, 1)))
+        origin, direction = spec.made
+        return self.design.timeline.add(axis(direction, origin))
 
 
 class PhysicalProperties(Strict):
@@ -729,6 +868,8 @@ class Body(Strict):
 
     @property
     def faces(self):
+        if WORLD.solid and self._picked():
+            return Faces(WORLD.solid[0])
         # The picked face, then plain fillers up to the measured face count.
         count = self._measure('faces')
         picked = [face_of(self, (0, 0, 1))] if self._picked() else []
@@ -738,6 +879,8 @@ class Body(Strict):
     def edges(self):
         if self.wire is not None:
             return Items(items=[self.wire.edge()])
+        if WORLD.solid and self._picked():
+            return list(WORLD.solid[1])
         return [edge_of(self)] if self._picked() else []
 
     def pointContainment(self, point):
@@ -812,6 +955,120 @@ def face_of(owner, normal):
                 geometry=Cylinder(surfaceType='cylinder', origin=Point3D.create(),
                                   axis=Vector3D.create(0, 0, 1)),
                 pointOnFace=Point3D.create(), edges=[])
+
+
+class FlatEvaluator(Strict):
+    """A parallelogram: a corner and two sides, in cm."""
+    _fields = ('corner', 'u', 'v', 'normal')
+
+    def getParameterAtPoint(self, point):
+        arm = [value - corner for value, corner in zip(_xyz(point), self.corner)]
+        if abs(_dot(arm, self.normal)) > 1e-4:
+            return False, None
+        return True, (_dot(arm, self.u) / _dot(self.u, self.u),
+                      _dot(arm, self.v) / _dot(self.v, self.v))
+
+    def isParameterOnFace(self, uv):
+        return all(-1e-9 <= value <= 1 + 1e-9 for value in uv)
+
+    def getPointAtParameter(self, uv):
+        return True, Point3D.create(*[self.corner[i] + self.u[i] * uv[0] + self.v[i] * uv[1]
+                                      for i in range(3)])
+
+    def getNormalAtPoint(self, point):
+        return True, Vector3D.create(*self.normal)
+
+
+class Surface(Strict):
+    _fields = ('surfaceType', 'origin', 'axis', 'radius')
+
+
+class FlatFace(Strict):
+    """A rectangle with the outward normal u x v, in cm."""
+    _fields = ('evaluator', 'entityToken', 'geometry', 'pointOnFace', 'edges', 'normal',
+               'corners')
+
+    def sketch_frame(self):
+        normal = self.normal
+        x = spun(_unit(self.evaluator.u), normal, WORLD.face_turn)
+        y = _cross(normal, x)
+        if WORLD.face_mirrored:
+            y = tuple(-value for value in y)
+        return _xyz(self.pointOnFace), x, y
+
+
+def flat_face(corner, u, v):
+    normal = _unit(_cross(u, v))
+    at = lambda s, t: Point3D.create(*[corner[i] + u[i] * s + v[i] * t for i in range(3)])
+    return FlatFace(evaluator=FlatEvaluator(corner=corner, u=u, v=v, normal=normal),
+                    entityToken=WORLD.token(), geometry=Surface(surfaceType='plane'),
+                    pointOnFace=at(0.5, 0.5), edges=[], normal=normal,
+                    corners=[at(0, 0), at(1, 0), at(1, 1), at(0, 1)])
+
+
+class RoundEvaluator(Strict):
+    """An upright cylinder's side."""
+    _fields = ('centre', 'radius', 'low', 'high', 'at')
+
+    def getParameterAtPoint(self, point):
+        x, y, z = _xyz(point)
+        off = abs(math.hypot(x - self.centre[0], y - self.centre[1]) - self.radius)
+        self.at = point
+        return off <= 1e-4 and self.low - 1e-4 <= z <= self.high + 1e-4, 'uv'
+
+    def isParameterOnFace(self, uv):
+        return True
+
+    def getPointAtParameter(self, uv):
+        return True, self.at
+
+
+def round_face(centre, radius, low, high):
+    return Face(evaluator=RoundEvaluator(centre=centre, radius=radius, low=low, high=high),
+                entityToken=WORLD.token(), edges=[],
+                geometry=Surface(surfaceType='cylinder', radius=radius,
+                                 origin=Point3D.create(centre[0], centre[1], low),
+                                 axis=Vector3D.create(0, 0, 1)))
+
+
+class SegmentEvaluator(Strict):
+    _fields = ('a', 'b')
+
+    def getParameterAtPoint(self, point):
+        along = [b - a for a, b in zip(self.a, self.b)]
+        arm = [value - a for value, a in zip(_xyz(point), self.a)]
+        t = _dot(arm, along) / _dot(along, along)
+        off = math.dist(_xyz(point), [a + t * d for a, d in zip(self.a, along)])
+        return off <= 1e-4, t
+
+    def getParameterExtents(self):
+        return True, 0.0, 1.0
+
+    def getPointAtParameter(self, t):
+        return True, Point3D.create(*[a + t * (b - a) for a, b in zip(self.a, self.b)])
+
+
+def segment(a, b):
+    return Edge(evaluator=SegmentEvaluator(a=a, b=b), entityToken=WORLD.token(),
+                startVertex=Vertex(geometry=Point3D.create(*a)),
+                endVertex=Vertex(geometry=Point3D.create(*b)), faces=[],
+                geometry=Line3D(curveType='line'))
+
+
+def box_solid(low, high):
+    """The faces and edges of a box, in cm."""
+    (a, b, c), (d, e, f) = low, high
+    w, h, t = d - a, e - b, f - c
+    faces = [flat_face((a, b, f), (w, 0, 0), (0, h, 0)),  # top
+             flat_face((a, b, c), (0, h, 0), (w, 0, 0)),  # bottom
+             flat_face((d, b, c), (0, h, 0), (0, 0, t)),  # +X
+             flat_face((a, b, c), (0, 0, t), (0, h, 0)),  # -X
+             flat_face((a, e, c), (0, 0, t), (w, 0, 0)),  # +Y
+             flat_face((a, b, c), (w, 0, 0), (0, 0, t))]  # -Y
+    edges = [segment((x, y, c), (x, y, f)) for x in (a, d) for y in (b, e)]
+    edges += [segment((a, y, z), (d, y, z)) for y in (b, e) for z in (c, f)]
+    edges += [segment((x, b, z), (x, e, z)) for x in (a, d) for z in (c, f)]
+    return faces, edges
 
 
 class EdgeEvaluator(Strict):
@@ -1715,6 +1972,9 @@ class Documents(Strict):
 
     def add(self, kind):
         self.application.activeProduct = make_design()
+        if WORLD.solid:
+            # The part the picks are on.
+            self.application.activeProduct.rootComponent.bRepBodies.append(body())
 
 
 class UserInterface(Strict):
@@ -1804,7 +2064,9 @@ def install():
     fusion.SweepOrientationTypes = constants(ParallelOrientationType='parallel')
     fusion.SurfaceContinuityTypes = constants(CurvatureSurfaceContinuityType='curvature')
     fusion.ChamferCornerTypes = constants(MiterChamferCornerType='miter')
-    core.SurfaceTypes = constants(CylinderSurfaceType='cylinder', PlaneSurfaceType='plane')
+    core.SurfaceTypes = constants(CylinderSurfaceType='cylinder', PlaneSurfaceType='plane',
+                                  ConeSurfaceType='cone', SphereSurfaceType='sphere',
+                                  TorusSurfaceType='torus')
     core.Matrix3D = Matrix3D
     fusion.TemporaryBRepManager = TemporaryBRepManager
     core.Curve3DTypes = constants(Line3DCurveType='line')

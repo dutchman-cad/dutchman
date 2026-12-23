@@ -766,6 +766,10 @@ class Ctx:
         self.sketches = {}
         self.frames = {}  # construction feature id -> plane frame
         self.lines = {}  # construction feature id -> (origin, direction)
+        self.loose = set()  # plane references whose sketch directions cannot be told
+        self.loose_frames = set()  # construction plane feature ids like that
+        self.loose_lines = set()  # construction axis feature ids with such a direction
+        self.resolving = []  # the built planes being resolved
         self.parameters = {}  # source name -> saved parameter
         self.renames = {}  # source name -> Fusion name
         self.parameter_names = set()  # every Fusion name a parameter has or is to have
@@ -1083,7 +1087,7 @@ class Ctx:
             return add(origin, scale(unit(cross(x, y)), distance)), x, y
         if kind == 'construction' and ref.get('feature') in self.frames and not ref.get('placement'):
             return self.frames[ref['feature']]
-        raise Unsupported('this kind of sketch plane is not supported yet')
+        return derived_frame(self, ref, depth)
 
     def origin_plane(self, name):
         return {'XY': self.root.xYConstructionPlane, 'XZ': self.root.xZConstructionPlane,
@@ -1118,24 +1122,26 @@ class Ctx:
         key = json.dumps(ref, sort_keys=True)
         if key in self.planes:
             return self.planes[key]
+        if kind in DERIVED_PLANES:
+            made = derived_plane(self, ref, label)
         # World-axis normals of the three origin planes: XY +Z, XZ +Y, YZ +X.
-        if kind == 'offset' and ref['base'].get('type') == 'origin':
+        elif kind == 'offset' and ref['base'].get('type') == 'origin':
             self.frame(ref['base'])
             made = self.offset_plane(ref['base']['name'], ref['distance'], 1, label)
         else:
-            origin, x, y = self.frame(ref)
-            normal = unit(cross(x, y))
-            made = None
-            for name, axis in (('YZ', 0), ('XZ', 1), ('XY', 2)):
-                if abs(abs(normal[axis]) - 1) < 1e-9:
-                    distance = origin[axis]
-                    if abs(distance) < 1e-9:
-                        return self.origin_plane(name)
-                    made = self.offset_plane(name, plain(distance) + ' mm', 1, label)
-            if made is None:
-                made = self.three_point_plane(origin, x, y, label)
+            made = self.fixed_plane(*self.frame(ref), label)
         self.planes[key] = made
         return made
+
+    def fixed_plane(self, origin, x, y, label):
+        """A plane at a frame, as an origin plane, an offset of one, or through three points."""
+        normal = unit(cross(x, y))
+        for name, axis in (('YZ', 0), ('XZ', 1), ('XY', 2)):
+            if abs(abs(normal[axis]) - 1) < 1e-9:
+                if abs(origin[axis]) < 1e-9:
+                    return self.origin_plane(name)
+                return self.offset_plane(name, plain(origin[axis]) + ' mm', 1, label)
+        return self.three_point_plane(origin, x, y, label)
 
     def three_point_plane(self, origin, x, y, label):
         sketch = self.root.sketches.add(self.root.xYConstructionPlane)
@@ -1169,6 +1175,9 @@ class Ctx:
             return self.numbers(ref['origin']), self.numbers(ref['dir'], '')
         if kind == 'construction' and ref.get('feature') in self.lines:
             return self.lines[ref['feature']]
+        if kind == 'model':
+            origin, direction, _ = geo_line(self, ref['geo'])
+            return origin, positive_direction(direction)
         if ref.get('sketch') is not None:
             info = self.sketches.get(ref['sketch'])
         if kind == 'sketch_line' and info:
@@ -1246,6 +1255,759 @@ class Ctx:
             self.name_bodies(row, before)
         self.objects[row['id']] = made
         self.names[row.get('name') or row['type']] = made
+
+
+# --- planes, lines, and points -------------------------------------------------------------
+# Resolved as SolidCraft resolves them (crates/doc/src/construct.rs and the constructions it
+# calls). A plane is "loose" when the saved sketch directions on it follow how the modeler ran
+# an edge or an axis, which Fusion cannot tell: the plane is certain, a sketch on it is not.
+
+PLANE_TOLERANCE = 1e-6  # sine of an angle, and mm
+PARALLEL = 1e-9  # sine of an angle
+DERIVED_PLANES = ('flipped', 'through_point', 'midplane', 'at_angle', 'three_points',
+                  'two_edges', 'axis_point', 'tangent', 'along_path', 'perpendicular',
+                  'square_to_line')
+
+
+def norm(a):
+    return math.sqrt(dot(a, a))
+
+
+def is_loose(ctx, ref, depth=0):
+    """Whether sketch directions on a plane reference cannot be told. Call `ctx.frame` first."""
+    if depth > 16:
+        return True
+    kind = ref.get('type')
+    if kind == 'construction':
+        return ref.get('feature') in ctx.loose_frames
+    if kind in ('offset', 'flipped', 'through_point'):
+        return is_loose(ctx, ref['base'], depth + 1)
+    return json.dumps(ref, sort_keys=True) in ctx.loose
+
+
+def from_normal(origin, normal):
+    """SolidCraft's frame for a plane known by its normal (cad-geom's `Plane::from_normal`)."""
+    n = unit(normal)
+    across = [1.0, 0.0, 0.0] if abs(n[2]) > 0.9 else unit(cross([0, 0, 1], n))
+    x = unit(sub(across, scale(n, dot(across, n))))
+    return origin, x, cross(n, x)
+
+
+def turn_about(vector, axis, radians):
+    """`vector` turned right-handed about the unit `axis`."""
+    c, s = math.cos(radians), math.sin(radians)
+    return add(add(scale(vector, c), scale(cross(axis, vector), s)),
+               scale(axis, dot(axis, vector) * (1 - c)))
+
+
+def onto_axis(origin, x, y, at, along):
+    """The frame tilted and moved by the least so that it holds the line, or None."""
+    n = cross(x, y)
+    to = sub(n, scale(along, dot(along, n)))
+    if norm(to) <= 1e-6:
+        return None
+    to = unit(to)
+    k = cross(n, to)
+    if norm(k) > 1e-12:
+        angle = math.atan2(norm(k), dot(n, to))
+        x, y = turn_about(x, unit(k), angle), turn_about(y, unit(k), angle)
+    return sub(origin, scale(to, dot(to, sub(origin, at)))), x, y
+
+
+def positive_direction(d):
+    """The direction with its largest coordinate (the first of equals) positive."""
+    size = max(abs(v) for v in d)
+    for value in d:
+        if abs(value) >= size - 1e-9 * size:
+            return d if value > 0 else scale(d, -1)
+    return d
+
+
+def mm(value):
+    return scale(vector_list(value), 10)
+
+
+def curve_kind(ctx, edge):
+    types = ctx.adsk.core.Curve3DTypes
+    kind = edge.geometry.curveType
+    if kind == types.Line3DCurveType:
+        return 'line'
+    # unverified: the type names of arcs and circles
+    if kind in (getattr(types, 'Circle3DCurveType', None), getattr(types, 'Arc3DCurveType', None)):
+        return 'circle'
+    return None
+
+
+def surface_of(ctx, face):
+    """The kind of a face's surface and the surface itself."""
+    types = ctx.adsk.core.SurfaceTypes
+    geometry = getattr(face, 'geometry', None)
+    found = getattr(geometry, 'surfaceType', None)
+    for kind in ('Plane', 'Cylinder', 'Cone', 'Sphere', 'Torus'):
+        wanted = getattr(types, kind + 'SurfaceType', None)
+        if wanted is not None and found == wanted:
+            return kind.lower(), geometry
+    return None, geometry
+
+
+def flat_face(ctx, face):
+    """A point (mm) and the outward normal of a flat face, or None."""
+    if surface_of(ctx, face)[0] != 'plane':
+        return None
+    ok, normal = face.evaluator.getNormalAtPoint(face.pointOnFace)
+    if not ok:
+        return None
+    return mm(face.pointOnFace), unit(vector_list(normal))
+
+
+def on_face(ctx, face, at):
+    point = ctx.point(at)
+    ok, uv = face.evaluator.getParameterAtPoint(point)
+    if not ok or not face.evaluator.isParameterOnFace(uv):
+        return False
+    ok, actual = face.evaluator.getPointAtParameter(uv)
+    return bool(ok) and actual.distanceTo(point) <= ON_GEOMETRY
+
+
+def face_under_sketch(ctx, ref):
+    """The face a sketch was made on and the sketch's frame where that face is now, or None.
+    The saved plane and pick are from when the sketch was made: a later change moves the face
+    along its normal, so the one face that faces the same way under the pick is taken."""
+    if ref.get('type') != 'face' or ref.get('at') is None:
+        return None
+    origin, x, y = ctx.frame(ref)
+    normal = unit(cross(x, y))
+    at = ctx.numbers(ref['at'])
+    same = []
+    for body in ctx.root.bRepBodies:
+        for face in body.faces:
+            flat = flat_face(ctx, face)
+            if flat and dot(flat[1], normal) > 1 - PARALLEL:
+                same.append((face, flat[0]))
+    found = [pair for pair in same if on_face(ctx, pair[0], at)]
+    if not found:
+        found = [pair for pair in same if on_face(
+            ctx, pair[0], add(at, scale(normal, dot(sub(pair[1], at), normal))))]
+    if len(found) != 1:
+        return None
+    face, point = found[0]
+    return face, (add(origin, scale(normal, dot(sub(point, origin), normal))), x, y)
+
+
+def base_frame(ctx, ref, depth=0):
+    """The frame of the plane another plane is built from: a face's is where the face is now."""
+    found = face_under_sketch(ctx, ref) if ref.get('type') == 'face' else None
+    return found[1] if found else ctx.frame(ref, depth)
+
+
+def sketch_support(ctx, ref, label):
+    """What a sketch is made on, its frame, and whether that is a face."""
+    found = face_under_sketch(ctx, ref)
+    if found:
+        return found[0], found[1], True
+    plane = ctx.plane(ref, label)
+    frame = ctx.frame(ref)
+    if is_loose(ctx, ref):
+        raise Unsupported('which way the sketch is turned on this plane cannot be told')
+    if ref.get('type') == 'face':
+        ctx.notes.append('"%s" is on a fixed plane where it was saved, not on its face' % label)
+    return plane, frame, False
+
+
+def new_sketch(ctx, support, on_a_face):
+    """A sketch with nothing in it, also on a face."""
+    sketches = ctx.root.sketches
+    if not on_a_face:
+        return sketches.add(support)
+    without = getattr(sketches, 'addWithoutEdges', None)
+    if without is not None:
+        return without(support)  # unverified: Sketches.addWithoutEdges
+    sketch = sketches.add(support)
+    curves = sketch.sketchCurves
+    for index in range(curves.count - 1, -1, -1):
+        curves.item(index).deleteMe()  # unverified: deleting a face's projected outline
+    return sketch
+
+
+# points
+
+def vertex_at(ctx, at):
+    point = ctx.point(vec3(at))
+    for body in ctx.root.bRepBodies:
+        for edge in body.edges:
+            for vertex in (edge.startVertex, edge.endVertex):
+                if vertex and vertex.geometry.distanceTo(point) <= ON_GEOMETRY:
+                    return vertex
+    raise Unsupported('no vertex is at the picked point')
+
+
+def sketch_info(ctx, ref):
+    info = ctx.sketches.get(ref.get('sketch'))
+    if info is None:
+        raise Unsupported('the sketch a reference names was not built')
+    return info
+
+
+def sketch_curve(ctx, ref):
+    """A curve of a built sketch: its sketch, its row, and its Fusion curve."""
+    info = sketch_info(ctx, ref)
+    for index, curve in enumerate(info.row['sketch']['curves']):
+        if curve['id'] == ref.get('curve'):
+            return info, curve, info.curves.get(index)
+    raise Unsupported('the sketch curve a reference names was not found')
+
+
+def sketch_position(info, index):
+    return info.model(info.row['sketch']['points'][index]['pos'])
+
+
+def sketch_point_index(ctx, ref):
+    info = sketch_info(ctx, ref)
+    for index, point in enumerate(info.row['sketch']['points']):
+        if point.get('id') == ref.get('point'):
+            return info, index
+    raise Unsupported('this kind of point reference is not supported yet')
+
+
+def geo_point(ctx, ref):
+    """The position (mm) of a point reference."""
+    kind = ref.get('type')
+    if kind == 'origin':
+        return [0.0, 0.0, 0.0]
+    if kind == 'point':
+        return ctx.numbers(ref['p'])
+    if kind == 'vertex':
+        return mm(vertex_at(ctx, ref['at']).geometry)
+    if kind == 'sketch_point':
+        info, index = sketch_point_index(ctx, ref)
+        return sketch_position(info, index)
+    if kind == 'sketch_curve':
+        info, curve, _ = sketch_curve(ctx, ref)
+        if curve['type'] in ('circle', 'arc'):
+            return sketch_position(info, curve['c'])
+    if kind == 'edge':
+        edge = ctx.edge_at(ref['at'])
+        if curve_kind(ctx, edge) == 'circle':
+            return mm(edge.geometry.center)  # unverified: Circle3D.center
+        raise Unsupported('the center of an edge that is not round is not supported yet')
+    if kind == 'face':
+        found, surface = surface_of(ctx, ctx.face_at(ref['at']))
+        if found in ('sphere', 'torus'):
+            return mm(surface.origin)  # unverified: the center of a sphere or torus
+    if kind == 'snap':
+        return snap_point(ctx, ref)
+    raise Unsupported('this kind of point reference is not supported yet')
+
+
+def snap_point(ctx, ref):
+    """A circle's center or a straight edge's middle."""
+    of = ref['of']
+    if ref.get('kind') == 'centre' and of.get('type') in ('edge', 'sketch_curve', 'face'):
+        if of.get('type') != 'face' or surface_of(ctx, ctx.face_at(of['at']))[0] != 'cylinder':
+            return geo_point(ctx, of)
+    if ref.get('kind') == 'middle':
+        if of.get('type') == 'edge':
+            edge = ctx.edge_at(of['at'])
+            if curve_kind(ctx, edge) == 'line':
+                return scale(add(mm(edge.startVertex.geometry), mm(edge.endVertex.geometry)), 0.5)
+        if of.get('type') == 'sketch_curve':
+            info, curve, _ = sketch_curve(ctx, of)
+            if curve['type'] == 'line':
+                return scale(add(sketch_position(info, curve['a']),
+                                 sketch_position(info, curve['b'])), 0.5)
+    raise Unsupported('this kind of snap point is not supported yet')
+
+
+# lines
+
+def geo_line(ctx, ref):
+    """A point (mm), a direction, and whether the saved design may run it the other way or
+    start it elsewhere."""
+    kind = ref.get('type')
+    if kind == 'world' and str(ref.get('axis')).upper() in WORLD_AXES:
+        return [0.0, 0.0, 0.0], WORLD_AXES[str(ref['axis']).upper()], False
+    if kind == 'sketch_curve':
+        info, curve, _ = sketch_curve(ctx, ref)
+        if curve['type'] == 'line':
+            a, b = sketch_position(info, curve['a']), sketch_position(info, curve['b'])
+            return a, unit(sub(b, a)), False
+    if kind == 'axis' and ref.get('feature') in ctx.lines:
+        origin, direction = ctx.lines[ref['feature']]
+        return origin, unit(direction), ref['feature'] in ctx.loose_lines
+    if kind == 'edge':
+        edge = ctx.edge_at(ref['at'])
+        found = curve_kind(ctx, edge)
+        if found == 'line' and edge.startVertex and edge.endVertex:
+            a, b = mm(edge.startVertex.geometry), mm(edge.endVertex.geometry)
+            return a, unit(sub(b, a)), True
+        if found == 'circle':
+            # unverified: Circle3D.center and Circle3D.normal
+            return mm(edge.geometry.center), unit(vector_list(edge.geometry.normal)), True
+    if kind == 'face':
+        found, surface = surface_of(ctx, ctx.face_at(ref['at']))
+        if found in ('cylinder', 'cone', 'torus'):
+            # unverified: the origin and axis of a face's surface
+            return mm(surface.origin), unit(vector_list(surface.axis)), True
+    raise Unsupported('this kind of axis is not supported yet')
+
+
+# planes
+
+def geo_plane(ctx, ref):
+    """A point (mm), the normal, x, and y of a plane or flat face reference, and whether it is
+    loose."""
+    kind = ref.get('type')
+    if kind == 'plane':
+        origin, x, y = ctx.frame(ref['plane'])
+        return origin, unit(cross(x, y)), x, y, is_loose(ctx, ref['plane'])
+    if kind == 'face':
+        flat = flat_face(ctx, ctx.face_at(ref['at']))
+        if flat is None:
+            raise Unsupported('the picked face is not flat')
+        point, normal = flat
+        at = ctx.numbers(ref['at'])
+        origin, x, y = from_normal(sub(at, scale(normal, dot(sub(at, point), normal))), normal)
+        return origin, normal, x, y, False
+    raise Unsupported('this kind of plane reference is not supported yet')
+
+
+def midplane(ctx, ref):
+    oa, na, xa, ya, la = geo_plane(ctx, ref['a'])
+    ob, nb, _, _, lb = geo_plane(ctx, ref['b'])
+    direction = cross(na, nb)
+    if norm(direction) <= PARALLEL:
+        origin = add(oa, scale(na, dot(sub(ob, oa), na) / 2))
+        if not ref.get('old_frame'):
+            for name in ('XY', 'YZ', 'XZ'):
+                x, y = ORIGIN_FRAMES[name]
+                n = cross(x, y)
+                if norm(cross(na, n)) <= PARALLEL:
+                    return (scale(n, dot(origin, n)), x, y), False
+        return (origin, xa, ya), la
+    direction = unit(direction)
+    # The point of the common line nearest the middle of the two planes' origins.
+    planes = [(oa, na), (ob, nb), (scale(add(oa, ob), 0.5), direction)]
+    total = [0.0, 0.0, 0.0]
+    for i, (point, normal) in enumerate(planes):
+        others = cross(planes[(i + 1) % 3][1], planes[(i + 2) % 3][1])
+        total = add(total, scale(others, dot(point, normal)))
+    origin = scale(total, 1 / dot(na, cross(nb, direction)))
+    normal = unit(add(na, scale(nb, 1 if dot(na, nb) > 0 else -1)))
+    return (origin, direction, cross(normal, direction)), la or lb
+
+
+def at_angle(ctx, ref):
+    origin, x, y = base_frame(ctx, ref['base'])
+    loose = is_loose(ctx, ref['base'])
+    normal = unit(cross(x, y))
+    degrees = ctx.number(ref['angle'], 'deg')
+    line = ref.get('line')
+    if line:
+        at, along, reversible = geo_line(ctx, line)
+        if line.get('type') != 'axis':
+            along = positive_direction(along)
+        elif reversible and abs(math.sin(math.radians(degrees))) > PARALLEL:
+            raise Unsupported('which way the plane turns about this axis cannot be told')
+    else:
+        at, along = ctx.numbers(ref['axis_origin']), unit(ctx.numbers(ref['axis_dir'], ''))
+    if ref.get('direction_only'):
+        along = unit(sub(along, scale(normal, dot(normal, along))))
+        pivot = geo_point(ctx, ref['pivot']) if ref.get('pivot') else origin
+        at = sub(pivot, scale(normal, dot(sub(pivot, origin), normal)))
+    elif ref.get('through_axis'):
+        moved = onto_axis(origin, x, y, at, along)
+        if moved is None and ref.get('auto_base'):
+            moved = onto_axis(origin, x, scale(normal, -1), at, along)
+        if moved is None:
+            raise Unsupported('the axis is square to the plane, so no plane goes through it')
+        origin, x, y = moved
+    angle = math.radians(degrees)
+    return (add(at, turn_about(sub(origin, at), along, angle)), turn_about(x, along, angle),
+            turn_about(y, along, angle)), loose
+
+
+def surface_foot(kind, surface, point):
+    """The point of a cylinder or sphere nearest `point`, and the normal there."""
+    center = mm(surface.origin)
+    arm = sub(point, center)
+    if kind == 'cylinder':
+        axis = unit(vector_list(surface.axis))
+        center = add(center, scale(axis, dot(arm, axis)))
+        arm = sub(point, center)
+    if norm(arm) <= PLANE_TOLERANCE:
+        raise Unsupported('the point on the face is not certain')
+    out = unit(arm)
+    return add(center, scale(out, surface.radius * 10)), out
+
+
+def tangent(ctx, ref):
+    # unverified: the origin, axis, and radius of a face's surface
+    kind, surface = surface_of(ctx, ctx.face_at(ref['face']['at']))
+    if kind not in ('cylinder', 'sphere'):
+        raise Unsupported('a plane tangent to this kind of face is not supported yet')
+    if ref.get('point'):
+        if ref.get('reference'):
+            raise Unsupported('a tangent plane with both a point and a reference is not supported yet')
+        point = geo_point(ctx, ref['point'])
+        foot, normal = surface_foot(kind, surface, point)
+        if norm(sub(point, foot)) > PLANE_TOLERANCE:
+            raise Unsupported('a tangent point off the picked face is not supported yet')
+        return from_normal(foot, normal), False
+    at = ctx.numbers(ref['at'])
+    if ref.get('reference'):
+        towards = geo_plane(ctx, ref['reference'])[1]
+        degrees = ctx.number(ref['angle'], 'deg') if ref.get('angle') else 0.0
+        center = mm(surface.origin)
+        if kind == 'cylinder':
+            if abs(math.sin(math.radians(degrees))) > PARALLEL:
+                raise Unsupported('which way the tangent plane turns cannot be told')
+            axis = unit(vector_list(surface.axis))
+            center = add(center, scale(axis, dot(sub(at, center), axis)))
+            towards = sub(towards, scale(axis, dot(towards, axis)))
+            if norm(towards) <= PARALLEL:
+                raise Unsupported('the reference plane is square to the axis')
+        elif degrees:
+            raise Unsupported('a turned tangent plane on a sphere is not supported yet')
+        towards = unit(towards)
+        if dot(towards, sub(at, center)) < 0:
+            towards = scale(towards, -1)
+        at = add(center, scale(towards, surface.radius * 10))
+    return from_normal(*surface_foot(kind, surface, at)), False
+
+
+def along_path(ctx, ref):
+    if ref.get('chain') or ref.get('lie_along'):
+        raise Unsupported('a plane along a chain of edges or lying along its path '
+                          'is not supported yet')
+    t = ctx.number(ref['t'], '')
+    if not 0 <= t <= 1:
+        raise Unsupported('the position along the path is out of range')
+    path = ref['path']
+    if path.get('type') == 'sketch_curve':
+        info, curve, _ = sketch_curve(ctx, path)
+        if curve['type'] == 'line':
+            a, b = sketch_position(info, curve['a']), sketch_position(info, curve['b'])
+            return from_normal(add(a, scale(sub(b, a), t)), sub(b, a)), False
+    elif path.get('type') == 'edge':
+        edge = ctx.edge_at(path['at'])
+        if curve_kind(ctx, edge) == 'line':
+            if abs(t - 0.5) > 1e-12:
+                raise Unsupported('which end of the edge the position is measured from '
+                                  'cannot be told')
+            a, b = mm(edge.startVertex.geometry), mm(edge.endVertex.geometry)
+            return from_normal(scale(add(a, b), 0.5), sub(b, a)), True
+    raise Unsupported('a plane across this kind of path is not supported yet')
+
+
+def plane_about_lines(ctx, ref):
+    """The kinds that are a line and one more thing: origin on the line, x along it."""
+    kind = ref['type']
+    if kind == 'two_edges':
+        origin, along, loose = geo_line(ctx, ref['a'])
+        other, second, more = geo_line(ctx, ref['b'])
+        loose = loose or more
+        normal = cross(along, second)
+        if norm(normal) <= PARALLEL:
+            normal = cross(along, sub(other, origin))
+    elif kind == 'axis_point':
+        origin, along, loose = geo_line(ctx, ref['axis'])
+        point = geo_point(ctx, ref['point'])
+        normal = cross(along, sub(point, origin))
+        if norm(normal) <= PLANE_TOLERANCE and ref['point'].get('type') == 'edge':
+            # A round edge's center on the axis: the plane goes through the pick on the edge.
+            normal = cross(along, sub(ctx.numbers(ref['point']['at']), origin))
+    else:
+        origin, along, loose = geo_line(ctx, ref['line'])
+        normal = cross(along, geo_plane(ctx, ref['plane'])[1])
+    if norm(normal) <= PLANE_TOLERANCE:
+        raise Unsupported('the plane is not certain: its references line up')
+    return (origin, along, cross(unit(normal), along)), loose
+
+
+def derived_frame(ctx, ref, depth):
+    """The frame of a plane built from other things. Notes it in `ctx.loose` when loose."""
+    kind = ref.get('type')
+    if depth > 16 or len(ctx.resolving) > 16:
+        raise Unsupported('the plane nests too deeply')
+    if kind == 'sketch':
+        raise Unsupported('a plane taken from a sketch is not supported yet')
+    if kind == 'datum':
+        raise Unsupported('a component\'s origin plane is not supported yet')
+    if kind not in DERIVED_PLANES:
+        raise Unsupported('this kind of sketch plane is not supported yet')
+    ctx.resolving.append(kind)
+    try:
+        if kind == 'flipped':
+            origin, x, y = base_frame(ctx, ref['base'], depth + 1)
+            if ref.get('about_y'):
+                return origin, scale(x, -1), y
+            return origin, x, scale(y, -1)
+        if kind == 'through_point':
+            origin, x, y = base_frame(ctx, ref['base'], depth + 1)
+            normal = unit(cross(x, y))
+            height = dot(sub(geo_point(ctx, ref['point']), origin), normal)
+            return add(origin, scale(normal, height)), x, y
+        loose = False
+        if kind == 'three_points':
+            a, b, c = [geo_point(ctx, ref[key]) for key in ('a', 'b', 'c')]
+            x = unit(sub(b, a))
+            frame = a, x, cross(unit(cross(x, sub(c, a))), x)
+        elif kind == 'square_to_line':
+            _, along, loose = geo_line(ctx, ref['line'])
+            frame = from_normal(geo_point(ctx, ref['point']), along)
+        else:
+            solve = {'midplane': midplane, 'at_angle': at_angle, 'tangent': tangent,
+                     'along_path': along_path}.get(kind, plane_about_lines)
+            frame, loose = solve(ctx, ref)
+        if loose:
+            ctx.loose.add(json.dumps(ref, sort_keys=True))
+        return frame
+    finally:
+        ctx.resolving.pop()
+
+
+def plane_differs(made, origin, normal):
+    geometry = made.geometry
+    return norm(cross(unit(vector_list(geometry.normal)), normal)) > PLANE_TOLERANCE \
+        or abs(dot(sub(mm(geometry.origin), origin), normal)) > PLANE_TOLERANCE
+
+
+def plane_entity(ctx, ref):
+    if ref.get('type') == 'face':
+        return ctx.face_at(ref['at'])
+    return ctx.plane(ref['plane'])
+
+
+def line_entity(ctx, ref):
+    kind = ref.get('type')
+    if kind == 'edge':
+        return ctx.edge_at(ref['at'])
+    if kind == 'sketch_curve':
+        return sketch_curve(ctx, ref)[2]
+    if kind == 'axis':
+        return ctx.objects[ref['feature']]
+    if kind == 'world':
+        return ctx.axis(ref)
+    return None
+
+
+def point_entity(ctx, ref):
+    """A vertex or sketch point Fusion can build on, or None."""
+    kind = ref.get('type')
+    if kind == 'vertex':
+        return vertex_at(ctx, ref['at'])
+    if kind == 'sketch_point':
+        info, index = sketch_point_index(ctx, ref)
+        return info.points.get(index)
+    return None
+
+
+def angle_texts(text):
+    """The ways Fusion may count an angle; the one that gives the saved plane is kept."""
+    return [text, '-(%s)' % text, '180 deg - (%s)' % text, '180 deg + (%s)' % text]
+
+
+def native_planes(ctx, ref, normal):
+    """Ways to make a plane that follows the model, as settings of a construction plane input."""
+    kind = ref['type']
+    value = ctx.adsk.core.ValueInput
+    if kind == 'midplane':
+        a, b = plane_entity(ctx, ref['a']), plane_entity(ctx, ref['b'])
+        return [lambda spec: spec.setByTwoPlanes(a, b)]
+    if kind == 'at_angle' and not ref.get('direction_only'):
+        if ref.get('line'):
+            line = line_entity(ctx, ref['line'])
+        else:
+            along = ctx.numbers(ref['axis_dir'], '')
+            line = None
+            if norm(ctx.numbers(ref['axis_origin'])) <= PLANE_TOLERANCE:
+                for name, direction in WORLD_AXES.items():
+                    if norm(cross(unit(along), direction)) <= PARALLEL:
+                        line = ctx.axis({'type': 'world', 'axis': name})
+        if line is None:
+            return []
+        base = ctx.plane(ref['base'])
+        # unverified: setByAngle about a construction axis, and which way Fusion counts
+        texts = angle_texts(ctx.value_text(ref['angle'], 'deg'))
+        return [lambda spec, t=t: spec.setByAngle(line, value.createByString(t), base)
+                for t in texts]
+    if kind == 'tangent' and not ref.get('point'):
+        face = ctx.face_at(ref['face']['at'])
+        found = []
+        for name in ('XY', 'XZ', 'YZ'):
+            x, y = ORIGIN_FRAMES[name]
+            lean = math.degrees(math.acos(max(-1.0, min(1.0, dot(cross(x, y), normal)))))
+            base = ctx.origin_plane(name)
+            for degrees in (lean, -lean, 180 - lean, 180 + lean):
+                text = plain(float('%.12g' % degrees)) + ' deg'
+                found.append(lambda spec, t=text, b=base:
+                             spec.setByTangent(face, value.createByString(t), b))
+        return found
+    if kind == 'along_path':
+        path = line_entity(ctx, ref['path'])
+        # unverified: createPath of one curve without its chain, and from a sketch curve
+        made = ctx.root.features.createPath(path, False)
+        t = ctx.number(ref['t'], '')
+        return [lambda spec, d=d: spec.setByDistanceOnPath(made, value.createByReal(d))
+                for d in (t, 1 - t)]
+    if kind == 'three_points':
+        points = [point_entity(ctx, ref[key]) for key in ('a', 'b', 'c')]
+        if all(points):
+            # unverified: setByThreePoints with vertices
+            return [lambda spec: spec.setByThreePoints(*points)]
+    if kind == 'two_edges':
+        a, b = line_entity(ctx, ref['a']), line_entity(ctx, ref['b'])
+        if a and b:
+            return [lambda spec: spec.setByTwoEdges(a, b)]  # unverified
+    if kind == 'axis_point' and ref['axis'].get('type') == 'edge':
+        edge, point = ctx.edge_at(ref['axis']['at']), point_entity(ctx, ref['point'])
+        if point:
+            # unverified: setByThreePoints with vertices
+            return [lambda spec: spec.setByThreePoints(edge.startVertex, edge.endVertex, point)]
+    if kind == 'perpendicular' and ref['line'].get('type') == 'edge':
+        edge, base = ctx.edge_at(ref['line']['at']), plane_entity(ctx, ref['plane'])
+        return [lambda spec: spec.setByAngle(edge, value.createByString('90 deg'), base)]
+    return []
+
+
+def derived_plane(ctx, ref, label):
+    """A construction plane for a built plane: one that follows the model when Fusion has a way
+    that gives the saved plane, else a fixed one."""
+    origin, x, y = ctx.frame(ref)
+    normal = unit(cross(x, y))
+    planes = ctx.root.constructionPlanes
+    try:
+        ways = native_planes(ctx, ref, normal)
+    except (Unsupported, RuntimeError, AttributeError, KeyError):
+        ways = []
+    for way in ways:
+        try:
+            spec = planes.createInput()
+            if not way(spec):
+                continue
+            made = planes.add(spec)
+        except (RuntimeError, AttributeError, TypeError):
+            continue
+        if made is None:
+            continue
+        if not plane_differs(made, origin, normal):
+            made.name = label
+            return made
+        made.deleteMe()
+    made = ctx.fixed_plane(origin, x, y, label)
+    if ref['type'] not in ('flipped', 'through_point'):
+        ctx.notes.append('the plane "%s" is fixed where it was saved and does not follow '
+                         'earlier steps' % label)
+    if plane_differs(made, origin, normal):
+        raise Unsupported('the made plane differs from the saved one')
+    return made
+
+
+# axes
+
+def axis_definition(ctx, definition):
+    """A construction axis: its point (mm), direction, whether its direction is loose, and the
+    setting of a construction axis input that follows the model, or None."""
+    kind = definition.get('type')
+    if kind == 'two_points':
+        a, b = geo_point(ctx, definition['a']), geo_point(ctx, definition['b'])
+        ends = [point_entity(ctx, definition[key]) for key in ('a', 'b')]
+
+        def two_points(spec):
+            found = ends
+            if not all(found):
+                sketch = ctx.root.sketches.add(ctx.root.xYConstructionPlane)
+                found = [end or sketch.sketchPoints.add(sketch.modelToSketchSpace(ctx.point(p)))
+                         for end, p in zip(ends, (a, b))]
+            return spec.setByTwoPoints(*found)  # unverified
+        return a, unit(sub(b, a)), False, two_points
+    if kind == 'edge':
+        ref = definition['edge']
+        if ref.get('type') == 'edge':
+            edge = ctx.edge_at(ref['at'])
+            if curve_kind(ctx, edge) != 'line':
+                raise Unsupported('this kind of construction axis is not supported yet')
+            origin, along, loose = geo_line(ctx, ref)
+            return origin, along, loose, lambda spec: spec.setByEdge(edge)
+        origin, along, loose = geo_line(ctx, ref)
+        curve = sketch_curve(ctx, ref)[2]
+        # unverified: setByEdge with a sketch line
+        return origin, along, loose, lambda spec: spec.setByEdge(curve)
+    if kind == 'through_face':
+        ref = definition['face']
+        origin, along, loose = geo_line(ctx, ref)
+        if ref.get('type') != 'face':
+            return origin, along, loose, None
+        face = ctx.face_at(ref['at'])
+        return origin, along, loose, lambda spec: spec.setByCircularFace(face)  # unverified
+    if kind == 'two_planes':
+        refs = definition['a'], definition['b']
+        (oa, na, _, _, la), (ob, nb, _, _, lb) = [geo_plane(ctx, ref) for ref in refs]
+        direction = cross(na, nb)
+        if norm(direction) <= PARALLEL:
+            raise Unsupported('the two planes are parallel')
+        frame, _ = midplane(ctx, {'a': refs[0], 'b': refs[1]})
+        entities = [plane_entity(ctx, ref) for ref in refs]
+        # unverified: setByTwoPlanes of a construction axis
+        return frame[0], unit(direction), la or lb, lambda spec: spec.setByTwoPlanes(*entities)
+    if kind == 'normal_to_face':
+        ref = definition['face']
+        point = geo_point(ctx, definition['point'])
+        face = ctx.face_at(ref['at'])
+        found, surface = surface_of(ctx, face)
+        if found == 'plane':
+            base, normal = flat_face(ctx, face)
+            foot, along, loose = sub(point, scale(normal, dot(sub(point, base), normal))), normal, True
+        elif found in ('cylinder', 'sphere'):
+            (foot, along), loose = surface_foot(found, surface, point), False
+        else:
+            raise Unsupported('an axis square to this kind of face is not supported yet')
+        vertex = point_entity(ctx, definition['point'])
+        way = None
+        if vertex:
+            # unverified: setByPerpendicularAtPoint
+            way = lambda spec: spec.setByPerpendicularAtPoint(face, vertex)
+        return foot, along, loose, way
+    raise Unsupported('this kind of construction axis is not supported yet')
+
+
+def axis_differs(made, origin, along):
+    geometry = made.geometry  # unverified: ConstructionAxis.geometry
+    return norm(cross(unit(vector_list(geometry.direction)), along)) > PLANE_TOLERANCE \
+        or norm(cross(sub(mm(geometry.origin), origin), along)) > PLANE_TOLERANCE
+
+
+def construction_axis(ctx, definition, label):
+    """Make a construction axis. Returns it, its point, direction, and whether that is loose."""
+    origin, along, loose, way = axis_definition(ctx, definition)
+    axes = ctx.root.constructionAxes
+
+    def fixed(spec):
+        sketch = ctx.root.sketches.add(ctx.root.xYConstructionPlane)
+        sketch.name = label + ' points'
+        ends = [sketch.sketchPoints.add(sketch.modelToSketchSpace(ctx.point(p)))
+                for p in (origin, add(origin, scale(along, 10)))]
+        return spec.setByTwoPoints(*ends)  # unverified
+
+    for attempt in (way, fixed):
+        if attempt is None:
+            continue
+        try:
+            spec = axes.createInput()
+            if not attempt(spec):
+                continue
+            made = axes.add(spec)
+        except (RuntimeError, AttributeError, TypeError):
+            continue
+        if made is None:
+            continue
+        if not axis_differs(made, origin, along):
+            if attempt is fixed:
+                ctx.notes.append('the axis "%s" is fixed where it was saved and does not '
+                                 'follow earlier steps' % label)
+            return made, origin, along, loose
+        made.deleteMe()
+    raise Unsupported('the made axis differs from the saved one')
 
 
 # --- sketches ------------------------------------------------------------------------------
@@ -1445,10 +2207,11 @@ def step_sketch(ctx, row):
     if any(len(data.get(key) or []) > MAX_SKETCH_ITEMS
            for key in ('points', 'curves', 'constraints')):
         raise Unsupported('the sketch exceeds the script\'s size limit')
-    plane = ctx.plane(row['plane'], (row.get('name') or 'Sketch') + ' plane')
-    sketch = ctx.root.sketches.add(plane)
-    info = SketchInfo(sketch, row, ctx.frame(row['plane']))
-    info.plane = plane
+    plane, frame, on_a_face = sketch_support(ctx, row['plane'],
+                                             (row.get('name') or 'Sketch') + ' plane')
+    sketch = new_sketch(ctx, plane, on_a_face)
+    info = SketchInfo(sketch, row, frame)
+    info.plane, info.on_face = plane, on_a_face
     data, together = joined_ends(data)
     merges = []
     sketch.isComputeDeferred = True
@@ -1777,7 +2540,7 @@ def drawn_only(ctx, info, candidates):
     if not linked:
         return candidates
     # Fusion's own regions of the drawn curves, found in a sketch that holds only those.
-    sketch = ctx.root.sketches.add(info.plane)
+    sketch = new_sketch(ctx, info.plane, info.on_face)
     alone = SketchInfo(sketch, info.row, (info.origin, info.x, info.y))
     data = joined_ends(data)[0]
     for curve in data['curves']:
@@ -2473,60 +3236,20 @@ def step_construction_plane(ctx, row):
             normal = unit(cross(frame[1], frame[2]))
             plane_name = 'YZ' if abs(normal[0]) > 0.5 else 'XZ' if abs(normal[1]) > 0.5 else 'XY'
             made = ctx.offset_plane(plane_name, '0 mm', 1, name)
+    if plane_differs(made, frame[0], unit(cross(frame[1], frame[2]))):
+        raise Unsupported('the made plane differs from the saved one')
     ctx.frames[row['id']] = frame
+    if is_loose(ctx, ref):
+        ctx.loose_frames.add(row['id'])
     return made
-
-
-def geo_point(ctx, ref):
-    kind = ref.get('type')
-    if kind == 'origin':
-        return [0.0, 0.0, 0.0]
-    if kind == 'point':
-        return ctx.numbers(ref['p'])
-    if kind == 'vertex':
-        return ctx.numbers(ref['at'])
-    raise Unsupported('this kind of point reference is not supported yet')
 
 
 def step_construction_axis(ctx, row):
     only(row, COMMON_KEYS | {'def', 'reverse'}, 'construction axis')
-    definition = row['def']
-    kind = definition.get('type')
-    axes = ctx.root.constructionAxes
-    spec = axes.createInput()
-    line = None
-    if kind == 'two_points':
-        a, b = geo_point(ctx, definition['a']), geo_point(ctx, definition['b'])
-        sketch = ctx.root.sketches.add(ctx.root.xYConstructionPlane)
-        sketch.name = (row.get('name') or 'Axis') + ' points'
-        ends = [sketch.sketchPoints.add(sketch.modelToSketchSpace(ctx.point(p))) for p in (a, b)]
-        ok = spec.setByTwoPoints(*ends)  # unverified
-        line = (a, sub(b, a))
-    elif kind == 'edge':
-        edge = ctx.edge_at(definition['edge']['at'])
-        ok = spec.setByEdge(edge)
-        a, b = edge.startVertex, edge.endVertex
-        if a and b:
-            a, b = scale(vector_list(a.geometry), 10), scale(vector_list(b.geometry), 10)
-            line = (a, sub(b, a))
-    elif kind == 'through_face':
-        ok = spec.setByCircularFace(ctx.face_at(definition['face']['at']))  # unverified
-    elif kind == 'two_planes':
-        planes = []
-        for key in ('a', 'b'):
-            ref = definition[key]
-            if ref.get('type') != 'plane':
-                raise Unsupported('this kind of plane reference is not supported yet')
-            planes.append(ctx.plane(ref['plane']))
-        ok = spec.setByTwoPlanes(*planes)  # unverified
-    else:
-        raise Unsupported('this kind of construction axis is not supported yet')
-    if not ok:
-        raise Unsupported('Fusion did not accept the construction axis')
-    made = axes.add(spec)
-    if line:
-        origin, direction = line
-        ctx.lines[row['id']] = (origin, scale(direction, -1) if row.get('reverse') else direction)
+    made, origin, direction, loose = construction_axis(ctx, row['def'], row.get('name') or 'Axis')
+    ctx.lines[row['id']] = (origin, scale(direction, -1) if row.get('reverse') else direction)
+    if loose:
+        ctx.loose_lines.add(row['id'])
     return made
 
 
