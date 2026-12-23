@@ -81,6 +81,7 @@ mod stored_solid;
 mod sweep;
 pub(crate) mod timeline;
 mod whole_sketches;
+mod wire_path;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -2222,6 +2223,20 @@ fn unsupported_envelope(feature: &Value) -> Option<String> {
             == Some("hole")
     {
         return Some("the reader assumed missing hole controls; replay of these unstated controls is not supported yet".into());
+    }
+
+    // Picks by surface carry no count of their own: a face the reader left out would stay shut.
+    if feature.get("unstated").is_some()
+        && feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            == Some("shell")
+        && feature
+            .pointer("/definition/operation/value/removed/picks/value/0/target/kind")
+            .and_then(Value::as_str)
+            == Some("native")
+    {
+        return Some("not all of its shell's open faces are read".into());
     }
 
     // Datums validate provenance and apply their own fully resolved placement.

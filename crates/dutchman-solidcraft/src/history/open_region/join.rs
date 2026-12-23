@@ -43,6 +43,17 @@ impl Curve {
     }
 }
 
+/// What a join's closing edges can lie on.
+pub(in crate::history) trait Stock {
+    /// Whether the whole segment lies in the material or on its surface.
+    fn holds_segment(&self, a: P, b: P) -> bool;
+    /// The first distance along the unit direction `d` at which `p` is in the material.
+    fn reach(&self, p: P, d: P) -> Option<f64>;
+    /// Adds the `height` of every point where a line of constant height can start or stop
+    /// meeting the boundary.
+    fn heights(&self, height: &dyn Fn(P) -> f64, out: &mut Vec<f64>);
+}
+
 /// The material of one earlier profile: closed loops of lines, arcs and circles, where a loop
 /// inside another is a hole.
 pub(in crate::history) struct Region {
@@ -193,6 +204,153 @@ impl Region {
     }
 }
 
+impl Stock for Region {
+    fn holds_segment(&self, a: P, b: P) -> bool {
+        self.contains_segment(a, b)
+    }
+
+    fn reach(&self, p: P, d: P) -> Option<f64> {
+        self.entry(p, d)
+    }
+
+    fn heights(&self, height: &dyn Fn(P) -> f64, out: &mut Vec<f64>) {
+        curve_heights(self.curves.iter(), height, out);
+    }
+}
+
+fn curve_heights<'a>(
+    curves: impl Iterator<Item = &'a Curve>,
+    height: &dyn Fn(P) -> f64,
+    out: &mut Vec<f64>,
+) {
+    for c in curves {
+        out.extend([height(c.a), height(c.b)]);
+        if let Some((center, r, _, _)) = c.arc {
+            let h = height(center);
+            out.extend([h - r, h + r]);
+        }
+    }
+}
+
+/// One earlier straight step, seen from the sketch that asks.
+pub(in crate::history) struct Layer {
+    pub(in crate::history) region: Region,
+    /// The heights it fills above the asking sketch. A cut through everything has no end.
+    pub(in crate::history) span: (f64, f64),
+    pub(in crate::history) adds: bool,
+}
+
+/// The material that several earlier steps left over the heights of one join. A point counts
+/// only when it is in that material, or on its surface, at every one of those heights.
+pub(in crate::history) struct Material {
+    /// In the order of the history.
+    layers: Vec<Layer>,
+    /// The layers present in each slice between two heights where a step starts or ends.
+    bands: Vec<Vec<usize>>,
+}
+
+impl Material {
+    pub(in crate::history) fn new(layers: Vec<Layer>, (low, high): (f64, f64)) -> Self {
+        let mut at = vec![low, high];
+        at.extend(
+            layers
+                .iter()
+                .flat_map(|layer| [layer.span.0, layer.span.1])
+                .filter(|h| *h > low + EPS && *h < high - EPS),
+        );
+        at.sort_by(f64::total_cmp);
+        at.dedup_by(|x, y| (*x - *y).abs() <= EPS);
+        let bands = at
+            .iter()
+            .zip(at.iter().skip(1))
+            .map(|(x, y)| {
+                let middle = (x + y) * 0.5;
+                layers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.span.0 <= middle && middle <= l.span.1)
+                    .map(|(i, _)| i)
+                    .collect()
+            })
+            .collect();
+        Self { layers, bands }
+    }
+
+    fn curves(&self) -> impl Iterator<Item = &Curve> {
+        self.layers
+            .iter()
+            .flat_map(|layer| layer.region.curves.iter())
+    }
+
+    /// Looks just beside `p`, so a point on a wall that a cut made still counts.
+    fn holds(&self, p: P) -> bool {
+        !self.bands.is_empty()
+            && self.bands.iter().all(|band| {
+                (0..8).any(|k| {
+                    let angle = 0.3 + f64::from(k) * std::f64::consts::FRAC_PI_4;
+                    let q = add(p, mul([angle.cos(), angle.sin()], 4.0 * EPS));
+                    band.iter().filter_map(|i| self.layers.get(*i)).fold(
+                        false,
+                        |material, layer| {
+                            if layer.region.contains(q) {
+                                layer.adds
+                            } else {
+                                material
+                            }
+                        },
+                    )
+                })
+            })
+    }
+}
+
+impl Stock for Material {
+    fn holds_segment(&self, a: P, b: P) -> bool {
+        if !self.holds(a) || !self.holds(b) {
+            return false;
+        }
+        if near(a, b) {
+            return true;
+        }
+        let d = sub(b, a);
+        let edge = line(a, b, 0);
+        let mut at: Vec<f64> = vec![0.0, 1.0];
+        for c in self.curves() {
+            at.extend(
+                intersections(&edge, c)
+                    .into_iter()
+                    .map(|p| dot(sub(p, a), d) / dot(d, d)),
+            );
+        }
+        at.sort_by(f64::total_cmp);
+        at.iter()
+            .zip(at.iter().skip(1))
+            .all(|(s, t)| self.holds(add(a, mul(d, (s + t) * 0.5))))
+    }
+
+    fn reach(&self, p: P, d: P) -> Option<f64> {
+        if self.holds(p) {
+            return Some(0.0);
+        }
+        let ray = line(p, add(p, d), 0);
+        self.curves()
+            .flat_map(|c| {
+                carrier_points(&ray, c)
+                    .into_iter()
+                    .filter(|q| c.contains(*q) && cross(d, sub(*q, p)).abs() <= EPS)
+                    .map(|q| dot(sub(q, p), d))
+                    .filter(|t| *t > EPS)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|t| self.holds(add(p, mul(d, *t))))
+            .min_by(f64::total_cmp)
+    }
+
+    fn heights(&self, height: &dyn Fn(P) -> f64, out: &mut Vec<f64>) {
+        curve_heights(self.curves(), height, out);
+    }
+}
+
 /// Whether a ray from `p` crosses `curves` an odd number of times; `None` when every tried
 /// direction runs through an end or along a curve.
 fn odd(curves: &[Curve], p: P) -> Option<bool> {
@@ -233,12 +391,12 @@ fn odd(curves: &[Curve], p: P) -> Option<bool> {
 
 /// The two ends joined inside the material: each end runs on along its own direction until it
 /// is inside, then straight to the other, or else both run on to one line parallel to the chord.
-fn close_ends(a: P, da: P, b: P, db: P, region: &Region) -> Option<(P, P)> {
+fn close_ends(a: P, da: P, b: P, db: P, region: &impl Stock) -> Option<(P, P)> {
     let unit = |d: P| mul(d, 1.0 / dot(d, d).sqrt());
     let (da, db) = (unit(da), unit(db));
     let at = |p: P, d: P, t: f64| if t <= EPS { p } else { add(p, mul(d, t)) };
-    let fits = |x: P, y: P| !near(x, y) && region.contains_segment(x, y);
-    if let (Some(s), Some(t)) = (region.entry(a, da), region.entry(b, db)) {
+    let fits = |x: P, y: P| !near(x, y) && region.holds_segment(x, y);
+    if let (Some(s), Some(t)) = (region.reach(a, da), region.reach(b, db)) {
         let (x, y) = (at(a, da, s), at(b, db, t));
         if fits(x, y) {
             return Some((x, y));
@@ -255,13 +413,7 @@ fn close_ends(a: P, da: P, b: P, db: P, region: &Region) -> Option<(P, P)> {
     }
     // Candidate offsets lie between the heights of the boundary's ends and arc extremes.
     let mut heights = vec![0.0];
-    for c in &region.curves {
-        heights.extend([height(c.a), height(c.b)]);
-        if let Some((center, r, _, _)) = c.arc {
-            let h = height(center);
-            heights.extend([h - r, h + r]);
-        }
-    }
+    region.heights(&height, &mut heights);
     heights.sort_by(f64::total_cmp);
     heights.dedup_by(|x, y| (*x - *y).abs() <= EPS);
     let mut offsets: Vec<f64> = heights
@@ -321,7 +473,7 @@ fn meet_at_ends(a: &Curve, b: &Curve, work: &mut usize) -> bool {
 pub(in crate::history) fn enclose_join(
     entities: &[Value],
     side: Option<&str>,
-    region: &Region,
+    region: &impl Stock,
 ) -> Result<Vec<Value>, String> {
     let left = match side {
         Some("left") => true,
@@ -659,6 +811,72 @@ mod tests {
         assert!(enclose_join(&dips, Some("right"), &base)
             .unwrap_err()
             .contains("spline cannot be proven clear"));
+    }
+    fn layer(corners: &[P], span: (f64, f64), adds: bool) -> Layer {
+        Layer {
+            region: region(&[corners]),
+            span,
+            adds,
+        }
+    }
+    #[test]
+    fn a_join_closes_on_walls_of_two_earlier_steps() {
+        // Each step holds one end; neither holds the closing edge.
+        let left = [[-5.0, -3.0], [0.0, -3.0], [0.0, 1.0], [-5.0, 1.0]];
+        let right = [[0.0, -3.0], [5.0, -3.0], [5.0, 1.0], [0.0, 1.0]];
+        for one in [left, right] {
+            assert!(enclose_join(&bulge(2.0), Some("right"), &region(&[&one])).is_err());
+        }
+        let both = Material::new(
+            vec![
+                layer(&left, (0.0, 4.0), true),
+                layer(&right, (0.0, 4.0), true),
+            ],
+            (0.0, 2.0),
+        );
+        let rows = bulge(2.0);
+        let result = enclose_join(&rows, Some("right"), &both).unwrap();
+        let helpers = added(&rows, &result);
+        assert_eq!(helpers.len(), 3);
+        assert!(helpers
+            .iter()
+            .any(|(a, b)| (a[1] - 1.0).abs() < EPS && (b[1] - 1.0).abs() < EPS));
+    }
+    #[test]
+    fn a_join_runs_on_to_the_floor_of_a_later_cut() {
+        let notch = [[-3.0, 0.0], [3.0, 0.0], [3.0, 2.0], [-3.0, 2.0]];
+        // The cut goes through every height, so the floor of its notch is at 0.
+        let stock = Material::new(
+            vec![
+                layer(BASE, (0.0, 4.0), true),
+                layer(&notch, (f64::NEG_INFINITY, f64::INFINITY), false),
+            ],
+            (0.0, 4.0),
+        );
+        let rows = bulge(1.0);
+        let result = enclose_join(&rows, Some("right"), &stock).unwrap();
+        let helpers = added(&rows, &result);
+        assert_eq!(helpers.len(), 3);
+        assert!(helpers
+            .iter()
+            .any(|(a, b)| a[1].abs() < EPS && b[1].abs() < EPS));
+    }
+    #[test]
+    fn a_height_that_no_step_fills_leaves_nothing_to_close_on() {
+        for (first, second) in [((0.0, 1.0), (2.0, 4.0)), ((0.0, 2.0), (0.0, 3.0))] {
+            let stock = Material::new(
+                vec![layer(BASE, first, true), layer(BASE, second, true)],
+                (0.0, 4.0),
+            );
+            assert!(enclose_join(&bulge(1.0), Some("right"), &stock)
+                .unwrap_err()
+                .contains("no closing edge inside"));
+        }
+        let stacked = Material::new(
+            vec![layer(BASE, (0.0, 2.0), true), layer(BASE, (2.0, 4.0), true)],
+            (0.0, 4.0),
+        );
+        assert!(enclose_join(&bulge(1.0), Some("right"), &stacked).is_ok());
     }
     #[test]
     fn a_base_profile_with_a_spline_is_not_used() {

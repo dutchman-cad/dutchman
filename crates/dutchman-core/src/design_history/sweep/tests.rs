@@ -35,7 +35,9 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let sketches = index(&sketches_rows)?;
     let entities = BTreeMap::new();
     let positions = BTreeMap::from([("sk", 0), ("sw", 1)]);
+    let curves = BTreeSet::new();
     let selections = Selections {
+        curves: &curves,
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -65,7 +67,9 @@ fn native_edge_picks_require_unique_members_of_the_captured_input() {
         json!({"id":"test:design:evaluation#input","input_of":"sweep",
         "edges":["test:brep:edge#rail"]}),
     ];
+    let curves = BTreeSet::new();
     let reader = Selections {
+        curves: &curves,
         sketches: &sketches,
         entities: &entities,
         positions: &positions,

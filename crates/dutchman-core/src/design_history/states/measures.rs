@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
+use cadmpeg_core::parallelism::serially;
 use cadmpeg_ir::design::edit::state_view::ResolvedState;
 use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, StateDelta};
 use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
@@ -224,8 +225,9 @@ impl<'a> DesignStates<'a> {
                 return Measured::default();
             }
             // Measuring is third-party code on file-controlled geometry, as decoding is.
+            // The passes are many and short: worker threads would keep the memory each one frees.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                measure_all(ir, &self.qualifiers, self.limits)
+                serially(|| measure_all(ir, &self.qualifiers, self.limits))
             }))
             .unwrap_or_default()
         })

@@ -99,8 +99,10 @@ pub(super) fn read(
     let extents = plan.pinned_extents();
     let producers = plan.named_producers();
     let seeded = plan.seeded_by_results();
-    let construction_steps: BTreeSet<String> = construction::steps(plan)
+    let (construction_steps, sheets) = construction::candidates(plan);
+    let construction_steps: BTreeSet<String> = construction_steps
         .into_iter()
+        .chain(sheets)
         .map(str::to_owned)
         .collect();
     let windows = index.windows(&producers);

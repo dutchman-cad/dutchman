@@ -12,14 +12,15 @@ use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry};
 use cadmpeg_ir::ids::ShellId;
 use cadmpeg_ir::topology::{BodyKind, Face};
-use dutchman_core::{MissingGeometry, Model, Report, Severity, Stage};
+use dutchman_core::{MissingBody, MissingGeometry, MissingReason, Model, Report, Severity, Stage};
 
-use crate::{tolerances::NO_CAVITY_MM, verify::Opened, GEOMETRY};
+use crate::{edge_gaps::solid_label, tolerances::NO_CAVITY_MM, verify::Opened, GEOMETRY};
 
 /// What the source holds of one part.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Source {
     name: String,
+    source_file: Option<String>,
     faces: u64,
     unread_faces: u64,
     unread_edges: u64,
@@ -93,6 +94,7 @@ impl Source {
         let specks = specks(geometry);
         Self {
             name: model.name.clone(),
+            source_file: model.source_file.clone(),
             faces: geometry
                 .faces
                 .iter()
@@ -121,6 +123,7 @@ impl Source {
     fn record(&self) -> MissingGeometry {
         MissingGeometry {
             name: self.name.clone(),
+            source_file: self.source_file.clone(),
             faces: self.faces,
             solids: self.solids,
             bodies: self.bodies,
@@ -408,8 +411,58 @@ fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
         open_solids: without_volume.saturating_sub(no_volume),
         no_volume,
         bodies_missing,
+        missing_bodies: named(&opened.refused, bodies_missing),
         ..source.record()
     }
+}
+
+/// The solids that `warning` says SolidCraft did not import, where it names them clearly.
+pub(crate) fn refused_solids(warning: &str) -> Vec<MissingBody> {
+    const REFUSED: &str = "': not imported: ";
+    warning
+        .match_indices(REFUSED)
+        .filter_map(|(at, _)| {
+            let name = solid_label(warning.get(..at)?)?;
+            // A name with what separates notes may be two notes read as one.
+            if name.trim().is_empty() || name.contains("': ") || name.contains("; ") {
+                return None;
+            }
+            let why = warning.get(at.checked_add(REFUSED.len())?..)?;
+            let why = why.split_once("; ").map_or(why, |(first, _)| first);
+            Some(MissingBody {
+                name: name.to_owned(),
+                reason: reason(why),
+            })
+        })
+        .collect()
+}
+
+fn reason(why: &str) -> Option<MissingReason> {
+    let says = |words: &[&str]| words.iter().any(|word| why.contains(word));
+    if says(&["fit together"]) {
+        Some(MissingReason::FacesDoNotFit)
+    } else if says(&["not closed", "do not close", "don't close"]) {
+        Some(MissingReason::NotClosed)
+    } else {
+        None
+    }
+}
+
+/// One entry per name. More names than missing bodies says that they are not the missing
+/// ones alone, so none is given.
+fn named(refused: &[MissingBody], missing: u64) -> Vec<MissingBody> {
+    let mut found: Vec<MissingBody> = Vec::new();
+    for body in refused {
+        match found.iter_mut().find(|known| known.name == body.name) {
+            Some(known) if known.reason != body.reason => known.reason = None,
+            Some(_) => {}
+            None => found.push(body.clone()),
+        }
+    }
+    if found.len() as u64 > missing {
+        found.clear();
+    }
+    found
 }
 
 #[cfg(test)]
@@ -440,6 +493,7 @@ mod tests {
             omitted: false,
             empty: 0,
             solids: Vec::new(),
+            refused: Vec::new(),
         }
     }
 
@@ -506,6 +560,131 @@ mod tests {
             message(&source, &opened).as_deref(),
             Some("1 of 3 bodies is missing from \"Cover\".")
         );
+    }
+
+    /// Three bodies, of which SolidCraft opens `opens` and says `warning`.
+    fn refusing(opens: u64, warning: &str) -> Option<String> {
+        let source = Source {
+            solids: 3,
+            bodies: 3,
+            ..source()
+        };
+        let opened = Opened {
+            bodies: opens,
+            with_volume: opens,
+            refused: refused_solids(warning),
+            ..solid(27)
+        };
+        message(&source, &opened)
+    }
+
+    #[test]
+    fn a_missing_body_is_named_with_the_reason_solidcraft_gives() {
+        let warning = "solid 'Rib': not imported: its faces don't fit together";
+        assert_eq!(
+            refusing(2, warning).as_deref(),
+            Some(
+                "1 of 3 bodies is missing from \"Cover\": \"Rib\" (its faces don't fit together)."
+            )
+        );
+    }
+
+    #[test]
+    fn several_missing_bodies_are_named_and_the_rest_counted() {
+        let warning = "solid 'Rib': not imported: the outer shell is not closed; \
+                       solid 'Boss': not imported: pcurves failed on 1 of 241 faces";
+        assert_eq!(
+            refusing(1, warning).as_deref(),
+            Some(
+                "2 of 3 bodies are missing from \"Cover\": \"Rib\" (it isn't closed) and \"Boss\"."
+            )
+        );
+        assert_eq!(
+            refusing(0, warning).as_deref(),
+            Some("3 of 3 bodies are missing from \"Cover\": \"Rib\" (it isn't closed), \"Boss\", and 1 more.")
+        );
+        let record = MissingGeometry {
+            bodies_missing: 5,
+            bodies: 6,
+            missing_bodies: ["A", "B", "C", "D"]
+                .map(|name| MissingBody {
+                    name: name.to_owned(),
+                    reason: None,
+                })
+                .to_vec(),
+            ..source().record()
+        };
+        assert_eq!(
+            record.message(),
+            "5 of 6 bodies are missing from \"Cover\": \"A\", \"B\", \"C\", and 2 more."
+        );
+    }
+
+    #[test]
+    fn a_body_name_may_hold_apostrophes_and_colons() {
+        let found = refused_solids("a note; solid 'Kim's rib: left': not imported: no faces");
+        assert_eq!(found.len(), 1);
+        assert!(found.iter().all(|body| body.name == "Kim's rib: left"));
+    }
+
+    #[test]
+    fn an_unclear_line_names_no_body() {
+        for warning in [
+            "solid #12: not imported: the outer shell is not closed",
+            "solid 'A': moved; solid #12: not imported: x",
+            "the solid 'A': not imported: x",
+            "solid 'A'; B': not imported: x",
+            "solid 'A': not imported: x; solid 'B': not imported: x",
+        ] {
+            assert_eq!(
+                refusing(2, warning).as_deref(),
+                Some("1 of 3 bodies is missing from \"Cover\"."),
+                "{warning}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_recorded_again_under_its_file_stays_one_entry() {
+        let part = |file: &str, faces_missing| MissingGeometry {
+            faces_missing,
+            open_solids: 1,
+            source_file: Some(file.to_owned()),
+            ..source().record()
+        };
+        // Written first, appended under the file's name, then measured.
+        let mut own = Report::default();
+        own.record_missing_geometry(part("Cover.par", 0));
+        let mut report = Report::default();
+        report.append_prefixed(own, "Cover.par");
+        report.record_missing_geometry(part("Cover.par", 5));
+        let found: Vec<_> = report.missing_geometry().collect();
+        assert_eq!(found.len(), 1);
+        assert!(found.iter().all(|part| part.faces_missing == 5));
+        // Recorded without the prefix before the part's own report is appended.
+        let mut own = Report::default();
+        own.record_missing_geometry(part("Cover.par", 5));
+        let mut report = Report::default();
+        report.record_missing_geometry(part("Cover.par", 0));
+        report.append_prefixed(own, "Cover.par");
+        let found: Vec<_> = report.missing_geometry().collect();
+        assert_eq!(found.len(), 1);
+        assert!(found.iter().all(|part| part.faces_missing == 5));
+    }
+
+    #[test]
+    fn two_parts_that_share_a_name_stay_two_entries() {
+        let part = |file: &str| MissingGeometry {
+            faces_missing: 2,
+            source_file: Some(file.to_owned()),
+            ..source().record()
+        };
+        let mut own = Report::default();
+        own.record_missing_geometry(part("a/Cover.par"));
+        let mut report = Report::default();
+        report.append_prefixed(own, "a/Cover.par");
+        report.record_missing_geometry(part("b/Cover.par"));
+        assert_eq!(report.missing_geometry().count(), 2);
     }
 
     #[test]

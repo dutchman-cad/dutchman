@@ -726,6 +726,30 @@ fn convert_leaves_no_file_when_the_input_has_no_geometry() {
 }
 
 #[test]
+fn convert_says_a_design_without_geometry_is_empty_in_text_and_json() {
+    let _integration_test = crate::parallel_test();
+    let input = fixture("empty_export.step");
+    let output = scratch("no-shapes.solidcraft");
+
+    let text = dutchman(&["convert", &input, output.to_str().unwrap()]);
+    assert_eq!(text.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("contains no shapes"), "{stderr}");
+
+    let out = dutchman(&["convert", "--json", &input, output.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let report = json_of(&out);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["error"]["cause"], "empty_export");
+    assert_eq!(report["error"]["stage"], "input");
+    assert!(report["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("contains no shapes"));
+    assert!(!output.exists(), "no output file is created on failure");
+}
+
+#[test]
 fn convert_reports_what_became_of_the_history() {
     let _integration_test = crate::parallel_test();
     let input = concat!(

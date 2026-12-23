@@ -40,6 +40,21 @@ fn number(text: &str) -> Option<f64> {
         .filter(|v: &f64| v.is_finite() && *v > 0.0)
 }
 
+/// What follows the opening quote of the last solid that `head`, the start of a warning,
+/// begins a note about. A note starts the warning or follows "; ".
+pub(crate) fn solid_label(head: &str) -> Option<&str> {
+    const LABEL: &str = "solid '";
+    let start = head
+        .match_indices(LABEL)
+        .map(|(start, _)| start)
+        .filter(|start| {
+            head.get(..*start)
+                .is_some_and(|before| before.is_empty() || before.ends_with("; "))
+        })
+        .last()?;
+    head.get(start.checked_add(LABEL.len())?..)
+}
+
 /// The gaps `warning` states. It may name several solids, and other notes about a solid may
 /// stand before or after its gap.
 fn parse(warning: &str) -> Vec<Found> {
@@ -49,15 +64,7 @@ fn parse(warning: &str) -> Vec<Found> {
             let before = warning.get(..at)?;
             let digits = before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
             let (head, count) = before.split_at_checked(digits)?;
-            let start = head
-                .match_indices("solid '")
-                .map(|(start, _)| start)
-                .filter(|start| {
-                    head.get(..*start)
-                        .is_some_and(|before| before.is_empty() || before.ends_with("; "))
-                })
-                .last()?;
-            let (name, _) = head.get(start + "solid '".len()..)?.split_once("': ")?;
+            let (name, _) = solid_label(head)?.split_once("': ")?;
             let (tolerance, rest) = warning.get(at + COUNT.len()..)?.split_once(GAP)?;
             number(tolerance)?;
             let (gap, _) = rest.split_once(END)?;

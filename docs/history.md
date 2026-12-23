@@ -18,6 +18,18 @@ level. Three conditions apply:
 - The rebuilt part matches the original. Until that check passes, the history stays hidden
   beside the original shape.
 
+The curve where two sets of faces meet is construction geometry as well: it is a wire and
+changes no body. A surface extruded into a body of its own is left out only when such a
+construction step reads it and no other step does; a surface that nothing reads stays a
+surface of the part.
+
+A sweep path picked as edges of such a curve needs neither the curve nor its surfaces, because
+each pick states its own line or circular arc. The edges must be one unbranched chain, or one
+full circle. They become a 3D sketch in front of the sweep, and the
+rebuilt part is compared with the original as for any sweep. An arc runs counter-clockwise
+about its circle's axis from its first stated end to its second. Other edge shapes, a branch,
+a gap, and a guide rail picked this way keep the original geometry, with the reason.
+
 A cut, join, intersection, or hole can name its target bodies by the steps that made them, with
 no stored body between the steps. Dutchman follows those bodies through the timeline:
 
@@ -535,6 +547,12 @@ set records that cannot be read or that disagree and do not pair with the groups
 curvature-continuous and weighted fillets that stop the history carry the Degraded loss
 `history/fillet-construction-unresolved`. A chamfer group with a tangency weight is refused.
 
+Solid Edge stores every edge a round or chamfer takes. When SolidCraft refuses such a blend
+because its tangent chains reach past those edges, the blend is tried again with only its listed
+edges (`tangent_chain: false`, targets 0.60 or newer) and reported with the Degraded loss
+`history/blend-listed-edges`. This needs more than one edge, and does not apply to a
+variable-radius fillet.
+
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
 result before that geometry is removed. A wire owned by an earlier mapped sketch resolves
@@ -697,6 +715,10 @@ well as that whole loop on its own, the whole loop is not a region of the sketch
 inside divide it), so it is written as the ring around them plus the disc of each: the same
 material, in regions SolidCraft knows.
 
+Some readers state the curves of a sketch and no profile loops. Where those curves are closed
+rings of lines, arcs and circles and one ring lies inside another, Dutchman states the rings, so
+the rules above apply.
+
 A whole-sketch selection needs a curve that can bound a profile. When a sketch holds only
 points and helper curves, the history stops and says so. An outline is not closed with a side
 the source does not state.
@@ -706,9 +728,10 @@ not mapped: the report says so ("it cuts or intersects a body, and no earlier fe
 history builds one") instead of SolidCraft refusing the history when it replays it.
 
 A through-all cut can also follow joins, cuts, holes, fillets, chamfers, and patterns
-or mirrors of joins, cuts, or holes, as long as the history has one original solid
-body. It is not rebuilt after a second new body, a pattern of whole bodies, or a step
-that Dutchman cannot follow.
+or mirrors of joins, cuts, holes, fillets, or chamfers, as long as the history has one original
+solid body. In a Solid Edge part that ends as one body it can also follow a pattern or mirror of
+the first protrusion, because the copies are all part of that body. It is not rebuilt after a
+second new body, a pattern of whole bodies, or a step that Dutchman cannot follow.
 
 An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
 with both. A pattern of such an extrude that makes a new body is not supported yet.
@@ -1372,10 +1395,17 @@ first. Dutchman then writes the cut as through all on that side and keeps it onl
 result matches the bodies the source stores after the step, or the finished body once every
 later step is rebuilt. The two cuts are the same when the sweep leaves the material once and
 meets nothing behind it. The Info code `history/next-end-as-all` says that the link to the next
-face is not kept: material added behind the cut later is cut too. The history stops at the cut,
-with the reason, when the comparison fails because other material lies behind the first face,
-when nothing can be compared, or when a later step stops the history and no measured body is
-stored after the cut. A join to the next face without a stored body before it is never written
+face is not kept: material added behind the cut later is cut too.
+
+When no measured body is stored after the cut, and the comparison with the finished body fails or
+a later step stops the history, the body rebuilt before the step can still prove the end.
+Dutchman replays the step a second time as SolidCraft's To Next. To Next refuses a profile that
+the next face covers only in part. It removes a part of what through all removes, so equal
+volumes are equal bodies. The cut is then written as To Next and keeps its link to the next face.
+This applies to a cut on one side only, over one sketch or several.
+
+The history stops at the cut, with the reason, when nothing proves it: other material lies behind
+the first face, To Next can't be built there, or nothing can be compared. A join to the next face without a stored body before it is never written
 as through all, because it would add material past that face. Targets older than
 SolidCraft 0.60 keep the original geometry at such a cut.
 
@@ -1413,7 +1443,8 @@ its loops, and takes all areas together, also where they overlap or touch; the r
 Each open cut gets its own helper region, which must hold the body as it is just before that cut
 and is rebuilt when it is too small. If one region fails, the whole feature is refused. The
 stored result of the feature, when the file has one, is compared after the last sweep only.
-Without one, the cuts must leave a body, and open joins are refused.
+Without one, the cuts must leave a body. Open joins then wait for a later comparison when the
+last sweep is a join, and are refused otherwise.
 
 ### Holes and open profiles
 
@@ -1421,7 +1452,10 @@ A hole that ends at the first face it meets gets a fixed depth when the stored c
 walls of the finished body prove it. At every place of the hole, one wall must have the hole's
 radius and axis, start at the entry face, and have two complete circular rims. Below a
 counterbore or a countersink, the wall must start at the floor of that recess, and the recess
-depth is added. When the places end at different depths, Dutchman writes one hole for each depth:
+depth is added. The wall can also end on a flat face at a slant to the hole, where its far rim
+is one complete ellipse. The depth then reaches the farthest point of that ellipse and a tenth
+of the radius past it, where nothing lies. This applies only when no later step changes the
+body, because a later cut can make such a face. When the places end at different depths, Dutchman writes one hole for each depth:
 the hole of the first place keeps the name, and the others add `(depth 2)`, `(depth 3)`, and so
 on. A pattern or a mirror repeats all of them. A place without such a wall, or with a wall that
 a later step may have removed or cut, keeps the original geometry, with the reason. So does a
@@ -1443,11 +1477,12 @@ each side ends; a side without a wall gets no hole. A fixed depth to both sides,
 chosen face, and older targets keep the original geometry, with a reason.
 
 Planar solid cuts with a stated left or right open profile material side use tangent
-extensions and helper boundary lines to close one chain of lines, arcs, and splines, or
-the overlap of two noncrossing chains. An elliptical arc counts as a curve of a chain, under
+extensions and helper boundary lines to close one chain of lines, arcs, and splines. A
+profile with separate lines or chains becomes one cut for each of them: every chain cuts
+along its own extensions on the stated side, also where the extensions cross, and the cuts
+are taken together. An elliptical arc counts as a curve of a chain, under
 the proofs of a spline. The stated side belongs to the first listed curve
-of a chain, and the curves may be stored in any direction and order. Two parallel lines
-keep the strip between them, and either stated side gives that strip. A spline must be clamped and nonperiodic
+of a chain, and the curves may be stored in any direction and order. A spline must be clamped and nonperiodic
 with equal weights, and its control points must prove that it stays clear of itself, of
 every other curve, and of the helper rectangle; an unproven spline is refused. Extension
 and boundary lines are helper lines, and the source curves are written unchanged.
@@ -1477,24 +1512,29 @@ complement. The rebuilt cut must agree with the stored result of the step. When 
 file stores no result there, the meeting point must lie outside the measured body
 before the cut. Otherwise the original geometry stays, with a reason.
 
-An open profile join uses no helper rectangle. It closes inside the material of one
-earlier extrude that is itself rebuilt. That extrude has a closed profile of lines, arcs,
-and circles, a straight fixed depth, no draft, and no thin wall. It runs parallel to the
-join and holds the join's whole depth. The open ends run on along their own direction
-until they are inside that material, and the closing edge is straight or on a line parallel
-to the chord of the profile. The whole closing edge must be inside the material, holes
-excluded; an edge on the boundary counts as inside. The closed region must lie on the
-stated side, except between two parallel lines. When a step in between can have removed
-material, the report says so. A join always needs the comparison with the stored result of
-the step or the final body, because the region it adds can also fill a hole or a gap that
-the profile spans. An open profile that makes a new body retains the original geometry.
+An open profile join uses no helper rectangle. It closes on the material that earlier rebuilt
+extrudes and cuts left. Those steps have closed profiles of lines, arcs, and circles, run
+parallel to the join, and have no draft and no thin wall. An extrude has a straight fixed depth,
+and a cut has a fixed depth or runs through everything. The material is taken in the order of
+the history at every height of the join, so the closing edge can lie on walls of several steps,
+including walls that a later cut made. When that material does not close the profile, the join
+closes inside one of those extrudes as it was made, which must hold the join's whole depth. The
+open ends run on along their own direction until they are inside the material, and the closing
+edge is straight or on a line parallel to the chord of the profile. The whole closing edge must
+be in the material or on its surface, holes excluded. The closed region must lie on the stated
+side, except between two parallel lines. When another step can have removed material, the
+report says so. A join always needs a comparison with the source, because the region it adds
+can also fill a hole or a gap that the profile spans. When the file stores no result for the
+step, the step is kept for a later comparison: with the bodies stored after the first later
+step that has them, or else with the final body. Joins that share a comparison stay or go
+together. An open profile that makes a new body retains the original geometry.
 
 A solid revolve of an open profile with a stated material side cuts or joins the same way,
 in the half plane of the axis that holds the profile. The axis bounds the region: an
 extension stops there, a profile that ends on the axis closes along it, and a profile that
 reaches both sides of the axis is refused. A cut closes against a helper rectangle that holds
 the body measured around the axis (its largest radius and axial range), and the replay proves
-that size or rebuilds the region. Extensions that cross each other are refused. A join closes
+that size. A region that is too small is rebuilt around the axis from the measured body. Extensions that cross each other are refused. A join closes
 inside one earlier rebuilt body of revolution about the same axis: a full revolve, or an
 extrusion along the axis of circles centered on it. Full and partial turns keep their angle.
 A revolve of selected open curves is not supported.
@@ -1503,6 +1543,10 @@ An extrusion that runs to both sides of its sketch and names one vertex reaches
 that vertex on one side and goes equally far on the other. It becomes a fixed
 length of twice the distance from the profile plane to the point, whichever side
 the point is on, and the report says so.
+
+A face pick that states only its plane takes a face of the rebuilt body on that plane. Picks
+that match the same faces take one each when there are as many picks as faces; any other count
+keeps the original geometry.
 
 Shell face overrides equal to the default thickness use the uniform wall only
 after proving every selected face in the feature's input topology. Unequal walls
@@ -1579,6 +1623,13 @@ differ. If the input state lacks the geometry to compare them, or the pick names
 something else, such as a sketch point, it stays as it was for its reader. Unresolved resolutions, qualified
 picks, missing members, and ambiguous matches retain their refusal. Missing input
 topology retains operation types and dimensions for the history mapper to report.
+
+A fillet or chamfer with no stored input state is found by its edge witnesses on
+the rebuilt body. A spline witness takes a rebuilt edge only when the edge has
+the spline's two ends, its halfway point and its length. A closed spline witness
+is not supported yet. A straight witness that the rebuilt body holds in several
+edges takes all of them only when they cover it exactly on one body, with no gap,
+overlap or run past its ends.
 
 Extrude and revolve joins, cuts, and intersections can name a strict subset of their
 input bodies on SolidCraft 0.60 and newer. Each selected body must resolve through the

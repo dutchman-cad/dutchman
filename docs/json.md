@@ -389,6 +389,10 @@ report schemas and field names are unchanged.
 | 3 | Partial conversion with unplaced parts or missing geometry; an output was produced and `verification.status` is `partial`. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
+A design with no geometry gives exit code 1, and no design is written. With `--json`,
+`error.message` states the reason. A design that holds only surfaces and no solid body is
+not refused for that: the surfaces it reads as bodies are written as surfaces.
+
 Disk-full failures while saving a design return code 1. A log write failure
 prints a warning on stderr and keeps the conversion's exit code, including
 code 0 for a successful conversion. The message names the output path and asks
@@ -1164,6 +1168,10 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].faces` | unsigned integer | Source face count. | For each affected part. |
 | `missing_geometry.parts[].faces_missing` | unsigned integer | Source faces absent from the result, including unread faces. | For each affected part. |
 | `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
+| `missing_geometry.parts[].missing_bodies` | array of objects | Missing bodies that SolidCraft named; empty when it named none clearly. At most `bodies_missing`. | For each affected part. |
+| `missing_geometry.parts[].missing_bodies[]` | object | One missing body. | For each named body. |
+| `missing_geometry.parts[].missing_bodies[].name` | string | The body's name. | For each named body. |
+| `missing_geometry.parts[].missing_bodies[].reason` | string or null | `faces_do_not_fit` or `solid_not_closed`; null when SolidCraft gives no reason of these. | For each named body. |
 | `missing_geometry.parts[].name` | string | Part or body name. | For each affected part. |
 | `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces. | For each affected part. |
 | `missing_geometry.parts[].preview_area_mm2` | number or null | Area of the file's own preview, when it is clearly more than the result's. | For each affected part. |
@@ -3445,6 +3453,7 @@ has, or has a solid whose volume clearly differs from the source's. `ok` is then
 | `message` | What is missing, in words. It names the first three parts and counts the rest. |
 | `parts[].name` | The part. |
 | `parts[].message` | What is missing from this part. |
+| `parts[].missing_bodies` | The missing bodies that SolidCraft named, each with `name` and `reason` (`faces_do_not_fit`, `solid_not_closed`, or null). Empty when it named none clearly. |
 | `parts[].faces`, `parts[].faces_missing` | Faces in the source, and how many of them the result lacks. Faces we couldn't read are included. |
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |
@@ -3492,8 +3501,8 @@ itself, such as the plugin, reads only the warnings listed.
 ### Volume compared with the source
 
 When SolidCraft opens a part, we compare the volume of each solid with what the source file says
-of it. This adds no evaluation, and nothing is compared with `--no-verify` or without
-SolidCraft. Two references count:
+of it. For a single part this adds no evaluation, and nothing is compared with `--no-verify` or
+without SolidCraft. Two references count:
 
 - A volume that the file states for checking a transfer (a validation property), for exactly
   the solids we read.
@@ -3502,10 +3511,23 @@ SolidCraft. Two references count:
 
 A saved mass property is not a reference: the file doesn't say whether it is older than the last
 edit. For a mesh, the allowed difference grows with what its facets cut off curved faces, so a
-small error on a coarsely meshed curved part can go unnoticed. The parts of an assembly are not
-compared. A part already reported as smaller than its display mesh gets no second record here.
-`geometry/shape-not-compared` is also given when the file has a reference, but SolidCraft didn't
-open the result or couldn't verify the history.
+small error on a coarsely meshed curved part can go unnoticed. A part already reported as
+missing geometry gets no second record here. `geometry/shape-not-compared` is also given when
+the file has a reference, but SolidCraft didn't open the result or couldn't verify the history.
+
+In an assembly, each distinct part with a reference is compared. A part is first looked for in
+the opening of the whole assembly: it is right when there is a solid of the same volume and box
+sides for each of its solids in each placement, and no other part could claim those solids.
+Where the box says nothing, the volume alone counts: for a placement turned by an angle that
+isn't a multiple of 90 degrees, and for the stated volume of a part with one body. That needs no
+further evaluation. Any other part is opened once by itself, within the time of the opening
+check, and compared as a single part is. This happens for a part with one stated volume for
+several bodies, and can happen for right parts that share their volume with a part that
+differs. A part that isn't
+compared is neither called right nor wrong: one `geometry/shape-not-compared` loss names all
+such parts, grouped by reason. Among them are a part with surface, wire, or hidden bodies, a
+part there was no time or memory to open, and a part whose mirrored copy couldn't be matched
+in the assembly.
 
 These codes use subject `geometry` and stage `solidcraft`:
 

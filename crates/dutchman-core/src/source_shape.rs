@@ -7,7 +7,9 @@
 //! A statement that may describe something else says nothing, so each doubt refuses it here,
 //! with the reason.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use cadmpeg_ir::declared_measures::{DeclaredQuantity, DeclaredTarget, MeasureBasis};
 use cadmpeg_ir::design::evaluation::EvaluationStatus;
@@ -101,6 +103,8 @@ pub struct SourceShape {
 pub(crate) struct ReleasedMesh {
     /// The bodies the part held.
     bodies: Vec<BodyId>,
+    /// What tells its geometry from another part's with the same body ids.
+    geometry: u64,
     measured: Result<SourceShape, String>,
 }
 
@@ -108,12 +112,8 @@ impl SourceShape {
     /// The volumes the source of `model` gives for the solids that were read, or why there are
     /// none to compare with. `report` is the one the model was read with.
     pub fn of(model: &Model, report: &Report) -> Result<Self, String> {
-        let solids = visible_solids(&model.ir)?;
-        if let Some(stated) = stated(&model.ir, &solids) {
-            return Ok(stated);
-        }
-        if !model.ir.model.tessellations.is_empty() {
-            return measure(&model.ir, report).map_err(str::to_owned);
+        if let Some(found) = Self::held(model, report) {
+            return found;
         }
         // Parts of different files can use the same body ids: then neither is certain.
         let mut released = report.released_meshes().iter().filter(|released| {
@@ -127,6 +127,57 @@ impl SourceShape {
             _ => Err(NO_REFERENCE.to_owned()),
         }
     }
+
+    /// [`Self::of`] for one part of an assembly, whose `report` holds the meshes released of
+    /// every part: one is this part's only when its geometry is, not just its body ids, which
+    /// parts of different files share.
+    pub fn of_part(model: &Model, report: &Report) -> Result<Self, String> {
+        if let Some(found) = Self::held(model, report) {
+            return found;
+        }
+        let geometry = fingerprint(&model.ir);
+        let mut released = report
+            .released_meshes()
+            .iter()
+            .filter(|released| {
+                released.geometry == geometry
+                    && released.bodies.iter().eq(model
+                        .ir
+                        .geometry
+                        .bodies
+                        .iter()
+                        .map(|body| &body.id))
+            })
+            .map(|released| &released.measured);
+        match released.next() {
+            Some(first) if released.all(|other| other == first) => first.clone(),
+            _ => Err(NO_REFERENCE.to_owned()),
+        }
+    }
+
+    /// What the model itself still holds to answer from: `None` when only a released mesh can.
+    fn held(model: &Model, report: &Report) -> Option<Result<Self, String>> {
+        let solids = match visible_solids(&model.ir) {
+            Ok(solids) => solids,
+            Err(why) => return Some(Err(why.to_owned())),
+        };
+        if let Some(stated) = stated(&model.ir, &solids) {
+            return Some(Ok(stated));
+        }
+        (!model.ir.model.tessellations.is_empty())
+            .then(|| measure(&model.ir, report).map_err(str::to_owned))
+    }
+}
+
+/// A hash of how many faces the geometry has and where its points are.
+fn fingerprint(ir: &CadIr) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    ir.geometry.faces.len().hash(&mut hasher);
+    for point in &ir.geometry.points {
+        let at = point.position().get();
+        [at.x, at.y, at.z].map(f64::to_bits).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Measures the display mesh of `model`, which is about to be released, and keeps the result in
@@ -143,6 +194,7 @@ pub(crate) fn keep_released(model: &Model, report: &mut Report) {
             .iter()
             .map(|body| body.id.clone())
             .collect(),
+        geometry: fingerprint(&model.ir),
         measured: measure(&model.ir, report).map_err(str::to_owned),
     };
     report.keep_released_mesh(released);
