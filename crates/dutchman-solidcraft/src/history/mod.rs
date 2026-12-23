@@ -31,6 +31,7 @@ mod loft;
 mod modify;
 mod move_body;
 mod move_face;
+mod open_profile;
 pub(crate) mod params;
 mod pattern;
 mod primitive;

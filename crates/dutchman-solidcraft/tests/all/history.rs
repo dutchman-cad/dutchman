@@ -33518,3 +33518,64 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         history_line(&report)
     );
 }
+
+/// The cube's sketch with its square replaced by `curves`, taken whole by the extrude.
+fn open_profile_model(curves: Vec<Value>) -> Model {
+    let mut wire = cube_wire_with_history(10.0, whole_sketch(), None);
+    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    wire["model"]["sketch_entities"] = Value::Array(curves);
+    wire["model"]["sketch_constraints"] = json!([]);
+    cube_model(&wire)
+}
+
+/// The history line, and whether an extrude was written.
+fn open_profile_outcome(curves: Vec<Value>) -> (String, bool) {
+    let (document, report) = convert(
+        &open_profile_model(curves),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let extruded = types(&document).iter().any(|(kind, _)| kind == "extrude");
+    (history_line(&report), extruded)
+}
+
+/// Fails without the open-profile check: the extrude was written for SolidCraft to refuse.
+#[test]
+fn an_open_sketch_profile_stops_before_the_extrude_is_written() {
+    let _integration_test = crate::parallel_test();
+    // Three sides of the square: both free ends touch nothing.
+    let (reason, extruded) = open_profile_outcome(vec![
+        line(1, [0.0, 0.0], [10.0, 0.0]),
+        line(2, [10.0, 0.0], [10.0, 10.0]),
+        line(3, [10.0, 10.0], [0.0, 10.0]),
+    ]);
+    assert!(
+        reason.contains(
+            "its profile sketch is open: 2 curve ends touch no other curve, so it closes no region"
+        ),
+        "{reason}"
+    );
+    assert!(!extruded, "{reason}");
+}
+
+#[test]
+fn a_profile_that_may_close_is_not_called_open() {
+    let _integration_test = crate::parallel_test();
+    // The square with a gap of half a micrometer, the closed square, and the square with its
+    // last side meeting the first in its middle: each is left to SolidCraft, as before.
+    for last in [[0.0, 0.0005], [0.0, 0.0]] {
+        let (reason, extruded) = open_profile_outcome(vec![
+            line(1, [0.0, 0.0], [10.0, 0.0]),
+            line(2, [10.0, 0.0], [10.0, 10.0]),
+            line(3, [10.0, 10.0], [0.0, 10.0]),
+            line(4, [0.0, 10.0], last),
+        ]);
+        assert!(extruded && !reason.contains("is open"), "{reason}");
+    }
+    let (reason, extruded) = open_profile_outcome(vec![
+        line(1, [0.0, 0.0], [10.0, 0.0]),
+        line(2, [10.0, 0.0], [10.0, 10.0]),
+        line(3, [10.0, 10.0], [0.0, 10.0]),
+        line(4, [0.0, 10.0], [5.0, 0.0]),
+    ]);
+    assert!(extruded && !reason.contains("is open"), "{reason}");
+}
