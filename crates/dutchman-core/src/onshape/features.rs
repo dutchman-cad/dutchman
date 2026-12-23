@@ -616,6 +616,61 @@ fn full_revolve(feature: &Value) -> Mapping<bool> {
 
 // Every true option must have a feature-specific interpretation. Inactive
 // children are retained UI state, not instructions to change the solid.
+/// `feature` as its current definition states it. A versioned hole keeps the rows of its old
+/// definition beside the ones in use, which carry a `V2` suffix: each of those takes the
+/// place of its old row.
+fn current_definition(feature: &Value) -> Mapping<std::borrow::Cow<'_, Value>> {
+    use std::borrow::Cow;
+    const VERSIONED: [&str; 14] = [
+        "style",
+        "endStyle",
+        "holeDiameter",
+        "tapDrillDiameter",
+        "majorDiameter",
+        "cBoreDiameter",
+        "cBoreDepth",
+        "cSinkDiameter",
+        "cSinkAngle",
+        "holeDepth",
+        "tipAngle",
+        "depthToTip",
+        "tappedDepth",
+        "isTappedThrough",
+    ];
+    if text(feature, "featureType")? != "hole"
+        || !(enabled(feature, "isV2")? || value(feature, "holeVersion") == Some("V3"))
+    {
+        return Ok(Cow::Borrowed(feature));
+    }
+    let stored = rows(feature, "parameters")?;
+    let replaced = |row: &Value| {
+        row.get("parameterId")
+            .and_then(Value::as_str)
+            .and_then(|key| key.strip_suffix("V2"))
+            .filter(|key| VERSIONED.contains(key))
+            .map(str::to_owned)
+    };
+    let current: BTreeSet<String> = stored.iter().filter_map(replaced).collect();
+    let parameters: Vec<Value> = stored
+        .iter()
+        .filter(|row| {
+            row.get("parameterId")
+                .and_then(Value::as_str)
+                .is_none_or(|key| !current.contains(key))
+        })
+        .map(|row| {
+            let mut row = row.clone();
+            if let Some(key) = replaced(&row) {
+                row["parameterId"] = json!(key);
+            }
+            row
+        })
+        .collect();
+    let mut feature = feature.clone();
+    feature["parameters"] = Value::Array(parameters);
+    Ok(Cow::Owned(feature))
+}
+
 fn check_options(feature: &Value) -> Mapping<()> {
     let kind = text(feature, "featureType")?;
     if !matches!(
@@ -667,7 +722,8 @@ fn check_options(feature: &Value) -> Mapping<()> {
             ) => !enabled(feature, "isPartial")?,
             ("fillet", "flipAsymmetric") => !enabled(feature, "isAsymmetric")?,
             ("fillet", "smoothTransition") => !enabled(feature, "isVariable")?,
-            ("hole", "isMultiple") => value(feature, "endStyle") != Some("BLIND"),
+            // Only a blind hole has a depth to measure to the tip.
+            ("hole", "isMultiple" | "useTipDepth") => value(feature, "endStyle") != Some("BLIND"),
             // Ends that take an offset have their own refusal.
             ("hole", "offset" | "oppositeOffsetDirection") => matches!(
                 value(feature, "endStyle"),
@@ -701,12 +757,14 @@ fn check_options(feature: &Value) -> Mapping<()> {
         // solid scope is resolved by the existing whole-body scope checks.
         // defaultsChanged is fillet UI bookkeeping; showTappedDepth is display
         // only; isV2 selects the hole record version, whose geometry is explicit.
+        // disableImprinting stops the sketch from splitting faces, which this reader never does.
         let no_effect = matches!(
             (kind, key),
             (
                 "extrude" | "revolve",
                 "defaultScope" | "defaultSurfaceScope"
             ) | ("fillet", "defaultsChanged")
+                | ("newSketch", "disableImprinting")
                 | ("hole", "showTappedDepth" | "showThreadClass" | "isV2")
         );
         if !inactive && !used && !no_effect {
@@ -748,6 +806,8 @@ pub(super) fn map(
             return Err("feature parameter keys repeat".into());
         }
     }
+    let current = current_definition(feature)?;
+    let feature = current.as_ref();
     for key in [
         "hasSecondDirection",
         "hasDraft",
@@ -1382,10 +1442,10 @@ mod option_tests {
                 "hole",
                 vec!["isTapped", "depthToTip", "startFromSketch"],
                 vec![],
-                vec!["isTappedThrough", "showTappedDepth", "isV2"],
+                vec!["isTappedThrough", "showTappedDepth", "isV2", "useTipDepth"],
             ),
             ("assignVariable", vec![], vec![], vec![]),
-            ("newSketch", vec![], vec![], vec![]),
+            ("newSketch", vec![], vec!["disableImprinting"], vec![]),
         ] {
             for key in used.into_iter().chain(inert) {
                 let feature =

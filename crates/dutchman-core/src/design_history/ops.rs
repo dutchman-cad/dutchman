@@ -2404,6 +2404,10 @@ pub(super) fn extrude(
                 start.as_object_mut(),
             ) {
                 start.insert("parameter".to_owned(), json!(name));
+                start.insert(
+                    "parameter_negated".to_owned(),
+                    json!(dimension.and_then(kind) == Some("negated")),
+                );
             }
             row.insert("start".to_owned(), start);
         }
@@ -2430,6 +2434,11 @@ pub(super) fn extrude(
             {
                 // The writer binds the start offset to this parameter and no other.
                 start.insert("parameter".to_owned(), json!(name));
+                let negated = kind(payload(origin)) == Some("negated");
+                start.insert(
+                    "parameter_negated".to_owned(),
+                    json!(negated != (reversed == Some(true))),
+                );
             }
             row.insert("start".to_owned(), start);
         }
@@ -2486,6 +2495,9 @@ pub(super) fn extrude(
                     if offset != 0.0 {
                         start["offset"] = json!(-offset);
                     }
+                }
+                if let Some(negated) = start.get("parameter_negated").and_then(Value::as_bool) {
+                    start["parameter_negated"] = json!(!negated);
                 }
             }
         }
@@ -5662,6 +5674,31 @@ mod face_extent_tests {
         let (row, _) = run(&against, &plan).unwrap();
         assert_eq!(row["value"]["direction"]["kind"], "reversed_profile_normal");
         assert_eq!(row["value"]["start"]["offset"], -2.0);
+        // A parameter keeps its sign relation to the start, also where its value is zero.
+        for value in [2.0, 0.0] {
+            let mut bound = d.clone();
+            bound["parameters"] = json!([{"id":"lift","name":"lift",
+                "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+                "unit":[{"symbol":"mm","power":1}],"definition":{"kind":"driven"},
+                "value":{"kind":"number","value":value}}]);
+            for (binding, stated) in [("parameter", false), ("negated", true)] {
+                for (operation, turned) in [(&operation, false), (&against, true)] {
+                    let mut operation = operation.clone();
+                    operation["origin"]["value"]["offset"] = json!({"kind":binding,"value":"lift"});
+                    let (row, _) = extrude(
+                        &operation,
+                        &feature_id(2),
+                        &plan,
+                        &Sketches::new(&bound),
+                        &Binder::new(&bound),
+                    )
+                    .unwrap();
+                    let start = &row["value"]["start"];
+                    assert_eq!(start["parameter"], "lift");
+                    assert_eq!(start["parameter_negated"], stated != turned);
+                }
+            }
+        }
         // Native from-face origins use the same historical witness proof as limits.
         let surface =
             json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});
