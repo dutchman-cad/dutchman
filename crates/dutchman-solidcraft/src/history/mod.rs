@@ -7862,16 +7862,18 @@ mod tests {
                 features: vec![row(), row()],
                 references: History::default(),
                 keep_sketches: false,
+                withdrawn: Vec::new(),
             };
             let mut fit = Some(fit);
             prove_blends(
                 &mut mapping,
                 |_, _, _| Err("no replay".to_owned()),
                 |_, _| infer::Fit::Unknown,
-                |_, id, last, outside| {
-                    assert_eq!((id, last, outside), (2, true, false));
+                |_, id, last, check| {
+                    assert_eq!((id, last, check), (2, true, ResultCheck::Shape));
                     Ok(fit.take().unwrap())
                 },
+                |_, _, _| Ok(infer::Fit::Unknown),
                 |_, _| Err(String::new()),
             );
             let outcome = &mapping.features[1];
