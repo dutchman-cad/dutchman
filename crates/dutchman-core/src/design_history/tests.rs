@@ -2532,11 +2532,47 @@ fn a_native_derived_insert_explains_why_no_companion_is_written() {
 }
 
 #[test]
+fn stored_plane_with_unread_members_projects_with_a_warning() {
+    let plane = json!({"origin":xyz([0.0,0.0,3.0]),"normal":xyz([0.0,0.0,1.0]),"x_axis":xyz([1.0,0.0,0.0])});
+    let mut source = datum(1, "Synthetic plane", "plane", construction(plane));
+    source["unstated"] = json!("members");
+    let ir = design_only(vec![source], vec![], None);
+    let mut report = Report::default();
+    let (rows, _) = super::project(&ir, &mut report).unwrap();
+    assert_eq!(operation(&rows["features"][0])["kind"], "datum_plane");
+    assert!(report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("design-history/datum-members-unread")
+            && loss.severity == crate::report::Severity::Degraded
+    }));
+}
+
+#[test]
+fn a_plane_read_completely_has_no_unread_members_warning() {
+    let plane = json!({"origin":xyz([0.0,0.0,3.0]),"normal":xyz([0.0,0.0,1.0]),"x_axis":xyz([1.0,0.0,0.0])});
+    let ir = design_only(
+        vec![datum(1, "Synthetic plane", "plane", construction(plane))],
+        vec![],
+        None,
+    );
+    let mut report = Report::default();
+    let (rows, _) = super::project(&ir, &mut report).unwrap();
+    assert_eq!(operation(&rows["features"][0])["kind"], "datum_plane");
+    assert!(report
+        .losses()
+        .iter()
+        .all(|loss| loss.code.as_deref() != Some("design-history/datum-members-unread")));
+}
+
+#[test]
 fn linked_planes_use_resolved_source_or_current_input_witness() {
     let plane = json!({"origin":xyz([0.0,0.0,20.0]),"normal":xyz([0.0,0.0,1.0]),"x_axis":xyz([1.0,0.0,0.0])});
     for mode in [
         "resolved",
         "source",
+        "coincident",
+        "coincident-later",
+        "coincident-missing",
+        "coincident-axis",
         "pinned",
         "witness",
         "surface",
@@ -2544,7 +2580,12 @@ fn linked_planes_use_resolved_source_or_current_input_witness() {
         "stale",
         "broken",
     ] {
-        let source = datum(1, "Source plane", "plane", construction(plane.clone()));
+        let source = if mode == "coincident-axis" {
+            let axis = json!({"origin":xyz([0.0,0.0,20.0]),"direction":xyz([0.0,0.0,1.0])});
+            datum(1, "Source axis", "axis", construction(axis))
+        } else {
+            datum(1, "Source plane", "plane", construction(plane.clone()))
+        };
         let mut linked = datum(2, "DatumReference", "plane", construction(plane.clone()));
         let mut pick = json!({"target":{"kind":"datum","value":{"feature":feature_id(1)}}});
         if matches!(mode, "witness" | "surface" | "no-evaluation" | "stale") {
@@ -2573,7 +2614,23 @@ fn linked_planes_use_resolved_source_or_current_input_witness() {
                 .unwrap()
                 .remove("resolved");
         }
-        let mut ir = design_only(vec![source, linked], vec![], None);
+        if mode.starts_with("coincident") {
+            let selection = linked["definition"]["operation"]["value"]
+                .as_object_mut()
+                .unwrap()
+                .remove("link")
+                .unwrap()["source"]
+                .clone();
+            linked["definition"]["operation"]["value"]["element"]["value"]["inputs"] = json!([{
+                "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks","value":selection}}]);
+        }
+        let features = match mode {
+            "coincident-later" => vec![linked, source],
+            "coincident-missing" => vec![linked],
+            _ => vec![source, linked],
+        };
+        let mut ir = design_only(features, vec![], None);
         if matches!(mode, "witness" | "surface" | "stale") {
             let mut wire = serde_json::to_value(&ir).unwrap();
             wire["design"]["evaluations"] = json!([{
@@ -2593,13 +2650,24 @@ fn linked_planes_use_resolved_source_or_current_input_witness() {
             .iter()
             .find(|row| row["id"] == feature_id(2))
             .unwrap();
-        if matches!(mode, "no-evaluation" | "stale" | "broken") {
+        if matches!(
+            mode,
+            "no-evaluation"
+                | "stale"
+                | "broken"
+                | "coincident-later"
+                | "coincident-missing"
+                | "coincident-axis"
+        ) {
             assert_eq!(operation(linked)["kind"], "native", "{mode}: {linked}");
         } else {
             assert_eq!(operation(linked)["kind"], "datum_plane", "{mode}: {linked}");
             assert_eq!(operation(linked)["value"]["frame"]["origin"]["z"], 20.0);
         }
-        if matches!(mode, "resolved" | "source" | "pinned" | "broken") {
+        if matches!(
+            mode,
+            "resolved" | "source" | "coincident" | "pinned" | "broken"
+        ) {
             assert_eq!(linked["dependencies"], json!([feature_id(1)]));
         }
     }

@@ -18,12 +18,20 @@ fn row(feature: &Value) -> Result<Datum, String> {
         .pointer("/definition/operation")
         .ok_or("a datum operation is missing")?;
     bounded(feature)?;
-    if feature.get("unstated").is_some()
-        || feature.get("placement").is_some()
-        || feature.get("driven_by").is_some()
-        || feature.pointer("/definition/assembly").is_some()
-    {
-        return Err("datum overrides are not supported yet".into());
+    for (path, reason) in [
+        ("/placement", "datum result placement is not supported yet"),
+        ("/driven_by", "datum driving features are not supported yet"),
+        (
+            "/definition/assembly",
+            "assembly datums are not supported yet",
+        ),
+    ] {
+        if feature.pointer(path).is_some() {
+            return Err(reason.into());
+        }
+    }
+    if feature.get("unstated").is_some() && !stored_member_plane(feature) {
+        return Err("the datum has unread members without a complete stored plane frame".into());
     }
     let datum = payload(operation);
     // A frame's native options name the records of its picks (`f3d:reference:N` record
@@ -104,7 +112,8 @@ fn row(feature: &Value) -> Result<Datum, String> {
                 .filter(|v| !v.is_null())
                 .cloned()
                 .or_else(|| match name {
-                    "plane" => principal_frame(construction)
+                    "plane" => stored_plane(construction)
+                        .or_else(|| principal_frame(construction))
                         .or_else(|| super::plane::resolve(construction)),
                     "points" => principal_origin(construction),
                     _ => None,
@@ -123,6 +132,115 @@ fn row(feature: &Value) -> Result<Datum, String> {
         element: name.to_owned(),
         resolved,
     })
+}
+
+/// SolidWorks marks native reference members as unread even when the offset
+/// plane's placement is stored. Reuse only that placement, never solve a marked
+/// construction or apply unread placement steps.
+pub(super) fn stored_member_plane(feature: &Value) -> bool {
+    if feature.get("unstated").and_then(Value::as_str) != Some("members")
+        || feature
+            .pointer("/definition/operation/value/element/kind")
+            .and_then(Value::as_str)
+            != Some("plane")
+    {
+        return false;
+    }
+    let Some(construction) = feature.pointer("/definition/operation/value/element/value") else {
+        return false;
+    };
+    construction
+        .get("after")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+        && construction
+            .get("resolved_in")
+            .and_then(Value::as_object)
+            .is_some_and(serde_json::Map::is_empty)
+        && construction.get("resolved").is_some_and(complete_plane)
+}
+
+/// Whether a stored plane states an origin, a normal, and an x axis perpendicular to it.
+fn complete_plane(plane: &Value) -> bool {
+    if serde_json::from_value::<cadmpeg_ir::design::construction::PlaneValue>(plane.clone())
+        .is_err()
+    {
+        return false;
+    }
+    let axes = (
+        plane.get("normal").and_then(super::json::vector),
+        plane.get("x_axis").and_then(super::json::vector),
+    );
+    let (Some(normal), Some(x_axis)) = axes else {
+        return false;
+    };
+    let cosine: f64 = normal.into_iter().zip(x_axis).map(|(a, b)| a * b).sum();
+    cosine.abs() <= 1e-6
+}
+
+/// A built plane is already resolved geometry, not a request to solve its
+/// constraints. Only an unmodified whole-plane coincidence can reuse it.
+fn stored_plane(construction: &Value) -> Option<Value> {
+    if !construction.get("after")?.as_array()?.is_empty()
+        || !construction.get("resolved_in")?.as_object()?.is_empty()
+        || ["solution", "mode"]
+            .iter()
+            .any(|key| construction.get(key).is_some_and(|v| !v.is_null()))
+    {
+        return None;
+    }
+    let [input] = construction.get("inputs")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if input.get("role")? != &json!({"subject":"whole","relation":{"kind":"coincident"}})
+        || ["value", "reversed"]
+            .iter()
+            .any(|key| input.get(key).is_some_and(|v| !v.is_null()))
+    {
+        return None;
+    }
+    let reference = input.get("reference")?;
+    if kind(reference)? != "built" {
+        return None;
+    }
+    let built = payload(reference);
+    if kind(built)? != "plane" || !built.get("resolved_in")?.as_object()?.is_empty() {
+        return None;
+    }
+    built
+        .get("resolved")
+        .filter(|plane| complete_plane(plane))
+        .cloned()
+}
+
+/// The plane of the one earlier datum plane this unlinked plane coincides with.
+/// The reference must be unmodified and the earlier plane must state its own position.
+fn coincident_datum(feature: &Value, plan: &super::Plan) -> Option<Value> {
+    let element = feature.pointer("/definition/operation/value/element")?;
+    if kind(element)? != "plane" {
+        return None;
+    }
+    let target = coincident_target(payload(element))?;
+    if kind(target)? != "datum" {
+        return None;
+    }
+    let target = payload(target);
+    if target.get("part").is_some_and(|part| !part.is_null()) {
+        return None;
+    }
+    let source = target.get("feature")?.as_str()?;
+    let id = feature.get("id")?.as_str()?;
+    if plan.positions.get(source)? >= plan.positions.get(id)? {
+        return None;
+    }
+    let projected = project(plan.features.get(source)?).ok()?;
+    if projected.get("kind")?.as_str()? != "datum_plane" {
+        return None;
+    }
+    let frame = projected.pointer("/value/frame")?;
+    let plane = json!({"origin":frame.get("origin"), "normal":frame.get("normal"),
+        "x_axis":frame.get("u_axis")});
+    complete_plane(&plane).then_some(plane)
 }
 
 /// A single unmodified coincidence reference; extra constraints or placement steps
@@ -214,8 +332,14 @@ pub(super) fn principal_frame(construction: &Value) -> Option<Value> {
 /// Captured witnesses are usable only with a current preceding evaluation.
 pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, String> {
     bounded(feature)?;
-    let Some(link) = feature.pointer("/definition/operation/value/link") else {
+    if feature.get("unstated").is_some() && !stored_member_plane(feature) {
         return project(feature);
+    }
+    let Some(link) = feature.pointer("/definition/operation/value/link") else {
+        return project(feature).or_else(|reason| match coincident_datum(feature, plan) {
+            Some(plane) => project(&with_plane(feature, plane)),
+            None => Err(reason),
+        });
     };
     let _: cadmpeg_ir::design::ops::datum::Datum = serde_json::from_value(
         feature
@@ -339,6 +463,11 @@ pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, S
     let plane = plane.ok_or("the datum link has no resolved plane in its preceding state yet")?;
     let _: cadmpeg_ir::design::construction::PlaneValue = serde_json::from_value(plane.clone())
         .map_err(|_| "the linked plane's origin and axes are not completely resolved yet")?;
+    project(&with_plane(feature, plane))
+}
+
+/// The feature with `plane` as its construction's resolved value.
+fn with_plane(feature: &Value, plane: Value) -> Value {
     let mut resolved = feature.clone();
     if let Some(construction) = resolved
         .pointer_mut("/definition/operation/value/element/value")
@@ -346,7 +475,7 @@ pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, S
     {
         construction.insert("resolved".into(), plane);
     }
-    project(&resolved)
+    resolved
 }
 
 /// The model-history operation of a datum feature: a plane, an axis or a point, as the
@@ -455,6 +584,91 @@ pub(super) mod tests {
                     "value":{"entity":entity}}}]}}}
         }]);
         wire
+    }
+
+    #[test]
+    fn unread_members_require_a_complete_stored_plane() {
+        let mut wire = feature("plane", plane());
+        wire["unstated"] = json!("members");
+        assert!(project(&wire).is_ok());
+        for element in ["axis", "points", "frame"] {
+            let mut other = feature(element, Value::Null);
+            other["unstated"] = json!("members");
+            assert!(project(&other).is_err());
+        }
+        for mark in ["all", "unknown"] {
+            wire["unstated"] = json!(mark);
+            assert!(project(&wire).is_err());
+        }
+        wire["unstated"] = json!("members");
+        for (key, reason) in [
+            ("placement", "datum result placement is not supported yet"),
+            ("driven_by", "datum driving features are not supported yet"),
+        ] {
+            let mut other = wire.clone();
+            other[key] = json!({});
+            assert_eq!(project(&other).unwrap_err(), reason);
+        }
+        let mut other = wire.clone();
+        other["definition"]["assembly"] = json!({});
+        assert_eq!(
+            project(&other).unwrap_err(),
+            "assembly datums are not supported yet"
+        );
+        for key in ["origin", "normal", "x_axis"] {
+            let mut incomplete = wire.clone();
+            incomplete["definition"]["operation"]["value"]["element"]["value"]["resolved"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert!(project(&incomplete).is_err());
+        }
+        let mut marked_principal = principal("xy_plane");
+        marked_principal["unstated"] = json!("members");
+        assert!(project(&marked_principal).is_err());
+        let resolved = "/definition/operation/value/element/value/resolved";
+        let mut skewed = wire.clone();
+        skewed.pointer_mut(resolved).unwrap()["x_axis"] = json!({"x":0.0,"y":0.0,"z":1.0});
+        assert!(project(&skewed).is_err());
+        let mut stepped = wire.clone();
+        stepped["definition"]["operation"]["value"]["element"]["value"]["after"] =
+            json!([{"kind":"flip","value":{"kind":"literal","value":true}}]);
+        assert!(project(&stepped).is_err());
+        *wire.pointer_mut(resolved).unwrap() = Value::Null;
+        assert!(project(&wire).is_err());
+    }
+
+    #[test]
+    fn built_plane_preserves_stored_frame_without_solving() {
+        let mut wire = principal("xy_plane");
+        let path = "/definition/operation/value/element/value";
+        wire.pointer_mut(path).unwrap()["inputs"][0]["reference"] = json!({
+            "kind":"built","value":{"kind":"plane","inputs":[],"after":[],
+                "resolved_in":{},"resolved":plane()}});
+        assert_eq!(
+            project(&wire).unwrap()["value"]["frame"]["origin"],
+            plane()["origin"]
+        );
+        let refused = |change: &dyn Fn(&mut Value)| {
+            let mut other = wire.clone();
+            change(other.pointer_mut(path).unwrap());
+            assert!(project(&other).is_err(), "{other}");
+        };
+        refused(&|plane| {
+            plane["after"] = json!([{"kind":"flip","value":{"kind":"literal","value":true}}])
+        });
+        refused(&|plane| plane["inputs"][0]["role"]["relation"]["kind"] = json!("parallel"));
+        refused(&|plane| plane["inputs"][0]["reversed"] = json!(true));
+        refused(&|plane| {
+            plane["inputs"][0]["reference"]["value"]
+                .as_object_mut()
+                .unwrap()
+                .remove("resolved");
+        });
+        refused(&|plane| {
+            let input = plane["inputs"][0].clone();
+            plane["inputs"].as_array_mut().unwrap().push(input);
+        });
     }
 
     #[test]
