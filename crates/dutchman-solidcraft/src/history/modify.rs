@@ -221,6 +221,16 @@ fn input_state_body(
     selection: &Value,
     ctx: &Context,
 ) -> Result<Vec<(Option<String>, String)>, String> {
+    input_state_body_with(&FirstCreators::new(), source, selection, ctx)
+}
+
+/// [`input_state_body`] for a caller that looks up several bodies.
+fn input_state_body_with<'a>(
+    creators: &FirstCreators<'a>,
+    source: &Value,
+    selection: &Value,
+    ctx: &Context<'a>,
+) -> Result<Vec<(Option<String>, String)>, String> {
     const UNSUPPORTED: &str = "a body from an earlier history state is not supported yet \
         when that state holds several bodies";
     let state = selection
@@ -250,7 +260,7 @@ fn input_state_body(
         }
     }
     if held_bodies.len() > 1 {
-        return slot_bodies(source, held_bodies, selection, ctx)
+        return slot_bodies_with(creators, source, held_bodies, selection, ctx)
             .or_else(|| made_bodies(source, held_bodies, selection, ctx))
             .ok_or_else(|| UNSUPPORTED.to_owned());
     }
@@ -353,27 +363,29 @@ pub(super) fn held_body_name(
     body: &Value,
     ctx: &Context,
 ) -> Option<String> {
+    let creators = FirstCreators::new();
     let named = |body: &Value| -> Option<String> {
         let selection = json!({"kind": "historical",
             "value": {"state": state.get("id"), "bodies": [body]}});
-        let names = slot_bodies(source, held, &selection, ctx)
-            .or_else(|| input_state_body(source, &selection, ctx).ok())?;
+        let names = slot_bodies_with(&creators, source, held, &selection, ctx)
+            .or_else(|| input_state_body_with(&creators, source, &selection, ctx).ok())?;
         match names.as_slice() {
             [(_, name)] => Some(name.clone()),
             _ => None,
         }
     };
-    named(body).or_else(|| remaining_name(source, held, body, &named, ctx))
+    named(body).or_else(|| remaining_name(&creators, source, held, body, &named, ctx))
 }
 
 /// The one live name that no other held body has. Every held body must be live, and every live
 /// name must be of a held body, so a body the history left out or could not name proves nothing.
-fn remaining_name(
+fn remaining_name<'a>(
+    creators: &FirstCreators<'a>,
     source: &Value,
     held: &[Value],
     body: &Value,
     named: &dyn Fn(&Value) -> Option<String>,
-    ctx: &Context,
+    ctx: &Context<'a>,
 ) -> Option<String> {
     if ctx.unnamed_bodies
         || !ctx.unnamed_mirror_copies.is_empty()
@@ -418,16 +430,8 @@ fn remaining_name(
         if known(output) {
             return None;
         }
-        let first = ctx
-            .arena("features")
-            .iter()
-            .filter(|row| {
-                row.get("outputs")
-                    .and_then(Value::as_array)
-                    .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(output)))
-            })
-            .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
-        makers.extend(first.and_then(|row| row.get("id")?.as_str()));
+        let first = first_creators(creators, ctx).get(output.as_str());
+        makers.extend(first.and_then(|(_, row)| row.get("id")?.as_str()));
     }
     if !makers.contains(maker(source, id, ctx)?) {
         return None;
@@ -524,6 +528,42 @@ pub(super) fn slot_bodies(
     selection: &Value,
     ctx: &Context,
 ) -> Option<Vec<(Option<String>, String)>> {
+    slot_bodies_with(&FirstCreators::new(), source, held, selection, ctx)
+}
+
+/// For each body id, the first step whose outputs list it, with that step's ordinal. Built on
+/// first use, once for all the bodies one caller looks up.
+type FirstCreators<'a> = std::cell::OnceCell<std::collections::BTreeMap<&'a str, (u64, &'a Value)>>;
+
+fn first_creators<'c, 'a>(
+    creators: &'c FirstCreators<'a>,
+    ctx: &Context<'a>,
+) -> &'c std::collections::BTreeMap<&'a str, (u64, &'a Value)> {
+    creators.get_or_init(|| {
+        let mut first = std::collections::BTreeMap::new();
+        for row in ctx.arena("features") {
+            let Some(ordinal) = row.get("ordinal").and_then(Value::as_u64) else {
+                continue;
+            };
+            let outputs = row.get("outputs").and_then(Value::as_array);
+            for output in outputs.into_iter().flatten().filter_map(Value::as_str) {
+                let entry = first.entry(output).or_insert((ordinal, row));
+                if ordinal < entry.0 {
+                    *entry = (ordinal, row);
+                }
+            }
+        }
+        first
+    })
+}
+
+fn slot_bodies_with<'a>(
+    creators: &FirstCreators<'a>,
+    source: &Value,
+    held: &[Value],
+    selection: &Value,
+    ctx: &Context<'a>,
+) -> Option<Vec<(Option<String>, String)>> {
     let own_ordinal = source.get("ordinal").and_then(Value::as_u64)?;
     let slot_of = |id: &str| id.rsplit(':').next()?.parse::<u64>().ok();
     let affected = |feature: &Value| -> Option<Vec<u64>> {
@@ -543,21 +583,10 @@ pub(super) fn slot_bodies(
         let slot = slot_of(body.as_str()?)?;
         let mut matches = Vec::new();
         for (id, name) in &ctx.named_bodies {
-            let creator = ctx
-                .arena("features")
-                .iter()
-                .filter(|row| {
-                    row.get("ordinal")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|ordinal| ordinal < own_ordinal)
-                        && row
-                            .get("outputs")
-                            .and_then(Value::as_array)
-                            .is_some_and(|outputs| {
-                                outputs.iter().any(|out| out.as_str() == Some(id))
-                            })
-                })
-                .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
+            let creator = first_creators(creators, ctx)
+                .get(id.as_str())
+                .filter(|(ordinal, _)| *ordinal < own_ordinal)
+                .map(|(_, row)| *row);
             if creator.and_then(affected) == Some(vec![slot]) {
                 matches.push((Some(id.clone()), name.clone()));
             }
