@@ -46417,7 +46417,7 @@ fn design_sheet_plate() -> Value {
 
 /// The plate with an Inventor sheet-metal Cut, which cadmpeg states as an extrude that keeps
 /// the Cut's own two controls as options. `depth` is `None` for a through-all cut.
-fn inventor_sheet_cut(depth: Option<f64>, later: bool) -> Model {
+fn inventor_sheet_cut(depth: Option<f64>, later: bool, across: bool, normal: bool) -> Model {
     let cut = |sketch: u32, end: Value| {
         design_extrude(
             sketch,
@@ -46430,8 +46430,8 @@ fn inventor_sheet_cut(depth: Option<f64>, later: bool) -> Model {
         depth.map_or_else(|| json!({"kind": "through_all"}), design_amount),
     );
     sheet_cut["value"]["native_options"] = json!({
-        "inventor:cut_across_bends": {"kind": "bool", "value": {"kind": "literal", "value": false}},
-        "inventor:cut_normal_to_flat": {"kind": "bool", "value": {"kind": "literal", "value": false}}});
+        "inventor:cut_across_bends": {"kind": "bool", "value": {"kind": "literal", "value": across}},
+        "inventor:cut_normal_to_flat": {"kind": "bool", "value": {"kind": "literal", "value": normal}}});
     let mut features = vec![
         design_feature(1, "Plate", design_sheet_plate()),
         design_feature(2, "Cut", sheet_cut),
@@ -46467,7 +46467,7 @@ fn inventor_sheet_cuts_stay_editable_and_allow_later_features() {
     let _integration_test = crate::parallel_test();
     for depth in [None, Some(0.75)] {
         for later in [false, true] {
-            let model = inventor_sheet_cut(depth, later);
+            let model = inventor_sheet_cut(depth, later, false, false);
             let (document, report) = projected(model.clone());
             let cuts: Vec<_> = document["features"]
                 .as_array()
@@ -46486,6 +46486,42 @@ fn inventor_sheet_cuts_stay_editable_and_allow_later_features() {
                 let expected = 200.0 - 4.0 * depth.unwrap_or(2.0) - if later { 4.0 } else { 0.0 };
                 assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
             }
+        }
+    }
+}
+
+/// Each option that is on is one loss on the Cut, and the written design stays the same.
+#[test]
+fn inventor_sheet_cut_options_are_reported_and_change_no_geometry() {
+    let _integration_test = crate::parallel_test();
+    const ACROSS: &str = "design-history/sheet-cut-across-bend";
+    const NORMAL: &str = "design-history/sheet-cut-normal";
+    for depth in [None, Some(0.75)] {
+        let (plain, _) = projected(inventor_sheet_cut(depth, false, false, false));
+        for (across, normal, expected) in [
+            (false, false, vec![]),
+            (true, false, vec![ACROSS]),
+            (false, true, vec![NORMAL]),
+            (true, true, vec![ACROSS, NORMAL]),
+        ] {
+            let (document, report) = projected(inventor_sheet_cut(depth, false, across, normal));
+            let losses: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| {
+                    loss.code
+                        .as_deref()
+                        .is_some_and(|code| code.starts_with("design-history/sheet-cut-"))
+                })
+                .collect();
+            let codes: Vec<_> = losses.iter().filter_map(|l| l.code.as_deref()).collect();
+            assert_eq!(codes, expected, "{report:?}");
+            for loss in losses {
+                assert_eq!(loss.subject, "Cut");
+                assert_eq!(loss.severity, Severity::Degraded);
+            }
+            assert_eq!(document["features"], plain["features"]);
+            assert_eq!(document["bodies"], plain["bodies"]);
         }
     }
 }
