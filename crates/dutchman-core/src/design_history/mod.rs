@@ -39,7 +39,7 @@ mod carrier;
 mod coil;
 pub(crate) mod configuration;
 mod construction;
-mod datum;
+pub(crate) mod datum;
 mod dress_up;
 mod end_body;
 mod extent;
@@ -49,6 +49,7 @@ pub mod hidden;
 mod hole;
 mod imported;
 mod json;
+pub(crate) mod left_out;
 mod loft;
 mod native_picks;
 pub mod omitted;
@@ -62,6 +63,7 @@ mod primitive;
 mod profile_reference;
 #[cfg(feature = "onshape")]
 mod reference;
+pub(crate) mod references;
 pub mod retention;
 mod shape_binder;
 mod sheet;
@@ -228,6 +230,8 @@ pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 pub const CODE_TARGET_COPIES: &str = "design-history/target-with-copies";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
+/// A sketch was converted without its text.
+pub const CODE_TEXT_LEFT_OUT: &str = "design-history/text-left-out";
 /// What the report says of a joint or rigid group that the design reader could not decode.
 pub const UNREAD_JOINT: &str = "this joint can't be read yet. It changes no body, but parts may not sit where the joint puts them.";
 
@@ -478,6 +482,7 @@ fn project_planned<'a>(
     }
 
     plan.split_out = ir.fragment;
+    plan.left_out = left_out::reasons(ir);
     plan.final_solids = ir
         .geometry
         .bodies
@@ -1092,6 +1097,11 @@ struct Plan<'a> {
     proven_joins: BTreeMap<String, String>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
+    /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
+    /// and axis still have to confirm it.
+    hole_changes: BTreeMap<String, Result<states::HoleChange, states::NoChange>>,
+    /// The bodies of saved free edges in the input states of those holes.
+    hole_wires: BTreeMap<String, BTreeSet<String>>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
     /// The bodies each extrude or revolve changed, for one whose target names a feature that made
@@ -1106,6 +1116,8 @@ struct Plan<'a> {
     creation_producers: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
     unevaluated: BTreeSet<String>,
+    /// Why planes and sketches of other components aren't in this part, by id.
+    left_out: BTreeMap<String, String>,
     /// The number of solid bodies the finished design or part holds.
     final_solids: usize,
     /// How many bodies the source saves that are not proven to be a solid or a sheet, where
@@ -1148,31 +1160,42 @@ impl<'a> Plan<'a> {
         let unread = serde_json::json!({
             "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
         });
-        self.hole_targets = self
-            .order
-            .members
-            .iter()
-            .filter(|id| {
-                self.features.get(*id).is_some_and(|feature| {
-                    feature
-                        .pointer("/definition/operation/kind")
-                        .and_then(Value::as_str)
-                        == Some("hole")
-                        && feature.pointer("/definition/operation/value/targets") == Some(&unread)
-                })
+        let mut targets = BTreeMap::new();
+        let mut changes = BTreeMap::new();
+        let mut free_edges = BTreeMap::new();
+        let holes = self.order.members.iter().filter(|id| {
+            self.features.get(*id).is_some_and(|feature| {
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str)
+                    == Some("hole")
+                    && feature.pointer("/definition/operation/value/targets") == Some(&unread)
             })
-            .filter(|id| {
-                // A pinned selection's state is not the hole's own input.
-                self.input_states(id).any(|state| {
-                    state.get("selection_at").is_none()
-                        && state
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .is_some_and(|bodies| bodies.len() > 1)
-                })
-            })
-            .map(|id| (id.clone(), index.unique_hole_target(id)))
-            .collect();
+        });
+        for id in holes {
+            // A pinned selection's state is not the hole's own input.
+            let Some(bodies) = self
+                .input_states(id)
+                .filter(|state| state.get("selection_at").is_none())
+                .filter_map(|state| state.get("bodies").and_then(Value::as_array))
+                .find(|bodies| bodies.len() > 1)
+            else {
+                continue;
+            };
+            let wires = index.input_wires(id);
+            let several = hole::drillable(bodies, Some(&wires)).is_none_or(|held| held.len() > 1);
+            if hole::omits(bodies) || (several && index.omits_bodies(id)) {
+                changes.insert(id.clone(), index.hole_change(id));
+            } else if several {
+                targets.insert(id.clone(), index.unique_hole_target(id));
+            }
+            if !wires.is_empty() {
+                free_edges.insert(id.clone(), wires);
+            }
+        }
+        self.hole_targets = targets;
+        self.hole_changes = changes;
+        self.hole_wires = free_edges;
     }
 
     /// Reads the stored result of every loft that makes a new solid from a section stated only
@@ -1481,6 +1504,8 @@ impl<'a> Plan<'a> {
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
+            hole_changes: BTreeMap::new(),
+            hole_wires: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),
@@ -1490,6 +1515,7 @@ impl<'a> Plan<'a> {
             creation_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated: BTreeSet::new(),
+            left_out: BTreeMap::new(),
             final_solids: 0,
             saved_general_count: 0,
             split_out: false,
@@ -1508,6 +1534,43 @@ impl<'a> Plan<'a> {
             borrowed,
             owners,
         })
+    }
+
+    /// The component whose coordinates the feature is in: the one it states, or else the one
+    /// whose timeline holds it.
+    fn component(&self, id: &str) -> Option<&str> {
+        self.owners.get(id).and_then(Option::as_deref).or_else(|| {
+            self.order
+                .scopes
+                .iter()
+                .find(|scope| scope.members.iter().any(|member| member == id))
+                .map(|scope| scope.definition.as_str())
+        })
+    }
+
+    /// `reason`, why the feature stops, with why a plane or sketch it uses isn't in this part.
+    fn with_left_out(
+        &self,
+        feature: &Value,
+        sketches: &sketch::Sketches<'_>,
+        reason: String,
+    ) -> String {
+        if self.left_out.is_empty() {
+            return reason;
+        }
+        let why = references::of(feature, None, std::iter::empty::<&Value>())
+            .into_iter()
+            .filter(|reference| !reference.solved)
+            .find_map(|reference| match reference.target {
+                references::Target::Feature(id)
+                | references::Target::Sketch(id)
+                | references::Target::SketchPart(id) => self.left_out.get(&id),
+                references::Target::SketchEntity(id) => self.left_out.get(sketches.sketch_of(&id)?),
+            });
+        match why {
+            Some(why) => format!("{reason}; {why}"),
+            None => reason,
+        }
     }
 
     /// Every stored input state of the feature. More than one is ambiguous, so all are kept.
@@ -2034,35 +2097,39 @@ impl<'a> Plan<'a> {
                 }),
             None => ops::project(&normalized, id, self, sketches, binder),
         };
-        let built = built.and_then(|(definition, mut dependencies)| {
-            let mut picks = Vec::new();
-            native_pick_producers(&normalized, &mut picks);
-            for producer in picks {
-                if self.order.refusals.contains_key(producer)
-                    || self
-                        .features
+        let built = built
+            .and_then(|(definition, mut dependencies)| {
+                let mut picks = Vec::new();
+                native_pick_producers(&normalized, &mut picks);
+                for producer in picks {
+                    if self.order.refusals.contains_key(producer)
+                        || self
+                            .features
+                            .get(producer)
+                            .and_then(|row| unsupported_envelope(row))
+                            .is_some()
+                    {
+                        return Err(
+                            "its native pick producer is ambiguous or not supported yet".into()
+                        );
+                    }
+                    if !self
+                        .positions
                         .get(producer)
-                        .and_then(|row| unsupported_envelope(row))
-                        .is_some()
-                {
-                    return Err("its native pick producer is ambiguous or not supported yet".into());
+                        .zip(self.positions.get(id))
+                        .is_some_and(|(before, current)| before < current)
+                    {
+                        return Err(
+                            "its native pick producer is not an earlier resolved feature".into(),
+                        );
+                    }
+                    if !dependencies.iter().any(|dependency| dependency == producer) {
+                        dependencies.push(producer.to_owned());
+                    }
                 }
-                if !self
-                    .positions
-                    .get(producer)
-                    .zip(self.positions.get(id))
-                    .is_some_and(|(before, current)| before < current)
-                {
-                    return Err(
-                        "its native pick producer is not an earlier resolved feature".into(),
-                    );
-                }
-                if !dependencies.iter().any(|dependency| dependency == producer) {
-                    dependencies.push(producer.to_owned());
-                }
-            }
-            Ok((definition, dependencies))
-        });
+                Ok((definition, dependencies))
+            })
+            .map_err(|reason| self.with_left_out(feature, sketches, reason));
         let built = self
             .body_targets
             .restrict(id, built, &self.result_topologies);
@@ -2120,13 +2187,11 @@ impl<'a> Plan<'a> {
                     format!("the parameter {name} was worked out from its neutral expression"),
                 );
             }
-            if kind(operation) == Some("hole") && hole::takes_timeline_body(operation, id, self) {
-                report.push_coded(
-                    Severity::Info,
-                    &header.name,
-                    CODE_INFERRED_TARGET,
-                    "its target body is not stated in the file; Dutchman used the only body that exists at this point in the history",
-                );
+            if let Some(note) = (kind(operation) == Some("hole"))
+                .then(|| hole::settled_target(operation, id, self))
+                .flatten()
+            {
+                report.push_coded(Severity::Info, &header.name, CODE_INFERRED_TARGET, note);
             }
             if self.body_targets.counts_copies(id) {
                 report.push_coded(
@@ -2317,7 +2382,16 @@ fn report_without_geometry(
     subject: &str,
     report: &mut Report,
 ) {
-    let unsolved = sketch::unsolved_entities(sketches, sketch);
+    let mut unsolved = sketch::unsolved_entities(sketches, sketch);
+    if sketches.leaves_out_text(sketch) {
+        unsolved.retain(|entity| !entity.ends_with(" (text)"));
+        report.push_coded(
+            Severity::Degraded,
+            subject.to_owned(),
+            CODE_TEXT_LEFT_OUT,
+            "the sketch's text isn't converted yet, so it is left out; its other curves are kept",
+        );
+    }
     if unsolved.is_empty() {
         return;
     }

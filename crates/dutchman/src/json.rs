@@ -242,19 +242,27 @@ fn kept_features_note(report: &Value) -> String {
         });
     // Only the check itself knows that it compared them. In an assembly it says so for one part,
     // which proves nothing about the others.
-    let compared = report
-        .pointer("/verification/reason")
-        .and_then(Value::as_str)
-        .is_some_and(|reason| reason.contains("the bodies they make match the ones"))
-        && report
-            .pointer("/history/parts")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty);
+    let one_part = report
+        .pointer("/history/parts")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    let says = |text: &str| {
+        one_part
+            && report
+                .pointer("/verification/reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains(text))
+    };
+    let compared = says("the bodies they make match the ones");
+    let finished = says("the bodies they make match the original's finished bodies");
     let found = match report.pointer("/history/unchecked").and_then(Value::as_u64) {
         // A report from an older version, which did not record it.
         None => "This report does not say whether they match the original.".to_owned(),
         Some(0) if compared => {
             "The bodies they build match the ones the original stores at that point.".to_owned()
+        }
+        Some(0) if finished => {
+            "The bodies they build match the original's finished bodies.".to_owned()
         }
         // Features re-applied to the final body, or a base feature: nothing was compared.
         Some(0) if builds => "They were not compared with the original.".to_owned(),
@@ -3874,6 +3882,12 @@ mod plain_note_tests {
         assert!(unverified_history(&compared, true)
             .unwrap()
             .contains("match the ones the original stores"));
+        let mut finished = compared.clone();
+        finished["verification"]["reason"] =
+            json!("the bodies they make match the original's finished bodies");
+        assert!(unverified_history(&finished, true)
+            .unwrap()
+            .contains("match the original's finished bodies"));
         compared["history"]["parts"] = json!([{"name": "Bracket"}, {"name": "Rail"}]);
         assert!(!unverified_history(&compared, true)
             .unwrap()

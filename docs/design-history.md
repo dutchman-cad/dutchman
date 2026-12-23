@@ -60,6 +60,12 @@ rotated axes, bounded-arc intervals, and intervals crossing the ellipse seam.
 Disjoint concentric nested ellipses and circles do not add cuts; other ellipse
 and conic pairs remain unsupported until their intersections can be proved.
 
+A spline is cut into Bézier spans, and the other curve is written as such spans too. Spans whose
+control polygons are apart can't meet. The others are halved down to 0.00001 mm, and each place
+that is left must be an end of one curve on the other, or one clean crossing, which is then
+solved on both parameters. Everything else is refused as not decided, and the work is limited.
+A piece across the seam of a closed spline becomes two boundary parts.
+
 A stated boundary can hold several separate closed loops. When every curve end meets exactly
 one other end, the exact lines, arcs, and ellipses decide what the loops mean. One loop around
 all the others is an outline with holes. Loops side by side are several regions, for extrudes,
@@ -120,6 +126,22 @@ Booleans. A target list can be omitted from the projected row only when it names
 exactly every body in a unique input state for that feature. Subsets, repeated
 identities and missing, ambiguous, or unrelated input states remain refused.
 Empty/default hole target operands retain their previous behavior.
+
+When a file does not state a hole's target body, Dutchman settles it from these facts, in
+this order:
+
+1. A complete stored state before the hole that holds one body. Bodies of saved free edges
+   don't count, because a hole cannot drill them.
+2. The stored states before and after the hole. With complete states, exactly one body has to
+   change. When a state leaves bodies out, the new faces of that body also have to be cylinders
+   and cones of the hole's size on its axis, or flat floors square to it, and the final shape of
+   every body left out must not have such a wall.
+3. The timeline, when the states can't be compared and the steps before the hole prove that
+   exactly one body exists.
+
+Otherwise the history stops at the hole, and the message names the missing fact. A tapered
+hole, a hole placed by a whole sketch, and a body moved from where its faces are stated are not
+compared with a state that leaves bodies out.
 
 Variable-warning regressions use typed parameters and literal fillet dimensions
 with an evaluated input state. They retain source suppression-adapter checks and

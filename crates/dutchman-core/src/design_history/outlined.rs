@@ -26,7 +26,7 @@ fn off(curve: Curve, p: P) -> Option<f64> {
         } else {
             length(sub(p, curve.at(start))).min(length(sub(p, curve.at(end))))
         }),
-        Curve::Oval(_) => None,
+        Curve::Oval(_) | Curve::Spline(..) => None,
     }
 }
 

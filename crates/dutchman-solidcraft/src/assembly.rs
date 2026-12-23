@@ -3248,6 +3248,45 @@ mod feature_history_accounting_tests {
     }
 
     #[test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    fn a_primitive_no_part_holds_has_a_row_and_changes_no_other_row() {
+        let mut wire = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap();
+        let timeline = "test:design:container#root";
+        let step = "test:design:feature#1";
+        let size = json!({"kind":"literal","value":4.0});
+        wire["design"]["scopes"] = json!([{
+            "definition":"test:design:component#root","roots":[timeline],
+            "active_arrangements":[],"occurrences":{},"current":[],"unproduced":[]
+        }]);
+        wire["design"]["containers"] = json!([{"kind":"ordered","value":{
+            "id":timeline,"kind":"timeline","members":[{"kind":"feature","value":step}],
+            "folders":[],"rollback":{"kind":"end"}
+        }}]);
+        wire["design"]["features"] = json!([{"id":step,"name":"Unused box",
+            "definition":{"operation":{"kind":"primitive","value":{
+                "shape":{"kind":"box","value":{"size":[size,size,size]}},
+                "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
+                "native_options":{},"source_settings":{}}}}}]);
+        let model = model(dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap());
+        let mut rows = Vec::new();
+        assert!(retain_unassigned_rows(
+            &model,
+            &design_rows(&model),
+            &mut rows
+        ));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].source_id.as_deref(), Some(step));
+        assert_eq!(rows[0].name.as_deref(), Some("Unused box"));
+        assert_eq!(rows[0].kind, "primitive");
+        assert_eq!(rows[0].status, FeatureStatus::Blocked);
+        assert!(rows[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("no stored state"));
+    }
+
+    #[test]
     fn feature_history_keeps_unmatched_steps_and_deduplicates_by_identity() {
         let source = json!({"features":[
             {"id":"first-step", "name":"Step", "ordinal":0},

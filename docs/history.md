@@ -916,6 +916,29 @@ later, Dutchman moves it to right before the first step that uses it. Steps keep
 the report keeps the order of the source. When a step uses a later step that cannot move, such as
 a pattern of a later extrude, the history stops there and the reason names both steps.
 
+### Steps before an assumed one
+
+Some steps rest on an assumption: a whole sketch with several profiles, or a region or starting face
+inferred by measurement. When the finished shape differs from the original and the file stores no
+body states, the history can stop before the first such step. The error can also lie before it, so
+an earlier step stays only when its result was compared:
+
+- Dutchman replays the earlier steps and finds the bodies each one changes. Every body that no
+  left-out step changes must match a finished body of the original, each its own: in place, box,
+  volume, area, face count, and center of mass. One that differs keeps no step.
+- A body that the assumed step or a later one changes can't be compared. The steps on it are left
+  out, and so are steps on other bodies that share a step with it.
+- A step that no finished body shows is left out: one that changes nothing measurable, or one whose
+  body is later deleted or cut away.
+- The remaining steps are replayed alone, and every body they leave must match again.
+
+When nothing can be confirmed, no edit is kept, and the report says why: for example, the part has
+one body and the assumed step changes it. The same applies when more than 32 steps come before
+the assumed one, or when SolidCraft can't measure and name the bodies. A file that stores body
+states is checked against those instead.
+
+### Stored bodies and SolidCraft versions
+
 When a partial history is checked against the source's stored bodies, each kept body must
 sit where the source has it: within the larger of 1 mm and 2% of its box diagonal when the
 source's position is approximate, or 0.5 mm and 1% when it is exact.
@@ -1073,6 +1096,11 @@ planar sketch profile, no draft, and a profile-plane start (optionally offset). 
 unresolved selections remain named stops. CADIR's current shape termination has no offset
 or flip fields; face offsets continue to use `to_face`, and sweep reversal follows the
 source's explicit extrude direction.
+
+A `to_face` offset is positive farther along that side's own travel. With `offset_kind:
+distance` the face moves along its normals, as SolidCraft's To Object offset does, so the number is
+written as stated for a planar face, parallel to the sketch or slanted: at cosine c, the travel
+grows by offset / c. A curved face with such an offset is refused by name, and so is an angle.
 
 On SolidCraft 0.52 or newer, planar extrude start and end face selections can use
 circular boundaries or mixed line and circular boundaries. Dutchman evaluates the

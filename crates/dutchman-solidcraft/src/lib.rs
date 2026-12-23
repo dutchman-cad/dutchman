@@ -36,6 +36,7 @@ pub use evaluator::SolidCraftEvaluator;
 #[cfg(test)]
 mod historical_profiles;
 mod history;
+mod kept_steps;
 mod onshape_rows;
 mod placements;
 mod preview;
@@ -1635,6 +1636,9 @@ impl SolidCraftWriter {
             )
         });
         Ok(Check::Partial(match unchecked {
+            0 if compared.finished => {
+                format!("{message}; the bodies they make match the original's finished bodies")
+            }
             // Said only here: a count of 0 without a comparison proves nothing.
             0 if !compared.confirmed.is_empty() => format!(
                 "{message}; the bodies they make match the ones the original stores at that point"
@@ -1676,6 +1680,8 @@ impl SolidCraftWriter {
         // Whether a confirmed last step was given up for the whole replay: once is enough to
         // tell whether that step was the reason.
         let mut stepped_back = false;
+        // The rows kept because the bodies they leave match the original's finished ones.
+        let mut finished: Option<history::Confirmed> = None;
         if let Some(why) = why {
             let error = why
                 .strip_prefix("replay differs (")
@@ -1741,19 +1747,34 @@ impl SolidCraftWriter {
                     } else if Self::stop_before_last(mapping, walked.as_ref(), &why) {
                         stepped_back = true;
                     } else {
-                        // Nothing names a step: give up edits from the end.
-                        final_difference = Some(why.clone());
-                        let confirmed = walked
-                            .as_ref()
-                            .map(|walk| walk.confirmed.clone())
-                            .unwrap_or_default();
-                        if !only_body_stop(mapping, &confirmed) {
-                            Self::omit_last_edit(
+                        let kept = match &mapping.result {
+                            Ok(history) => self.kept_steps(model, history, step),
+                            Err(_) => None,
+                        };
+                        match kept {
+                            Some(Ok(kept)) => {
+                                finished = Some(Self::keep_steps(mapping, kept, &why));
+                            }
+                            Some(Err(unconfirmed)) => Self::stop_geometry_difference(
                                 mapping,
-                                format!(
+                                format!("{why}; no step could be confirmed: {unconfirmed}"),
+                            ),
+                            None => {
+                                // Nothing names a step: give up edits from the end.
+                                final_difference = Some(why.clone());
+                                let confirmed = walked
+                                    .as_ref()
+                                    .map(|walk| walk.confirmed.clone())
+                                    .unwrap_or_default();
+                                if !only_body_stop(mapping, &confirmed) {
+                                    Self::omit_last_edit(
+                                        mapping,
+                                        format!(
                                     "{why}; difference in the whole history; no step identified"
                                 ),
-                            );
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -1878,8 +1899,10 @@ impl SolidCraftWriter {
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material. Where something may, it
-                    // can still show that the prefix is in another place.
-                    let conflict = if differs.is_none() {
+                    // can still show that the prefix is in another place. Steps kept for their
+                    // finished bodies have nothing left to compare, and what they lack is what
+                    // was left out.
+                    let conflict = if differs.is_none() && finished.is_none() {
                         let budget = self.timeout;
                         self.prefix_conflict(model, history, step, &counted, budget)
                     } else {
@@ -1995,6 +2018,10 @@ impl SolidCraftWriter {
                     }
                     if let Ok(history) = &mapping.result {
                         *compared = Compared::of(history, walked.as_ref(), measured);
+                        if let Some(rows) = finished {
+                            compared.confirmed = rows;
+                            compared.finished = true;
+                        }
                     }
                     if whole {
                         compared
@@ -2016,6 +2043,7 @@ impl SolidCraftWriter {
                     )));
                 }
                 verify::Outcome::Differs(why) => {
+                    finished = None;
                     if !self.stop_replay(mapping, &why, report) {
                         mapping.result = Err(format!("cannot replay retained history: {why}"));
                         break;
@@ -2508,6 +2536,24 @@ impl SolidCraftWriter {
         );
         history::shorten(mapping, *row, reason);
         true
+    }
+
+    /// Stops a history whose whole replay differs (`difference`) before its first assumed step,
+    /// and keeps only the earlier steps in `kept`. Returns the rows of those.
+    fn keep_steps(
+        mapping: &mut history::Mapping,
+        kept: kept_steps::Kept,
+        difference: &str,
+    ) -> history::Confirmed {
+        // No `history/body-mismatch` loss: that one says the kept features don't match.
+        history::shorten(mapping, kept.source, format!("{}; {difference}", kept.why));
+        history::leave_out(
+            mapping,
+            &kept.dropped,
+            "left out because its result could not be compared with the original: a later step \
+             that was left out changes the same body, or no finished body shows this step",
+        );
+        kept.compared
     }
 
     /// A final-body difference does not identify the operation that introduced it.
@@ -3201,6 +3247,8 @@ struct Compared {
     confirmed: history::Confirmed,
     /// The differences found at kept steps whose stored state may be short.
     unsure: Vec<String>,
+    /// Whether `confirmed` rests on the original's finished bodies, not on stored states.
+    finished: bool,
 }
 
 impl Compared {
@@ -3228,6 +3276,7 @@ impl Compared {
         Self {
             confirmed,
             unsure: unsure.into_iter().map(|(_, why)| why.clone()).collect(),
+            finished: false,
         }
     }
 }

@@ -1039,6 +1039,19 @@ impl History {
                 })
     }
 
+    /// Takes out every feature of the source rows `dropped`, but not their sketches.
+    pub(crate) fn drop_rows(&mut self, dropped: &BTreeSet<usize>) {
+        let sources = &self.sources;
+        self.features.retain(|feature| {
+            feature.get("type").and_then(Value::as_str) == Some("sketch")
+                || feature
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| sources.get(&id))
+                    .is_none_or(|row| !dropped.contains(row))
+        });
+    }
+
     /// Source features that became SolidCraft features, but those that only re-apply to a base
     /// body already holding their result.
     pub(crate) fn rebuilt(&self) -> usize {
@@ -4167,7 +4180,7 @@ fn prove_inputs(
             .flatten()
     });
     if let Some(source) = failed {
-        shorten(mapping, source, format!("source feature {}: the prescribed extrusion start and direction cannot be proven against its stored result edge samples; no alternative draft reference or sign was tried; keep the original geometry", source.saturating_add(1)));
+        shorten(mapping, source, format!("source feature {}: the prescribed extrusion start, direction and draft cannot be proven against its stored result edge samples; the whole body is compared, so an earlier step can be the cause; no alternative draft reference or sign was tried; keep the original geometry", source.saturating_add(1)));
     }
 }
 
@@ -5074,6 +5087,47 @@ pub(crate) fn mark_unchecked_corners(mapping: &mut Mapping, confirmed: &Confirme
     count
 }
 
+/// Counts again what `history` holds, after steps were left out of it.
+fn recount(history: &mut History, features: &[FeatureOutcome]) {
+    history.mapped = features
+        .iter()
+        .filter(|feature| {
+            matches!(
+                feature.status,
+                FeatureStatus::Mapped | FeatureStatus::NotNeeded
+            )
+        })
+        .count();
+    history.not_needed = features
+        .iter()
+        .filter(|feature| feature.status == FeatureStatus::NotNeeded)
+        .count();
+    history.reapplied = features
+        .iter()
+        .filter(|feature| feature.status == FeatureStatus::Mapped && feature.reapplied)
+        .count();
+}
+
+/// Leaves the source rows `dropped` out of a history that [`shorten`] cut after them. Their
+/// sketches stay as every other sketch does.
+pub(crate) fn leave_out(mapping: &mut Mapping, dropped: &BTreeSet<usize>, reason: &str) {
+    if dropped.is_empty() {
+        return;
+    }
+    let Ok(history) = &mut mapping.result else {
+        return;
+    };
+    history.drop_rows(dropped);
+    for (index, feature) in mapping.features.iter_mut().enumerate() {
+        if dropped.contains(&index) && feature.status == FeatureStatus::Mapped {
+            feature.status = FeatureStatus::Blocked;
+            feature.reason = Some(reason.to_owned());
+        }
+    }
+    recount(history, &mapping.features);
+    discard_reference_sketches(mapping);
+}
+
 /// Keeps the prefix before a failed source feature, plus independently placed sketches, each
 /// before the first step that uses it.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
@@ -5136,26 +5190,7 @@ fn cut_at(mapping: &mut Mapping, source: usize, reason: String) {
             feature.reason = Some(reason.clone());
         }
     }
-    history.mapped = mapping
-        .features
-        .iter()
-        .filter(|feature| {
-            matches!(
-                feature.status,
-                FeatureStatus::Mapped | FeatureStatus::NotNeeded
-            )
-        })
-        .count();
-    history.not_needed = mapping
-        .features
-        .iter()
-        .filter(|feature| feature.status == FeatureStatus::NotNeeded)
-        .count();
-    history.reapplied = mapping
-        .features
-        .iter()
-        .filter(|feature| feature.status == FeatureStatus::Mapped && feature.reapplied)
-        .count();
+    recount(history, &mapping.features);
     if first_blocker.is_none_or(|first| source <= first) {
         history.stop = Some(reason.clone());
     }

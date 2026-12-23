@@ -1583,15 +1583,83 @@ pub(super) fn axial_cylinder_end(
     if !cylinder.curved.iter().any(|c| c.3) {
         return Err(format!("{why}: a complete terminal cylinder is missing"));
     }
-    let source = ctx
-        .source
-        .ok_or_else(|| format!("{why}: no body is stored immediately after the step"))?;
     let op = super::operation(feature);
+    if ctx.source.is_none() {
+        return Err(format!(
+            "{why}: no body is stored immediately after the step"
+        ));
+    }
     if number(op.pointer("/extent/side/termination/offset")).is_some_and(|v| v != 0.0) {
         return Err(format!(
             "{why}: a terminal offset cannot be independently resolved"
         ));
     }
+    let start = straight_start(op, ctx).map_err(|reason| format!("{why}: {reason}"))?;
+    let state = ctx
+        .arena("feature_input_topologies")
+        .iter()
+        .find(|s| s.get("id") == value.get("state"))
+        .ok_or(why)?;
+    let state = ctx.whole(state);
+    let state: &Value = &state;
+    let caps = new_caps(feature, state, ctx, start, direction)
+        .map_err(|reason| format!("{why}: {reason}"))?;
+    let agreement = state
+        .get("face_geometry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| axial_plane_height(f.get("surface")?, start, direction))
+        .chain(number(op.pointer("/extent/side/termination/length")))
+        .collect::<Vec<_>>();
+    let height =
+        unique_axial_cap(&caps, &agreement).map_err(|reason| format!("{why}: {reason}"))?;
+    Ok(Some(add(start, scale(direction, height))))
+}
+
+/// The end plane of a straight sweep along `direction` that ends `amount` to an unstated side
+/// of the plane through `target`. The step's stored result has to hold one new end plane, and
+/// that plane has to lie at that distance from `target`.
+pub(super) fn offset_end_plane(
+    feature: &Value,
+    ctx: &Context,
+    target: V3,
+    amount: f64,
+    direction: V3,
+) -> Result<V3, String> {
+    let start = straight_start(super::operation(feature), ctx)?;
+    let mut states = ctx.implicit_input_states(feature);
+    let state = states
+        .next()
+        .ok_or("the body before the step is not stored")?;
+    if states.next().is_some() {
+        return Err("more than one body is stored before the step".to_owned());
+    }
+    let state = ctx.whole(state);
+    let state: &Value = &state;
+    let caps = new_caps(feature, state, ctx, start, direction)?;
+    let height = dot(sub(target, start), direction);
+    let height = offset_side(&caps, height, amount)?;
+    Ok(add(start, scale(direction, height)))
+}
+
+/// The height of the one new end plane, when it lies `amount` before or after `target`.
+fn offset_side(caps: &[f64], target: f64, amount: f64) -> Result<f64, String> {
+    let sides = [target + amount.abs(), target - amount.abs()];
+    // Closer than this, both sides would agree with one stored plane.
+    if !amount.is_finite() || amount.abs() <= 2.0 * NEAR {
+        return Err("the offset is too small to tell its sides apart".to_owned());
+    }
+    let cap = unique_axial_cap(caps, &sides).map_err(str::to_owned)?;
+    // The stated position is exact, while the stored plane is only near it.
+    sides
+        .into_iter()
+        .find(|side| (side - cap).abs() <= NEAR)
+        .ok_or_else(|| "the new end plane is not at the stated offset".to_owned())
+}
+
+/// Where a straight, one-sided, undrafted sweep of a sketch starts.
+fn straight_start(op: &Value, ctx: &Context) -> Result<V3, String> {
     if op.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
         || number(op.pointer("/extent/side/draft")).is_some_and(|v| v != 0.0)
         || !matches!(
@@ -1599,29 +1667,41 @@ pub(super) fn axial_cylinder_end(
             None | Some("profile_plane" | "offset_profile_plane")
         )
     {
-        return Err(format!(
-            "{why}: a straight, one-sided sweep from a resolved sketch start is missing"
-        ));
+        return Err(
+            "a straight, one-sided sweep from a resolved sketch start is missing".to_owned(),
+        );
     }
     let (sketch_id, _) =
         super::profile::profile(op.get("profile").map(super::profile::planar), ctx)?;
     let sketch = ctx
         .sketches
         .get(&sketch_id)
-        .ok_or_else(|| format!("{why}: its sketch frame is missing"))?;
+        .ok_or("its sketch frame is missing")?;
     let offset =
         if op.pointer("/start/kind").and_then(Value::as_str) == Some("offset_profile_plane") {
-            number(op.pointer("/start/offset"))
-                .ok_or_else(|| format!("{why}: its start offset is missing"))?
+            number(op.pointer("/start/offset")).ok_or("its start offset is missing")?
         } else {
             0.0
         };
-    let start = add(sketch.origin, scale(sketch.normal, offset));
+    Ok(add(sketch.origin, scale(sketch.normal, offset)))
+}
+
+/// The heights along `direction`, from `start`, of the end planes that `feature` adds to the
+/// stored `state` before it, read from the one current result stored immediately after it.
+fn new_caps(
+    feature: &Value,
+    state: &Value,
+    ctx: &Context,
+    start: V3,
+    direction: V3,
+) -> Result<Vec<f64>, String> {
+    const UNREAD: &str = "its stored topology is incomplete";
+    let source = ctx
+        .source
+        .ok_or("no body is stored immediately after the step")?;
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     if source.ir.design.evaluations.len() > 100_000 {
-        return Err(format!(
-            "{why}: stored evaluation count exceeds the proof limit"
-        ));
+        return Err("stored evaluation count exceeds the proof limit".to_owned());
     }
     let mut captures = source.ir.design.evaluations.iter().filter(|e| {
         e.content.is_some() && matches!(&e.of,
@@ -1629,36 +1709,30 @@ pub(super) fn axial_cylinder_end(
     });
     let capture = captures
         .next()
-        .ok_or_else(|| format!("{why}: no body is stored immediately after the step"))?;
+        .ok_or("no body is stored immediately after the step")?;
     if captures.next().is_some() || capture.native_ref.is_some() {
-        return Err(format!(
-            "{why}: the stored result is not a unique independent capture"
-        ));
+        return Err("the stored result is not a unique independent capture".to_owned());
     }
     // A stale result predates an edit, and a failed one was never computed.
     if !matches!(
         &capture.status,
         cadmpeg_ir::design::evaluation::EvaluationStatus::Current
     ) {
-        return Err(format!(
-            "{why}: the body stored after the step is not current"
-        ));
+        return Err("the body stored after the step is not current".to_owned());
     }
-    let content = capture.content.as_ref().ok_or(why)?;
+    let content = capture.content.as_ref().ok_or(UNREAD)?;
     if !matches!(
         &content.base,
         cadmpeg_ir::design::evaluation::StateBase::Empty
     ) || !content.delta.poses.is_empty()
         || !content.delta.instance_bodies.is_empty()
     {
-        return Err(format!(
-            "{why}: a complete independent result capture is missing"
-        ));
+        return Err("a complete independent result capture is missing".to_owned());
     }
     let records = ctx
         .states()
         .and_then(|s| s.records(capture.id.as_str()))
-        .ok_or_else(|| format!("{why}: stored result topology is missing"))?;
+        .ok_or("stored result topology is missing")?;
     if records.bodies.len() != 1
         || ctx.source.is_some_and(|source| {
             dutchman_core::design_history::omitted::OmittedBodies::of(&source.ir)
@@ -1672,28 +1746,22 @@ pub(super) fn axial_cylinder_end(
         || records.points.len() > 20_000
         || records.bodies.iter().any(|b| b.transform.is_some())
     {
-        return Err(format!(
-            "{why}: a bounded, unplaced single result body is missing"
-        ));
+        return Err("a bounded, unplaced single result body is missing".to_owned());
     }
     let rows = serde_json::to_value(records.as_ref())
-        .map_err(|_| format!("{why}: stored result topology cannot be read"))?;
-    let state = ctx
-        .arena("feature_input_topologies")
-        .iter()
-        .find(|s| s.get("id") == value.get("state"))
-        .ok_or(why)?;
-    let state = ctx.whole(state);
-    let state: &Value = &state;
-    let old = state.get("faces").and_then(Value::as_array).ok_or(why)?;
-    let surfaces = rows.get("surfaces").and_then(Value::as_array).ok_or(why)?;
+        .map_err(|_| "stored result topology cannot be read")?;
+    let old = state.get("faces").and_then(Value::as_array).ok_or(UNREAD)?;
+    let surfaces = rows
+        .get("surfaces")
+        .and_then(Value::as_array)
+        .ok_or(UNREAD)?;
     let mut caps = Vec::new();
-    for face in rows.get("faces").and_then(Value::as_array).ok_or(why)? {
+    for face in rows.get("faces").and_then(Value::as_array).ok_or(UNREAD)? {
         let surface = surfaces
             .iter()
             .find(|s| s.get("id") == face.get("surface"))
             .and_then(|s| s.pointer("/geometry/value"))
-            .ok_or(why)?;
+            .ok_or(UNREAD)?;
         if old.iter().any(|id| Some(id) == face.get("id")) {
             let unchanged = state
                 .get("face_geometry")
@@ -1708,15 +1776,11 @@ pub(super) fn axial_cylinder_end(
         // A new slanted or curved face could be another end. Without its
         // trim proof it cannot be classified as a longitudinal wall.
         if surface.get("kind").and_then(Value::as_str) != Some("plane") {
-            return Err(format!(
-                "{why}: a new curved face has no cap classification proof"
-            ));
+            return Err("a new curved face has no cap classification proof".to_owned());
         }
-        let normal = v3(surface.get("normal")).and_then(unit).ok_or(why)?;
+        let normal = v3(surface.get("normal")).and_then(unit).ok_or(UNREAD)?;
         if dot(normal, direction).abs() > ANGLE && norm(cross(normal, direction)) > ANGLE {
-            return Err(format!(
-                "{why}: a new slanted face prevents one transverse end"
-            ));
+            return Err("a new slanted face prevents one transverse end".to_owned());
         }
         if let Some(height) = axial_plane_height(surface, start, direction) {
             if height.abs() > NEAR {
@@ -1724,17 +1788,7 @@ pub(super) fn axial_cylinder_end(
             }
         }
     }
-    let agreement = state
-        .get("face_geometry")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|f| axial_plane_height(f.get("surface")?, start, direction))
-        .chain(number(op.pointer("/extent/side/termination/length")))
-        .collect::<Vec<_>>();
-    let height =
-        unique_axial_cap(&caps, &agreement).map_err(|reason| format!("{why}: {reason}"))?;
-    Ok(Some(add(start, scale(direction, height))))
+    Ok(caps)
 }
 
 fn axial_plane_height(surface: &Value, start: V3, direction: V3) -> Option<f64> {
@@ -5327,5 +5381,42 @@ mod axial_cylinder_tests {
         let height = axial_plane_height(&plane_at(9.0), [0.0, 0.0, 2.0], [0.0, 0.0, 1.0]).unwrap();
         assert_eq!(unique_axial_cap(&[height], &[7.0]), Ok(7.0));
         assert!(unique_axial_cap(&[height], &[9.0]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod offset_side_tests {
+    use super::offset_side;
+
+    #[test]
+    fn one_new_end_plane_settles_the_side() {
+        // A plane 10 mm ahead, whichever sign the source gave the 3 mm.
+        for amount in [3.0, -3.0] {
+            assert_eq!(offset_side(&[13.0], 10.0, amount), Ok(13.0));
+            assert_eq!(offset_side(&[7.0, 7.0], 10.0, amount), Ok(7.0));
+        }
+        // The stated distance is kept, not the rounding of the stored plane.
+        assert_eq!(offset_side(&[13.0 + 1e-9], 10.0, 3.0), Ok(13.0));
+    }
+
+    #[test]
+    fn anything_else_settles_nothing() {
+        for (caps, amount) in [
+            (&[][..], 3.0),
+            // On the face itself, at both sides, and somewhere else.
+            (&[10.0][..], 3.0),
+            (&[13.0, 7.0][..], 3.0),
+            (&[12.0][..], 3.0),
+            // Behind the start of the sweep.
+            (&[-2.0][..], 12.0),
+            // Too close to tell apart, and not a number.
+            (&[10.0][..], 1e-9),
+            (&[13.0][..], f64::NAN),
+        ] {
+            assert!(
+                offset_side(caps, 10.0, amount).is_err(),
+                "{caps:?} {amount}"
+            );
+        }
     }
 }

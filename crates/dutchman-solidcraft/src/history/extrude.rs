@@ -61,6 +61,9 @@ pub(super) const BASE_FACE_LENGTH: &str = "_base_face_length";
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
 
+/// Why an end whose offset the source states without its side stops.
+const UNSETTLED_SIDE: &str = "the file does not state which side of its end object the offset runs to, and the stored result does not prove one, so it is not supported yet";
+
 /// Resolve a scoped Boolean only through bodies already written by the history.
 pub(super) fn boolean_targets(
     feature: &Value,
@@ -841,8 +844,21 @@ fn map_ends(
             .and_then(Value::as_str)
             == Some("blind");
     let translated_start = shifted_draft || reverse_face_start;
+    let source = super::operation(feature);
+    // The source does not settle which way this draft leans, so its stored result has to.
+    let unsettled_draft =
+        source.get("draft_proof").and_then(Value::as_str) == Some("stored_result");
+    if unsettled_draft && source.pointer("/extent/kind") != definition.pointer("/extent/kind") {
+        // One side alone cannot be held against the result of both.
+        return Err("a draft whose direction only the stored result settles is not supported yet on an extrude written as two features".to_owned());
+    }
     let result_samples = if translated_start {
         Some(start_result_samples(feature, ctx)?)
+    } else if unsettled_draft {
+        Some(start_result_samples(feature, ctx).map_err(|_| {
+            "the source does not settle which way its draft leans, and it stores no single result to check it against; this is not supported yet"
+                .to_owned()
+        })?)
     } else {
         None
     };
@@ -877,7 +893,16 @@ fn map_ends(
         } else {
             1.0
         };
-        let length = (height - start_height) * sign;
+        // The offset is positive farther along the travel, so it needs the settled direction.
+        let offset = number(plane.get("offset")).unwrap_or(0.0);
+        let ahead = (height - start_height) * sign;
+        if offset != 0.0 && ahead < -1e-9 {
+            return Err("its terminating plane is not along the selected extrude side".to_owned());
+        }
+        let length = ahead + offset;
+        if offset != 0.0 && length <= 1e-9 {
+            return Err("its end offset leaves no length on the selected extrude side".to_owned());
+        }
         if !length.is_finite() || length <= 1e-9 {
             return Err("its terminating plane is not along the selected extrude side".to_owned());
         }
@@ -908,6 +933,16 @@ fn map_ends(
         };
         if travel * sign <= 0.0 {
             return Err("its terminating object is not along the selected extrude side".to_owned());
+        }
+        // A negative offset can bring the end back to the start or behind it. At a slant the
+        // travel changes by more than the offset, so this holds there too.
+        let offset = extent
+            .get("to_offset")
+            .and_then(Value::as_str)
+            .and_then(|text| text.strip_suffix(" mm")?.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        if travel * sign + offset <= 1e-9 {
+            return Err("its end offset leaves no length on the selected extrude side".to_owned());
         }
     }
     if extent.contains_key("taper")
@@ -1889,7 +1924,7 @@ fn extent(
         }
         Some("symmetric") => {
             let side = side(feature, extent.get("side"), ctx, normal, travel)?;
-            if matches!(side, Side::ToObject(..) | Side::ToPlane(_)) {
+            if matches!(side, Side::ToObject(..) | Side::ToPlane(..)) {
                 return Err("a symmetric extrude to an object is not supported yet".to_owned());
             }
             out.insert("direction".to_owned(), json!("symmetric"));
@@ -2198,8 +2233,9 @@ enum Side {
     Blind(f64),
     ThroughAll,
     ToObject([f64; 3], Option<f64>),
-    /// A parallel work plane or point after earlier geometry, through this point.
-    ToPlane([f64; 3]),
+    /// A parallel work plane or point after earlier geometry, through this point, and how much
+    /// farther along the travel the end lies.
+    ToPlane([f64; 3], f64),
 }
 
 fn side(
@@ -2211,6 +2247,10 @@ fn side(
 ) -> Result<Side, String> {
     let side = side.ok_or("its extent has no side")?;
     let termination = side.get("termination").unwrap_or(&Value::Null);
+    if termination.get("offset_side").is_some() {
+        return settled_end(feature, termination, ctx, normal, travel)
+            .map_err(|why| format!("{UNSETTLED_SIDE}: {why}"));
+    }
     match termination.get("kind").and_then(Value::as_str) {
         Some("blind") => number(termination.get("length"))
             .filter(|length| *length > 0.0)
@@ -2236,28 +2276,20 @@ fn side(
                     );
                 }
             }
-            if termination.get("offset_kind").and_then(Value::as_str) == Some("distance") {
-                let historical = selection.and_then(|s| s.get("value"));
-                let surface = super::faces::historical_surface(ctx, feature, historical)
-                    .unwrap_or("unresolved");
-                normal_offset_surface(surface)?;
-                let (origin, face_normal) = super::faces::start_plane(ctx, feature, selection)?;
-                if dot(face_normal, normal).abs() < ALONG_NORMAL {
-                    return Err(
-                        "a normal offset of a slanted plane extent face is not supported yet"
-                            .into(),
-                    );
-                }
-                let amount = number(termination.get("offset"))
-                    .ok_or("its normal object offset is malformed")?;
-                let point = normal_offset_point(origin, face_normal, amount)?;
-                if ctx.builds {
-                    if !crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version) {
-                        return Err("a normal-offset plane extent requires SolidCraft 0.46 or newer; choose a newer target".into());
-                    }
-                    return Ok(Side::ToPlane(point));
-                }
-                return Ok(Side::ToObject(point, None));
+            // The face moved along its own normals. A positive offset lies farther along the
+            // travel, whichever way the face looks. SolidCraft's To Object offset is the same for
+            // a plane at any slant, so the number stays as stated.
+            let distance =
+                if termination.get("offset_kind").and_then(Value::as_str) == Some("distance") {
+                    Some(
+                        number(termination.get("offset"))
+                            .ok_or("its normal object offset is malformed")?,
+                    )
+                } else {
+                    None
+                };
+            if distance.is_some_and(|offset| offset != 0.0) {
+                refuse_curved_offset(feature, selection, ctx)?;
             }
             let point = match super::faces::end_pick(
                 ctx,
@@ -2268,6 +2300,12 @@ fn side(
             ) {
                 Ok(point) => point,
                 Err(why) => {
+                    // Without an offset, a curved face is an ordinary end.
+                    if let Some(offset) = distance.filter(|offset| {
+                        *offset != 0.0 || super::faces::start_plane(ctx, feature, selection).is_ok()
+                    }) {
+                        return normal_offset_plane(feature, selection, offset, ctx, normal, &why);
+                    }
                     let historical = selection
                         .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
                         .and_then(|s| s.get("value"));
@@ -2307,7 +2345,7 @@ fn side(
                                 ctx.curved_end = true;
                             })?
                     {
-                        return Ok(Side::ToPlane(point));
+                        return Ok(Side::ToPlane(point, 0.0));
                     }
                     super::face_profile::cylinder_end(feature, value, ctx, travel).inspect_err(
                         |_| {
@@ -2343,7 +2381,11 @@ fn side(
             let on_face = termination.get("source").and_then(Value::as_str) == Some("face_surface");
             let point =
                 v3(plane.get("origin")).ok_or("its terminating plane origin is malformed")?;
-            if ctx.builds && !on_face {
+            let offset = number(termination.get("offset")).unwrap_or(0.0);
+            if !ctx.builds && offset != 0.0 {
+                return Ok(Side::ToPlane(point, offset));
+            }
+            if ctx.builds && (!on_face || offset != 0.0) {
                 // Other plane ends become a blind distance from the start to the plane.
                 if !crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version) {
                     return Err(
@@ -2351,7 +2393,7 @@ fn side(
                             .to_owned(),
                     );
                 }
-                return Ok(Side::ToPlane(point));
+                return Ok(Side::ToPlane(point, offset));
             }
             Ok(Side::ToObject(point, None))
         }
@@ -2378,37 +2420,101 @@ fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
             out.insert(key.to_owned(), json!("0 mm"));
             out.insert("through_all".to_owned(), json!(true));
         }
-        Side::ToPlane(point) => {
+        Side::ToPlane(point, offset) => {
             out.insert(key.to_owned(), json!("0 mm"));
             out.insert(
                 PLANE_END.to_owned(),
-                json!({"x": point[0], "y": point[1], "z": point[2]}),
+                json!({"x": point[0], "y": point[1], "z": point[2], "offset": offset}),
             );
         }
     }
 }
 
-fn normal_offset_surface(surface: &str) -> Result<(), String> {
-    if surface == "plane" {
-        Ok(())
-    } else {
-        Err(format!(
-            "a normal offset of {} {surface} extent face is not supported yet",
-            if surface == "unresolved" { "an" } else { "a" }
-        ))
+/// Stops an end at an offset along the normals of a curved face: SolidCraft's To Object offset
+/// is not proven the same there.
+fn refuse_curved_offset(
+    feature: &Value,
+    selection: Option<&Value>,
+    ctx: &mut Context,
+) -> Result<(), String> {
+    let historical = selection
+        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+        .and_then(|s| s.get("value"));
+    let stated = super::faces::historical_surface(ctx, feature, historical)
+        .filter(|kind| *kind != "plane")
+        .map(str::to_owned);
+    if stated.is_none()
+        && !super::faces::curved(ctx, feature, selection)
+        && !historical
+            .is_some_and(|value| super::face_profile::is_cylinder_end(feature, value, ctx))
+    {
+        return Ok(());
     }
+    ctx.curved_end = true;
+    Err(format!(
+        "a normal offset of a {} extent face is not supported yet",
+        stated.as_deref().unwrap_or("curved")
+    ))
 }
 
-/// CADIR Distance moves the target along its own normals, independently of travel.
-fn normal_offset_point(origin: V3, normal: V3, amount: f64) -> Result<V3, String> {
-    let [x, y, z] = origin;
-    let [nx, ny, nz] = normal;
-    let point = [x + nx * amount, y + ny * amount, z + nz * amount];
-    if point.iter().all(|v| v.is_finite()) {
-        Ok(point)
-    } else {
-        Err("its normal object offset is too large; not supported yet".into())
+/// The end at an offset from a face that cannot be picked, for the reason `why`. Its input state
+/// can still state the plane, and a plane parallel to the sketch gives the length.
+fn normal_offset_plane(
+    feature: &Value,
+    selection: Option<&Value>,
+    offset: f64,
+    ctx: &Context,
+    normal: V3,
+    why: &str,
+) -> Result<Side, String> {
+    let (origin, face_normal) = super::faces::start_plane(ctx, feature, selection)
+        .map_err(|_| format!("a normal offset of its extent face is not supported yet: {why}"))?;
+    if dot(face_normal, normal).abs() < ALONG_NORMAL {
+        return Err(format!(
+            "a normal offset of a slanted plane extent face is not supported yet: {why}"
+        ));
     }
+    plane_end(origin, offset, ctx)
+}
+
+/// An end `offset` farther along the travel than the parallel plane through `point`.
+fn plane_end(point: V3, offset: f64, ctx: &Context) -> Result<Side, String> {
+    if !ctx.builds {
+        return Ok(Side::ToPlane(point, offset));
+    }
+    if !crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version) {
+        return Err(
+            "a normal-offset plane extent requires SolidCraft 0.46 or newer; choose a newer target"
+                .into(),
+        );
+    }
+    Ok(Side::ToPlane(point, offset))
+}
+
+/// The end of an extrude whose offset from its end object is stated without a side. The stored
+/// result has to hold one new end plane, at that distance from the object on either side.
+fn settled_end(
+    feature: &Value,
+    termination: &Value,
+    ctx: &Context,
+    normal: V3,
+    travel: V3,
+) -> Result<Side, String> {
+    let amount = number(termination.get("offset")).ok_or("the offset is malformed")?;
+    let pinned = termination.get("kind").and_then(Value::as_str) == Some("to_plane");
+    let (origin, plane_normal) = if pinned {
+        v3(termination.pointer("/plane/origin"))
+            .zip(v3(termination.pointer("/plane/normal")).and_then(unit))
+            .ok_or("the end plane is malformed")?
+    } else {
+        super::faces::start_plane(ctx, feature, termination.get("face"))
+            .map_err(|_| "the end object is not one flat face of the stored input")?
+    };
+    if dot(plane_normal, normal).abs() < ALONG_NORMAL {
+        return Err("the end object is not parallel to the sketch".to_owned());
+    }
+    let point = super::face_profile::offset_end_plane(feature, ctx, origin, amount, travel)?;
+    plane_end(point, 0.0, ctx)
 }
 
 /// The start offset from the sketch plane, if any.
@@ -4537,28 +4643,6 @@ mod open_cut_tests {
 #[cfg(test)]
 mod normal_object_offset_tests {
     use super::*;
-
-    #[test]
-    fn object_offset_surface_refusals_name_the_carrier() {
-        assert!(normal_offset_surface("plane").is_ok());
-        for kind in ["cylinder", "cone", "sphere", "torus", "nurbs", "unresolved"] {
-            assert!(normal_offset_surface(kind).unwrap_err().contains(kind));
-        }
-    }
-
-    #[test]
-    fn object_offset_plane_sign_and_overflow() {
-        for sign in [-1.0, 1.0] {
-            for amount in [-2.5, 2.5] {
-                assert_eq!(
-                    normal_offset_point([3.0, 4.0, 9.0], [0.0, 0.0, sign], amount).unwrap(),
-                    [3.0, 4.0, 9.0 + sign * amount]
-                );
-            }
-        }
-        let origin = [0.0, 0.0, f64::MAX];
-        assert!(normal_offset_point(origin, [0.0, 0.0, 1.0], f64::MAX).is_err());
-    }
 
     #[test]
     fn object_offset_mirror_turns_only_the_travel() {

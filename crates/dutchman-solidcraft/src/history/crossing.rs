@@ -894,6 +894,16 @@ fn use_samples_at(
             )
         }
         "ellipse" => ellipse_samples(geometry, from, to),
+        "nurbs" => {
+            let (low, high) = (from.min(to), from.max(to));
+            let tolerance = super::sketch::SPLINE_CHORD / if refined { 10.0 } else { 1.0 };
+            let (mut points, _) =
+                super::sketch::spline_part(geometry.get("curve"), low, high, tolerance)?;
+            if to < from {
+                points.reverse();
+            }
+            Some(points)
+        }
         _ => None,
     }
 }
@@ -1115,8 +1125,10 @@ fn rings_under_readings(
 
 /// Sagitta of the actual sampled interval, rather than the full carrier's angular step.
 fn chord_error(geometry: &Value, sweep: f64, samples: usize) -> Option<f64> {
-    if !matches!(geometry.get("kind")?.as_str()?, "arc" | "circle") {
-        return Some(0.0);
+    match geometry.get("kind")?.as_str()? {
+        "arc" | "circle" => {}
+        "nurbs" => return Some(super::sketch::SPLINE_CHORD),
+        _ => return Some(0.0),
     }
     let radius = number(geometry.get("radius"))?;
     let segments = samples.checked_sub(1)?;
@@ -1140,6 +1152,10 @@ pub(super) fn boundary_error(entities: &[&Value]) -> Option<f64> {
                 let radius = number(geometry.get("major_radius"))?;
                 error = error
                     .max(radius * (1.0 - (std::f64::consts::PI / CIRCLE_SAMPLES as f64).cos()));
+                continue;
+            }
+            "nurbs" => {
+                error = error.max(super::sketch::SPLINE_CHORD);
                 continue;
             }
             _ => continue,
@@ -1168,7 +1184,21 @@ pub(super) fn trimmed_bounds(
             high = high.max(value);
         }
         let geometry = entity_named(entities, use_.get("entity")?.as_str()?)?.get("geometry")?;
-        if geometry.get("kind")?.as_str()? == "ellipse" {
+        if geometry.get("kind")?.as_str()? == "nurbs" {
+            // The chords cut the curve short. Its poles bound it, and `at` is linear.
+            let (from, to) = range(use_)?;
+            let (_, hull) = super::sketch::spline_part(
+                geometry.get("curve"),
+                from.min(to),
+                from.max(to),
+                super::sketch::SPLINE_CHORD,
+            )?;
+            for point in hull {
+                let value = at(point);
+                low = low.min(value);
+                high = high.max(value);
+            }
+        } else if geometry.get("kind")?.as_str()? == "ellipse" {
             let (center, [ax, ay], [bx, by]) = ellipse_axes(geometry)?;
             let [cx, cy] = center;
             let base = at(center);
@@ -3777,5 +3807,38 @@ mod tests {
             };
             assert!((low - expected).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn a_trimmed_spline_bounds_a_region_with_its_used_part_only() {
+        // v = 2u - u² with its top at (1, 1); u is twice the parameter.
+        let hill = json!({"id":"hill","geometry":{"kind":"nurbs","curve":{"degree":2,
+            "periodic":false,"knots":[0.,0.,0.,1.,1.,1.],"poles":{"kind":"polynomial",
+            "points":[{"u":0.,"v":0.},{"u":1.,"v":2.},{"u":2.,"v":0.}]}}}});
+        let level = line("level", [-1.0, 0.75], [3.0, 0.75]);
+        let entities = vec![&hill, &level];
+        for (range, reversed) in [([0.25, 0.75], false), ([0.75, 0.25], true)] {
+            let uses = [
+                json!({"entity":"hill","parameter_range":range,"reversed":reversed}),
+                json!({"entity":"level","parameter_range":[0.375,0.625],"reversed":true}),
+            ];
+            for refined in [false, true] {
+                let (rings, error) =
+                    sampled_trimmed_rings(&[&uses], &entities, refined, &[false]).unwrap();
+                assert!(error < 1e-3);
+                // The cap above the level line: two thirds of its width times its height.
+                assert!((ring_area(&rings[0]) - 1.0 / 6.0).abs() < 1e-3);
+                let point = interior_point(&rings[0], &[], error).unwrap();
+                let top = 2.0 * point[0] - point[0] * point[0];
+                assert!(point[1] > 0.75 && point[1] < top);
+            }
+            let (low, high) = trimmed_bounds(&uses, &entities, |p| p[1]).unwrap();
+            assert!(low <= 0.75 && low > 0.7499 && high >= 1.0 && high < 1.0003);
+        }
+        let outside = [
+            json!({"entity":"hill","parameter_range":[0.25,1.5],"reversed":false}),
+            json!({"entity":"level","parameter_range":[0.375,0.625],"reversed":true}),
+        ];
+        assert!(sampled_trimmed_rings(&[&outside], &entities, false, &[false]).is_none());
     }
 }

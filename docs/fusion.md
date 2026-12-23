@@ -623,9 +623,10 @@ targets keep the original geometry with a named version reason.
 ### Split Body history
 
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
-plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
-no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
-source keeps it in SolidCraft too. A target body that the source names only by a surface of one of
+plane, of the Split's own component or
+[taken over from another](#planes-and-sketches-of-other-components). "Extend Splitting Tool" is
+ignored there: a plane has no end, so Fusion splits alike with it on and off. The piece that
+keeps the body's name in the source keeps it in SolidCraft too. A target body that the source names only by a surface of one of
 its faces is that face's body in the input state. Input faces whose boundaries prove they lie on one plane split
 too: their plane extends through the target body. With "Extend Splitting Tool"
 off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
@@ -731,6 +732,22 @@ still need additional decoding in cadmpeg.
 Reference sketches are mapped from the sketch, feature, and parameter data alone, built once per
 conversion: on the Voron V1.8 that takes the peak from 11.0 GB to 8.7 GB, with the same output.
 
+## Planes and sketches of other components
+
+A step can use a plane, axis, point, or sketch that another component or the design's root holds,
+when a part is designed in the context of its assembly. Dutchman brings it into the part, moved
+from its component's coordinates into the part's by where both components are placed:
+
+- **A plane, axis, or point** comes with its position only. How it was made stays with the
+  component that made it.
+- **A sketch** keeps its dimensions when they use nothing but its own curves. Otherwise its curves
+  come in fixed, and the report says so.
+
+When the position isn't certain, the history stops at the step and the report says why. For a
+plane, axis, or point that is when either component is placed more than once, isn't placed, or is
+scaled or mirrored, or when a later joint or captured position can have moved the components
+since. For a sketch, see [the rules for each component's history](#components).
+
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,
@@ -739,6 +756,11 @@ font, bold, baseline start, angle, height, and the horizontal (left, center, rig
 anchoring (which can sit differently in SolidCraft's font box) are reported as degraded notes.
 A text with no stored placement, such as one laid out along a curve, is left out of its sketch
 with a degraded note, and the rest of the sketch maps.
+
+The place of a text in a design's own history isn't read yet. When no step uses the sketch as a
+whole, a region of it, or the text, the text is left out with a degraded note and the other curves
+stay. When a step does, the history stops at the sketch, because the letters can be part of what
+the step uses.
 
 ## Sketches without a timeline row
 
@@ -778,6 +800,17 @@ including across a closed curve's seam. Dutchman checks that both ends lie on th
 carrier and preserves a stated traversal direction. Without ends, the sketch
 arrangement must still prove the fragment numbering. Coincident ends remain
 unsupported because they do not distinguish an empty span from a complete turn.
+
+Splines take part in this too. Dutchman computes where a spline crosses the lines, circles,
+arcs, ellipses, and other splines of the sketch, and numbers the pieces of a spline along its
+parameter. Fusion can state the same crossing up to about 0.00001 mm apart for the two curves
+that meet there; when exactly one computed point lies within 0.0001 mm of a stated end, the
+piece ends at that point. A curve that ends on another one meets it there, also when it runs
+in smoothly. A spline that only touches another curve between their ends, or runs along it, has
+no decided meeting point: pieces without stated ends are then refused with "the point where
+they meet is not decided". Splines with zero or negative weights, and profiles with several
+separate loops of which one has a spline, are not supported yet. A sketch curve that can't be
+read stops a profile only when the profile uses it or has a piece without stated ends.
 
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
@@ -1445,11 +1478,15 @@ the pick records and the face in the stored state at that position must be there
 must agree. The extrude starts or ends on that fixed plane, and the report says for that
 feature that it does not follow the later step.
 
+An end can also lie at an offset from the pinned face. Its plane has to be proven as above; a
+positive offset then ends farther along the extrude's own direction and a negative one short
+of the plane, whichever way the face looks.
+
 The history still stops, with its reason, when the pin is to the extrude itself, or to a
 feature of another component or timeline, when neither plane is there (for a later step, when
 either one is missing), when the two or several picked faces do not lie on one plane, for a
-face that is not planar, on a moved body, or in a component occurrence, for an offset from the
-face, and for a plane that is not parallel to the sketch.
+face that is not planar, on a moved body, or in a component occurrence, for a start at an offset
+from the face, and for a plane that is not parallel to the sketch.
 
 Design-history sketch projection preserves unique entity references when an assembly
 member qualifier is omitted. Stored stream paths remain part of the identity, and
@@ -1565,6 +1602,16 @@ which can hold no bodies of its own. Dutchman gives such a step to the part whos
 its stored states change, when they change bodies of that part only and the part sits where
 the timeline's design does. Historical bodies are followed to the finished ones through the
 topology their stored states share. Neither a name, nor timeline order, nor a similar shape proves anything.
+A step after a sketch is compared with the last stored state before that sketch, so it isn't
+credited with bodies that were already there.
+
+A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
+several times. Every face of the one body it made must then lie exactly where the step's own
+position puts it. A cone that ends in a point states no direction this way and isn't given to
+such a part.
+
+When a step of that timeline changes a part's body but can't be given to the part, the part's
+history stops at that step and the report names it with the reason. The steps before it stay.
 
 Every other step gets a row in the report with its reason: no stored state shows what it
 changes, it changes bodies of several parts, or its part sits elsewhere. Rebuilt and named
@@ -1583,7 +1630,14 @@ non-blind displaced draft are not supported yet. Reversed blind face starts also
 use the translated plane. These constructions require one stored source result
 checkpoint, and every stored edge sample must lie on the rebuilt result within
 the existing position tolerance. Missing or differing checks keep the original
-geometry; no alternative taper reference or sign is tried.
+geometry; no alternative taper reference or sign is tried. The check compares the
+whole body, so a difference left by an earlier step stops the history here too.
+
+A cut with a draft, and a drafted extrusion that starts away from its sketch plane, state
+an angle whose direction is not settled by the file alone. The angle is read as on an
+extrusion from its sketch plane (positive grows outward) and is kept only when the edges
+stored after that step confirm it. Without one stored result, or when the edges differ,
+the history stops at the drafted step with the reason; the draft is never left out.
 
 Displaced extrusion starts can use sampled edges from the stored state immediately after
 the extrusion, including a checkpoint separated from it by sketches or datums. A state
@@ -1631,7 +1685,16 @@ in the stored shape before the step. A pick of a body inside a component instanc
 that fits no body or several, and a body missing from that stored shape are not supported
 yet. Dutchman never chooses a body by its name, order or position.
 
-Normal offsets of object extent planes follow the selected face's oriented normal,
-independently of extrusion travel. Parallel input planes are supported, on SolidCraft 0.46
-and newer after earlier geometry; curved, unresolved and slanted plane normal offsets remain
-unsupported with a stated reason.
+An extrude that ends at an offset from a flat face keeps that offset. A positive offset ends
+farther along the extrude's own direction and a negative one ends short of the face, whichever
+way the face looks. A face whose boundary is known becomes a To Object end with its offset, at
+a slant only on SolidCraft 0.44 and newer. When only the plane of the face is known and it is
+parallel to the sketch, the end becomes a distance, on SolidCraft 0.46 and newer after earlier
+geometry. An offset from a curved face, and an offset that brings the end back to the start or
+behind it, stop the history with a named reason.
+
+Some files give the size of that offset but not the side it runs to. Dutchman then looks at the
+shape Fusion stored right after the extrude. If its only new end plane lies at that distance from
+the face, on either side, the extrude ends there, as a distance. This takes a one-sided,
+untapered extrude of a sketch and an end plane parallel to it. In every other case the history
+stops and the reason says that the side of the offset is not proven.

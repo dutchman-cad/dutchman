@@ -17,6 +17,7 @@ mod loci;
 mod blocks;
 
 use super::json::{kind, payload, rows, text, vector, xyz};
+use super::references::{self, Target};
 use fragments::Loops;
 
 /// Two rings closer than this, in millimeters, may be joined into one when they are built.
@@ -105,6 +106,9 @@ pub(super) struct Sketches<'a> {
     entity_by_id: BTreeMap<&'a str, Option<&'a Value>>,
     sketch_ids: Ids<'a>,
     entity_ids: Ids<'a>,
+    /// The sketches with text that a step uses as a whole or for a region. The letters can be
+    /// part of what such a step takes, so its sketch can't do without them.
+    text_used: BTreeSet<String>,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -140,6 +144,7 @@ impl<'a> Sketches<'a> {
                 entities.entry(canonical).or_default().push(entity);
             }
         }
+        let text_used = text_used(design, &entities, &sketch_ids);
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for feature in rows(design, "features") {
             let operation = feature
@@ -191,6 +196,7 @@ impl<'a> Sketches<'a> {
             regions,
             entity_ids: Ids::new(entity_by_id.keys().copied()),
             entity_by_id,
+            text_used,
             sketch_ids,
         }
     }
@@ -235,6 +241,34 @@ impl<'a> Sketches<'a> {
     pub(super) fn origin(&self, id: &str) -> Option<[f64; 3]> {
         let sketch = self.sketches.get(id)?;
         vector(self.placement(sketch).pointer("/frame/origin")?)
+    }
+
+    /// Where a sketch point, or the center of a circle or arc, lies in the model.
+    pub(super) fn point_in_model(&self, entity: &str) -> Option<[f64; 3]> {
+        let row = self.entity(entity)?;
+        let definition = row.get("definition")?;
+        let curve = match kind(definition)? {
+            "free" => payload(definition),
+            "defined" => payload(definition).get("solved")?,
+            _ => return None,
+        };
+        let at = match kind(curve)? {
+            "point" => payload(curve),
+            "circle" | "arc" => payload(curve).get("center")?,
+            _ => return None,
+        };
+        let (u, v) = (at.get("u")?.as_f64()?, at.get("v")?.as_f64()?);
+        let placed = self.placement(self.sketches.get(self.sketch_of(entity)?)?);
+        let axis = |key: &str| vector(placed.get("frame")?.get(key)?);
+        let [ox, oy, oz] = axis("origin")?;
+        let [ux, uy, uz] = axis("u_axis")?;
+        let [nx, ny, nz] = axis("normal")?;
+        let [vx, vy, vz] = [ny * uz - nz * uy, nz * ux - nx * uz, nx * uy - ny * ux];
+        Some([
+            ox + u * ux + v * vx,
+            oy + u * uy + v * vy,
+            oz + u * uz + v * vz,
+        ])
     }
 
     /// The sketch a sketch entity belongs to.
@@ -942,6 +976,8 @@ impl<'a> Sketches<'a> {
                     return Err("an instanced sketch member has no block instance; expansion is not supported yet".into());
                 }
                 continue;
+            } else if self.leaves_out(entity, sketch) {
+                continue;
             } else if let Some(row) = entity_row(entity, sketch)? {
                 rows.push(row);
             }
@@ -975,6 +1011,70 @@ impl<'a> Sketches<'a> {
         }
         Ok((row, rows, unstated))
     }
+
+    /// Whether `entity` is a text the sketch is built without: no letters are stored, and no
+    /// step uses anything they could be part of.
+    fn leaves_out(&self, entity: &Value, sketch: &str) -> bool {
+        is_text(entity) && unsolved(entity) && !self.text_used.contains(sketch)
+    }
+
+    /// Whether `sketch` is built without a text it holds.
+    pub(super) fn leaves_out_text(&self, sketch: &str) -> bool {
+        let sketch = self.resolve(sketch).unwrap_or(sketch);
+        self.entities
+            .get(sketch)
+            .into_iter()
+            .flatten()
+            .any(|entity| self.leaves_out(entity, sketch))
+    }
+}
+
+/// Whether an entity is a text.
+fn is_text(entity: &Value) -> bool {
+    entity
+        .pointer("/definition/value/form/kind")
+        .and_then(Value::as_str)
+        == Some("text")
+}
+
+/// The sketches with text that a step picks as a whole, by a region or the text itself.
+fn text_used(
+    design: &Value,
+    entities: &BTreeMap<&str, Vec<&Value>>,
+    ids: &Ids<'_>,
+) -> BTreeSet<String> {
+    let texts: BTreeMap<&str, &str> = entities
+        .iter()
+        .flat_map(|(sketch, list)| list.iter().map(move |entity| (*sketch, *entity)))
+        .filter(|(_, entity)| is_text(entity))
+        .filter_map(|(sketch, entity)| Some((text(entity, "id")?, sketch)))
+        .collect();
+    let mut used = BTreeSet::new();
+    if texts.is_empty() {
+        return used;
+    }
+    let built: BTreeMap<&str, &str> = rows(design, "features")
+        .filter_map(|feature| {
+            let operation = feature.pointer("/definition/operation")?;
+            let sketch = (kind(operation) == Some("sketch"))
+                .then(|| payload(operation).as_str())
+                .flatten()?;
+            Some((text(feature, "id")?, sketch))
+        })
+        .collect();
+    for feature in rows(design, "features") {
+        for reference in references::of(feature, None, std::iter::empty::<&Value>()) {
+            let sketch = match &reference.target {
+                Target::Sketch(id) | Target::SketchPart(id) => Some(id.as_str()),
+                Target::Feature(id) => built.get(id.as_str()).copied(),
+                Target::SketchEntity(id) => texts.get(id.as_str()).copied(),
+            };
+            if let Some(sketch) = sketch {
+                used.insert(ids.find(sketch, true).unwrap_or(sketch).to_owned());
+            }
+        }
+    }
+    used
 }
 
 /// The lines grouped by shared corners, each group in the order its lines are stored.

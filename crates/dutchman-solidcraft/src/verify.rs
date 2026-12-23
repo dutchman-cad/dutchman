@@ -7,6 +7,7 @@ use crate::SolidCraftEvaluator;
 
 pub(crate) mod checkpoints;
 mod evidence;
+pub(crate) mod finished;
 mod regions;
 pub(crate) mod states;
 #[cfg(not(target_family = "wasm"))]

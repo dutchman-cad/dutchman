@@ -1316,15 +1316,16 @@ pub(super) fn several_components_may_build(plan: &Plan) -> bool {
 /// piece that a cut or join left. Where only holes could have split the body, this assumes
 /// that no later hole removes one of the pieces completely.
 pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
+    !has_input_state(feature, plan) && sole_body_in_timeline(feature, plan)
+}
+
+/// Whether the timeline proves one body before a feature. The caller has to know that no
+/// complete stored state decides instead.
+pub(super) fn sole_body_in_timeline(feature: &str, plan: &Plan) -> bool {
     let Some(position) = plan.positions.get(feature) else {
         return false;
     };
-    if several_components_may_build(plan)
-        || plan
-            .input_topologies
-            .iter()
-            .any(|state| text(state, "input_of") == Some(feature))
-    {
+    if several_components_may_build(plan) {
         return false;
     }
     let Some(before) = stated_bodies(plan, Some(*position)) else {
@@ -2187,6 +2188,41 @@ fn extrude_draft(
     Ok(())
 }
 
+/// Fusion's draft angles, kept as options where the reader has not settled which way they lean:
+/// on a cut, and on an extrude that starts away from its sketch plane.
+const UNSETTLED_DRAFTS: [&str; 2] = ["f3d:TaperAngle", "f3d:Side2TaperAngle"];
+
+/// The draft those options describe, read as on an extrude from its sketch plane: a positive
+/// angle grows the section along the travel. It is only a reading, so the row it goes into must
+/// ask the writer to prove it on the stored result.
+fn unsettled_draft(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>, String> {
+    let Some(options) = operation.get("native_options").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let [first, second] = UNSETTLED_DRAFTS.map(|key| match options.get(key) {
+        None => Ok(0.0),
+        Some(option) if kind(option) == Some("angle") => binder.number(payload(option)),
+        Some(_) => Err("its draft angle is not resolved".to_owned()),
+    });
+    let (first, second) = (first?, second?);
+    if first == 0.0 && second == 0.0 {
+        return Ok(None);
+    }
+    if operation.get("draft").is_some() {
+        return Err("it states its draft twice, which is not supported yet".into());
+    }
+    // CADIR's positive draft narrows.
+    let angle = |angle: f64| json!({"kind": "literal", "value": 0.0 - angle});
+    let mut draft = json!({"end": angle(first), "neutral": "origin",
+        "holes": {"kind": "with_region"}});
+    if second != 0.0 {
+        if let Some(fields) = draft.as_object_mut() {
+            fields.insert("start".to_owned(), angle(second));
+        }
+    }
+    Ok(Some(draft))
+}
+
 /// Name the unsupported wire variant and schema fields, without operand values.
 pub(super) fn extrusion_direction_refusal(direction: &Value) -> String {
     let fields = |value: &Value| {
@@ -2485,9 +2521,10 @@ pub(super) fn extrude(
         } else {
             span
         };
-        let (extent, against) = extent::extrude_selected(span, binder, |selection| {
+        let (mut extent, against) = extent::extrude_selected(span, binder, |selection| {
             extent::faces(Some(selection), feature, plan)
         })?;
+        extent::mark_unsettled_offsets(operation, &mut extent, binder)?;
         row.insert("extent".to_owned(), extent);
         if against {
             let Some(state) = reversed else {
@@ -2520,6 +2557,21 @@ pub(super) fn extrude(
             binder,
             may_omit_holes,
         )?;
+    } else if let Some(draft) = unsettled_draft(operation, binder)? {
+        if draft.get("start").is_some()
+            && row
+                .get("extent")
+                .and_then(|extent| extent.get("kind"))
+                .and_then(Value::as_str)
+                != Some("two_sided")
+        {
+            return Err(
+                "it states a draft for a second side it does not have, which is not supported yet"
+                    .into(),
+            );
+        }
+        extrude_draft(&draft, operation.get("span"), &mut row, binder, false)?;
+        row.insert("draft_proof".to_owned(), json!("stored_result"));
     }
     match reversed {
         Some(true) => {
