@@ -634,7 +634,7 @@ fn operation(
                 "profile":profile,"thickness":binder.number(data.get("thickness").ok_or("its attached-plate thickness is missing")?)?,
                 "side":side,"attachment":attachment}}))
         }
-        Some("bend") if data.get("line").is_some() => fold(data, sketches, binder, plan),
+        Some("bend") if data.get("line").is_some() => fold(data, feature, sketches, binder, plan),
         Some("bend") | Some("attached_bend") => {
             super::ops::refuse_stated(
                 data,
@@ -1026,6 +1026,7 @@ fn fold_missing(data: &Value) -> Vec<&'static str> {
 // The row keeps CADIR's words; the writer turns them into directions from the base sheet.
 fn fold(
     data: &Value,
+    feature: &str,
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
     plan: &Plan,
@@ -1099,7 +1100,7 @@ fn fold(
         .sketch_of(entity)
         .ok_or("its fold line is not in a sketch of this design")?;
     let mut operands = json!({});
-    rule(data, &mut operands, plan, binder)?;
+    rule(data, feature, &mut operands, plan, binder)?;
     let angle = binder.number(data.get("angle").ok_or("its fold angle is missing")?)?;
     let (radius, radius_side) = match data.get("radius").filter(|v| !v.is_null()) {
         Some(radius) => (
