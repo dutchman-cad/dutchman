@@ -64,6 +64,7 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 |---|---|
 | `sketch` | Names an entry in `sketches`. |
 | `extrude`, `revolve`, `fillet`, `chamfer`, `hole`, `shell` | See below. |
+| `combine`, `split_body`, `move_bodies`, `delete_bodies` | See [Steps on whole bodies](#steps-on-whole-bodies). |
 | `box`, `cylinder`, `cone`, `sphere`, `torus` | A ready-made solid with its sizes and its position. |
 | `plane`, `axis`, `point` | Reference geometry, where it ended up. |
 | `stored_shape` | An imported or copied body. It has no recipe. |
@@ -97,6 +98,24 @@ Each size carries its value, its unit, and the parameter behind it when there is
 For the last two: in a file with only one component, a single body in `bodies_before` can only be
 that one. With several components it isn't certain, because a step can change a body of another
 component.
+
+### Steps on whole bodies
+
+Everywhere below, a set of bodies is `{"stated": …}` as in [What happens to which bodies](#what-happens-to-which-bodies):
+`all`, `listed` with `ids`, `unread` (the file names bodies we can't identify), or `no` (the file names
+none). The ids are the ones in `bodies_before`.
+
+- **`combine`** has `operation` (`join`, `cut`, or `intersect`), `target` (the body that keeps its identity
+  in the result), `tools`, and `keep_tools`: `true` when the tools are still there afterward.
+- **`split_body`** has `bodies` (what is cut) and `tool`: a `plane` (`step` is the step of that plane), `bodies`,
+  `faces`, or a `sketch`. The tool is never extended past its edges. `pieces_kept` is always `not_stated`,
+  which means the file doesn't say which pieces stay. A split that states the kept pieces is `unread`.
+- **`move_bodies`** has `bodies`, `copy`, and `motion`: `translate` by the vector `by`, or `rotate`
+  right-handed about `axis` by `angle`. A move changes the bodies themselves. With `copy: true`, the originals
+  stay and `copies` new ones appear, and copy k (k from 1 to `copies`) has the motion applied k times. A
+  motion that turns and also shifts is `unread`, and so is a scale.
+- **`delete_bodies`** has `bodies` and `removes`: `selected` (those bodies are removed), `all_unselected`
+  (every other body is removed), or `not_stated`.
 
 ### Extrude and revolve
 
@@ -225,9 +244,9 @@ Holes are rare in both. The ones we saw had plain heads or a countersink.
 
 ## Not in version 1 yet
 
-These stay in the list as `unread`: lofts, sweeps, patterns, mirrors, drafts, combines, splits,
-sheet metal, thin extrusions, tapered holes, fillets with a changing radius, and 3D sketches. A thread on a hole
-says `not_described`. Assemblies aren't handed over yet.
+These stay in the list as `unread`: lofts, sweeps, patterns, mirrors, drafts, sheet metal, thin extrusions,
+splits of faces, scales of bodies, tapered holes, fillets with a changing radius, and 3D sketches. A thread on a
+hole says `not_described`. Assemblies aren't handed over yet.
 
 ## Questions for module authors
 

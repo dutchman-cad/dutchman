@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::geometry::{self, field3, number, P3};
-use super::{loops, picks, Source, Values};
+use super::{bodies, loops, picks, Source, Values};
 
 /// Every step of the timeline. A step the projection writes no row for is still listed.
 pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
@@ -153,6 +153,11 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         // Read from the design, not from the row: a pick that finds no stored edge is handed
         // over with what is known about it, where the row would refuse the whole step.
         _ if matches!(kind(raw), Some("fillet" | "chamfer")) => blend(source, id, raw),
+        // The design states a removal of bodies, but the projection has no row for it.
+        _ if kind(raw) == Some("delete_bodies") => bodies::delete_bodies(source, id, raw),
+        Some("combine") => bodies::combine(source, id, value, raw),
+        Some("split_body") => bodies::split_body(source, id, value, raw),
+        Some("move_body") => bodies::move_bodies(source, id, value, raw),
         Some("hole") => hole(source, id, value, raw),
         Some("shell") => shell(source, id, value, raw),
         Some("datum_plane") => value
@@ -189,7 +194,12 @@ fn axis(value: &Value) -> Option<Value> {
 }
 
 /// What a step does with its new material, and to which bodies.
-fn effect(source: &Source<'_>, id: &str, row_op: Option<&Value>, targets: Option<&Value>) -> Value {
+pub(super) fn effect(
+    source: &Source<'_>,
+    id: &str,
+    row_op: Option<&Value>,
+    targets: Option<&Value>,
+) -> Value {
     let result = match row_op.and_then(Value::as_str) {
         Some(op @ ("new_body" | "join" | "cut" | "intersect")) => op,
         _ => "not_stated",

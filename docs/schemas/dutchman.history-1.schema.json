@@ -315,10 +315,69 @@
           },
           "required": ["center", "axis", "major_radius", "minor_radius", "effect"]
         },
+        {
+          "properties": {
+            "kind": {"const": "combine"},
+            "operation": {"enum": ["join", "cut", "intersect"]},
+            "target": {"$ref": "#/$defs/body_set"},
+            "tools": {"$ref": "#/$defs/body_set"},
+            "keep_tools": {"type": "boolean"}
+          },
+          "required": ["operation", "target", "tools", "keep_tools"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "split_body"},
+            "bodies": {"$ref": "#/$defs/body_set"},
+            "tool": {
+              "oneOf": [
+                {"properties": {"kind": {"const": "plane"}, "step": {"$ref": "#/$defs/id"}}, "required": ["kind", "step"]},
+                {"properties": {"kind": {"const": "bodies"}, "bodies": {"$ref": "#/$defs/body_set"}}, "required": ["kind", "bodies"]},
+                {"properties": {"kind": {"const": "faces"}, "faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}}}, "required": ["kind", "faces"]},
+                {"properties": {"kind": {"const": "sketch"}, "sketch": {"$ref": "#/$defs/id"}}, "required": ["kind", "sketch"]}
+              ]
+            },
+            "tool_extended": {"const": false},
+            "pieces_kept": {"const": "not_stated"}
+          },
+          "required": ["bodies", "tool", "tool_extended", "pieces_kept"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "move_bodies"},
+            "bodies": {"$ref": "#/$defs/body_set"},
+            "copy": {"type": "boolean"},
+            "copies": {"type": "integer", "minimum": 1},
+            "motion": {
+              "oneOf": [
+                {"properties": {"kind": {"const": "translate"}, "by": {"$ref": "#/$defs/vec3"}}, "required": ["kind", "by"]},
+                {"properties": {"kind": {"const": "rotate"}, "axis": {"$ref": "#/$defs/axis"}, "angle": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "axis", "angle"]}
+              ]
+            }
+          },
+          "required": ["bodies", "copy", "motion"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "delete_bodies"},
+            "bodies": {"$ref": "#/$defs/body_set"},
+            "removes": {"enum": ["selected", "all_unselected", "not_stated"]}
+          },
+          "required": ["bodies", "removes"]
+        },
         {"properties": {"kind": {"const": "stored_shape"}}},
         {"properties": {"kind": {"const": "no_shape"}, "source_kind": {"type": "string"}}, "required": ["source_kind"]},
         {"properties": {"kind": {"const": "unread"}, "source_kind": {"type": "string"}, "reason": {"type": "string"}}, "required": ["source_kind", "reason"]}
       ]
+    },
+    "body_set": {
+      "description": "Which bodies a step names, in the ids of bodies_before.",
+      "type": "object",
+      "required": ["stated"],
+      "properties": {
+        "stated": {"enum": ["all", "listed", "unread", "no"]},
+        "ids": {"type": "array", "items": {"$ref": "#/$defs/id"}}
+      }
     },
     "effect": {
       "type": "object",
