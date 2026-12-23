@@ -815,12 +815,15 @@ on an unchanged rectangular base sheet. An edge flange needs its own CADIR input
 with edge midpoint, tangent, and end vertices, or a straight edge whose two end points the
 source stores with the pick, as Solid Edge does. Each edge must be exactly one whole edge
 of the rebuilt base sheet, and a flange found by stored end points must also rebuild the original
-shape. Fixed heights, angles between zero and 180 degrees, inside/outside bend placement, and
-positive bend radii map. SolidCraft measures a flange height from where the outer faces meet, so
-a height measured from the inner faces is written as the equal outer height, without a link to
-its parameter. A stated K-factor must be the base sheet's. Partial widths, object-ended heights,
-adjacent/tangent bend placement, flanges flipped to the other side of the sheet, and picks on
-already modified sheets keep the geometry and report the reason. Final-body edges alone never select a flange.
+shape. Fixed heights, angles between zero and 180 degrees, material-inside and material-outside
+bend placement, and positive bend radii map. Material outside means that the wall's inner face
+is at the selected edge. It needs SolidCraft 0.60 or newer; older targets keep the geometry and
+report the reason, because their other placements put the wall somewhere else. SolidCraft
+measures a flange height from where the outer faces meet, so a height measured from the inner
+faces is written as the equal outer height, without a link to its parameter. A stated K-factor
+must be the base sheet's. Partial widths, object-ended heights, adjacent/tangent bend placement,
+flanges flipped to the other side of the sheet, and picks on already modified sheets keep the
+geometry and report the reason. Final-body edges alone never select a flange.
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
 stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's

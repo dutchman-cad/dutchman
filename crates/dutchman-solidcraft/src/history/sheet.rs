@@ -73,7 +73,7 @@ pub(super) fn typed(
             }
             let position = match value.get("position").and_then(Value::as_str) {
                 Some("material_inside") => "inside",
-                Some("material_outside") => "outside",
+                Some("material_outside") => "material_outside",
                 _ => return Err("its flange bend position is not supported yet".into()),
             };
             fields.insert("bend_position".into(), json!(position));
@@ -998,6 +998,36 @@ pub(super) fn fold(
     Ok(out)
 }
 
+/// SolidCraft's name for where a flange stands on its edge. With inside radius r, thickness t and
+/// bend angle a, the bend starts this far outside the edge:
+///
+/// | `bend_position` | At the edge | SolidCraft | Bend start |
+/// |---|---|---|---|
+/// | `inside` | outer faces meet | `inside` | -(r + t) tan(a/2) |
+/// | `material_outside` | inner faces meet | `material_outside` | -r tan(a/2) |
+/// | `at_edge` | bend starts | `outside` | 0 |
+///
+/// A target without `material_outside` has no equal among the other two: a bend with a radius
+/// would need an offset, and what SolidCraft measures its flange offset from is not proven. Only a
+/// sharp bend makes `material_outside` and `at_edge` one place, and those are refused earlier.
+fn solidcraft_position(
+    position: Option<&str>,
+    target: crate::SolidCraftVersion,
+) -> Result<&'static str, String> {
+    match position {
+        Some("inside") => Ok("inside"),
+        Some("at_edge") => Ok("outside"),
+        Some("material_outside") => {
+            if crate::VersionGate::FlangeMaterialOutside.supported(target) {
+                Ok("material_outside")
+            } else {
+                Err("a flange with its material outside the edge needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned())
+            }
+        }
+        _ => Err("this flange bend position is not supported yet".to_owned()),
+    }
+}
+
 /// A flange on a proven perimeter edge of the sole, unchanged rectangular base sheet.
 /// Selection reads only this feature's input state; the final B-rep is never consulted.
 pub(super) fn edge_flange(
@@ -1034,11 +1064,6 @@ pub(super) fn edge_flange(
     if definition.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
         return Err("a flange spanning only part of its edge is not supported yet".to_owned());
     }
-    let position = match definition.get("bend_position").and_then(Value::as_str) {
-        Some("inside") => "inside",
-        Some("outside") => "outside",
-        _ => return Err("this flange bend position is not supported yet".to_owned()),
-    };
     let height = number(definition.pointer("/height/value"))
         .filter(|v| *v > 0.0)
         .ok_or("its flange height is not given")?;
@@ -1056,6 +1081,10 @@ pub(super) fn edge_flange(
     if radius == 0.0 {
         return Err("its flange has a sharp bend (radius 0); this is not supported yet".to_owned());
     }
+    let position = solidcraft_position(
+        definition.get("bend_position").and_then(Value::as_str),
+        ctx.target_version,
+    )?;
     let base = base_edges(ctx, preceding, false)?;
     if number(definition.get("thickness")).is_some_and(|t| (t - base.thickness).abs() > 1e-6) {
         return Err(
@@ -1446,6 +1475,8 @@ fn tip_edges(
     for flange in preceding
         .iter()
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_flange"))
+        // The tip below is over the picked edge only where the wall's outer face is at that edge.
+        .filter(|f| f.get("position").and_then(Value::as_str) == Some("inside"))
     {
         let Some(height) = millimetres(flange.get("height")) else {
             continue;
@@ -2546,6 +2577,51 @@ mod typed_tests {
                 .unwrap_err()
                 .contains("relief")
         );
+    }
+
+    #[test]
+    fn each_flange_position_has_its_own_solidcraft_name() {
+        let new = crate::SolidCraftVersion::V0_60_0;
+        let old = crate::SolidCraftVersion::V0_58_3;
+        for (position, name) in [
+            ("inside", "inside"),
+            ("material_outside", "material_outside"),
+            ("at_edge", "outside"),
+        ] {
+            assert_eq!(solidcraft_position(Some(position), new), Ok(name));
+        }
+        assert_eq!(solidcraft_position(Some("inside"), old), Ok("inside"));
+        assert_eq!(solidcraft_position(Some("at_edge"), old), Ok("outside"));
+        assert!(solidcraft_position(Some("material_outside"), old)
+            .unwrap_err()
+            .contains("needs SolidCraft 0.60.0 or newer"));
+        // SolidCraft's own word for a bend that starts at the edge is no source position.
+        for position in [Some("outside"), Some("tangent_to_side"), None] {
+            assert!(solidcraft_position(position, new)
+                .unwrap_err()
+                .contains("bend position"));
+        }
+    }
+
+    #[test]
+    fn only_a_wall_inside_its_edge_gives_a_tip_over_that_edge() {
+        let edges = [
+            ([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+            ([0.0, 0.0, 1.0], [10.0, 0.0, 1.0]),
+        ];
+        for (position, count) in [("inside", 1), ("material_outside", 0), ("outside", 0)] {
+            let flange = json!({"type": "sheet_flange", "height": "30 mm",
+                "edges": [[5.0, 0.0, 1.0]], "position": position});
+            let tips = tip_edges(
+                &[flange],
+                &edges,
+                &[[0.0, -1.0, 0.0]],
+                1,
+                [0.0, 0.0, 1.0],
+                1.0,
+            );
+            assert_eq!(tips.len(), count, "{position}");
+        }
     }
 
     #[test]

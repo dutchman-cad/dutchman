@@ -1273,7 +1273,9 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             "bend_position".into(),
             json!(match position {
                 "material_inside" => "inside",
-                "material_outside" => "outside",
+                // The wall's inner face is at the edge. A bend that starts at the edge is another
+                // place, one inside radius (times the tangent of half the angle) further out.
+                "material_outside" => "material_outside",
                 _ => return Err("its flange bend position is not supported yet".into()),
             }),
         );

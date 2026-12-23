@@ -827,6 +827,11 @@ pub enum VersionGate {
     /// had them since 0.52.0; the gate starts at the default target, which is inside the support
     /// window.
     SlantedPlaneExtent,
+    /// Edge flanges whose inner faces meet at the picked edge (`position: material_outside`).
+    /// SolidCraft has the value since design format 37, which is before 0.28 (format 45); the gate
+    /// starts at the default target, which is inside the support window. Older targets keep the
+    /// original geometry.
+    FlangeMaterialOutside,
 }
 
 impl VersionGate {
@@ -871,7 +876,8 @@ impl VersionGate {
             | Self::HoleBothSides
             | Self::MirroredPartCopy
             | Self::ThinLoft
-            | Self::SlantedPlaneExtent => SolidCraftVersion::V0_60_0,
+            | Self::SlantedPlaneExtent
+            | Self::FlangeMaterialOutside => SolidCraftVersion::V0_60_0,
         }
     }
 
