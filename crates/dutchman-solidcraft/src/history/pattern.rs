@@ -121,10 +121,10 @@ pub(super) fn unstated(
         );
         return Ok(mapped);
     }
-    let imported = if ctx.copies == Copies::Unconfirmed {
-        Err("an earlier step is not confirmed by a stored state, so its stored result does not stand in".to_owned())
-    } else {
-        super::base::adjusted_pattern(feature, ctx)
+    let imported = match ctx.copies {
+        Copies::Unconfirmed => Err("an earlier step is not confirmed by a stored state, so its stored result does not stand in".to_owned()),
+        Copies::Limit => Err("the limit on rebuilding this design to judge its patterns is reached, so no more of them are written or replaced".to_owned()),
+        _ => super::base::adjusted_pattern(feature, ctx),
     };
     match imported {
         Ok(mapped) => {
@@ -1177,6 +1177,7 @@ mod tests {
             Copies::Compared,
             Copies::Refuted,
             Copies::Unconfirmed,
+            Copies::Limit,
             Copies::Unchecked,
         ] {
             let why = convert(copies, json!({"kind": "occurrences"})).unwrap_err();

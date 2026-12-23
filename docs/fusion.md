@@ -1719,28 +1719,37 @@ Patterns using identical compute keep their existing output.
 
 When the file's compute option of a feature pattern is not read, as for circular, mirror,
 and path patterns, the pattern is not assumed to be a copy. It stays an editable pattern
-only when every seed has a fixed extent, where both options give the same result: an
-extrusion of a sketch or a revolution over fixed distances or angles, a hole of fixed
-depth, a primitive, or a sweep or loft that picks no model faces or edges. A seed that ends
-at the next face, at an object, or through all, starts from a face, or picks edges or faces
-(a fillet, chamfer, or shell) is written as SolidCraft's pattern only if the copies are then
-borne out: the finished solids match the original's face for face, or the replay matches the
-state stored right after the pattern in bodies, volume, and face count. Otherwise the pattern
-retains its stored result as above, or the history stops with "Fusion's compute option for
-this pattern isn't known, and nothing stored proves its copies". Where verification is off,
-there is no SolidCraft, or the target is older than 0.69, a stop says instead "Fusion's
-compute option for this pattern isn't known, and this conversion can't prove its copies or
-import their stored result (proving takes verification and SolidCraft; importing takes a
-stored result and SolidCraft 0.69 or newer)". A pattern is judged only after earlier sketch
-profiles have been measured, and where the checks cut the history at an earlier step, the
-pattern's stored result is not imported. Where the finished check did not match, or timed
-out, the stored result stands in for a written pattern only if the stored states confirm
-every step before it that builds a body; otherwise the history stops at the pattern. A step
-that can't be written as a pattern either stops with that reason, and its stored result is not
-imported. A part
-rebuilt on a body from a linked file never takes a pattern's stored result, because only its
-finished shape is checked. The two bodies are compared as wholes; faces that would show from the geometry
-alone that both options agree are not examined.
+with no further check only when every seed has a fixed extent, where both options give the
+same result: an extrusion or a revolution of sketch geometry only, over fixed distances or
+angles, along no direction or about no axis picked from the model; a hole of fixed depth
+with no start face or stages; a primitive; or a sweep or loft that picks only sketches and
+datums. A seed that ends at the next face, at an object, or through all, starts from a face,
+or picks edges or faces (a fillet, chamfer, or shell) is written as SolidCraft's pattern
+only if the copies are then borne out: the finished solids match the original's face for
+face, or the replay matches the state stored right after the pattern in bodies, volume, and
+face count. Otherwise the pattern retains its stored result as above, or the history stops
+with "Fusion's compute option for this pattern isn't known, and nothing stored proves its
+copies". Where verification is off, there is no SolidCraft, or the target is older than
+0.69, a stop says instead "Fusion's compute option for this pattern isn't known, and this
+conversion can't prove its copies or import their stored result (proving takes verification
+and SolidCraft; importing takes a stored result and SolidCraft 0.69 or newer)". The two
+bodies are compared as wholes; faces that would show from the geometry alone that both
+options agree are not examined.
+
+A pattern is judged only after earlier sketch profiles have been measured, and where the
+checks cut the history at an earlier step, the pattern's stored result is not imported.
+Where the finished check did not match, or timed out, the stored result stands in for a
+written pattern only if the stored states confirm every step before it that builds a body;
+otherwise the history stops at the pattern. A step that can't be written as a pattern
+either stops with that reason, and its stored result is not imported. A part rebuilt on a
+body from a linked file never takes a pattern's stored result, because only its finished
+shape is checked.
+
+Judging rebuilds the design. One rebuild settles every pattern the comparison speaks
+against, but not those after a step where the history was cut, so a design can need one
+for each pattern. There are at most four. The fourth writes no further pattern of unknown
+compute option and imports none but those already judged: the history stops at the first
+other one, with the sentence above, even one an earlier build had borne out.
 
 Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft
 0.69 and newer when every section has one material region and the same hole count.

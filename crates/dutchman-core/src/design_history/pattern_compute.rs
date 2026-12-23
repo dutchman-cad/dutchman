@@ -85,7 +85,8 @@ fn nested_seeds(pattern: &Value) -> Option<Vec<&str>> {
 fn fixed_extent(operation: &Value) -> Result<(), &'static str> {
     let body = payload(operation);
     match kind(operation) {
-        Some("sketch" | "datum" | "primitive") => Ok(()),
+        Some("sketch" | "datum") => Ok(()),
+        Some("primitive") if !picks_model(body) => Ok(()),
         Some("extrude") => {
             if !sketch_profile(body) {
                 return Err("extrudes something other than a sketch");
@@ -99,21 +100,31 @@ fn fixed_extent(operation: &Value) -> Result<(), &'static str> {
             if !fixed_span(body.get("span")) {
                 return Err("ends at the next face, at an object, through all, or at an end that is not read");
             }
+            if picks_model(body) {
+                return Err("runs in a direction picked from the model");
+            }
             Ok(())
         }
         Some("revolve") => {
-            if sketch_profile(body) && fixed_span(body.get("span")) {
+            if sketch_profile(body) && fixed_span(body.get("span")) && !picks_model(body) {
                 Ok(())
             } else {
-                Err("does not turn a sketch by a fixed angle")
+                Err("does not turn a sketch by a fixed angle about an axis of its own")
             }
         }
         Some("hole") => {
-            if body.pointer("/extent/kind").and_then(Value::as_str) == Some("amount") {
-                Ok(())
-            } else {
-                Err("is a hole with no fixed depth")
+            if body.pointer("/extent/kind").and_then(Value::as_str) != Some("amount") {
+                return Err("is a hole with no fixed depth");
             }
+            // Its positions and the bodies it cuts do not shape it. A start face, a direction
+            // picked from the model, and the stages of a hole through several parts may.
+            if body.get("start").is_some_and(|start| !start.is_null())
+                || body.get("direction").is_some_and(picks_model)
+                || super::json::rows(body, "series").next().is_some()
+            {
+                return Err("is a hole that starts at a face, follows the model, or has stages");
+            }
+            Ok(())
         }
         Some("sweep" | "loft" | "helical_sweep") => {
             if picks_model(body) {
@@ -136,27 +147,25 @@ fn sketch_target(kind: &str) -> bool {
     )
 }
 
-/// Whether the profile's first pick is of a sketch.
+/// Whether the profile has picks, each of them of a sketch.
 fn sketch_profile(body: &Value) -> bool {
-    body.pointer("/profile/picks/value/0")
-        .is_some_and(of_a_sketch)
+    body.pointer("/profile/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| !picks.is_empty() && picks.iter().all(of_a_sketch))
 }
 
-/// Whether a pick names sketch geometry: by its target's kind, by a source name that lies within
-/// a sketch, or by what the pick resolves to.
+/// Whether a pick names sketch geometry and nothing else: by its target's kind, by a source name
+/// that lies within a sketch, or by what the pick resolves to.
 fn of_a_sketch(pick: &Value) -> bool {
     let Some(target) = pick.get("target") else {
         return false;
     };
-    kind(target).is_some_and(sketch_target)
+    let named = kind(target).is_some_and(sketch_target)
         || kind(target) == Some("native")
-            && payload(target).get("within").and_then(kind) == Some("sketch")
-        || super::json::rows(pick, "resolved").any(|row| {
-            matches!(
-                kind(row),
-                Some("sketch" | "sketch_region" | "sketch_entity")
-            )
-        })
+            && payload(target).get("within").and_then(kind) == Some("sketch");
+    let mut resolved = super::json::rows(pick, "resolved").peekable();
+    (named || kind(target) == Some("native") && resolved.peek().is_some())
+        && resolved.all(|row| kind(row).is_some_and(sketch_target))
 }
 
 /// Whether both sides of the span run a stated distance or angle.
@@ -164,29 +173,41 @@ fn fixed_span(span: Option<&Value>) -> bool {
     let fixed =
         |limit: Option<&Value>| matches!(limit.and_then(kind), Some("at_origin" | "amount"));
     span.is_some_and(|span| match kind(span) {
-        Some("symmetric") => span.get("amount").is_some(),
+        Some("symmetric") => {
+            span.get("amount").is_some() && span.get("limit").is_none_or(Value::is_null)
+        }
         Some("between") => fixed(span.get("start")) && fixed(span.get("end")),
         _ => false,
     })
 }
 
-/// Whether an operand picks geometry other than sketches and datums. The output is left out:
-/// the bodies a step joins or cuts are the same for every instance.
+/// Whether an operand picks geometry other than sketches and datums, or has picks that are not
+/// read. The output is left out: the bodies a step joins or cuts are the same for every
+/// instance.
 fn picks_model(value: &Value) -> bool {
     match value {
-        Value::Object(fields) => {
-            fields.iter().any(|(key, value)| match key.as_str() {
-                "output" => false,
-                _ => picks_model(value),
-            }) || fields
-                .get("target")
-                .and_then(kind)
-                .is_some_and(|target| target != "datum")
-                && !of_a_sketch(value)
-        }
+        Value::Object(fields) => fields.iter().any(|(key, value)| match key.as_str() {
+            "output" => false,
+            "picks" => !of_sketches_and_datums(value),
+            _ => picks_model(value),
+        }),
         Value::Array(items) => items.iter().any(picks_model),
         _ => false,
     }
+}
+
+/// Whether a selection's picks are named, at least one, and each of a sketch or a datum.
+fn of_sketches_and_datums(picks: &Value) -> bool {
+    kind(picks) == Some("named")
+        && picks
+            .get("value")
+            .and_then(Value::as_array)
+            .is_some_and(|picks| {
+                !picks.is_empty()
+                    && picks.iter().all(|pick| {
+                        of_a_sketch(pick) || pick.get("target").and_then(kind) == Some("datum")
+                    })
+            })
 }
 
 #[cfg(test)]
@@ -292,6 +313,40 @@ mod tests {
         };
         assert!(fixed_extent(&within("sketch")).is_ok());
         assert!(fixed_extent(&within("body")).is_err());
+    }
+
+    #[test]
+    fn every_pick_and_side_of_a_fixed_seed_is_read() {
+        let face = json!({"target": {"kind": "face", "value": "x"}});
+        // One sketch pick and one face of the model.
+        let mut mixed = extrude(2, Some(blind(2.0)), cut());
+        let picks = &mut mixed["value"]["profile"]["picks"]["value"];
+        picks.as_array_mut().unwrap().push(face.clone());
+        assert!(fixed_extent(&mixed).is_err());
+        let mut none = extrude(2, Some(blind(2.0)), cut());
+        none["value"]["profile"]["picks"]["value"] = json!([]);
+        assert!(fixed_extent(&none).is_err());
+        // A direction along an edge of the model.
+        let mut along = extrude(2, Some(blind(2.0)), cut());
+        along["value"]["direction"] = json!({"kind": "along", "direction": {"inputs": [{
+            "reference": {"kind": "picks", "value": {"picks": {"kind": "named",
+                "value": [{"target": {"kind": "edge", "value": "x"}}]}}}}]}});
+        assert!(fixed_extent(&along).is_err());
+        // One side by a distance, and past it to the next face.
+        let span = json!({"kind": "symmetric", "amount": lit(2.0), "limit": {"kind": "next"}});
+        assert!(fixed_extent(&extrude(2, Some(span), cut())).is_err());
+        let started = json!({"kind": "hole", "value": {"extent": {"kind": "amount",
+            "value": lit(3.0)}, "start": {"picks": {"kind": "unread"}}}});
+        assert!(fixed_extent(&started).is_err());
+        let sweep = |picks: Value| {
+            json!({"kind": "sweep", "value": {"section": {"kind": "profile",
+                "value": {"picks": picks}}}})
+        };
+        let of_sketch = json!({"target": {"kind": "sketch", "value": "s"}});
+        assert!(fixed_extent(&sweep(json!({"kind": "named", "value": [of_sketch]}))).is_ok());
+        let both = json!({"kind": "named", "value": [of_sketch, face]});
+        assert!(fixed_extent(&sweep(both)).is_err());
+        assert!(fixed_extent(&sweep(json!({"kind": "unread"}))).is_err());
     }
 
     #[test]

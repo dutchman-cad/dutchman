@@ -3400,17 +3400,13 @@ impl SolidCraftWriter {
             let Some(first) = refutable.iter().map(|(row, ..)| *row).min() else {
                 return Ok(built);
             };
-            let Some(refuted) = host.refuted_copies.as_mut() else {
-                return Ok(built);
-            };
-            let known = refuted.len();
-            refuted.extend(
-                refutable
-                    .into_iter()
-                    .map(|(_, feature, may_import)| (feature, may_import)),
-            );
-            // Each round refutes patterns that the next one no longer writes.
-            if refuted.len() == known {
+            // Every pattern this pass speaks against is refuted at once. One after a cut was
+            // not compared, so it waits for the next round.
+            if !host
+                .refuted_copies
+                .as_mut()
+                .is_some_and(|judged| judged.refute(refutable))
+            {
                 return Ok(built);
             }
             // The next round measures again, with a time limit of its own.
@@ -3662,6 +3658,48 @@ impl SolidCraftWriter {
 /// sketch, at most: each one builds and checks the whole history again.
 const MAX_MEASURED_SKETCHES: usize = 16;
 
+/// The most rebuilds of one design to judge its patterns of unknown compute option. A round
+/// refutes every pattern its pass compared and did not bear out, but not those after a cut, so
+/// a design can ask for one round for each pattern. The last round writes and replaces none but
+/// those already refuted: the history stops at the first other one.
+const MAX_PATTERN_ROUNDS: usize = 4;
+
+/// What the passes over one design made of its patterns of unknown compute option.
+#[derive(Debug, Default)]
+struct JudgedPatterns {
+    /// The patterns refuted, by source feature id, and whether the stored result may stand in.
+    refuted: std::collections::BTreeMap<String, bool>,
+    rounds: usize,
+}
+
+impl JudgedPatterns {
+    /// Takes what a pass speaks against, as [`refutable_patterns`] gives it. False when there
+    /// is nothing new, so no other round is due.
+    fn refute(&mut self, patterns: Vec<(usize, String, bool)>) -> bool {
+        let known = self.refuted.len();
+        self.refuted.extend(
+            patterns
+                .into_iter()
+                .map(|(_, feature, may_import)| (feature, may_import)),
+        );
+        let more = self.refuted.len() > known;
+        if more {
+            self.rounds = self.rounds.saturating_add(1);
+        }
+        more
+    }
+
+    fn copies(&self, feature: &str) -> history::infer::Copies {
+        use history::infer::Copies;
+        match self.refuted.get(feature) {
+            Some(true) => Copies::Refuted,
+            Some(false) => Copies::Unconfirmed,
+            None if self.rounds >= MAX_PATTERN_ROUNDS => Copies::Limit,
+            None => Copies::Compared,
+        }
+    }
+}
+
 /// What one pass of building a history gives: the history, the whole-sketch step to measure
 /// next, and the patterns not to write again, each with its source row and whether its stored
 /// result may stand in.
@@ -3818,10 +3856,9 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) search: Option<(SolidCraftWriter, std::sync::Arc<evaluator::Budgeted>)>,
     /// The step to measure in this pass, because the check rejected its whole sketch.
     rejected: Option<RejectedStep>,
-    /// The patterns whose copies the comparison with the original did not bear out, by source
-    /// feature id, and whether the stored result may stand in for each. `None` where this pass
-    /// compares no copies.
-    refuted_copies: Option<std::collections::BTreeMap<String, bool>>,
+    /// What the passes so far made of the patterns whose compute option isn't known. `None`
+    /// where this pass compares no copies.
+    refuted_copies: Option<JudgedPatterns>,
     /// The profiles measured so far, by source feature id.
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
@@ -3832,11 +3869,7 @@ impl history::infer::Host for Measuring<'_, '_> {
     fn copies(&self, feature: &str) -> history::infer::Copies {
         use history::infer::Copies;
         match &self.refuted_copies {
-            Some(refuted) if self.writer.compares_copies() => match refuted.get(feature) {
-                Some(true) => Copies::Refuted,
-                Some(false) => Copies::Unconfirmed,
-                None => Copies::Compared,
-            },
+            Some(judged) if self.writer.compares_copies() => judged.copies(feature),
             _ => Copies::Unchecked,
         }
     }
@@ -5819,6 +5852,27 @@ fn listed_only_release(
         return format!("{why}; blending only its listed edges needs SolidCraft 0.69 or newer");
     }
     why.to_owned()
+}
+
+#[cfg(test)]
+mod judged_pattern_tests {
+    use super::{history::infer::Copies, JudgedPatterns, MAX_PATTERN_ROUNDS};
+
+    #[test]
+    fn past_the_limit_of_rounds_no_other_pattern_is_written() {
+        let mut judged = JudgedPatterns::default();
+        for round in 0..MAX_PATTERN_ROUNDS {
+            assert_eq!(judged.copies("later"), Copies::Compared, "{round}");
+            assert!(judged.refute(vec![(round, format!("pattern {round}"), round == 0)]));
+        }
+        assert_eq!(judged.copies("later"), Copies::Limit);
+        // What was decided stays.
+        assert_eq!(judged.copies("pattern 0"), Copies::Refuted);
+        assert_eq!(judged.copies("pattern 1"), Copies::Unconfirmed);
+        // Nothing new asks for no other round.
+        assert!(!judged.refute(vec![(0, "pattern 0".to_owned(), true)]));
+        assert!(!judged.refute(Vec::new()));
+    }
 }
 
 #[cfg(test)]

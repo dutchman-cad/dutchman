@@ -181,6 +181,8 @@ pub(crate) enum Copies {
     /// As [`Self::Refuted`], and an earlier step is not confirmed, so the stored result does
     /// not stand in either.
     Unconfirmed,
+    /// The caller judges no more patterns for this design: none is written or replaced.
+    Limit,
     /// The pattern is written, and the caller compares it.
     Compared,
 }
