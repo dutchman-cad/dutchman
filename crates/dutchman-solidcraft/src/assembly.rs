@@ -2762,7 +2762,6 @@ fn a_design_wide_left_out_history_is_every_embedded_components_stop_not_an_absen
     );
 }
 
-/// A component name as a parameter-name prefix: letters, digits and underscores.
 /// The Fusion parameters written so far, by source file and identity, with the name each has.
 type WrittenParams = BTreeMap<(String, String), String>;
 
@@ -2867,6 +2866,7 @@ fn note_unwritten_parameters(model: &Model, written: &WrittenParams, report: &mu
     );
 }
 
+/// A component name as a parameter-name prefix: letters, digits and underscores.
 fn prefix(name: &str) -> String {
     let cleaned: String = name
         .chars()
