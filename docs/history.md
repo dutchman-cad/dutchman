@@ -69,7 +69,8 @@ history, with no flattened-history warning.
 
 A Fusion Base Feature holding several bodies becomes one Import at its timeline
 position when every body has a distinct, proven stored state, and later features
-can select each body. When the source stores no state of any of them, the bodies
+can select each body. A body that no later step changes is taken from the same stored
+state as the changed ones. When the source stores no state of any of them, the bodies
 are imported as the design ends, under the same rules as one body. States of only
 some of them, conflicting topology ids, a body that would import open or without
 some faces, and bodies without one imported shape each are refused by name; no
