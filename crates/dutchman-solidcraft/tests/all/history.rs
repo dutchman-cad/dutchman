@@ -15,7 +15,6 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use dutchman_core::{Check, Mode, Model, Report, Severity, Writer};
-use dutchman_solidcraft::SolidCraftEvaluator as _;
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -43318,7 +43317,10 @@ fn solidcraft_drills_only_one_of_two_scoped_hole_bodies() {
     let mut measured = volumes(&cli, &bytes);
     measured.sort_by(f64::total_cmp);
     assert_eq!(measured.len(), 2, "{report:?}");
-    assert!((measured[0] - (1000.0 - std::f64::consts::PI * 2.25 * 10.0)).abs() < 0.1, "{measured:?}");
+    assert!(
+        (measured[0] - (1000.0 - std::f64::consts::PI * 2.25 * 10.0)).abs() < 0.1,
+        "{measured:?}"
+    );
     assert!((measured[1] - 1000.0).abs() < 0.1, "{measured:?}");
 }
 
