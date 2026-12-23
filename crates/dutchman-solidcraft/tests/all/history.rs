@@ -19604,7 +19604,7 @@ fn a_translated_offset_on_the_same_slanted_face_is_scaled_to_the_normal() {
 /// A case measured in the source program: a post that ends at a face looking down at z = 20,
 /// with an offset the file stores as +3, ends at z = 17. The reader hands that over as -3.
 #[test]
-fn a_distance_of_minus_three_below_a_face_at_twenty_ends_at_seventeen() {
+fn a_distance_offset_of_minus_three_below_a_face_at_twenty_ends_at_seventeen() {
     let _integration_test = crate::parallel_test();
     let surface = json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":20.0},
         "normal":{"x":0.0,"y":0.0,"z":-1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}});
@@ -19832,7 +19832,7 @@ fn solidcraft_rebuilds_translated_offsets_with_the_expected_volume() {
 }
 
 #[test]
-fn a_wrong_translated_length_does_not_pass_the_source_body_check() {
+fn a_wrong_translated_offset_does_not_pass_the_source_body_check() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
     if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
