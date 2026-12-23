@@ -4492,8 +4492,9 @@ impl SolidCraftWriter {
     }
 
     /// Judges the parts of an assembly one by one: all of them when the opened design leaves
-    /// a doubt, and otherwise those whose source volume its solids don't show. Each distinct
-    /// part is opened once at most, within the time of the opening check.
+    /// a doubt, and otherwise those whose source volume its solids don't show and, when its
+    /// surfaces hold too few faces, those with surface bodies. Each distinct part is opened
+    /// once at most, within the time of the opening check.
     fn check_parts(
         &self,
         assembly: &dutchman_core::Assembly,
@@ -4546,16 +4547,30 @@ impl SolidCraftWriter {
                 .collect();
             shape::settle(&sought, &opened.solids)
         };
+        // Surface bodies don't show by closing that they are whole: their faces are counted
+        // over the whole assembly.
+        let totals: Vec<usize> = placed.iter().map(|placed| placed.total).collect();
+        let mut surfaces_not_compared = None;
+        let short = missing::surface_shortage(&parts, &totals, opened).unwrap_or_else(|why| {
+            // Parts in doubt are each compared by themselves.
+            surfaces_not_compared = Some(why).filter(|_| !doubt);
+            None
+        });
+        let surfaces = short
+            .as_ref()
+            .map_or_else(|| vec![false; parts.len()], |short| short.parts.clone());
+        // Whether a part with surfaces, opened by itself, explains the shortage or says why not.
+        let mut explained = false;
         let mut checks: Vec<_> = parts
             .iter()
             .zip(&sources)
-            .zip(placed.iter().zip(&settled))
-            .map(|((&part, source), (&placed, &settled))| {
+            .zip(placed.iter().zip(&settled).zip(&surfaces))
+            .map(|((&part, source), ((&placed, &settled), &surface))| {
                 // The original of a partly kept history was opened when the part was prepared.
                 let judged = report.parts().iter().any(|known| {
                     known.name == part.name && matches!(known.check, Check::Partial(_))
                 });
-                (judged, part, source, placed, settled)
+                (judged, part, source, placed, settled, surface)
             })
             .collect();
         // What is only compared comes after what still has to be checked for missing geometry.
@@ -4563,7 +4578,7 @@ impl SolidCraftWriter {
         let started = dutchman_core::time::Instant::now();
         let budget = self.opening_budget();
         let mut alone = Vec::new();
-        for &(judged, part, source, placed, settled) in &checks {
+        for &(judged, part, source, placed, settled, surface) in &checks {
             let record = missing::record(part);
             let known = judged
                 && report
@@ -4573,7 +4588,13 @@ impl SolidCraftWriter {
                 .as_ref()
                 .ok()
                 .filter(|_| placed.total > 0 && !settled && !known);
-            let judge = !judged && (doubt || compare.is_some());
+            let judge = !judged && (doubt || surface || compare.is_some());
+            if surface && judged {
+                explained |= report
+                    .missing_geometry()
+                    .any(|known| known.same_part(&record))
+                    || missing::not_compared(part, report);
+            }
             if !judge && compare.is_none() {
                 continue;
             }
@@ -4581,6 +4602,11 @@ impl SolidCraftWriter {
             if remaining.is_zero() || self.memory_refusal().is_some() {
                 if judge {
                     missing::unchecked(part, report);
+                    if surface {
+                        surfaces_not_compared.get_or_insert(
+                            "there was no time or memory left to open their parts by themselves",
+                        );
+                    }
                 }
                 if compare.is_some() {
                     uncompared.add(
@@ -4608,6 +4634,12 @@ impl SolidCraftWriter {
                         Some(opened) => {
                             if judge {
                                 missing::opened(part, &opened, report);
+                                if surface {
+                                    explained |= report
+                                        .missing_geometry()
+                                        .any(|known| known.same_part(&record))
+                                        || missing::not_compared(part, report);
+                                }
                             }
                             if let Some(source) = compare {
                                 alone.push((part, source, placed.mirrored > 0, opened));
@@ -4616,6 +4648,11 @@ impl SolidCraftWriter {
                         None => {
                             if judge {
                                 missing::unchecked(part, report);
+                                if surface {
+                                    surfaces_not_compared.get_or_insert(
+                                        "SolidCraft did not open their parts by themselves",
+                                    );
+                                }
                             }
                             if compare.is_some() {
                                 uncompared.add(&part.name, "SolidCraft did not open it by itself");
@@ -4624,7 +4661,10 @@ impl SolidCraftWriter {
                     }
                 }
                 // It could not be written, so the assembly lacks it.
-                Err(_) if judge => missing::left_out(part, report),
+                Err(_) if judge => {
+                    missing::left_out(part, report);
+                    explained |= surface;
+                }
                 Err(_) => uncompared.add(&part.name, "it could not be written by itself"),
             }
         }
@@ -4634,7 +4674,7 @@ impl SolidCraftWriter {
                 uncompared.add(&part.name, why);
             }
         }
-        for &(_, part, source, placed, _) in &checks {
+        for &(_, part, source, placed, ..) in &checks {
             let Err(why) = source else {
                 continue;
             };
@@ -4647,6 +4687,11 @@ impl SolidCraftWriter {
             }
         }
         uncompared.report(report);
+        match (surfaces_not_compared, short) {
+            (Some(why), _) => missing::surfaces_not_compared(report, why),
+            (None, Some(short)) if !explained => missing::only_in_assembly(report, &short),
+            _ => {}
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

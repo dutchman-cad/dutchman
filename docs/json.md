@@ -3531,7 +3531,16 @@ has, or has a solid whose volume clearly differs from the source's. `ok` is then
 | `parts[].checked` | `false` when SolidCraft didn't open the result, so only what we read is known. |
 
 The opened result decides. Faces that SolidCraft merges or splits are not missing when every
-solid is closed and, where the source states a volume, has that volume. Solids and parts that
+solid is closed and, where the source states a volume, has that volume. A surface body can't
+close, so the surface bodies are compared on their own: together they may open with fewer faces
+only by as many as can be merged, that is, neighbouring faces on one surface that share an edge.
+When that is all that is wrong, `faces_missing` counts the surface faces gone beyond that. When
+they can't be compared, the loss `geometry/faces-not-compared` says so. In an assembly, the faces
+of all placed surfaces are first compared together; when too many are gone, the parts with
+surface bodies are opened one by one, within the time of the opening check, and each is reported
+by its own count. When every one of them is whole on its own, the `Degraded` loss
+`geometry/assembly-faces-missing` says how many surface faces the assembly lacks; where closed
+bodies may hold them, `geometry/faces-not-compared` says that instead. Solids and parts that
 are left out by name count in `message` and are listed under `losses`; a part file that was not
 found does not make the result partial.
 
