@@ -465,6 +465,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
     }
 
     let mut assembly = Assembly {
+        repeats: Vec::new(),
         own_part: None,
         parts: Vec::new(),
         definitions: Vec::new(),
@@ -803,6 +804,7 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
                 folders.push((
                     group.clone(),
                     Assembly {
+                        repeats: Vec::new(),
                         own_part: None,
                         parts: Vec::new(),
                         definitions: Vec::new(),

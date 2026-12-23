@@ -76,6 +76,26 @@ pub struct Assembly {
     pub joint_notes: Vec<JointNote>,
     /// Selected source placements before joint solving; empty when not captured.
     pub stored_placements: Vec<Placement3x4>,
+    /// The steps that made some of its placements from another one, which a writer may keep
+    /// editable where the placements still agree with the step.
+    pub repeats: Vec<ComponentRepeat>,
+}
+
+/// A source step that copied one placed component: along a layout, or across a plane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComponentRepeat {
+    /// The step's name, as the report's notes on the history name it.
+    pub name: String,
+    /// The component copied: a placement path, as [`Joint::a`].
+    pub source: Vec<usize>,
+    /// The placements the step made, in the order of its layout. They are placed like any other.
+    pub copies: Vec<Vec<usize>>,
+    /// How many components the step copied. Each has an entry of its own in
+    /// [`Assembly::repeats`], one after another; a writer keeps all of them or none.
+    pub of: usize,
+    /// The layout as a model-history pattern states it, in the coordinates of the component that
+    /// holds the original: `mirror`, `linear`, `circular` or a listed form of the last two.
+    pub layout: Value,
 }
 
 /// Why a joint was left out or changed in [`Assembly::joints`].
@@ -901,6 +921,7 @@ pub(crate) fn resolve(
         )));
     }
     Ok(Assembly {
+        repeats: Vec::new(),
         own_part: None,
         parts,
         placements,
@@ -1559,7 +1580,27 @@ fn local_components_in_document(
         .filter(|(id, _)| unstored_ids.contains(**id))
         .map(|(_, located)| located.path.clone())
         .collect();
+    // An empty path stands for a component that is not placed, which no writer keeps.
+    let repeats = crate::design_history::component_steps::repeats(&model.ir)
+        .into_iter()
+        .map(|step| {
+            let path = |id: &str| {
+                tree.paths
+                    .get(id)
+                    .map(|located| located.path.clone())
+                    .unwrap_or_default()
+            };
+            ComponentRepeat {
+                source: path(&step.source),
+                copies: step.copies.iter().map(|id| path(id)).collect(),
+                name: step.name,
+                layout: step.layout,
+                of: step.of,
+            }
+        })
+        .collect();
     let mut assembly = Assembly {
+        repeats,
         own_part,
         parts,
         placements,
@@ -4193,6 +4234,7 @@ impl<'a> Tree<'a> {
             self.external_built = outer_external;
             let mut holder = self.sliced(Slice::Empty, &[], name)?;
             holder.assembly = Some(Assembly {
+                repeats: Vec::new(),
                 own_part,
                 parts,
                 placements,
@@ -4755,6 +4797,7 @@ fn typed_part(
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
     history_slice::parameters(&mut ir.design, &source.design)?;
+    crate::design_history::component_steps::refuse_unplaced(&mut ir.design.features, source)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches
@@ -5247,6 +5290,7 @@ mod tests {
         assert_eq!(sub.parts.len(), 1);
         assert_eq!(sub.placements.len(), 2);
         let completeness = Assembly::completeness(&Assembly {
+            repeats: Vec::new(),
             own_part: None,
             parts: assembly.parts.clone(),
             placements: assembly.placements.clone(),

@@ -600,6 +600,7 @@ mod tests {
         let mut second = origin.clone();
         second.transform[0][3] = 50.0;
         source.assembly = Some(dutchman_core::Assembly {
+            repeats: Vec::new(),
             own_part: None,
             parts: vec![part],
             definitions: vec![],

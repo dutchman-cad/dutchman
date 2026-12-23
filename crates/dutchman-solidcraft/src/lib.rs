@@ -14,6 +14,7 @@ mod assembly;
 // Advisory comparisons include native CLI snapshots; conversion checks use the evaluator.
 #[cfg(not(target_family = "wasm"))]
 pub mod compare;
+mod component_steps;
 mod container;
 mod document;
 pub mod drawing;

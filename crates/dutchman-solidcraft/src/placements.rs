@@ -193,6 +193,7 @@ impl Copies<'_> {
             }
         }
         Ok(Assembly {
+            repeats: source.repeats.clone(),
             own_part: source
                 .own_part
                 .and_then(|i| indices.get(&(i, reflected)).copied()),

@@ -714,6 +714,7 @@ mod tests {
         }
         let part = model.clone();
         model.assembly = Some(dutchman_core::Assembly {
+            repeats: Vec::new(),
             own_part: None,
             parts: vec![part],
             definitions: vec![],

@@ -143,6 +143,7 @@ pub(super) fn read(
         bodies: &bodies,
         template: &template,
         assembly: Assembly {
+            repeats: Vec::new(),
             own_part: None,
             parts: Vec::new(),
             definitions: Vec::new(),

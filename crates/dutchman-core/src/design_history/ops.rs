@@ -282,11 +282,12 @@ pub(super) fn project(
             known_options(value, PLACE_SET_OPTIONS)?;
             Ok((json!({"kind": "insert_component", "value": {}}), Vec::new()))
         }
-        Some("component_pattern") => {
-            Err("repeating components along a layout is not supported yet".into())
-        }
-        Some("mirror_components") => {
-            Err("mirroring components across a plane is not supported yet".into())
+        Some("component_pattern" | "mirror_components") => {
+            let marker = super::component_steps::project(operation, binder)?;
+            match plan.unplaced_copies.get(feature) {
+                Some(reason) => Err(reason.clone()),
+                None => Ok(marker),
+            }
         }
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),

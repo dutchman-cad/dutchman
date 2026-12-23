@@ -163,6 +163,7 @@ pub(super) fn resolve(
                 )
                 .map_err(|why| (Stage::Map, why))?;
                 holder.assembly = Some(Assembly {
+                    repeats: Vec::new(),
                     own_part: None,
                     parts: vec![selected],
                     placements: vec![Placement {

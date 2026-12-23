@@ -425,7 +425,7 @@ fn instance_count(value: Option<&Value>) -> Result<u64, String> {
 
 /// The SolidCraft plane of a CADIR mirror: through its point, square to its normal. Which two
 /// directions span it does not matter to a reflection, so any pair square to the normal does.
-fn mirror_plane(pattern: Option<&Value>) -> Result<Value, String> {
+pub(crate) fn mirror_plane(pattern: Option<&Value>) -> Result<Value, String> {
     let pattern = pattern.ok_or("it has no layout")?;
     let origin = v3(pattern.get("plane_origin")).ok_or("its mirror plane is malformed")?;
     let normal = v3(pattern.get("plane_normal"))
@@ -453,7 +453,7 @@ fn symmetric(direction: &Value) -> bool {
 }
 
 /// The SolidCraft pattern layout for a CADIR pattern transform.
-fn layout(pattern: Option<&Value>) -> Result<Value, String> {
+pub(crate) fn layout(pattern: Option<&Value>) -> Result<Value, String> {
     let pattern = pattern.ok_or("it has no layout")?;
     match pattern.get("kind").and_then(Value::as_str) {
         Some("unresolved") => {

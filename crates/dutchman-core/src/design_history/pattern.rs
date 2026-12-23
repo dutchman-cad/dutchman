@@ -285,6 +285,16 @@ fn instances(instances: Option<&Value>) -> Result<Vec<Value>, String> {
     }
 }
 
+/// The layout of components repeated along a line, in a grid or about an axis, as [`layout`]
+/// writes it for features. Every other layout is refused.
+pub(super) fn grid(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    match kind(layout) {
+        Some("linear") => linear(payload(layout), Vec::new(), binder),
+        Some("circular") => circular(payload(layout), binder),
+        _ => Err("its layout is not a grid or a circle".to_owned()),
+    }
+}
+
 fn layout(
     layout: &Value,
     omitted: Vec<Value>,
@@ -803,7 +813,7 @@ fn path(
         "spacing": spacing, "count": count}))
 }
 
-fn mirror(layout: &Value) -> Result<Value, String> {
+pub(super) fn mirror(layout: &Value) -> Result<Value, String> {
     refuse_stated(layout, &["plane", "stitch_tolerance"], &[])?;
     let plane = layout.get("plane");
     let origin = resolved(plane, "origin", "mirror plane")?;

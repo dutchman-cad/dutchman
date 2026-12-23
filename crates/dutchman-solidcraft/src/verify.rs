@@ -794,6 +794,9 @@ pub enum VersionGate {
     /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
     /// 0.51.0; the gate starts at the default target, which is inside the support window.
     CornerJoin,
+    /// Component patterns and mirrored components that follow their original. New work, so it
+    /// starts at the oldest release checked, inside the support window.
+    ComponentSteps,
     /// A coil of hollow section, written as an outer coil and a coil cut along it. SolidCraft
     /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
     /// window.
@@ -835,6 +838,7 @@ impl VersionGate {
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::ComponentSteps => SolidCraftVersion::V0_60_0,
             Self::HollowCoil => SolidCraftVersion::V0_60_0,
         }
     }

@@ -34,6 +34,7 @@
 
 mod body;
 mod coil;
+pub(crate) mod component_steps;
 pub(crate) mod configuration;
 mod datum;
 mod dress_up;
@@ -72,6 +73,7 @@ use crate::{Report, Severity};
 
 use json::{kind, payload, text};
 
+pub use component_steps::CODE_COPIES;
 pub use parameters::Parameter;
 
 /// The design parameters of every scope the design layer states completely, scope by scope.
@@ -331,6 +333,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
+    plan.unplaced_copies = component_steps::unplaced(ir);
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
         .order
@@ -684,6 +687,8 @@ struct Plan {
     target_producers: BTreeMap<String, Vec<String>>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
+    /// Why a step that repeats or mirrors components has a copy the assembly does not place.
+    unplaced_copies: BTreeMap<String, String>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -837,6 +842,7 @@ impl Plan {
             target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
+            unplaced_copies: BTreeMap::new(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -1136,6 +1142,19 @@ impl Plan {
                 }),
             None => ops::project(&normalized, id, self, sketches, binder),
         };
+        if built.is_ok()
+            && header.suppressed != Some(true)
+            && component_steps::makes_components(kind(operation))
+        {
+            if let Some(note) = component_steps::note(operation, binder) {
+                report.push_coded(
+                    Severity::Degraded,
+                    &header.name,
+                    component_steps::CODE_COPIES,
+                    note,
+                );
+            }
+        }
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let bound = binder.take();

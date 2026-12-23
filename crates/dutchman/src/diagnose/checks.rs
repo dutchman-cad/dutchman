@@ -108,6 +108,7 @@ mod tests {
         let mut nonfinite = placement.clone();
         nonfinite.transform[0][3] = f64::NAN;
         model.assembly = Some(dutchman_core::Assembly {
+            repeats: Vec::new(),
             own_part: None,
             parts: vec![part],
             definitions: vec![],
@@ -160,6 +161,7 @@ mod tests {
         .unwrap();
         let mut container = part.clone();
         container.assembly = Some(dutchman_core::Assembly {
+            repeats: Vec::new(),
             own_part: Some(0),
             parts: vec![part],
             definitions: vec![],
