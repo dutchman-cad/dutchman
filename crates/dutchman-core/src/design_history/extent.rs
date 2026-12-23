@@ -192,16 +192,57 @@ pub(super) fn faces(
     Ok(json!({"kind":"faces","value":ids}))
 }
 
+/// The picks an extent's face selection lists: the named picks, or the result the source
+/// states for a rule. A rule whose result is not stated, or that also removes or extends
+/// faces, is not read from its seeds.
+fn listed_picks(picks: &Value) -> Result<Option<&Vec<Value>>, String> {
+    match kind(picks) {
+        Some("named") => Ok(picks.get("value").and_then(Value::as_array)),
+        Some("rule") => {
+            let rule = payload(picks);
+            super::ops::refuse_stated(rule, &["terms", "excluded", "resolved"], &[])?;
+            if rule
+                .get("excluded")
+                .and_then(Value::as_array)
+                .is_some_and(|excluded| !excluded.is_empty())
+            {
+                return Err(
+                    "its extent face selection rule removes faces, which is not supported yet"
+                        .into(),
+                );
+            }
+            let extends = rule
+                .get("terms")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|term| {
+                    term.get("propagation").is_some_and(|propagation| {
+                        !propagation.is_null() && kind(propagation) != Some("off")
+                    })
+                });
+            if extends {
+                return Err(
+                    "its extent face selection rule extends past its picks, which is not supported yet"
+                        .into(),
+                );
+            }
+            rule.get("resolved")
+                .and_then(Value::as_array)
+                .map(Some)
+                .ok_or_else(|| {
+                    "its extent face selection is a rule whose result is not stated".into()
+                })
+        }
+        _ => Err("its extent faces are not named input picks".into()),
+    }
+}
+
 // Like blend edges, extent faces must belong to the consumer's stored input state.
 // Native labels are provenance, never topology identities.
 pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
-    if kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named") {
-        return Err("its extent faces are not named input picks".into());
-    }
-    let picks = value
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
+    let picks = listed_picks(value.get("picks").unwrap_or(&Value::Null))?
         .filter(|rows| !rows.is_empty() && rows.len() <= 10_000)
         .ok_or("its extent face picks are missing or exceed the limit")?;
     let mut inputs = states
@@ -246,8 +287,12 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
         {
             id
         } else {
-            let witness = pick.get("witness").filter(|v| !v.is_null())
-                .ok_or("its extent face pick has no resolved input face or witness; this is not supported yet")?;
+            let absent = if resolved.is_some() {
+                "its extent face is not part of its input state, and its pick has no witness"
+            } else {
+                "its extent face pick has no resolved input face or witness; this is not supported yet"
+            };
+            let witness = pick.get("witness").filter(|v| !v.is_null()).ok_or(absent)?;
             super::ops::refuse_stated(witness, &["surface"], &[])?;
             let surface = witness
                 .get("surface")
@@ -892,5 +937,82 @@ mod native_reason_tests {
                 )
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    fn surface(z: u32) -> Value {
+        json!({"kind":"plane","origin":{"x":0,"y":0,"z":z},"normal":{"x":0,"y":0,"z":1}})
+    }
+
+    // Two bodies in the input state: faces `a-low` and `a-top`, and `b-top`.
+    fn states() -> Vec<Value> {
+        vec![json!({"id":"input","input_of":"f","bodies":["a","b"],
+            "faces":["a-low","a-top","b-top"],
+            "face_geometry":[{"face":"a-low","surface":surface(1)},
+                {"face":"a-top","surface":surface(2)},{"face":"b-top","surface":surface(3)}]})]
+    }
+
+    fn resolved(face: &str) -> Value {
+        json!({"target":{"kind":"native"},"resolved":[{"kind":"face","value":face}]})
+    }
+
+    fn rule(value: Value) -> Result<Value, String> {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":value}});
+        input_faces(&selection, "f", &states())
+    }
+
+    #[test]
+    fn a_stated_rule_result_reads_faces_of_the_input_state() {
+        for (pick, face) in [
+            // A face of the profile's own body, and one of another body.
+            (resolved("a-top"), "a-top"),
+            (resolved("b-top"), "b-top"),
+            // A later cut divides the face: the final identity is not in the input state,
+            // and the witness names the one face the input state holds.
+            (
+                json!({"target":{"kind":"native"},"witness":{"surface":surface(2)},
+                    "resolved":[{"kind":"face","value":"a-top-divided"}]}),
+                "a-top",
+            ),
+        ] {
+            let row = rule(json!({"terms":[{"seeds":[{"target":{"kind":"native"}}]}],
+                    "excluded":[],"resolved":[pick]}))
+            .unwrap();
+            assert_eq!(row["value"]["faces"], json!([face]));
+        }
+    }
+
+    #[test]
+    fn an_unproven_rule_is_refused_with_its_reason() {
+        for (value, why) in [
+            (json!({"terms":[],"excluded":[]}), "result is not stated"),
+            (
+                json!({"terms":[],"excluded":[{}],"resolved":[resolved("a-top")]}),
+                "removes faces",
+            ),
+            (
+                json!({"terms":[{"propagation":{"kind":"connected"}}],"excluded":[],
+                    "resolved":[resolved("a-top")]}),
+                "extends past its picks",
+            ),
+            (
+                json!({"terms":[],"excluded":[],"resolved":[resolved("later")]}),
+                "not part of its input state",
+            ),
+        ] {
+            let reason = rule(value).unwrap_err();
+            assert!(reason.contains(why), "{reason}");
+        }
+        let mut shared = states();
+        shared[0]["face_geometry"][0]["surface"] = surface(2);
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{
+            "terms":[],"excluded":[],"resolved":[
+                {"target":{"kind":"native"},"witness":{"surface":surface(2)}}]}}});
+        let reason = input_faces(&selection, "f", &shared).unwrap_err();
+        assert!(reason.contains("more than one input face"), "{reason}");
     }
 }
