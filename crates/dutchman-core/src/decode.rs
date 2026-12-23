@@ -923,11 +923,14 @@ fn decode_onshape(
             let dropped = crate::onshape::option_dropped_by_codec(&ctx, bytes);
             ctx.finish_session().map_err(onshape_failure)?;
             let dropped = dropped?;
-            if !incomplete && dropped.is_none() {
+            // The steps of a list that does not read cannot be checked.
+            let unread = crate::onshape::shared::feature_list_unread(bytes)?;
+            if !incomplete && dropped.is_none() && !unread {
                 return Ok(model);
             }
             let why = match dropped {
                 Some(option) => format!("cadmpeg's history leaves out the option {option}"),
+                None if unread => "a feature list cannot be read".to_owned(),
                 None => "cadmpeg's history does not state complete rollback evidence".to_owned(),
             };
             // The file states no rollback position: that holds whichever reader is used. The
