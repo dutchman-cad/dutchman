@@ -8266,9 +8266,6 @@ mod tests {
             .map(str::to_owned)
     }
 
-    /// The slice of `Block`, whose body a box primitive of the document's own timeline built,
-    /// without a stated owner. The primitive's frame stands at `x`, and Block is placed once for
-    /// each of `places`, along x. With `cut`, a step Block owns changes the body afterwards.
     /// The step that builds Block's 10 mm cube: a box whose corner is at this x, or an extrude of
     /// a square whose corner is there.
     #[derive(Clone, Copy)]
@@ -8277,6 +8274,9 @@ mod tests {
         Extrude(f64),
     }
 
+    /// The slice of `Block`, whose body `first` built, a step of the document's own timeline
+    /// without a stated owner. Block is placed once for each of `places`, along x. With `cut`, a
+    /// step Block owns changes the body afterwards.
     fn block_from(first: First, places: &[f64], cut: bool) -> Model {
         use crate::design_history::tests as design;
         let size = json!({"kind": "literal", "value": 10.0});
