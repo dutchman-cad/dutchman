@@ -3490,10 +3490,8 @@ fn solidcraft() -> Option<PathBuf> {
 fn steps_on_faces_stated_by_their_planes() -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = serde_json::to_value(&model.ir).unwrap();
-    wire["design"]
-        .as_object_mut()
-        .unwrap()
-        .remove("evaluations");
+    // No stored states, so only the stated planes say which faces are meant.
+    wire["design"]["evaluations"] = json!([]);
     let picked = |origin: [f64; 3], normal: [f64; 3], u_axis: [f64; 3]| {
         let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
         json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
@@ -45262,13 +45260,10 @@ fn an_unstated_shell_direction_is_listed_as_needing_solidcrafts_check() {
 #[test]
 fn an_unstated_shell_that_does_not_map_keeps_its_own_reason() {
     let _integration_test = crate::parallel_test();
-    let model = unstated_shell();
-    let mut wire = unshared_value(&model.ir).unwrap();
-    wire["model"]["features"][2]["definition"]["value"]["value"]["thickness"] = json!(0.0);
-    let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
-        ..model
-    };
+    // The reader states no thickness of zero, so the unresolved one is stated not at all.
+    let model = change_design_operation(unstated_shell(), "shell", |shell| {
+        shell.as_object_mut().unwrap().remove("thickness");
+    });
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -46356,8 +46351,11 @@ fn a_step_with_a_stored_result_stands_as_a_frozen_shape_and_history_continues() 
             ("remove", "Unsupported step (replaced body)"),
             ("import", "Unsupported step"),
             ("extrude", "Join"),
+            ("import", "Original geometry (imported)"),
         ]
     );
+    // Kept to compare with; suppressed, so the body does not show twice.
+    assert_eq!(document["features"][5]["suppressed"], true);
     let line = report
         .losses()
         .iter()
@@ -46437,7 +46435,8 @@ fn custom_feature_first(stored: bool) -> Model {
         }),
     );
     *model.ir = common::legacy::from_value(wire).unwrap();
-    let Some(mut records) = records else {
+    // Without `stored`, `records` is only the fixture's own state of the finished cube.
+    let Some(mut records) = records.filter(|_| stored) else {
         return model;
     };
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -46497,8 +46496,10 @@ fn a_custom_feature_first_stands_as_a_fixed_body_with_later_steps_editable() {
             ("import", "Unsupported step"),
             ("sketch", "Base sketch"),
             ("extrude", "Join"),
+            ("import", "Original geometry (imported)"),
         ]
     );
+    assert_eq!(document["features"][3]["suppressed"], true);
     let frozen = losses_coded(&report, "history/frozen-step");
     assert_eq!(frozen.len(), 1, "{report:?}");
     assert_eq!(frozen[0].subject, "feature \"Unsupported step\"");
