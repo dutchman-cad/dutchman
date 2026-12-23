@@ -354,6 +354,10 @@ rolled-back features are written as active features.
 `design-history/face-from-producer` (Info, subject the shell's name) says the file stores no
 model before that shell, so its removed face was found on the earlier extrude by the surface
 the file states for the face.
+`design-history/drill-depth-from-shape` (Info, subject the hole's name) says a Creo file doesn't
+state whether the hole's depth runs to the tip or the shoulder of its drill point, and Dutchman
+read it from the drill point of the saved body on the hole's axis. A hole without such a saved
+point, or with points that disagree, stops there.
 `history/foreign-sketch-fixed` (Info, subject `components`) names a part and a sketch it takes
 over from another component with fixed curves, because the sketch's dimensions depend on other
 geometry of that component.

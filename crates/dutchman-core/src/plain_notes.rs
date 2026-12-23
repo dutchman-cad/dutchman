@@ -245,6 +245,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "design-history/drill-depth-from-shape",
+        "The file doesn't say whether a hole's depth includes its drill point, so Dutchman read it from the drill point in the saved shape; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
         "design-history/native-options-unread",
         "Some of a feature's settings weren't read; check it if the shape looks wrong.",
         Shown::Yes,

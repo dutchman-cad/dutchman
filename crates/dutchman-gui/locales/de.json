@@ -459,6 +459,10 @@
     "source": "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
     "text": "Die Quelldatei enthält nichts Verlässliches, mit dem sich das Volumen der konvertierten Form vergleichen lässt; deshalb wurde es nicht verglichen."
   },
+  "result.note_36": {
+    "source": "The file doesn't say whether a hole's depth includes its drill point, so Dutchman read it from the drill point in the saved shape; check it if the shape looks wrong.",
+    "text": "Die Datei sagt nicht, ob die Tiefe einer Bohrung die Bohrerspitze einschließt. Dutchman hat es an der Bohrerspitze in der gespeicherten Form abgelesen; prüfe es, falls die Form falsch aussieht."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

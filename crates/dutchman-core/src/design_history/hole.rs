@@ -22,6 +22,7 @@ use super::states::{NoChange, OMITTED_BODIES};
 use super::Plan;
 
 mod drilled;
+pub(super) use drilled::{saved_cones, SavedCone};
 
 type Projection = Result<(Value, Vec<String>), String>;
 
@@ -308,6 +309,13 @@ pub(super) fn project(
             row.insert("bottom".to_owned(), json!({"kind": "flat"}));
         }
         Drill::Point { angle, to_tip } => {
+            // The Creo reader states the depth without where it ends.
+            let to_tip = to_tip.or_else(|| {
+                let angle = angle.filter(|_| feature.starts_with("creo:"))?;
+                let saved = drilled::depth_to_tip(&row, angle, sketches, &plan.saved_cones)?;
+                row.insert("drill_depth_from_saved_shape".to_owned(), json!(true));
+                Some(saved)
+            });
             let mut bottom = Map::new();
             bottom.insert("kind".to_owned(), json!("angled"));
             if let Some(angle) = angle {
