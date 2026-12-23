@@ -17,6 +17,8 @@ pub(super) mod line_rings;
 #[path = "infer_split.rs"]
 mod split;
 pub(super) use split::refusal as split_refusal;
+#[path = "infer_whole_sketch.rs"]
+pub(crate) mod whole_sketch;
 
 /// What measuring one candidate's replay against the source found.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +117,31 @@ pub(crate) trait Host {
     fn stored(&mut self, _feature: &str) -> Option<Vec<crate::verify::StoredBody>> {
         None
     }
+
+    /// What to do with the extrude of this source feature id, when the check rejected its
+    /// whole sketch in an earlier pass over the same design.
+    fn retry(&mut self, _feature: &str) -> Option<whole_sketch::Retry> {
+        None
+    }
+
+    /// The time left for measuring which profiles the extrudes of this design take.
+    fn sketch_time(&mut self) -> Duration {
+        MEASURE_BUDGET
+    }
+
+    /// Remembers the profiles measured for the extrude of this source feature id.
+    fn chosen(&mut self, _feature: &str, _choice: whole_sketch::Choice) {}
+
+    /// Compare the replay with exactly the bodies `stored`: as many, with the same boxes,
+    /// volumes and face counts.
+    fn state_fit(&mut self, _prefix: &History, _stored: &[crate::verify::StoredBody]) -> Fit {
+        Fit::Unknown
+    }
+
+    /// Whether the two histories make the same solids. `None` when that was not measured.
+    fn same_solids(&mut self, _one: &History, _other: &History) -> Option<bool> {
+        None
+    }
 }
 
 /// Planning measures nothing: every candidate is unknown, so the refusal stands.
@@ -168,6 +195,11 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    if let Some(mapped) =
+        whole_sketch::map(feature, ctx, report, history, params, final_state, check)
+    {
+        return Some(Ok(mapped));
+    }
     // Datum frames are resolved entirely from source data. In particular a
     // principal plane must never enter candidate replay, even at the end of a
     // long timeline. Leave validation and frame registration to datum::map.
@@ -475,7 +507,10 @@ pub(super) fn map(
     }))
 }
 
-/// Both readings must be measured: an unavailable second reading cannot prove uniqueness.
+/// Both readings are built, and each is compared by volume, area, box and surface with a shape
+/// that tells them apart: the source's final solid when no later step changes it, else the state
+/// the source stores right after the shell. Body centers never decide, because a symmetrical
+/// part keeps them in both directions. An unavailable second reading cannot prove uniqueness.
 fn shell_direction(
     feature: &Value,
     ctx: &mut Context,
@@ -486,15 +521,22 @@ fn shell_direction(
     check: &mut Check<'_>,
 ) -> Result<Mapped, String> {
     const UNRESOLVED: &str = "its shell direction is not resolved";
+    let unresolved = |why: &str| format!("{UNRESOLVED}: {why}");
     if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
-        return Err(format!(
-            "{UNRESOLVED}: finding it in the stored body needs SolidCraft 0.69 or newer"
+        return Err(unresolved(
+            "finding it in the stored body needs SolidCraft 0.69 or newer",
         ));
     }
-    let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
-    if let Some(bodies) = stored.as_mut() {
-        super::stored_body_faces(feature, ctx, bodies);
-    }
+    let recorded = if final_state {
+        None
+    } else {
+        split::recorded(feature, ctx, false)
+    };
+    // One stored body compares with its surface; several compare by their measures.
+    let checkpoint = recorded
+        .as_ref()
+        .filter(|model| model.ir.geometry.bodies.len() == 1)
+        .and_then(|model| check.checkpoint(model.ir.geometry.clone()));
     let work = Budget::new(MAX_CANDIDATES, "shell direction inference");
     let mut winner = None;
     let mut matches = 0usize;
@@ -507,26 +549,45 @@ fn shell_direction(
         fields.remove("direction_unstated");
         *candidate.get_mut("definition").ok_or(UNRESOLVED)? =
             json!({"kind": "operation", "value": {"kind": "shell", "value": definition}});
-        let trial =
-            Trial::map(&candidate, None, ctx, history, params, &mut None).ok_or(UNRESOLVED)?;
-        match check.fit_bounded(
-            &trial.prefix,
-            stored.as_deref(),
-            final_state,
-            MEASURE_BUDGET,
-        ) {
-            Fit::Matches(measure) => {
+        // A shell that does not map either way keeps its own reason, not the direction's.
+        let mut failure = None;
+        let Some(trial) = Trial::map(&candidate, None, ctx, history, params, &mut failure) else {
+            return Err(failure.unwrap_or_else(|| UNRESOLVED.to_owned()));
+        };
+        let fit = match (&checkpoint, &recorded) {
+            (Some(checkpoint), _) => {
+                check.checkpoint_fit(checkpoint, &trial.prefix, MEASURE_BUDGET)
+            }
+            (None, Some(recorded)) => check.recorded_fit(&trial.prefix, recorded),
+            (None, None) if final_state => {
+                check.fit_bounded(&trial.prefix, None, true, MEASURE_BUDGET)
+            }
+            (None, None) => {
+                return Err(unresolved(
+                    "later steps change the shape, and the file stores no state right after \
+                     this one that tells the two directions apart",
+                ))
+            }
+        };
+        match fit {
+            // Equal volume, area, and box do not make equal shapes: a compared surface must agree.
+            Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 matches += 1;
                 winner = Some((trial, measure));
             }
-            Fit::Differs(_) => {}
-            Fit::Unknown | Fit::Exhausted(_) => return Err(UNRESOLVED.to_owned()),
+            Fit::Matches(_) | Fit::Differs(_) => {}
+            Fit::Unknown | Fit::Exhausted(_) => {
+                return Err(unresolved(
+                    "SolidCraft could not measure both directions against the original",
+                ))
+            }
         }
     }
-    if matches != 1 {
-        return Err(UNRESOLVED.to_owned());
+    if matches > 1 {
+        return Err(unresolved("both directions match the original shape"));
     }
-    let (trial, measure) = winner.ok_or(UNRESOLVED)?;
+    let (trial, measure) =
+        winner.ok_or_else(|| unresolved("neither direction matches the original shape"))?;
     let mapped = trial.admit(ctx, history, report, measure, 2, 1);
     if let Some(inferred) = ctx.inferred.as_mut() {
         inferred.selection = InferredSelection::ShellDirection;
@@ -667,6 +728,10 @@ fn flange_edge(
     let Some((trial, measure)) = found.pop() else {
         let mut none =
             format!("{UNREAD_EDGE}, and none of {total} candidate flanges matches the original");
+        none.push_str(super::sheet::untried_position(
+            definition,
+            ctx.target_version,
+        ));
         // Each candidate is one flange along one whole edge, so none can stand for these.
         if absent("width") && super::sheet::from_creo(ctx) {
             none.push_str(

@@ -40,6 +40,10 @@ pub(crate) const STORED_EXACT: (f64, f64) = (0.5, 0.01);
 /// A body the source stores with a box over sampled points: the same two numbers.
 pub(crate) const STORED_SAMPLED: (f64, f64) = (1.0, 0.02);
 
+/// The relative difference at which two replays no longer hold the same solid. Both are measured
+/// by the same SolidCraft, so only rounding separates two measurements of one solid.
+pub(crate) const SAME_SOLID_RELATIVE: f64 = 1e-6;
+
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
 pub(crate) const NO_VOLUME_MM3: f64 = 1e-6;
 

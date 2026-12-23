@@ -7936,7 +7936,7 @@ mod tests {
     }
 
     #[test]
-    fn a_parts_own_sketch_that_is_not_read_names_why() {
+    fn a_parts_step_that_takes_unwritten_letters_names_why() {
         use crate::design_history::tests as design;
         let (sketch, mut entities) = design::square_sketch(1, 3);
         entities.push(design::sketch_text(9, 1));
@@ -7968,10 +7968,13 @@ mod tests {
         );
         let (wire, _) = block_of(&model);
         assert!(row_of(&wire["design"]["sketches"], &design::sketch_id(1)).is_some());
-        let label = &row_of(&wire["model"]["features"], &design::feature_id(3)).unwrap()
+        let block = &row_of(&wire["model"]["features"], &design::feature_id(1)).unwrap()
             ["definition"]["value"];
-        let reason = label["value"]["projection_reason"].as_str().unwrap();
-        assert!(reason.contains("defined by a text"), "{reason}");
+        let reason = block["value"]["projection_reason"].as_str().unwrap();
+        assert!(
+            reason.contains("the letters of the sketch text"),
+            "{reason}"
+        );
     }
 
     #[test]

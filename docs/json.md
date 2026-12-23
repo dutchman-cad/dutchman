@@ -365,13 +365,17 @@ the file states for the face.
 over from another component with fixed curves, because the sketch's dimensions depend on other
 geometry of that component.
 `design-history/text-left-out` (Degraded, subject the sketch's name) says a sketch was converted
-without its text, which no step uses.
+without the letters of one of its texts, and names what the source doesn't state. Its other curves
+are kept, and a step that takes those letters is not converted.
 `design-history/profile-region-from-body` (Info, subject the extrude's name) says the file
 doesn't state which part of the sketch the extrude uses, and Dutchman found the one choice of
 regions that matches the body stored right after it.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
 not state which entities of that sketch are construction geometry and they were read as
-profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema
+profile geometry; the sketch's history row carries `source_properties.construction_stated=false`.
+`design-history/text-as-outline` (Degraded, subject the sketch's name) names the sketch texts
+that are kept as the lines and splines of their letters, so their words and font are not
+editable. This adds no report fields or schema
 version. See [the port audit](cadir-v11.md).
 
 OpenSCAD scripts add the format identifier `openscad` and extension `scad` to the existing
@@ -625,8 +629,13 @@ history stays unverified there.
 
 A feature whose source profile is the whole of a sketch with more than one profile is kept only
 when SolidCraft confirms it: the full history matches the original, or, in a partial history, the
-replay holds the bodies the source stores at that point. Otherwise the history stops before it,
-saying its profile is the whole of a sketch with several profiles. Onshape's whole sketch takes every
+replay holds the bodies the source stores at that point. When an extrude is not confirmed,
+Dutchman measures which of the sketch's profiles it takes. Exactly one matching solid keeps it
+`mapped`, with an `inferred` object (`selection: "profile_region"`) and a loss with code
+`history/sketch-profiles-measured` and level `Info`, which names the feature in `subject` and says
+which sketch it uses and how many of its profiles were taken. `matches` is above 1 when several
+choices of profiles make that same solid. Otherwise the history stops before it, saying its profile
+is the whole of a sketch with several profiles. Onshape's whole sketch takes every
 region, so a sketch whose outlines all lie apart needs no confirmation there.
 
 A helical sweep whose profile sketch is on a plane across the coil's axis is rewritten on a plane
@@ -679,6 +688,17 @@ value without it. The rest of the design's history is kept.
 `history/component-slice-refused` has level `Degraded` and subject `components`. It says how many
 components have their geometry written alone because their history could not be separated from the
 design, names up to three of them, and gives the first reason.
+
+`history/shell-direction-inferred` has level `Degraded` and names the shell in
+`subject`. The file does not state whether the shell grows inward or outward;
+for SolidCraft 0.69 or newer, Dutchman builds both and keeps the only one whose
+volume, area, box and surface match the original shape at the final
+body-building step, or else the state the file stores right after the shell.
+The step's `inferred.selection` is `shell_direction`. When both or neither
+match, one can't be measured, or there is nothing to compare with, the shell is
+refused with a reason that starts `its shell direction is not resolved` and no
+such loss is reported. A shell that can't be built for
+another reason keeps that reason.
 
 `history/body-scope-confirmed` has level `Info`, names the extrude in `subject`,
 and says that the source body check confirmed its selected target bodies. It is
@@ -1607,7 +1627,7 @@ Signed horizontal and vertical sketch distances that map to positive magnitudes 
 their constraints and expression dependencies without a constraint-loss message. Report
 fields and verification statuses are unchanged.
 
-Sketch B-splines use the existing feature status and reason fields. Periodic curves are
+Sketch B-splines use the existing feature status and reason fields. Periodic and unclamped curves are
 clamped by exact endpoint knot insertion. Clamped uniform curves (including equal-weight
 rational curves) stay one spline; other spacing and repeated interior knots become exact
 spline chains, up to 200 pieces. Constraints that cannot apply to a chain are reported as
@@ -3523,7 +3543,16 @@ has, or has a solid whose volume clearly differs from the source's. `ok` is then
 | `parts[].checked` | `false` when SolidCraft didn't open the result, so only what we read is known. |
 
 The opened result decides. Faces that SolidCraft merges or splits are not missing when every
-solid is closed and, where the source states a volume, has that volume. Solids and parts that
+solid is closed and, where the source states a volume, has that volume. A surface body can't
+close, so the surface bodies are compared on their own: together they may open with fewer faces
+only by as many as can be merged, that is, neighbouring faces on one surface that share an edge.
+When that is all that is wrong, `faces_missing` counts the surface faces gone beyond that. When
+they can't be compared, the loss `geometry/faces-not-compared` says so. In an assembly, the faces
+of all placed surfaces are first compared together; when too many are gone, the parts with
+surface bodies are opened one by one, within the time of the opening check, and each is reported
+by its own count. When every one of them is whole on its own, the `Degraded` loss
+`geometry/assembly-faces-missing` says how many surface faces the assembly lacks; where closed
+bodies may hold them, `geometry/faces-not-compared` says that instead. Solids and parts that
 are left out by name count in `message` and are listed under `losses`; a part file that was not
 found does not make the result partial.
 

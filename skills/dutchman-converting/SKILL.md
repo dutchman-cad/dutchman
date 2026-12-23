@@ -234,6 +234,14 @@ source-confirmed inference in that case; otherwise it preserves the final shape
 and reference sketches instead of rebuilding extra regions. A later fillet may
 therefore be reported behind the earlier unresolved profile.
 
+An extrude or cut that names only its sketch, when that sketch has several separate profiles, is
+first written with all of them. When SolidCraft's check rejects that, Dutchman rebuilds the step
+with each profile alone (with its holes) and with all but one, in at most 32 trials. It compares
+each with the exact bodies the source stores right after the step, or with the final shape when no
+later step changes the geometry. Exactly one matching solid keeps the step editable, and the note
+`history/sketch-profiles-measured` names the sketch and how many profiles were taken. No match,
+several, an unmeasured trial, or nothing to compare with keeps the refusal.
+
 A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
 region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
 side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
@@ -851,7 +859,7 @@ endpoint tangency, curvature, point symmetry, regular polygon, and repeated dime
 now carry across. Static patterns keep point and radius associations, but driving count
 or span parameters still need a loss. Bounded parabolas and hyperbolas, elliptical arcs
 up to one turn, rational quadratic Béziers, equal-weight rational splines, and clamped
-polynomial splines map. Periodic splines are clamped exactly by endpoint knot insertion.
+polynomial splines map. Periodic and unclamped splines are clamped exactly by endpoint knot insertion.
 Nonuniform spacing and repeated interior knots become chains of exact spline pieces with
 shared endpoints, up to 200 pieces; already uniform splines stay one spline. Constraints
 that cannot apply to a chain are left out with an Info message. Unequal spline weights
