@@ -169,6 +169,20 @@ Regenerate with `EXTERNAL_GEOMETRY_OUT=/path/to/output flatpak run
 --command=FreeCADCmd org.freecad.FreeCAD external_geometry.py`. FreeCAD writes new
 timestamps and ids, so the hashes change.
 
+### FreeCAD carbon copies
+
+`freecad-carbon-copy/parallel.FCStd`, `rotated.FCStd`, `construction.FCStd`, `closed.FCStd`,
+and `placed.FCStd` (about 25 KB each) were made by running FreeCAD 26.3.0 as an external program on
+`carbon-copy.py`, which uses only FreeCAD's public Python scripting API. Each is an authored
+60 × 40 × 30 mm plate with a pad and a pocket made from carbon copies of two sketches: on
+parallel planes, on rotated planes, as construction lines around the copy's own circle, and
+with the copy's own line closing the profile, and the first one in an App::Part that a link places
+a second time. The script checks each volume and that every
+sketch is fully constrained before saving. They are dedicated CC0-1.0.
+
+Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
+--command=FreeCADCmd org.freecad.FreeCAD carbon-copy.py`.
+
 ### Neutral TechDraw content fixtures
 
 `techdraw.FCStd`, `techdraw-pages.FCStd`,

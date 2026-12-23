@@ -1,8 +1,9 @@
 //! The FreeCAD native records a component slice keeps.
 //!
 //! A slice leaves native records with the document it was cut from, but what a sketch projects
-//! from the model is found through a few of them. Those go with the slice, in a namespace of
-//! their own: whatever reads a document's `fcstd` records sees none of them.
+//! from the model, and which sketch a copied dimension comes from, are found through a few of
+//! them. Those go with the slice, in a namespace of their own: whatever reads a document's
+//! `fcstd` records sees none of them.
 
 use std::collections::BTreeSet;
 
@@ -47,8 +48,36 @@ pub(crate) fn keep(slice: &mut CadIr, source: &CadIr) {
         .filter(|map| field(map, "property").is_some_and(|id| ids.contains(&id)))
         .cloned()
         .collect();
+    // The constraint lists the slice's dimensions are stored in, and whose they are.
+    let stored: BTreeSet<&str> = slice
+        .design
+        .parameters
+        .iter()
+        .filter_map(|parameter| parameter.native_ref.as_ref())
+        .map(|property| property.as_str())
+        .collect();
+    let lists: Vec<NativeRecord> = arena("properties")
+        .filter(|property| {
+            stored.contains(property.id())
+                && field(property, "name").as_deref() == Some("Constraints")
+        })
+        .cloned()
+        .collect();
+    let owners: BTreeSet<String> = lists
+        .iter()
+        .filter_map(|property| field(property, "owner"))
+        .collect();
+    let sketches: Vec<NativeRecord> = arena("objects")
+        .filter(|object| owners.contains(object.id()))
+        .cloned()
+        .collect();
+    // An arena is kept in the order of its record ids.
+    let mut properties = shapes;
+    properties.extend(lists);
+    properties.sort_by(|a, b| a.id().cmp(b.id()));
     put(slice, "element_maps", maps);
-    put(slice, "properties", shapes);
+    put(slice, "objects", sketches);
+    put(slice, "properties", properties);
 }
 
 fn put(slice: &mut CadIr, arena: &str, records: Vec<NativeRecord>) {

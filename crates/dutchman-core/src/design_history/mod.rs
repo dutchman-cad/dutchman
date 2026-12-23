@@ -55,6 +55,7 @@ pub mod retention;
 mod shape_binder;
 mod sheet;
 mod sketch;
+pub(crate) mod sketch_copy;
 pub(crate) mod slice_native;
 mod spatial;
 mod spatial_profiles;
@@ -81,7 +82,9 @@ pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
     let Ok(view) = crate::ir_read::ReadView::new(ir) else {
         return Vec::new();
     };
-    parameters_in(&view)
+    let mut rows = parameters_in(&view);
+    sketch_copy::link(ir, &mut rows);
+    rows
 }
 
 /// The parameters of every scope in `view`.
