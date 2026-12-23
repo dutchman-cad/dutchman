@@ -3634,7 +3634,8 @@ impl App {
             (None, true) => "not found".into(),
             (None, false) => "SolidCraft not found".into(),
         };
-        let notice = dutchman::json::solidcraft_notice(&report);
+        let notice =
+            dutchman::json::solidcraft_notice_for(&report, dutchman::json::Reader::Desktop);
         if theme::header_button_with(ui, egui::Button::new(RichText::new(label).color(color)))
             .on_hover_text(notice.unwrap_or_else(|| {
                 crate::i18n::current_text(crate::i18n::Text::SolidCraftTargetAndInstalledVersion)
@@ -3847,7 +3848,9 @@ impl App {
             .default_width(480.0)
             .show(ctx, |ui| {
                 let report = self.solidcraft_report();
-                if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
+                if let Some(notice) =
+                    dutchman::json::solidcraft_notice_for(&report, dutchman::json::Reader::Desktop)
+                {
                     ui.add(egui::Label::new(notice).wrap());
                 } else if self.found_version.is_none() && self.solidcraft_cli_error.is_some() {
                     // The error below says what is missing and which downloads have it.
