@@ -2518,7 +2518,10 @@ fn map_into(
             Ok(Mapped::Nothing) => {
                 history.mapped += 1;
                 history.not_needed += 1;
-                out.push(outcome(FeatureStatus::NotNeeded, None));
+                out.push(outcome(
+                    FeatureStatus::NotNeeded,
+                    helpers::helix_reason(feature, &ctx),
+                ));
             }
             Ok(Mapped::Consumed) => {
                 history.mapped += 1;

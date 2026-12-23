@@ -385,7 +385,7 @@ A native kind whose meaning is unknown still stops when equality cannot be prove
 Replay verification remains required.
 
 Curve operations that are not supported yet name their typed definition (for example,
-spline, helix, or projection) in the stop reason. A native curve definition also names
+spline or projection) in the stop reason. A helix is reference geometry and does not stop the history. A native curve definition also names
 its source label. A native label alone does not establish whether a composite curve or
 split line only carries geometry or changes body topology, so it cannot authorize
 skipping the operation. Original geometry and existing replay checks are preserved.
@@ -434,3 +434,17 @@ don't change.
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+### Sweeps along a helix
+
+A sweep whose path is an earlier Helix/Spiral feature becomes an editable coil when the
+helix has a resolved frame, radius, start angle, hand, and constant pitch. Its section must be
+a sketch with one circle, centered on the start of the helix and square to it there. A circle
+that is tilted, off the start, or stated only by its diameter keeps the original geometry with a
+named reason, because the source's turn of a tilted section along the path is not read. The same
+applies to a twist, guide curves, a tapered helix, a missing value, or a radius that differs from
+the circle's position. A helix that no feature uses is reported as not needed and doesn't stop
+the features after it. Wrap features are not supported yet.
+
+A sketch on a reference plane keeps the origin the part stores for it, also when that origin is
+the reference plane's own.

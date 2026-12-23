@@ -66,6 +66,64 @@ pub(crate) fn map(
         .get(&sketch_id)
         .ok_or("its helix profile is not an earlier mapped sketch")?
         .clone();
+    if let Some(expected) = feature
+        .pointer("/source_properties/helix_sweep")
+        .and_then(Value::as_str)
+    {
+        let expected: Value =
+            serde_json::from_str(expected).map_err(|_| "its helix start point is unreadable")?;
+        let expected = v3(Some(&expected)).ok_or("its helix start point is missing")?;
+        let entities: Vec<_> = super::profile::sketch_entities(ctx, &sketch_id)
+            .into_iter()
+            .filter(|e| e.get("construction").and_then(Value::as_bool) != Some(true))
+            .collect();
+        let geometry = entities.first().filter(|_| entities.len() == 1).and_then(|e| e.get("geometry"))
+            .filter(|g| g.get("kind").and_then(Value::as_str) == Some("circle"))
+            .ok_or("helix sweep section is not supported yet: a single circular profile is required to prove its radius and start angle")?;
+        let [u, v] = p2(geometry.get("center")).ok_or("its helix section center is missing")?;
+        let center: V3 = std::array::from_fn(|i| {
+            mapped.origin.get(i).copied().unwrap_or(0.0)
+                + u * mapped.x_dir.get(i).copied().unwrap_or(0.0)
+                + v * mapped.y_dir.get(i).copied().unwrap_or(0.0)
+        });
+        // Only a circle square to the path fills the same tube however the source turns its
+        // section along the path, and cadmpeg does not read that turn. A tilted circle, one
+        // in a plane through the axis included, sweeps a different tube for each turn with
+        // the same volume, so the checks of the rebuilt body could not tell them apart.
+        // `axial_sketch` carries the square circle into the axial plane as an ellipse.
+        let rel: V3 = std::array::from_fn(|i| {
+            center.get(i).copied().unwrap_or(0.0) - base.get(i).copied().unwrap_or(0.0)
+        });
+        let side: V3 = std::array::from_fn(|i| {
+            rel.get(i).copied().unwrap_or(0.0)
+                - dot(rel, signed_axis) * signed_axis.get(i).copied().unwrap_or(0.0)
+        });
+        let radius = dot(side, side).sqrt();
+        let radial = unit(side).ok_or("its helix section lies on the axis")?;
+        let around = cross(signed_axis, radial);
+        let travel = if left_handed {
+            -std::f64::consts::TAU * radius
+        } else {
+            std::f64::consts::TAU * radius
+        };
+        let tangent = unit(std::array::from_fn(|i| {
+            around.get(i).copied().unwrap_or(0.0) * travel
+                + signed_axis.get(i).copied().unwrap_or(0.0) * pitch
+        }))
+        .ok_or("its helix start tangent is malformed")?;
+        // Check the full normal, not just its axial component: arbitrary tilted
+        // sections can have the same lead angle without being normal to this path.
+        if dot(mapped.normal, tangent).abs() < 1.0 - 1e-9 {
+            return Err("helix sweep section is not supported yet: its circle is not square to the start of the helix, and how the source turns a tilted section along the path is not read".into());
+        }
+        if center
+            .iter()
+            .zip(expected)
+            .any(|(a, b)| (a - b).abs() > 1e-6)
+        {
+            return Err("helix sweep section is not supported yet: its center does not match the helix radius and start angle".into());
+        }
+    }
     let (sketch, moved) = axial_sketch(
         &sketch_id,
         &mapped,
@@ -366,4 +424,179 @@ fn dimension(
         }
     }
     format!("{value}{suffix}")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod path_tests {
+    use super::*;
+
+    const RADIUS: f64 = 8.0;
+    const PITCH: f64 = 4.0;
+
+    fn section(normal: V3) -> Mapped {
+        let normal = unit(normal).unwrap();
+        // Every normal used here is square to x or to y.
+        let x_dir = if normal[0].abs() < 1e-12 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        Mapped {
+            feature: 1,
+            normal,
+            origin: [RADIUS, 0.0, 0.0],
+            x_dir,
+            y_dir: cross(normal, x_dir),
+            points: vec![],
+            point_displacement: 0.0,
+            shapes: Default::default(),
+        }
+    }
+
+    fn circle() -> Value {
+        json!({"id":"circle","sketch":"section","construction":false,
+            "geometry":{"kind":"circle","center":{"u":0.0,"v":0.0},"radius":1.0}})
+    }
+
+    fn sweep(start: Value) -> Value {
+        json!({"id":"sweep","name":"Sweep","source_properties":{"helix_sweep":start.to_string()}})
+    }
+
+    fn definition(op: &str, left: bool) -> Value {
+        json!({"op":op,"construction":{
+            "profile":{"kind":"sketch","value":"section"},"axis_origin":{"x":0.0,"y":0.0,"z":0.0},
+            "axis_direction":{"x":0.0,"y":0.0,"z":1.0},"pitch":PITCH,"turns":5.0,
+            "travel":{"kind":"axial","height":20.0},"cone_angle":0.0,
+            "left_handed":left,"reversed":false,"law":"pitch_turns_angle"}})
+    }
+
+    fn mapped(
+        entities: Value,
+        plane: Mapped,
+        feature: &Value,
+        definition: &Value,
+        target: crate::SolidCraftVersion,
+    ) -> (Result<Value, String>, Value) {
+        let model = json!({"sketch_entities":entities});
+        let mut ctx = Context::new(&model);
+        ctx.target_version = target;
+        ctx.sketches.insert("section".into(), plane);
+        let mut preceding = [json!({"id":1,"name":"Section"})];
+        let written = map(
+            feature,
+            definition,
+            &mut ctx,
+            &mut Report::default(),
+            &mut preceding,
+        );
+        let [sketch] = preceding;
+        (written, sketch)
+    }
+
+    /// The direction the helix runs where the section sits, on the x axis.
+    fn tangent(left: bool) -> V3 {
+        let around = std::f64::consts::TAU * RADIUS;
+        [0.0, if left { -around } else { around }, PITCH]
+    }
+
+    #[test]
+    fn a_circle_square_to_the_start_becomes_a_coil_for_both_hands() {
+        let feature = sweep(json!({"x":RADIUS,"y":0.0,"z":0.0}));
+        for left in [false, true] {
+            for op in ["new_body", "cut"] {
+                let (written, sketch) = mapped(
+                    json!([circle()]),
+                    section(tangent(left)),
+                    &feature,
+                    &definition(op, left),
+                    crate::SolidCraftVersion::V0_54_1,
+                );
+                let written = written.unwrap();
+                assert_eq!(written["type"], "coil");
+                assert_eq!(written["operation"], op);
+                assert_eq!(written["clockwise"], left);
+                assert_eq!(written["pitch"], "4 mm");
+                assert_eq!(sketch["sketch"]["curves"][0]["type"], "ellipse");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tilted_circle_is_refused_because_its_turn_is_unknown() {
+        let feature = sweep(json!({"x":RADIUS,"y":0.0,"z":0.0}));
+        let [_, around, rise] = tangent(false);
+        for normal in [
+            // In a plane through the axis.
+            [0.0, 1.0, 0.0],
+            // Square to the axis.
+            [0.0, 0.0, 1.0],
+            // Square to the start of the other hand.
+            tangent(true),
+            // The same lead angle, leaning toward the axis.
+            [around, 0.0, rise],
+        ] {
+            let (written, _) = mapped(
+                json!([circle()]),
+                section(normal),
+                &feature,
+                &definition("new_body", false),
+                crate::SolidCraftVersion::V0_54_1,
+            );
+            let reason = written.unwrap_err();
+            assert!(reason.contains("not square to the start"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_section_off_the_start_or_of_several_curves_is_refused() {
+        for start in [
+            json!({"x":0.0,"y":RADIUS,"z":0.0}),
+            json!({"x":RADIUS + 1e-3,"y":0.0,"z":0.0}),
+        ] {
+            let (written, _) = mapped(
+                json!([circle()]),
+                section(tangent(false)),
+                &sweep(start),
+                &definition("new_body", false),
+                crate::SolidCraftVersion::V0_54_1,
+            );
+            let reason = written.unwrap_err();
+            assert!(reason.contains("radius and start angle"), "{reason}");
+        }
+        let mut second = circle();
+        second["id"] = json!("second");
+        let (written, _) = mapped(
+            json!([circle(), second]),
+            section(tangent(false)),
+            &sweep(json!({"x":RADIUS,"y":0.0,"z":0.0})),
+            &definition("new_body", false),
+            crate::SolidCraftVersion::V0_54_1,
+        );
+        let reason = written.unwrap_err();
+        assert!(reason.contains("single circular profile"), "{reason}");
+    }
+
+    #[test]
+    fn a_helical_sweep_without_a_path_keeps_its_axial_section() {
+        // Neighbor: a coil the source states as one feature is not held to the path's rules.
+        let plain = json!({"id":"sweep","name":"Sweep","source_properties":{}});
+        let (written, sketch) = mapped(
+            json!([circle()]),
+            section([0.0, 1.0, 0.0]),
+            &plain,
+            &definition("new_body", false),
+            crate::SolidCraftVersion::V0_54_1,
+        );
+        assert_eq!(written.unwrap()["type"], "coil");
+        assert!(sketch.get("sketch").is_none());
+        let (written, _) = mapped(
+            json!([circle()]),
+            section(tangent(false)),
+            &sweep(json!({"x":RADIUS,"y":0.0,"z":0.0})),
+            &definition("new_body", false),
+            crate::SolidCraftVersion::V0_24_1,
+        );
+        assert!(written.unwrap_err().contains("needs SolidCraft"));
+    }
 }
