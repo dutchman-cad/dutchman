@@ -1374,8 +1374,12 @@ fn split_overlaps<'a>(
             }
         }
         cuts.sort_by(f64::total_cmp);
-        // The two ends of a whole circle are one point a full turn apart, and both stay.
-        cuts.dedup_by(|x, y| near(carrier.at(*x), carrier.at(*y)) && *x - *y < 1.);
+        // The two ends of a whole closed curve are one point, and both stay.
+        let loops = carrier.closed() && near(start, stop);
+        let (low, high) = (from.min(to), from.max(to));
+        cuts.dedup_by(|x, y| {
+            near(carrier.at(*x), carrier.at(*y)) && !(loops && *y <= low && *x >= high)
+        });
         pieces += cuts.len() - 1;
         if pieces > MAX_PIECES {
             return Err("the fragment arrangement exceeds the supported size".into());
@@ -1495,6 +1499,22 @@ fn chain(mut uses: Vec<(Value, P, P)>, duplicates: usize) -> Result<Value, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_two_end_cuts_of_a_closed_piece_are_never_merged() {
+        // A closed spline whose whole parameter range is under one.
+        let path = Path::spline(&json!({"degree":3,"periodic":false,
+            "knots":[0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5],
+            "poles":{"kind":"polynomial","points":[{"u":0.0,"v":0.0},{"u":2.0,"v":2.0},
+                {"u":-2.0,"v":2.0},{"u":0.0,"v":0.0}]}}))
+        .unwrap();
+        let curve = Curve::Spline(&path, 0.0, 0.5);
+        let row = json!({"entity":"loop","interval":[0.0, 0.5]});
+        let mut uses = vec![(row, curve.at(0.0), curve.at(0.5))];
+        let mut spans = vec![(curve, curve)];
+        assert_eq!(split_overlaps(&mut uses, &mut spans).unwrap(), 0);
+        assert_eq!(uses.len(), 1);
+    }
 
     #[test]
     fn fragment_circle_four_crossings_use_stated_ends_and_direction() {
