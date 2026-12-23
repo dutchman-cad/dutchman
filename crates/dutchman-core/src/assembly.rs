@@ -9,15 +9,20 @@
 mod export;
 mod freecad;
 mod history_slice;
+mod motion_links;
 mod poses;
 mod position_bounds;
 mod position_skeleton;
 mod position_smart;
 pub(crate) mod products;
+mod relations;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
 mod stored_states;
+
+pub use motion_links::{motion_links, MotionLink};
+pub use relations::{Coupled, Coupling, Relation};
 
 pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;
@@ -262,8 +267,24 @@ pub enum Motion {
         angle: f64,
         limits: Option<(f64, f64)>,
     },
-    /// Sliding along the first frame's z axis, now `distance` mm from where the frames meet.
-    Slider { distance: f64 },
+    /// Sliding along the first frame's z axis, now `distance` mm from where the frames meet,
+    /// within `limits` (mm), when it has them.
+    Slider {
+        distance: f64,
+        limits: Option<(f64, f64)>,
+    },
+    /// Turning about the first frame's z axis and sliding along it, each as above.
+    Cylindrical {
+        angle: f64,
+        distance: f64,
+        angle_limits: Option<(f64, f64)>,
+        distance_limits: Option<(f64, f64)>,
+    },
+    /// Every way that keeps a relation between the frames; now at zero in each.
+    Relation(Relation),
+    /// It holds no part: it ties what the two sides do in other joints together. Its frames
+    /// are the connectors, and do not meet. [`motion_links`] says what it links.
+    Coupled(Coupled),
 }
 
 impl Motion {
@@ -272,11 +293,20 @@ impl Motion {
         match *self {
             Motion::Rigid => IDENTITY,
             Motion::Revolute { angle, .. } => turn(angle),
-            Motion::Slider { distance } => {
+            Motion::Slider { distance, .. } => {
                 let mut out = IDENTITY;
                 out[2][3] = distance;
                 out
             }
+            Motion::Cylindrical {
+                angle, distance, ..
+            } => {
+                let mut out = turn(angle);
+                out[2][3] = distance;
+                out
+            }
+            Motion::Relation(relation) => relation.transform(),
+            Motion::Coupled(_) => IDENTITY,
         }
     }
 }
@@ -1467,6 +1497,7 @@ fn local_components_in_document(
     }
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
+    freecad::hold_in_sub_assemblies(&document, &occurrences, &mut source_joints);
     let member_joints = per_instance_member_joints(&source_joints, &occurrences);
     let normalized = joint_container_frames(
         &member_joints,
@@ -1539,6 +1570,14 @@ fn local_components_in_document(
     // where they are, not solved again.
     let mut posed_ids = source_posed(&document);
     posed_ids.extend(displayed);
+    // FreeCAD stores the solved position of every part.
+    posed_ids.extend(
+        occurrences
+            .iter()
+            .filter_map(|row| row.get("id").and_then(Value::as_str))
+            .filter(|id| id.starts_with("fcstd:"))
+            .map(str::to_owned),
+    );
     let posed: BTreeSet<Vec<usize>> = tree
         .paths
         .iter()
@@ -2483,7 +2522,7 @@ fn place_by_joints_with(
         .iter()
         .enumerate()
         .filter_map(|(index, joint)| {
-            if joint.suppressed {
+            if joint.suppressed || matches!(joint.motion, Motion::Coupled(_)) {
                 return None;
             }
             let (a, b) = (world_at(assembly, &joint.a)?, world_at(assembly, &joint.b)?);
@@ -2866,6 +2905,14 @@ fn as_built(
     joint: &Joint,
 ) -> Option<(Motion, Placement3x4, Option<String>)> {
     let wa = compose(a, &joint.frame_a);
+    match joint.motion {
+        Motion::Relation(_) => {
+            return same(&compose(&wa, &joint.meeting()), &compose(b, &joint.frame_b))
+                .then(|| (joint.motion.clone(), joint.frame_b, None));
+        }
+        Motion::Coupled(_) => return Some((joint.motion.clone(), joint.frame_b, None)),
+        _ => {}
+    }
     // B's frame in A's, taken back through the half turn: on the axis, a turn about z and a
     // shift along it, with z itself kept or reversed.
     let between = compose(
@@ -2895,7 +2942,45 @@ fn as_built(
             };
             Motion::Revolute { angle, limits }
         }
-        Motion::Slider { .. } => Motion::Slider { distance: z },
+        Motion::Slider { limits, .. } => {
+            let limits = match limits {
+                Some((min, max)) if z < min - 1e-3 || z > max + 1e-3 => {
+                    note =
+                        Some("its limits are left out: its position lies outside them".to_owned());
+                    None
+                }
+                limits => limits,
+            };
+            Motion::Slider {
+                distance: z,
+                limits,
+            }
+        }
+        Motion::Cylindrical {
+            angle_limits,
+            distance_limits,
+            ..
+        } => {
+            let angle = r10.atan2(r00);
+            let within = |limits: Option<(f64, f64)>, value: f64, slack: f64| {
+                limits.filter(|(min, max)| value >= min - slack && value <= max + slack)
+            };
+            let kept = (
+                within(angle_limits, angle, 1e-9),
+                within(distance_limits, z, 1e-3),
+            );
+            if kept != (angle_limits, distance_limits) {
+                note = Some("its limits are left out: its position lies outside them".to_owned());
+            }
+            Motion::Cylindrical {
+                angle,
+                distance: z,
+                angle_limits: kept.0,
+                distance_limits: kept.1,
+            }
+        }
+        // Answered above.
+        Motion::Relation(_) | Motion::Coupled(_) => return None,
     };
     let meeting = compose(&motion.transform(), &facing(joint.flip));
     let frame_b = compose(&inverse(b), &compose(&wa, &meeting));
@@ -3127,11 +3212,14 @@ fn joints(
             })
             .map(|(index, _)| *index)
     };
-    for (index, (row, result)) in rows.iter().zip(&resolved).enumerate() {
-        let family = family(row);
+    let labels = relations::labels(rows);
+    for ((row, result), label) in rows.iter().zip(&resolved).zip(&labels) {
+        // A writer that builds some kinds of joint itself reads none of the as-placed ones, so
+        // their notes are always its to report.
+        let family = family(row).filter(|_| !relations::is_as_placed(row));
         let mut note = |text: String| {
             notes.push(JointNote {
-                text: format!("joint {}: {text}", index + 1),
+                text: format!("{label}: {text}"),
                 family: family.clone(),
             });
         };
@@ -3392,6 +3480,16 @@ fn joint(
         Ok((located, compose(&container, &frame), side))
     };
     let ((mut a, a_frame, mut a_at), (mut b, b_frame, mut b_at)) = (side(0)?, side(1)?);
+    // The connector is on an element inside a part, and the joint moves the part.
+    if relations::is_as_placed(row) {
+        for (index, located, at) in [(0, &mut a, &mut a_at), (1, &mut b, &mut b_at)] {
+            let moved = relations::moved_part(row, index)
+                .and_then(|id| Some((paths.get(id)?, worlds.get(id)?)));
+            if let Some((part, world)) = moved {
+                (*located, *at) = (part.clone(), *world);
+            }
+        }
+    }
     // A joint inside one copy of a component placed more than once is that component's own,
     // written through its first copy. A joint from inside a copy to something outside it
     // cannot hold that part alone, as every copy holds it: it holds the whole copy, which
@@ -3443,6 +3541,26 @@ fn joint(
     let (a, b) = (a.path, b.path);
     if a == b {
         return Err("it joins a component to itself".to_owned());
+    }
+    if relations::is_as_placed(row) {
+        let placed = relations::place(row, [&a_at, &b_at], [&a_frame, &b_frame])?;
+        let note = match (lifted, placed.note) {
+            (true, Some(note)) => Some(format!("{WHOLE_COPY}; {note}")),
+            (true, None) => Some(WHOLE_COPY.to_owned()),
+            (false, note) => note,
+        };
+        let joint = Joint {
+            conflicting: false,
+            as_built_group: false,
+            a,
+            b,
+            frame_a: placed.frame_a,
+            frame_b: placed.frame_b,
+            suppressed: row.get("suppressed").and_then(Value::as_bool) == Some(true),
+            motion: placed.motion,
+            flip: placed.flip,
+        };
+        return Ok((joint, note, copy));
     }
     let number = |key: &str| kind.get(key).and_then(Value::as_f64).unwrap_or(0.0);
     let mut note = None;
@@ -3509,6 +3627,7 @@ fn joint(
                 } else {
                     number("distance")
                 },
+                limits: None,
             },
             offset(0.0),
         ),
@@ -10222,7 +10341,7 @@ mod tests {
     fn a_slider_whose_parts_lie_on_its_axis_holds_them_as_built() {
         let (world, joint, notes) = on_its_axis(json!({"kind": "slider", "distance": 2.0}));
         assert!(near(&world, &at([100.0, 0.0, 10.0], 0.3)), "{world:?}");
-        let Motion::Slider { distance } = joint.motion else {
+        let Motion::Slider { distance, .. } = joint.motion else {
             panic!("{:?}", joint.motion);
         };
         assert!((distance - 10.0).abs() < 1e-9, "{distance}");

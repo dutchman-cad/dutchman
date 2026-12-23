@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dutchman_core::placement::{column, compose, IDENTITY};
-use dutchman_core::{Assembly, Error, Model, Motion, Report, Severity, MAX_PLACEMENTS};
+use dutchman_core::{Assembly, Error, Model, Motion, Relation, Report, Severity, MAX_PLACEMENTS};
 use serde_json::{json, Value};
 
 use crate::generate;
@@ -70,14 +70,28 @@ pub(crate) fn finish(
         // The converted joints carry the same resolved paths, frames and motions as the
         // SolidCraft output, through sub-assemblies too.
         for (index, joint) in assembly.joints.iter().enumerate() {
+            if let Motion::Slider {
+                limits: Some(_), ..
+            } = joint.motion
+            {
+                report.push(
+                    Severity::Degraded,
+                    "joints",
+                    format!(
+                        "FreeCAD joint {}: a slider's limits are not written yet, so it can move \
+                         further than in the original",
+                        index + 1
+                    ),
+                );
+            }
             match converted(joint, index) {
                 Ok(Converted::Pair(row)) => rows.push(row),
                 Ok(Converted::Ground(path)) => held.push(path),
                 Err(reason) => note(report, index, &reason),
             }
         }
-        // The converted core type has only three motion families. Read the neutral wire for
-        // the other workbench families; never decode a native file here. A direct
+        // Most readers' converted joints have only three motion families. Read the neutral wire
+        // for the other workbench families; never decode a native file here. A direct
         // occurrence correspondence is required, not guessed.
         let wire = dutchman_core::ir_wire::to_value(&model.ir)
             .map_err(|error| Error::Encode(error.to_string()))?;
@@ -93,7 +107,9 @@ pub(crate) fn finish(
                 .and_then(Value::as_str);
             let grounded =
                 row.pointer("/operands/kind").and_then(Value::as_str) == Some("grounded");
-            if grounded || matches!(family, Some("fixed" | "revolute" | "slider")) {
+            // Every joint core writes where its parts are is a converted joint, whatever its kind.
+            let as_placed = row.get("as_placed").and_then(Value::as_bool) == Some(true);
+            if grounded || as_placed || matches!(family, Some("fixed" | "revolute" | "slider")) {
                 // Written from the converted joint above.
                 if family == Some("fixed")
                     && definition.is_some_and(|kind| {
@@ -161,18 +177,61 @@ fn converted(joint: &dutchman_core::Joint, index: usize) -> Result<Converted, St
             "moving or suppressed joints to the assembly itself are not supported yet".to_owned(),
         );
     }
+    let mut linear = None;
+    let mut between = None;
     let (kind, angular) = match &joint.motion {
         Motion::Rigid => ("Fixed", None),
         Motion::Revolute { limits, .. } => ("Revolute", *limits),
         Motion::Slider { .. } => ("Slider", None),
+        Motion::Cylindrical {
+            angle_limits,
+            distance_limits,
+            ..
+        } => {
+            linear = *distance_limits;
+            ("Cylindrical", *angle_limits)
+        }
+        Motion::Relation(Relation::Ball) => ("Ball", None),
+        // With no element picked, the workbench holds a distance between two planes.
+        Motion::Relation(Relation::Planar) => ("Distance", None),
+        Motion::Relation(Relation::Parallel) => ("Parallel", None),
+        Motion::Relation(Relation::Perpendicular) => ("Perpendicular", None),
+        Motion::Relation(Relation::Angle(angle)) => {
+            between = Some(*angle);
+            ("Angle", None)
+        }
+        Motion::Relation(
+            Relation::PointOnPlane | Relation::PointOnLine | Relation::LineOnPlane,
+        ) => return Err(
+            "a point or a line held on a plane or a line is not supported yet in FreeCAD output"
+                .to_owned(),
+        ),
+        Motion::Coupled(_) => {
+            return Err(
+                "gears, belts, racks, and screws are not supported yet in FreeCAD output"
+                    .to_owned(),
+            )
+        }
     };
-    Ok(Converted::Pair(json!({
+    let mut row = json!({
         "name": format!("Joint {}", index + 1), "kind": kind,
         "a": joint.a, "b": joint.b, "frame_a": joint.frame_a,
         "frame_b": if joint.flip { joint.frame_b } else { compose(&joint.frame_b, &FACING) },
         "suppressed": joint.suppressed,
         "angular": angular.map(|(minimum, maximum)| json!({"minimum": minimum.to_degrees(), "maximum": maximum.to_degrees()})),
-    })))
+    });
+    if let Some(fields) = row.as_object_mut() {
+        if let Some((minimum, maximum)) = linear {
+            fields.insert(
+                "linear".to_owned(),
+                json!({"minimum": minimum, "maximum": maximum}),
+            );
+        }
+        if let Some(angle) = between {
+            fields.insert("angle".to_owned(), json!(angle.to_degrees()));
+        }
+    }
+    Ok(Converted::Pair(row))
 }
 
 /// Match direct local occurrences in the file definition's source order.

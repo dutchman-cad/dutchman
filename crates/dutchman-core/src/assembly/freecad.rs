@@ -244,20 +244,136 @@ pub(super) fn resolve(
                 family: None,
             });
         }
+        // cadmpeg names each joint it states after the object that stores it. A joint it can't
+        // state has only its native record; a grounded part has no joint of its own.
+        let grounded = model
+            .ir
+            .design
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.occurrences.values())
+            .filter(|state| state.grounded == Some(true))
+            .count();
+        let mut unread_grounds = joints
+            .iter()
+            .filter(|joint| is_ground(joint))
+            .count()
+            .saturating_sub(grounded);
         for joint in joints {
-            let id = joint.get("id").and_then(Value::as_str);
-            if !design_joints
+            let object = joint.get("object").and_then(Value::as_str);
+            let name = object.and_then(|id| id.rsplit('#').next()).unwrap_or("");
+            if is_ground(joint) {
+                if unread_grounds > 0 {
+                    unread_grounds -= 1;
+                    assembly.joint_notes.push(JointNote {
+                        text: "a grounded part is not held: which part it is can't be read yet; it stays where the file places it".to_owned(),
+                        family: Some("grounded".to_owned()),
+                    });
+                }
+            } else if !design_joints
                 .iter()
-                .any(|row| row.get("native_ref").and_then(Value::as_str) == id)
+                .any(|row| row.get("native_ref").and_then(Value::as_str) == object)
             {
+                let kind = joint.get("kind").and_then(Value::as_str).unwrap_or("");
                 assembly.joint_notes.push(JointNote {
-                    text: "FreeCAD Assembly joint not carried: its neutral operands and frames are not supported yet; stored part placements are retained".to_owned(),
-                    family: joint.get("kind").and_then(Value::as_str).map(str::to_owned),
+                    text: format!("FreeCAD {kind} joint \"{name}\" is left out: the parts it joins can't be read yet; they stay where the file places them"),
+                    family: None,
                 });
             }
         }
     }
     Ok(assembly)
+}
+
+fn is_ground(joint: &Value) -> bool {
+    joint.get("kind").and_then(Value::as_str) == Some("grounded")
+}
+
+/// Hold each part a sub-assembly grounds to that sub-assembly, which can still move: a joint to
+/// the design would hold the sub-assembly too. SolidCraft holds a component that is only marked
+/// grounded where it is in the design, so this is a fixed joint.
+pub(super) fn hold_in_sub_assemblies(
+    document: &Value,
+    occurrences: &[&Value],
+    joints: &mut [Value],
+) {
+    let assemblies: BTreeSet<&str> = document
+        .pointer("/native/fcstd/objects")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|object| {
+            object.get("type_name").and_then(Value::as_str) == Some("Assembly::AssemblyObject")
+        })
+        .filter_map(|object| object.get("id").and_then(Value::as_str))
+        .collect();
+    if assemblies.is_empty() {
+        return;
+    }
+    let definitions: BTreeSet<&str> = document
+        .pointer("/model/product_definitions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("native_ref")
+                .and_then(Value::as_str)
+                .is_some_and(|id| assemblies.contains(id))
+        })
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .collect();
+    let by_id: BTreeMap<&str, &Value> = occurrences
+        .iter()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, *row)))
+        .collect();
+    let holder = |id: &str| {
+        by_id
+            .get(id)?
+            .pointer("/parent/occurrence")
+            .and_then(Value::as_str)
+    };
+    let is_assembly = |id: &str| {
+        by_id
+            .get(id)
+            .and_then(|row| row.pointer("/prototype/definition"))
+            .and_then(Value::as_str)
+            .is_some_and(|definition| definitions.contains(definition))
+    };
+    for joint in joints {
+        if joint.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded") {
+            continue;
+        }
+        let Some(part) = joint
+            .pointer("/operands/value/connector/operand/container/occurrence")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        // The assemblies around the part, innermost first. The outermost is the design's own.
+        let mut around = Vec::new();
+        let mut up = holder(part);
+        for _ in 0..MAX_DEPTH {
+            let Some(outer) = up else { break };
+            if is_assembly(outer) {
+                around.push(outer);
+            }
+            up = holder(outer);
+        }
+        let [inner, _, ..] = around.as_slice() else {
+            continue;
+        };
+        let side = |occurrence: &str| {
+            serde_json::json!({"frame": IDENTITY, "operand": {
+                "container": {"kind": "occurrence", "occurrence": occurrence},
+                "subelements": []}})
+        };
+        let held = serde_json::json!({
+            "id": joint.get("id"), "suppressed": false, "as_placed": true,
+            "operands": {"kind": "pair", "value": {"kind": {"kind": "fixed"},
+                "frame_sense": "aligned", "connectors": [side(inner), side(part)]}}
+        });
+        *joint = held;
+    }
 }
 
 /// Read a file that places nothing but loose PartDesign Bodies as a part.

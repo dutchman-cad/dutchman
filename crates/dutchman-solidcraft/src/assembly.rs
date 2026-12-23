@@ -9,6 +9,8 @@
 //! occurrence of the placed component inside the component of the assembly that places it
 //! (the root for the top assembly), at the placement's transform.
 
+mod motion_links;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most hidden-occurrence paths written: a hidden occurrence deep inside components placed
@@ -17,7 +19,7 @@ const MAX_HIDDEN_PATHS: usize = 4096;
 
 use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::placement::{compose, rigid, IDENTITY};
-use dutchman_core::{Assembly, Joint, Motion};
+use dutchman_core::{Assembly, Joint, Motion, Relation};
 use dutchman_core::{
     Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, PartHistory, Report,
     Severity, Stage,
@@ -251,10 +253,12 @@ pub(crate) fn write(
     };
     let top = builder.assembly(assembly, 0)?;
     builder.hold(&assembly.held, &top);
-    let joints = if writer.joints {
-        builder.joints(&assembly.joints, &top)
+    let (joints, links) = if writer.joints {
+        let (joints, ids) = builder.joints(&assembly.joints, &top);
+        let links = motion_links::links(assembly, &ids, builder.report);
+        (joints, links)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     if builder.features.is_empty() && !crate::geometry_free_assembly(model) {
         return Err(Error::Encode(
@@ -314,7 +318,11 @@ pub(crate) fn write(
         );
     }
     if let (false, Some(fields)) = (joints.is_empty(), doc.as_object_mut()) {
-        fields.insert("assembly".to_owned(), json!({"joints": joints}));
+        let mut assembly = json!({"joints": joints});
+        if let (false, Some(assembly)) = (links.is_empty(), assembly.as_object_mut()) {
+            assembly.insert("links".to_owned(), json!(links));
+        }
+        fields.insert("assembly".to_owned(), assembly);
     }
     let (hidden_occurrences, left_shown) = hidden_paths(
         &builder.occurrences,
@@ -1357,13 +1365,19 @@ impl Builder<'_> {
 
     /// Joints in the frames the core places their parts by. Source offsets are already
     /// folded into those frames; write both snaps and the frame sense unchanged so the
-    /// SolidCraft solver closes A * motion * facing = B at those placements.
-    fn joints(&mut self, joints: &[Joint], top: &[Option<u64>]) -> Vec<Value> {
+    /// SolidCraft solver closes A * motion * facing = B at those placements. Also gives the id
+    /// each joint is written with, by its place in `joints`; `None` for one that is not.
+    fn joints(&mut self, joints: &[Joint], top: &[Option<u64>]) -> (Vec<Value>, Vec<Option<u64>>) {
         let mut out = Vec::new();
+        let mut ids = vec![None; joints.len()];
         // The joints the source suppresses. They hold nothing.
         let mut off = BTreeSet::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for joint in joints {
+        for (joint, written) in joints.iter().zip(&mut ids) {
+            // A coupling is a link between other joints.
+            if matches!(joint.motion, Motion::Coupled(_)) {
+                continue;
+            }
             let (Some((a, _)), Some((b, _))) =
                 (self.resolve(&joint.a, top), self.resolve(&joint.b, top))
             else {
@@ -1383,10 +1397,37 @@ impl Builder<'_> {
                     json!([angle]),
                     json!([limits.map(|(min, max)| [min, max])]),
                 ),
-                Motion::Slider { distance } => ("slider", json!([distance]), json!([null])),
+                Motion::Slider { distance, limits } => (
+                    "slider",
+                    json!([distance]),
+                    json!([limits.map(|(min, max)| [min, max])]),
+                ),
+                Motion::Cylindrical {
+                    angle,
+                    distance,
+                    angle_limits,
+                    distance_limits,
+                } => (
+                    "cylindrical",
+                    json!([angle, distance]),
+                    json!([
+                        angle_limits.map(|(min, max)| [min, max]),
+                        distance_limits.map(|(min, max)| [min, max])
+                    ]),
+                ),
+                Motion::Relation(relation) => {
+                    let (kind, free) = relation_kind(*relation);
+                    (kind, json!(vec![0.0; free]), json!(vec![Value::Null; free]))
+                }
+                Motion::Coupled(_) => continue,
+            };
+            let between = match joint.motion {
+                Motion::Relation(Relation::Angle(angle)) => angle,
+                _ => 0.0,
             };
             let (a_frame, b_frame) = (joint.frame_a, joint.frame_b);
             let id = self.id();
+            *written = Some(id);
             *counts.entry(kind).or_insert(0) += 1;
             let mut row = json!({
                 "id": id,
@@ -1398,7 +1439,7 @@ impl Builder<'_> {
                 "limits": limits,
                 "flip": joint.flip,
                 "offset": 0.0,
-                "angle": 0.0,
+                "angle": between,
             });
             if let (true, Some(fields)) = (joint.suppressed, row.as_object_mut()) {
                 fields.insert("suppressed".to_owned(), json!(true));
@@ -1445,7 +1486,7 @@ impl Builder<'_> {
                 ),
             );
         }
-        out
+        (out, ids)
     }
 
     /// Grounds each held placement: held where it is in what holds it, as a design's root
@@ -2167,7 +2208,30 @@ fn title(kind: &str) -> &'static str {
     match kind {
         "revolute" => "Revolute",
         "slider" => "Slider",
+        "cylindrical" => "Cylindrical",
+        "ball" => "Ball",
+        "planar" => "Planar",
+        "parallel" => "Parallel",
+        "perpendicular" => "Perpendicular",
+        "angle" => "Angle",
+        "point_on_plane" => "Point on plane",
+        "point_on_line" => "Point on line",
+        "line_on_plane" => "Line on plane",
         _ => "Rigid",
+    }
+}
+
+/// A relation as a SolidCraft joint kind, and how many ways the joint leaves its parts free.
+fn relation_kind(relation: Relation) -> (&'static str, usize) {
+    match relation {
+        Relation::Ball => ("ball", 3),
+        Relation::Planar => ("planar", 3),
+        Relation::Parallel => ("parallel", 4),
+        Relation::Perpendicular => ("perpendicular", 5),
+        Relation::Angle(_) => ("angle", 5),
+        Relation::PointOnPlane => ("point_on_plane", 5),
+        Relation::PointOnLine => ("point_on_line", 4),
+        Relation::LineOnPlane => ("line_on_plane", 4),
     }
 }
 
