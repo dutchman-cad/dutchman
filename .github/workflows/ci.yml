@@ -711,9 +711,9 @@ jobs:
     # The Linux leg takes a flyer slot first when one is free. It can run longer there than on an
     # idle hosted runner, so its time limit allows for that.
     runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
-    # Windows gets 60: GitHub's Windows runner passes 40 minutes on a cold build, and a cancelled
-    # run reads as a failed pull request.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || (contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 45) }}
+    # Windows gets 90: healthy runs already take 52 to 56 minutes on GitHub's runner, and a cancelled
+    # run costs the pull request its place in the queue.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || (contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 45) }}
     env:
       # Debug info is most of a cold Windows build's time and is not needed to run the tests.
       CARGO_PROFILE_DEV_DEBUG: "0"
