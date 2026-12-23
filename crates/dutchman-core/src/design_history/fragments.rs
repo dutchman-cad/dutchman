@@ -27,7 +27,8 @@ fn dot(a: P, b: P) -> f64 {
 fn cross(a: P, b: P) -> f64 {
     a.0 * b.1 - a.1 * b.0
 }
-fn near(a: P, b: P) -> bool {
+/// Whether two sketch points are one point, within the tolerance every boundary proof uses.
+pub(super) fn near(a: P, b: P) -> bool {
     let d = sub(a, b);
     dot(d, d) <= EPS * EPS
 }

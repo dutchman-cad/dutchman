@@ -778,7 +778,7 @@ impl<'a> Sketches<'a> {
             ])
         };
         // Lines that share an end point belong to one part. A circle is a part of its own.
-        let mut corners: BTreeMap<[u64; 2], usize> = BTreeMap::new();
+        // A source can state one corner twice with a last-digit difference.
         let mut points: Vec<[f64; 2]> = Vec::new();
         let mut lines: Vec<(&Value, usize, usize)> = Vec::new();
         let mut boxes: Vec<[f64; 4]> = Vec::new();
@@ -803,9 +803,11 @@ impl<'a> Sketches<'a> {
                         let Some(point) = uv(geometry.get(key)) else {
                             return Err(reason);
                         };
-                        // Adding zero makes both signs of zero the same corner.
-                        let corner = point.map(|value| (value + 0.0).to_bits());
-                        *end = *corners.entry(corner).or_insert_with(|| {
+                        let [u, v] = point;
+                        let known = points
+                            .iter()
+                            .position(|&[a, b]| fragments::near((a, b), (u, v)));
+                        *end = known.unwrap_or_else(|| {
                             points.push(point);
                             points.len() - 1
                         });
@@ -4389,6 +4391,55 @@ mod native_helper_tests {
             separate.push(line);
         }
         assert_eq!(selected(separate, "creo:point").unwrap()["picks"], original);
+    }
+
+    /// One ring of lines through `corners`. The last line ends `slip` to the right of the
+    /// corner it closes on.
+    fn outline(name: &str, corners: &[(f64, f64)], slip: f64) -> Vec<Value> {
+        let (_, square) = super::super::tests::square_sketch(1, 1);
+        let count = corners.len();
+        corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(index, (start, end))| {
+                let mut line = square[0].clone();
+                line["id"] = json!(format!("{name}{index}"));
+                line["construction"] = json!(false);
+                let end_u = if index + 1 == count {
+                    end.0 + slip
+                } else {
+                    end.0
+                };
+                line["definition"]["value"]["value"] = json!({
+                    "start":{"u":start.0,"v":start.1},"end":{"u":end_u,"v":end.1}});
+                line
+            })
+            .collect()
+    }
+
+    /// The sketch with a point at a line end, as a constraint on that end states one.
+    fn with_end_point(mut entities: Vec<Value>) -> Vec<Value> {
+        let mut point = entities[0].clone();
+        point["id"] = json!("end");
+        point["definition"] = json!({"kind":"free","value":{
+            "kind":"point","value":{"u":7.,"v":7.}}});
+        entities.push(point);
+        entities
+    }
+
+    #[test]
+    fn a_last_digit_difference_at_a_corner_keeps_the_ring_closed() {
+        let original = super::super::tests::whole_sketch(1)["picks"].clone();
+        let first = outline("a", &[(7., 7.), (13., 7.), (13., 16.), (7., 16.)], 0.);
+        let corners = [(41., 7.), (47., 7.), (44., 12.)];
+        // 41 + 4e-14 differs from 41 only in its last digits.
+        let second = outline("b", &corners, 4e-14);
+        let both = with_end_point([first.clone(), second].concat());
+        assert_eq!(selected(both, "creo:point").unwrap()["picks"], original);
+        // A gap that the boundary tolerance does not cover is still a gap.
+        let open = with_end_point([first, outline("b", &corners, 1e-5)].concat());
+        assert!(selected(open, "creo:point").is_err());
     }
 
     #[test]
