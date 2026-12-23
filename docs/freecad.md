@@ -190,6 +190,36 @@ references also need an unambiguous decoded label identity. A verified initial v
 all source dependencies remain editable. Check the resulting geometry after editing a
 parameter. A flattened design retains only parameters needed by its reference sketches.
 
+## Variable sets and added properties
+
+The properties of a variable set (`App::VarSet`, FreeCAD 1.0 and newer) become SolidCraft
+parameters, also when the set is inside an `App::Part`. A property you added to another object
+becomes one when an expression uses it. Each keeps its name, its unit, and its documentation
+as the parameter's comment. The expression that sets a property stays live.
+
+| Property type | SolidCraft parameter |
+| --- | --- |
+| Length, Distance | A length in millimeters. |
+| Angle | An angle in degrees. |
+| Float, Precision, Integer, Percent | A plain number. |
+| Bool | None: a SolidCraft parameter cannot hold a yes or no value. The report names the property and its value. |
+| Any other type, such as Area or String | None: not supported yet. The report names the property. |
+
+When two objects have a property of the same name, each parameter has its object's name in
+front: `Width` in the sets `Plate` and `Trim` becomes `Plate_Width` and `Trim_Width`.
+
+Expressions such as `VarSet.Width / 2`, `<<Plate sizes>>.Width` (the object's label), and
+`Width` or `.Width` (a property of the same object) follow these parameters, so a changed
+parameter changes the sketches and features that use it. An expression that cannot be linked
+keeps its saved value, with the reason in the report. That includes a label two objects share,
+a path into another document, and a part of a property, such as `VarSet.Offset.x`.
+
+When several bodies use a property, there is still one parameter, so changing it changes
+every one of them. Each body must be in its own `App::Part`. Variables are left out of a
+document with several bodies outside an `App::Part`, and the report says so.
+
+## Helix features
+
 Constant-radius AdditiveHelix and SubtractiveHelix features keep their sketch profile,
 axis, pitch/height/turn law, handedness, reversed direction, and join/cut operation as
 sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose a target with
@@ -520,5 +550,6 @@ even when its timeline reports success.
 
 - Associative sketch references from external geometry and carbon copies are not supported yet; the report names the sketch. Stored geometry can still convert.
 - Spreadsheet grids, formatting, and text cells are left out. Numeric cells and aliases follow the parameter rules above.
+- Yes or no properties and properties of unsupported types in a variable set are left out; the report names each one. See [Variable sets](#variable-sets-and-added-properties).
 - Source expression bindings that the decoder cannot resolve, including named sketch constraints, are left out; saved dimension values can still convert.
 - Assembly3 and Assembly4 solver and attachment behavior is not supported yet. Stored App::Link placements can still convert; workbench properties are reported by object name.

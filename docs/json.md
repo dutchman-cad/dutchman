@@ -3216,6 +3216,7 @@ the subject. They describe omitted relationships, even when stored geometry conv
 | --- | --- |
 | `freecad/sketch-reference` | Associative external geometry or carbon-copy sketch references. |
 | `freecad/spreadsheet-layout` | Spreadsheet grid, formatting, and text cells; numeric parameters can still convert. |
+| `freecad/variable-set-property` | A property of a variable set whose type a parameter cannot hold yet; the message names the set and the property. |
 | `freecad/expression-binding` | Source bindings the decoder does not resolve; supported formulas and saved scalar values can still convert. |
 | `freecad/assembly-workbench` | Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert. |
 
