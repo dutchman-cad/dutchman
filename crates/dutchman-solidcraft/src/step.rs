@@ -1320,7 +1320,7 @@ mod tests {
     }
 
     /// [`with_good_void`] made from `count` cubes, which leaves `count - 1` solids.
-    fn with_good_void_among(count: usize) -> Model {
+    fn with_good_void_among(count: u64) -> Model {
         let mut model = cubes(count);
         model.source_file = Some("synthetic.sldprt".into());
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();

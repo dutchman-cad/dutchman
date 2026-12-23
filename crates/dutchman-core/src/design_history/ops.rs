@@ -496,7 +496,8 @@ const PLACE_OPTIONS: &[&str] = &[
 const PLACE_SET_OPTIONS: &[&str] = &["f3d:insert_members"];
 
 /// A placement that states its own pose is read only as a stored matrix in the parent's
-/// frame: the occurrence's pose lives in the assembly and the step moves no body. A
+/// frame: the occurrence's pose lives in the assembly and the step moves no body. FreeCAD
+/// states the frame that the matrix gives beside it, as `resolved`. A
 /// placement built from inputs or from steps other than a stored matrix, a base other than
 /// the parent, or a base with no placement is refused by name.
 fn fixed_placement(value: &Value) -> Result<(), String> {
@@ -516,7 +517,7 @@ fn fixed_placement(value: &Value) -> Result<(), String> {
         );
     }
     let fixed = placement.get("inputs").is_none_or(|inputs| !stated(inputs))
-        && ["solution", "mode", "resolved", "resolved_in"]
+        && ["solution", "mode", "resolved_in"]
             .iter()
             .all(|key| placement.get(*key).is_none_or(|v| !stated(v)))
         && placement
@@ -2696,7 +2697,8 @@ pub(super) fn extrude(
             span
         };
         let (mut extent, against) = extent::extrude_selected(span, binder, |selection| {
-            extent::faces(Some(selection), feature, plan)
+            extent::datum_plane(selection, plan)
+                .unwrap_or_else(|| extent::faces(Some(selection), feature, plan))
         })?;
         extent::mark_unsettled_offsets(operation, &mut extent, binder)?;
         row.insert("extent".to_owned(), extent);
@@ -4010,8 +4012,17 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
-    let picks = blend_picks(selection)?;
-    if selection.pointer("/at/kind").and_then(Value::as_str) == Some("input") {
+    // FreeCAD can ask for every edge of its base shape, or pick a face for all of its edges.
+    let freecad = feature.starts_with("fcstd:");
+    let every_edge = freecad.then(|| every_edge_of(selection)).flatten();
+    let picks = if every_edge.is_some() {
+        Vec::new()
+    } else {
+        blend_picks(selection)?
+    };
+    if every_edge.is_none()
+        && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
+    {
         if let Some(edges) = super::native_picks::generated_edges(&picks) {
             return Ok(json!({"kind":"generated","value":{"edges":edges}}));
         }
@@ -4035,12 +4046,14 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     // Evaluation deltas can retain input membership and symbolic names without
     // legacy edge samples. Preserve bounded face picks for proof on the rebuilt
     // body before this blend, rather than demanding absent legacy geometry.
-    if input.is_none_or(|state| {
-        state
-            .get("edge_geometry")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty)
-    }) && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
+    if every_edge.is_none()
+        && input.is_none_or(|state| {
+            state
+                .get("edge_geometry")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+        && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
     {
         let bounded: Option<Vec<&Value>> = picks
             .iter()
@@ -4075,28 +4088,233 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             return Err("its input topology exceeds the blend resolution limit".into());
         }
     }
+    let mut expanded = every_edge.is_some();
     let mut edges = Vec::new();
-    for pick in picks {
-        if let Some(resolved) =
-            super::native_picks::resolve_members(pick, state, Some("edge"), true)
-        {
-            for identity in resolved {
-                edges.push(
-                    payload(&identity)
-                        .as_str()
-                        .ok_or("its input edge name is missing")?
-                        .to_owned(),
+    if let Some(seed) = every_edge {
+        edges = base_shape_edges(seed, selection, state, members)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+    } else {
+        for pick in picks {
+            if let Some(face) = freecad
+                .then(|| picked_face(pick, state))
+                .transpose()?
+                .flatten()
+            {
+                expanded = true;
+                edges.extend(
+                    face_edges(face, state, members)?
+                        .into_iter()
+                        .map(str::to_owned),
                 );
+            } else if let Some(resolved) =
+                super::native_picks::resolve_members(pick, state, Some("edge"), true)
+            {
+                for identity in resolved {
+                    edges.push(
+                        payload(&identity)
+                            .as_str()
+                            .ok_or("its input edge name is missing")?
+                            .to_owned(),
+                    );
+                }
+            } else {
+                edges.push(resolve_blend_edge(pick, state, members)?.to_owned());
             }
-        } else {
-            edges.push(resolve_blend_edge(pick, state, members)?.to_owned());
+            if edges.len() > 10_000 {
+                return Err("its input topology exceeds the blend resolution limit".into());
+            }
         }
     }
     let mut seen = std::collections::HashSet::new();
     edges.retain(|id| seen.insert(id.clone()));
+    if expanded && edges.len() > 256 {
+        return Err(
+            "its picked faces or base shape have more than 256 edges, the blend limit".into(),
+        );
+    }
     Ok(
         json!({"kind": "historical", "value": {"state": state.get("id").ok_or("its input topology has no id")?, "edges": edges, "native": "design input edges"}}),
     )
+}
+
+/// The object a FreeCAD `UseAllEdges` rule names: the edges of one whole result, with nothing
+/// removed, extended or cached.
+fn every_edge_of(selection: &Value) -> Option<&Value> {
+    if selection.pointer("/picks/kind")?.as_str()? != "rule" {
+        return None;
+    }
+    let rule = selection.pointer("/picks/value")?;
+    if rule.get("resolved").is_some_and(|v| !v.is_null())
+        || !rule.get("excluded")?.as_array()?.is_empty()
+    {
+        return None;
+    }
+    let [term] = rule.get("terms")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if term.pointer("/rule/kind")?.as_str()? != "of"
+        || term.pointer("/rule/value/kind")?.as_str()? != "edge"
+        || term.get("propagation").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    let [seed] = term.get("seeds")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let target = seed.get("target")?;
+    matches!(kind(target), Some("feature_result" | "container_result")).then_some(target)
+}
+
+/// The edges a blend can take among `members`, each with the faces beside it. A seam has the
+/// same face on both sides, and faces proven tangent along an edge leave nothing to blend;
+/// FreeCAD passes over both.
+fn blendable_edges<'a>(state: &'a Value, members: &'a [Value]) -> Vec<(&'a str, &'a [Value])> {
+    let samples: std::collections::HashMap<&str, &Value> = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|sample| Some((text(sample, "edge")?, sample)))
+        .collect();
+    members
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|id| {
+            let sample: &'a Value = samples.get(id).copied()?;
+            let beside = sample.get("faces")?.as_array()?.as_slice();
+            let seam = matches!(beside, [first, second] if first == second);
+            let smooth = sample.get("smooth").and_then(Value::as_bool) == Some(true);
+            (!beside.is_empty() && !seam && !smooth).then_some((id, beside))
+        })
+        .collect()
+}
+
+/// Whether the state lists `face`. It does only when every edge of the face was sampled, so
+/// none of the face's edges can be missed.
+fn whole_face(state: &Value, face: &str) -> bool {
+    state
+        .get("faces")
+        .and_then(Value::as_array)
+        .is_some_and(|faces| faces.iter().any(|v| v.as_str() == Some(face)))
+}
+
+/// Every edge of the one solid body in the input state.
+fn base_shape_edges<'a>(
+    seed: &Value,
+    selection: &Value,
+    state: &'a Value,
+    members: &'a [Value],
+) -> Result<Vec<&'a str>, String> {
+    if kind(seed) == Some("feature_result") {
+        let base = payload(seed).as_str();
+        let before = text(state, "input_after").or_else(|| {
+            selection
+                .pointer("/at/value/value/value")
+                .and_then(Value::as_str)
+        });
+        if base.is_none() || base != before {
+            return Err(
+                "it blends all edges of a shape other than the one just before it, which is not supported yet"
+                    .into(),
+            );
+        }
+    }
+    let owners = state
+        .get("face_owners")
+        .and_then(Value::as_array)
+        .filter(|owners| !owners.is_empty())
+        .ok_or("its input faces are not stored, so all of its base edges are not known")?;
+    let body = owners.first().and_then(|row| row.get("body"));
+    if owners.iter().any(|row| row.get("body") != body) {
+        return Err(
+            "it blends all edges of its base, and its input holds more than one solid body".into(),
+        );
+    }
+    if owners
+        .iter()
+        .any(|row| !text(row, "face").is_some_and(|face| whole_face(state, face)))
+    {
+        return Err(
+            "an edge of its base shape has no stored geometry, so all of its edges are not known"
+                .into(),
+        );
+    }
+    let edges: Vec<_> = blendable_edges(state, members)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    if edges.is_empty() {
+        return Err("its base shape has no edge to blend".into());
+    }
+    Ok(edges)
+}
+
+/// The face a FreeCAD pick names, `None` where it names no face.
+fn picked_face<'a>(pick: &'a Value, state: &'a Value) -> Result<Option<&'a str>, String> {
+    const UNKNOWN: &str =
+        "its picked face is not a face of its input topology with every edge stored";
+    let resolved: Vec<&str> = pick
+        .get("resolved")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| kind(row) == Some("face"))
+        .filter_map(|row| payload(row).as_str())
+        .collect();
+    let native = pick.get("native").filter(|name| !name.is_null());
+    let names_face = native
+        .and_then(|name| name.pointer("/value/value"))
+        .and_then(Value::as_str)
+        .and_then(|name| name.rsplit('.').next())
+        .and_then(|name| name.strip_prefix("Face"))
+        .is_some_and(|number| number.parse::<usize>().is_ok());
+    if resolved.is_empty() && !names_face {
+        return Ok(None);
+    }
+    if ["context", "domain"]
+        .iter()
+        .any(|key| pick.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return Err(UNKNOWN.into());
+    }
+    let named: Vec<&str> = if resolved.is_empty() {
+        state
+            .get("entity_names")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                row.pointer("/entity/kind").and_then(Value::as_str) == Some("face")
+                    && row.get("native") == native
+            })
+            .filter_map(|row| row.pointer("/entity/value").and_then(Value::as_str))
+            .collect()
+    } else {
+        resolved
+    };
+    match named.as_slice() {
+        [face] if whole_face(state, face) => Ok(Some(*face)),
+        _ => Err(UNKNOWN.into()),
+    }
+}
+
+/// The boundary edges of one face.
+fn face_edges<'a>(
+    face: &str,
+    state: &'a Value,
+    members: &'a [Value],
+) -> Result<Vec<&'a str>, String> {
+    let edges: Vec<_> = blendable_edges(state, members)
+        .into_iter()
+        .filter(|(_, beside)| beside.iter().any(|v| v.as_str() == Some(face)))
+        .map(|(id, _)| id)
+        .collect();
+    if edges.is_empty() {
+        return Err("its picked face has no edge to blend".into());
+    }
+    Ok(edges)
 }
 
 /// With no stored input state, a picked id names an edge of the final body only, so it cannot
@@ -8659,3 +8877,6 @@ mod stated_refusal_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod picked_tests;

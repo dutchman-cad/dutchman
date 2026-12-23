@@ -23,6 +23,7 @@ use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
 use cadmpeg_ir::schema::EntitySchema;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
@@ -3033,6 +3034,38 @@ fn sample_input(state: &StoredState) -> Option<Value> {
                     // Which vertex each sampled end is, for selections that name a vertex.
                     if let Some(ends) = stored_edges.get(edge.as_str()).and_then(Option::as_ref) {
                         fields.insert("ends_vertices".to_owned(), ends.clone());
+                    }
+                    // Faces that run on tangentially leave a blend nothing to take.
+                    if let [first, second] = beside.as_slice() {
+                        let surface = |face: &str| -> Option<Value> {
+                            let id = faces.get(face)?.surface.as_ref()?.as_str()?;
+                            // Only these two are judged; a spline's JSON can be large.
+                            let surface = surfaces.get(id).filter(|surface| {
+                                matches!(
+                                    surface.geometry.solved(),
+                                    Some(
+                                        SolvedSurfaceGeometry::Plane(_)
+                                            | SolvedSurfaceGeometry::Cylinder(_)
+                                    )
+                                )
+                            })?;
+                            serde_json::to_value(surface)
+                                .ok()?
+                                .pointer_mut("/geometry/value")
+                                .map(Value::take)
+                        };
+                        let tangent = first != second
+                            && lookup
+                                .placement(edge_body)
+                                .zip(surface(first))
+                                .zip(surface(second))
+                                .zip(fields.get("interior"))
+                                .is_some_and(|(((transform, a), b), point)| {
+                                    crate::input_edges::tangent_faces(transform, &a, &b, point)
+                                });
+                        if tangent {
+                            fields.insert("smooth".to_owned(), json!(true));
+                        }
                     }
                 }
                 sampled.push(sample);

@@ -34,6 +34,7 @@
 //! the parameter in source property `bound_parameter`; a parameter with no resolved value
 //! declines the feature, naming the parameter.
 
+mod base_copy;
 mod body;
 mod body_targets;
 mod boolean_scope;
@@ -602,6 +603,21 @@ fn project_planned<'a>(
         result_topologies,
         entities,
     } = state_pass::read(&mut plan, &outputs_index, &may_be_empty);
+    plan.base_copies = plan
+        .order
+        .members
+        .iter()
+        .filter_map(|id| {
+            let feature = plan
+                .features
+                .get(id)
+                .filter(|feature| base_copy::is_base_copy(feature))?;
+            // A base feature has no tool result, so the pass read every body it made.
+            let stored = steps.get(id).map_or(0, |step| step.made.len());
+            let copy = base_copy::project(ir, design, feature, stored);
+            Some((id.clone(), copy))
+        })
+        .collect();
     // Features with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated = plan
         .order
@@ -839,6 +855,9 @@ struct PinnedExtent<'a> {
 struct Plan<'a> {
     imported: BTreeMap<String, Result<Value, String>>,
     design: &'a Value,
+    /// The row and report note of each `FreeCAD` base feature of the timeline, or why its file
+    /// does not state the solid it starts from.
+    base_copies: BTreeMap<String, Result<(Value, String), String>>,
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
@@ -1262,6 +1281,7 @@ impl<'a> Plan<'a> {
         Ok(Self {
             imported: BTreeMap::new(),
             design,
+            base_copies: BTreeMap::new(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             stored_inputs: BTreeSet::new(),
@@ -1890,7 +1910,13 @@ impl<'a> Plan<'a> {
                         .map(|_| (json!({"kind":"stored_geometry","value":{}}), Vec::new()))
                         .map_err(Clone::clone)
                 }),
-            None => ops::project(&normalized, id, self, sketches, binder),
+            None => match self.base_copies.get(id) {
+                Some(copy) => copy
+                    .as_ref()
+                    .map(|(row, _)| (row.clone(), Vec::new()))
+                    .map_err(Clone::clone),
+                None => ops::project(&normalized, id, self, sketches, binder),
+            },
         };
         let built = built
             .and_then(|(definition, mut dependencies)| {
@@ -1958,6 +1984,9 @@ impl<'a> Plan<'a> {
                 );
             }
             header.bound = bound;
+            if let Some(Ok((_, note))) = self.base_copies.get(id) {
+                report.push(Severity::Info, &header.name, note.clone());
+            }
             if self.stored_regions.get(id).is_some_and(Result::is_ok) {
                 report.push_coded(
                     Severity::Info,

@@ -860,7 +860,12 @@ fn nested_model(
         .states()
         .and_then(|states| states.topology(nest))
         .ok_or("its stored state does not resolve")?;
-    Ok(records_model(model, records, name))
+    let mut part = records_model(model, records, name);
+    // A reader marks the shape of an inner step hidden. Imported to be built on, it is shown.
+    for body in &mut part.ir.geometry.bodies {
+        body.visible = None;
+    }
+    Ok(part)
 }
 
 /// A model holding only `records`, with `model`'s source and tolerances.

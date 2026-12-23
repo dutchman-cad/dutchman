@@ -1879,10 +1879,10 @@ fn lofts_solidcraft_would_build_differently_flatten_the_history() {
     let _integration_test = crate::parallel_test();
     for (change, reason) in [
         (
-            json!({"ruled": true, "sections": [first_profile(),
+            json!({"ruled": true, "op": "intersect", "sections": [first_profile(),
                 {"kind": "sketch_profiles", "value": {"sketch": TOP, "profiles": [0]}},
                 {"kind": "point", "value": {"x": 5.0, "y": 5.0, "z": 20.0}}]}),
-            "ruled lofts through more than two sections are not mapped yet",
+            "ruled lofts through more than two sections that intersect are not mapped yet",
         ),
         (json!({"closed": true}), "closed lofts are not mapped yet"),
         (
@@ -2528,6 +2528,67 @@ fn solidcraft_replays_ruled_and_surface_lofts() {
             assert!((actual - expected).abs() < 1e-6, "{boxes:?}");
         }
     }
+}
+
+/// The 10 mm base square, a 4 mm square 10 mm up and a point 20 mm up, ruled.
+fn ruled_loft_through_three_sections() -> Model {
+    loft_history(4.0, |definition| {
+        definition["ruled"] = json!(true);
+        definition["sections"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "point", "value": {"x": 5.0, "y": 5.0, "z": 20.0}}));
+    })
+}
+
+#[test]
+fn a_ruled_loft_through_three_sections_is_a_loft_per_pair_and_mirrors_whole() {
+    let _integration_test = crate::parallel_test();
+    let mut model = ruled_loft_through_three_sections();
+    model.ir = common::legacy::append_pattern(
+        &model.ir,
+        "f3d:model:feature#4",
+        "Copy",
+        &json!({"seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}],
+            "pattern": {"kind": "mirror", "plane_origin": {"x": 10.0, "y": 0.0, "z": 0.0},
+                "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}),
+    );
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let features = document["features"].as_array().unwrap();
+    let lofts: Vec<&Value> = features.iter().filter(|f| f["type"] == "loft").collect();
+    let names: Vec<&Value> = lofts.iter().map(|loft| &loft["name"]).collect();
+    assert_eq!(names, ["Block segment 1", "Block"]);
+    assert_eq!(lofts[0]["operation"], "new_body");
+    assert_eq!(lofts[1]["operation"], "join");
+    assert!(lofts[1].get("body_names").is_none());
+    for loft in &lofts {
+        assert_eq!(loft["sections"].as_array().unwrap().len(), 2);
+    }
+    // The pieces share their middle section.
+    assert_eq!(lofts[0]["sections"][1], lofts[1]["sections"][0]);
+    let mirror = features.iter().find(|f| f["type"] == "mirror").unwrap();
+    assert_eq!(mirror["features"], json!(["Block segment 1", "Block"]));
+    assert!(
+        history_line(&report).contains("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_replays_a_ruled_loft_through_three_sections() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // The 520 mm³ frustum and a 10 mm pyramid on its 4 mm top: 520 + 160/3 mm³.
+    let volume = volumes(&cli, &written(&ruled_loft_through_three_sections()).0);
+    assert_eq!(volume.len(), 1);
+    assert!(
+        (volume[0] - (520.0 + 160.0 / 3.0)).abs() < 1e-6,
+        "{volume:?}"
+    );
 }
 
 #[test]
@@ -4612,25 +4673,74 @@ fn unequal_two_sided_full_turns_map_without_an_angular_start() {
 }
 
 #[test]
-fn unequal_partial_and_overlapping_revolve_sides_are_refused() {
+fn unequal_two_sided_revolves_turn_each_side_as_the_source_does() {
     let _integration_test = crate::parallel_test();
-    for (first, second, reason) in [
-        (30.0_f64, 60.0_f64, "which way each side turns"),
-        (180.0, 270.0, "beyond a full turn"),
+    let cli = scoped_bodies_cli();
+    // The first angle turns by the right-hand rule about the axis, the second against it.
+    // About +Z the ring section at +X turns toward +Y, the sketch normal.
+    let half_diagonal = 10.0 * std::f64::consts::FRAC_1_SQRT_2;
+    for (axis, angle, angle2, y_range) in [
+        (1.0, "90 deg", "45 deg", [-half_diagonal, 10.0]),
+        (-1.0, "45 deg", "90 deg", [-10.0, half_diagonal]),
     ] {
-        let model = ring_history(json!({"kind": "two_sided",
-            "first": {"kind": "angle", "angle": first.to_radians()},
-            "second": {"kind": "angle", "angle": second.to_radians()}}));
-        let (_, report) = convert(
+        let mut model = ring_history(json!({"kind": "two_sided",
+            "first": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2},
+            "second": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_4}}));
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["definition"]["value"]["value"]["construction"]["value"]
+            ["axis"]["direction"] = json!({"x": 0.0, "y": 0.0, "z": axis});
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
             &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
         );
         assert!(
-            history_line(&report).contains(reason),
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
             "{}",
             history_line(&report)
         );
+        let revolve = &document["features"][1];
+        assert_eq!(revolve["angle"], angle);
+        assert_eq!(revolve["angle2"], angle2);
+        assert!(revolve.get("symmetric").is_none());
+        if let Some(cli) = &cli {
+            let bodies = bounds(cli, &written(&model).0);
+            assert_eq!(bodies.len(), 1);
+            let (low, high) = bodies[0];
+            assert!((low[1] - y_range[0]).abs() < 1e-3, "{low:?}");
+            assert!((high[1] - y_range[1]).abs() < 1e-3, "{high:?}");
+        }
+        let (_, older) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.44.0".parse().unwrap())),
+        );
+        assert!(
+            history_line(&older).contains("before SolidCraft 0.60.0"),
+            "{}",
+            history_line(&older)
+        );
     }
+}
+
+#[test]
+fn overlapping_revolve_sides_are_refused() {
+    let _integration_test = crate::parallel_test();
+    let model = ring_history(json!({"kind": "two_sided",
+        "first": {"kind": "angle", "angle": 180.0_f64.to_radians()},
+        "second": {"kind": "angle", "angle": 270.0_f64.to_radians()}}));
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("beyond a full turn"),
+        "{}",
+        history_line(&report)
+    );
 }
 
 #[test]
@@ -14545,6 +14655,314 @@ fn edge_flanges_refuse_bases_without_a_proven_rectangular_body() {
             history_line(&report).contains(reason),
             "{}",
             history_line(&report)
+        );
+    }
+}
+
+/// The edges of a 1 mm plate's top a wall in [`pad_wall`] can stand on.
+const FRONT: usize = 0;
+const RIGHT: usize = 1;
+const BACK: usize = 2;
+
+/// A plain 10 x 10 pad 1 mm deep, then a wall on its top `edges` as the FreeCAD reader states
+/// one: no rule and no thickness, a relief and a K-factor. `edit` changes the stated flange.
+fn pad_wall(edges: &[usize], edit: impl FnOnce(&mut Value)) -> Model {
+    let mut model = cube_with_history(1.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let state = "test:sheet:feature-input#wall";
+    let id = |edge: usize| format!("test:sheet:historical-edge#{edge}");
+    let faces = [
+        "test:sheet:historical-face#top",
+        "test:sheet:historical-face#rim",
+    ];
+    let point = |[x, y]: [f64; 2], z: f64| json!({"x": x, "y": y, "z": z});
+    let ends = [
+        [[0.0, 0.0], [10.0, 0.0]],
+        [[10.0, 0.0], [10.0, 10.0]],
+        [[10.0, 10.0], [0.0, 10.0]],
+    ];
+    let geometry: Vec<Value> = ends
+        .iter()
+        .enumerate()
+        .map(|(edge, [a, b])| {
+            json!({
+                "edge": id(edge), "start": point(*a, 1.0), "end": point(*b, 1.0),
+                "interior": point([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], 1.0),
+                "tangent": point([(b[0] - a[0]) / 10.0, (b[1] - a[1]) / 10.0], 0.0),
+                "supports": [], "faces": faces,
+            })
+        })
+        .collect();
+    let all: Vec<String> = (0..ends.len()).map(id).collect();
+    let picked: Vec<String> = edges.iter().map(|edge| id(*edge)).collect();
+    wire["model"]["feature_input_topologies"] = json!([{"id": state, "input_of": "f3d:model:feature#3", "edges": all, "faces": faces, "edge_geometry": geometry, "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Wall", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_edge_flange", "value": {"edges": {"kind": "historical", "value": {
+                    "state": state, "edges": picked, "native": "synthetic edge",
+                }}, "height": {"kind": "distance", "value": 20.0}, "angle": std::f64::consts::FRAC_PI_2, "height_datum": "outer_faces", "bend_position": "inside", "width": {"kind": "full_edge"}, "bend_radius": 0.5}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let sheet = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter_map(|feature| feature.pointer_mut("/definition/operation/value"))
+        .find(|value| value["kind"]["kind"] == "flange")
+        .unwrap();
+    sheet["kind"]["value"]["bend"]["relief"] = json!({
+        "shape": {"kind": "native", "value": "fcstd:Rectangle"},
+        "width": literal(0.8), "depth": literal(1.0),
+    });
+    sheet["native_options"] = json!({"fcstd:kfactor": {"kind": "real", "value": literal(0.4)}});
+    edit(sheet);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+fn literal(value: f64) -> Value {
+    json!({"kind": "literal", "value": value})
+}
+
+/// The wall's gaps from the start and end of its edge.
+fn wall_gaps(sheet: &mut Value, first: f64, second: f64) {
+    sheet["kind"]["value"]["width"] = json!({"kind": "from_ends",
+        "value": {"first": literal(first), "second": literal(second)}});
+}
+
+/// The automatic miter of walls at a common corner, `gap` back from it.
+fn wall_miter(sheet: &mut Value, gap: f64) {
+    for (name, value) in [
+        (
+            "AutoMiter",
+            json!({"kind": "bool", "value": {"kind": "literal", "value": true}}),
+        ),
+        ("minGap", json!({"kind": "length", "value": literal(gap)})),
+        (
+            "maxExtendDist",
+            json!({"kind": "length", "value": literal(5.0)}),
+        ),
+    ] {
+        sheet["native_options"][format!("fcstd:{name}")] = value;
+    }
+}
+
+#[test]
+fn a_wall_on_a_plain_pad_makes_the_pad_a_base_sheet() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+    let (document, report) = convert(&pad_wall(&[FRONT], |_| {}), &writer);
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let pad = &document["features"][1];
+    assert_eq!(pad["type"], "sheet_base");
+    assert_eq!(pad["name"], "Block");
+    assert_eq!(pad["profiles"], json!({"type": "all"}));
+    assert!(pad.get("flip").is_none() && pad.get("extent").is_none());
+    let rule = &document["sheet"]["rules"][0];
+    assert_eq!(pad["rule"], rule["name"]);
+    // The thickness is the pad's own depth, with the parameter where one drives it.
+    let (plain, _) = convert(&cube_with_history(1.0, first_profile(), None), &writer);
+    assert_eq!(
+        rule["thickness"],
+        plain["features"][1]["extent"]["distance"]
+    );
+    assert_eq!(rule["k_factor"], "0.4");
+    assert_eq!(rule["relief_width"], "Thickness");
+    let wall = &document["features"][2];
+    assert_eq!(wall["type"], "sheet_flange");
+    assert_eq!(wall["edges"], json!([[5.0, 0.0, 1.0]]));
+    assert_eq!(wall["height"], "20 mm");
+    assert_eq!(wall["position"], "inside");
+    for key in ["height_from", "start_setback", "bend_relief_shape"] {
+        assert!(wall.get(key).is_none(), "{key}");
+    }
+    let said = |text: &str| {
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains(text))
+    };
+    assert!(said("written as a base flange with the same profile"));
+    assert!(said("no relief is cut"));
+    assert!(!said("fcstd:kfactor"));
+}
+
+#[test]
+fn a_wall_keeps_its_height_datum_and_bend_position() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+    for (stated, written, degrees) in [
+        ("at_edge", "outside", 90.0_f64),
+        ("at_edge", "outside", 45.0),
+        ("tangent_to_side", "tangent", 120.0),
+        ("material_outside", "material_outside", 90.0),
+    ] {
+        let model = pad_wall(&[FRONT], |sheet| {
+            let data = &mut sheet["kind"]["value"];
+            data["position"] = json!(stated);
+            data["height_datum"] = json!("inner_sharp");
+            data["angle"] = literal(degrees.to_radians());
+        });
+        let (document, report) = convert(&model, &writer);
+        let wall = &document["features"][2];
+        assert_eq!(wall["position"], written, "{}", history_line(&report));
+        assert_eq!(wall["height_from"], "inner");
+    }
+}
+
+#[test]
+fn a_wall_between_gaps_cuts_its_stated_relief() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+    for edge in [FRONT, BACK] {
+        let (document, report) = convert(
+            &pad_wall(&[edge], |sheet| wall_gaps(sheet, 3.0, 2.0)),
+            &writer,
+        );
+        let wall = &document["features"][2];
+        assert_eq!(wall["start_setback"], "3 mm", "{}", history_line(&report));
+        assert_eq!(wall["end_setback"], "2 mm");
+        assert_eq!(wall["bend_relief_shape"], "rectangular");
+        let rule = &document["sheet"]["rules"][0];
+        assert_eq!(rule["relief_width"], "0.8 mm");
+        assert_eq!(rule["relief_depth"], "1 mm");
+    }
+}
+
+#[test]
+fn walls_mitered_at_a_corner_set_the_sheets_gap() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+    let (document, report) = convert(
+        &pad_wall(&[FRONT, RIGHT], |sheet| wall_miter(sheet, 0.5)),
+        &writer,
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let gap = document["sheet"]["rules"][0]["gap"].as_str().unwrap();
+    let gap: f64 = gap.strip_suffix(" mm").unwrap().parse().unwrap();
+    assert!((gap - 0.5 * 2.0_f64.sqrt()).abs() < 1e-9, "{gap}");
+    assert!(report.losses().iter().any(|loss| {
+        loss.detail.contains("fcstd:maxExtendDist") && !loss.detail.contains("fcstd:minGap")
+    }));
+}
+
+#[test]
+fn walls_solidcraft_cannot_hold_keep_the_pad_and_say_why() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+    let cases: Vec<(Model, &str)> = vec![
+        (
+            pad_wall(&[FRONT], |sheet| {
+                wall_gaps(sheet, 3.0, 2.0);
+                sheet["kind"]["value"]["bend"]["relief"]["shape"]["value"] = json!("fcstd:Round");
+            }),
+            "a round bend relief that is cut",
+        ),
+        (
+            pad_wall(&[FRONT], |sheet| wall_gaps(sheet, 0.5, 0.0)),
+            "than its bend relief is wide",
+        ),
+        (
+            pad_wall(&[FRONT, BACK], |sheet| wall_gaps(sheet, 3.0, 2.0)),
+            "several walls that stop short",
+        ),
+        (
+            pad_wall(&[FRONT, RIGHT], |_| {}),
+            "without a stated miter gap",
+        ),
+        (
+            pad_wall(&[FRONT, RIGHT], |sheet| {
+                wall_miter(sheet, 0.5);
+                sheet["kind"]["value"]["position"] = json!("at_edge");
+            }),
+            "walls mitered at a corner",
+        ),
+        (
+            pad_wall(&[FRONT], |sheet| {
+                sheet["kind"]["value"]["position"] = json!("tangent_to_side");
+                sheet["kind"]["value"]["angle"] = literal(1.0);
+            }),
+            "bend position",
+        ),
+    ];
+    for (model, reason) in cases {
+        let (document, report) = convert(&model, &writer);
+        assert!(
+            history_line(&report).contains(reason),
+            "{reason}: {}",
+            history_line(&report)
+        );
+        assert!(
+            !document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature["type"] == "sheet_base"),
+            "{reason}"
+        );
+        assert!(document.get("sheet").is_none(), "{reason}");
+    }
+}
+
+#[test]
+fn solidcraft_builds_walls_on_a_pad_with_the_expected_volume() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.60.0".parse().unwrap()
+    {
+        return;
+    }
+    // Plate 1 mm thick, inside radius 0.5: the bend takes 1.5 mm and its section is
+    // a quarter ring from 0.5 to 1.5 mm.
+    let bend = std::f64::consts::FRAC_PI_4 * (1.5 * 1.5 - 0.5 * 0.5);
+    let panel = 20.0 - 1.5;
+    let cases = [
+        (pad_wall(&[FRONT], |_| {}), 10.0 * (8.5 + bend + panel)),
+        (
+            pad_wall(&[FRONT], |sheet| {
+                sheet["kind"]["value"]["position"] = json!("at_edge");
+                sheet["kind"]["value"]["height_datum"] = json!("inner_sharp");
+            }),
+            10.0 * (10.0 + bend + panel + 1.0),
+        ),
+        (
+            pad_wall(&[FRONT], |sheet| wall_gaps(sheet, 3.0, 2.0)),
+            100.0 - 5.0 * 1.5 - 2.0 * 0.8 * 2.5 + 5.0 * (bend + panel),
+        ),
+        (
+            pad_wall(&[FRONT, RIGHT], |sheet| wall_miter(sheet, 0.5)),
+            8.5 * 8.5 + 2.0 * 8.5 * bend + 2.0 * (8.5 + 0.5 - 0.5) * panel,
+        ),
+    ];
+    for (index, (model, expected)) in cases.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let design = dir.path().join("wall.sc");
+        std::fs::write(&design, written(&model).0).unwrap();
+        let built = sheet_measurements(&cli, &design, &dir.path().join("wall.json"));
+        let volume = built["volume_mm3"].as_f64().unwrap();
+        assert!(
+            (volume - expected).abs() < 1e-4 * expected,
+            "case {index}: {volume} != {expected}"
         );
     }
 }
@@ -35251,11 +35669,18 @@ fn multi_side_tapers_require_052_and_preserve_travel() {
         let mut inner = unshared_value(&model.ir).unwrap();
         feature_row(&mut inner, "f3d:model:feature#2")["definition"]["value"]["value"]
             ["inner_wire_taper"] = json!("same_as_outer");
-        let inner = Model {
-            ir: common::legacy::from_str(&inner.to_string()).unwrap().into(),
-            ..model
-        };
-        let (_, report) = convert(&inner, &writer);
+        // The profile is one square, so the rule for inner wires applies to nothing.
+        let (document, _) = convert(&cube_model(&inner), &writer);
+        assert_eq!(document["features"][1]["extent"], expected);
+        inner["model"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(circle(5, [5.0, 5.0], 2.0));
+        inner["model"]["sketches"][0]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([{"entity": "f3d:model:sketch-entity#5", "reversed": false}]));
+        let (_, report) = convert(&cube_model(&inner), &writer);
         assert!(history_line(&report).contains("inner wires tapering as the outer wire"));
     }
 }

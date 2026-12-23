@@ -1321,11 +1321,40 @@ impl History {
                 }
             }
         }
+        // A sheet rule whose thickness names a renamed parameter follows it, under a name of its
+        // own: the parts of a design share rules by name.
+        let mut rules = BTreeMap::new();
+        for rule in &mut self.sheet_rules {
+            let Some(fields) = rule.as_object_mut() else {
+                continue;
+            };
+            let (Some(name), Some(thickness)) = (
+                fields.get("name").and_then(Value::as_str),
+                fields.get("thickness").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let new = params::rename_in(thickness, &renamed);
+            if new == thickness {
+                continue;
+            }
+            let own = name.replace(&format!("({thickness})"), &format!("({new})"));
+            rules.insert(name.to_owned(), own.clone());
+            fields.insert("name".to_owned(), Value::String(own));
+            fields.insert("thickness".to_owned(), Value::String(new));
+        }
         for feature in &mut self.features {
             order::shift_sketches(feature, offset);
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
+            if let Some(own) = fields
+                .get("rule")
+                .and_then(Value::as_str)
+                .and_then(|name| rules.get(name))
+            {
+                fields.insert("rule".to_owned(), Value::String(own.clone()));
+            }
             if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                 fields.insert("id".to_owned(), Value::from(id.saturating_add(offset)));
             }
@@ -1339,6 +1368,10 @@ impl History {
                 ("", "angle"),
                 ("", "pitch"),
                 ("", "turns"),
+                ("", "height"),
+                ("", "radius"),
+                ("", "start_setback"),
+                ("", "end_setback"),
             ] {
                 let slot = if parent.is_empty() {
                     fields.get_mut(key)
@@ -2139,7 +2172,9 @@ impl<'a> Context<'a> {
         let relief_width = self.source_length("BendReliefWidth");
         let gap = self.source_length("GapSize");
         if let Some(known) = self.sheet_rules.iter().find(|known| {
-            (known.thickness - thickness).abs() < 1e-9
+            known.thickness_expression.is_none()
+                && known.relief_depth.is_none()
+                && (known.thickness - thickness).abs() < 1e-9
                 && same(known.radius, radius)
                 && same(known.k_factor, k_factor)
                 && same(known.relief_width, relief_width)
@@ -2156,9 +2191,11 @@ impl<'a> Context<'a> {
         }
         self.sheet_rules.push(sheet::SheetRule {
             thickness,
+            thickness_expression: None,
             radius,
             k_factor,
             relief_width,
+            relief_depth: None,
             gap,
             tear_corner: false,
             name: name.clone(),
@@ -6774,7 +6811,7 @@ fn map_feature(
             hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
-        Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding),
+        Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding, report),
         Some("sheet_metal_base_flange") => {
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
         }
@@ -6782,7 +6819,7 @@ fn map_feature(
             sheet::contour_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
         }
         Some("sheet_metal_edge_flange") => {
-            sheet::edge_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
+            sheet::edge_flange(feature, definition, ctx, preceding, report).map(Mapped::Feature)
         }
         Some("sheet_fold") => {
             sheet::fold(feature, definition, ctx, preceding).map(Mapped::Feature)
@@ -7867,6 +7904,26 @@ mod tests {
         assert_eq!(equations[1]["y"], "Part_pitch");
         assert_eq!(history.features[1]["pitch"], "Part_pitch");
         assert_eq!(history.features[1]["turns"], "Part_pitch / 1 mm");
+    }
+
+    #[test]
+    fn a_sheet_rules_thickness_parameter_follows_assembly_renaming() {
+        let mut history = History {
+            params: vec![json!({"name":"gauge", "expr":"2 mm", "unit":"mm"})],
+            sheet_rules: vec![json!({"name":"Sheet 2 mm (gauge)", "thickness":"gauge"})],
+            features: vec![
+                json!({"id":1, "type":"sheet_base", "rule":"Sheet 2 mm (gauge)"}),
+                json!({"id":2, "type":"sheet_flange", "height":"gauge", "radius":"1 mm"}),
+            ],
+            ..History::default()
+        };
+        let mut taken = ["gauge".to_owned()].into_iter().collect();
+        history.relocate(10, 2, "Part", &mut taken);
+        assert_eq!(history.sheet_rules[0]["thickness"], "Part_gauge");
+        assert_eq!(history.sheet_rules[0]["name"], "Sheet 2 mm (Part_gauge)");
+        assert_eq!(history.features[0]["rule"], "Sheet 2 mm (Part_gauge)");
+        assert_eq!(history.features[1]["height"], "Part_gauge");
+        assert_eq!(history.features[1]["radius"], "1 mm");
     }
 
     #[test]

@@ -41,6 +41,22 @@ fn shell_keeps_removed_faces_and_wall_side() {
     );
 }
 #[test]
+fn shell_admits_only_the_plain_one_wall_offset() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let mode = |mode: i64| json!({"fcstd:Mode":{"kind":"integer","value":{"kind":"literal","value":mode}}});
+    let mut op = operands("shell");
+    op["face_meeting"] = json!("neighbours");
+    op["source_settings"] = mode(0);
+    let (row, _) = project("shell", &op, "f", &[state()], false, None, &binder).unwrap();
+    assert_eq!(row["value"]["outward"], false);
+    for (value, name) in [(1, "Pipe"), (2, "RectoVerso")] {
+        op["source_settings"] = mode(value);
+        let reason = project("shell", &op, "f", &[state()], false, None, &binder).unwrap_err();
+        assert!(reason.contains(name), "{reason}");
+    }
+}
+#[test]
 fn offset_keeps_signed_distance_in_move_face_row() {
     let design = json!({});
     let binder = Binder::new(&design);

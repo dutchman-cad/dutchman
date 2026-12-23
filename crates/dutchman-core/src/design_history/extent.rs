@@ -472,6 +472,49 @@ pub(super) fn plane(value: &Value) -> Result<Value, String> {
     )
 }
 
+/// The frame of the one datum plane a limit picks whole, as a `datum_plane` value. `None`
+/// for any other selection, which then has to name faces.
+pub(super) fn datum_plane(selection: &Value, plan: &super::Plan) -> Option<Result<Value, String>> {
+    let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if pick.pointer("/target/kind").and_then(Value::as_str) != Some("datum")
+        || pick.pointer("/target/value/part").is_some()
+    {
+        return None;
+    }
+    let id = pick.pointer("/target/value/feature")?.as_str()?;
+    let frame = || -> Result<Value, String> {
+        let _: cadmpeg_ir::design::selection::SetSelection =
+            serde_json::from_value(selection.clone())
+                .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
+        // `native` names the source property that holds the link: provenance only.
+        super::ops::refuse_stated(selection, &["at", "picks", "native"], &[])?;
+        super::ops::refuse_stated(pick, &["target"], &[])?;
+        if !matches!(
+            selection.pointer("/at/kind").and_then(Value::as_str),
+            Some("input" | "current")
+        ) {
+            return Err(
+                "its limit plane is picked in an earlier state, which is not supported yet".into(),
+            );
+        }
+        let datum = plan
+            .features
+            .get(id)
+            .ok_or("its limit plane is not in the design history")?;
+        let row = super::datum::project_in(datum, plan)?;
+        if kind(&row) != Some("datum_plane") {
+            return Err("its limit datum is not a plane".into());
+        }
+        let frame = row
+            .pointer("/value/frame")
+            .ok_or("its limit plane has no frame")?;
+        Ok(json!({"kind":"datum_plane","value":frame}))
+    };
+    Some(frame())
+}
+
 /// Current face picks are passed to the mapper, which proves their earlier-body
 /// placement. Never substitute current geometry for a historical input selection.
 pub(super) fn faces(
@@ -1260,6 +1303,15 @@ pub(super) fn extrude_selected(
                 ))
             }
         };
+        if kind(&face) == Some("datum_plane") {
+            if offset != 0.0 {
+                return Err("an offset from a datum plane limit is not supported yet".into());
+            }
+            return Ok(
+                json!({"termination":{"kind":"to_plane","plane":payload(&face),
+                "native":"design datum plane limit"}}),
+            );
+        }
         if kind(&face) == Some(PINNED_PLANE) {
             let mut termination = json!({"kind":"to_plane", "plane":face.get("plane"),
                 "native":"design pinned face plane"});

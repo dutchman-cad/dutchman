@@ -3,13 +3,14 @@
 //! A loft through sketch profiles maps when SolidCraft builds the same shape from it: open,
 //! with no degree limit, through two to fifty sections (several may be profiles of one
 //! sketch), guided by at most two rails of sketch curves or one-curve whole sketches (not by
-//! a centerline). A ruled loft maps through two sections without rails, where SolidCraft's loft
-//! is ruled too. A surface loft becomes a SolidCraft surface loft (walls only, a new surface
-//! body). A first or last section of a solid loft that is a point (a position or a vertex)
-//! becomes a sketch holding that point, written just before the loft, since SolidCraft takes a
-//! loft's point end as a sketch point. A loft of a thin wall takes two closed section sketches
-//! written just before it (`thin_loft`). Edge and face simplification after the loft changes no
-//! shape and is left to SolidCraft.
+//! a centerline). A ruled loft maps without rails: through two sections SolidCraft's loft is
+//! ruled too, and a solid one through more becomes one two-section loft per pair of
+//! neighboring sections, each combined with the last. A surface loft becomes a SolidCraft
+//! surface loft (walls only, a new surface body). A first or last section of a solid loft that
+//! is a point (a position or a vertex) becomes a sketch holding that point, written just
+//! before the loft, since SolidCraft takes a loft's point end as a sketch point. A loft of a
+//! thin wall takes two closed section sketches written just before it (`thin_loft`). Edge and
+//! face simplification after the loft changes no shape and is left to SolidCraft.
 
 use serde_json::{json, Value};
 
@@ -139,9 +140,14 @@ pub(crate) fn map(
         return Err("a loft needs between two and fifty sections".to_owned());
     }
     // SolidCraft rules a loft between two sections and runs one smooth surface through
-    // three or more, so a ruled loft is the same shape only through two, without rails.
-    if ruled && sources.len() > 2 {
-        return Err("ruled lofts through more than two sections are not mapped yet".to_owned());
+    // three or more, so a longer ruled loft is written as a loft per pair of neighbors.
+    let segmented = ruled && sources.len() > 2;
+    if segmented && surface {
+        return Err(
+            "ruled surface lofts through more than two sections are not mapped yet: \
+                    the pieces would be separate surface bodies"
+                .to_owned(),
+        );
     }
     if ruled && !rails.is_empty() {
         return Err("ruled lofts along guide rails are not mapped yet".to_owned());
@@ -312,6 +318,28 @@ pub(crate) fn map(
     } else {
         first_body(operation(definition.get("op"))?, ctx)
     };
+    if segmented {
+        match operation {
+            "join" | "cut" => {}
+            // The later pieces join whatever they touch: only this loft's own body is there.
+            "new_body" if !ctx.builds => {}
+            "new_body" => {
+                return Err(
+                    "a ruled loft through more than two sections that starts a new \
+                            body beside earlier ones is not mapped yet: its pieces could join \
+                            them"
+                        .to_owned(),
+                )
+            }
+            _ => {
+                return Err(
+                    "ruled lofts through more than two sections that intersect are not \
+                            mapped yet"
+                        .to_owned(),
+                )
+            }
+        }
+    }
     let body_names = body_names(feature, ctx, operation);
 
     let id = ctx.id();
@@ -340,7 +368,76 @@ pub(crate) fn map(
         || definition.get("native_option_names").is_some()
         || definition.get("unstated_body").is_some();
     preceding.extend(apex_sketches);
+    if segmented {
+        return Ok(segments(feature, out, ctx, preceding));
+    }
     Ok(out)
+}
+
+/// Writes the ruled loft `whole` as one loft per pair of neighboring sections. The pieces
+/// before the last go to `preceding`; the last is returned under the feature's own name.
+/// A later pattern or mirror of the source loft repeats every piece.
+fn segments(
+    feature: &Value,
+    mut whole: Value,
+    ctx: &mut Context,
+    preceding: &mut Vec<Value>,
+) -> Value {
+    let sections = whole
+        .get("sections")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let base = whole
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("Loft")
+        .to_owned();
+    let later = if whole.get("operation").and_then(Value::as_str) == Some("cut") {
+        "cut"
+    } else {
+        "join"
+    };
+    let pieces = sections.len().saturating_sub(1);
+    let mut names = Vec::with_capacity(pieces);
+    for (index, pair) in sections
+        .windows(2)
+        .take(pieces.saturating_sub(1))
+        .enumerate()
+    {
+        let mut piece = whole.clone();
+        if let Some(fields) = piece.as_object_mut() {
+            fields.insert("id".to_owned(), json!(ctx.id()));
+            fields.insert(
+                "name".to_owned(),
+                json!(format!("{base} segment {}", index + 1)),
+            );
+            fields.insert("sections".to_owned(), json!(pair));
+            if index > 0 {
+                fields.insert("operation".to_owned(), json!(later));
+                fields.remove("body_names");
+            }
+        }
+        let unique = ctx.unique_name(&piece, preceding.iter());
+        if let Some(fields) = piece.as_object_mut() {
+            fields.insert("name".to_owned(), json!(unique));
+        }
+        names.push(unique);
+        preceding.push(piece);
+    }
+    if let Some(fields) = whole.as_object_mut() {
+        fields.insert(
+            "sections".to_owned(),
+            json!(sections.get(pieces.saturating_sub(1)..).unwrap_or_default()),
+        );
+        fields.insert("operation".to_owned(), json!(later));
+        fields.remove("body_names");
+    }
+    names.push(ctx.unique_name(&whole, preceding.iter()));
+    if let Some(id) = feature.get("id").and_then(Value::as_str) {
+        ctx.pattern_features.insert(id.to_owned(), names);
+    }
+    whole
 }
 
 #[cfg(test)]

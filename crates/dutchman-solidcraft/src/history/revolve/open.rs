@@ -314,7 +314,13 @@ pub(super) fn map(
     let meridian = Meridian::holding(frame, line, &entities)?;
     let entities = off_axis(&entities, &meridian);
 
-    let (mut angle, symmetric) = turn(construction.get("extent"), ctx)?;
+    let (mut angle, symmetric, other_side) = turn(construction.get("extent"), ctx)?;
+    if other_side.is_some() {
+        return Err(
+            "unequal two-sided revolves of an open profile are not mapped yet (their sweep side is not proven)"
+                .to_owned(),
+        );
+    }
     let mut bound = None;
     if !symmetric && TAU - angle.abs() > FULL_TURN {
         // SolidCraft's positive angle turns a profile towards the sketch normal.

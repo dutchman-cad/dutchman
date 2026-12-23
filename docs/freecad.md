@@ -77,9 +77,13 @@ container.
   axis direction, when the selected profile bounds prove one side of the axis (see
   [revolve coverage](guide.md)). Through-all holes omit their inactive drill point on every
   supported target. Blind and to-face entry recesses keep their point on SolidCraft 0.22.1
-  and newer. Thicknesses (shells), bounded entry recesses with drill points on older
-  targets, and unproven revolution sweep sides stop the history; the original geometry
-  stays visible, and the report names the first blocker.
+  and newer. Bounded entry recesses with drill points on older targets and unproven
+  revolution sweep sides stop the history; the original geometry stays visible, and the
+  report names the first blocker.
+  A Thickness in Skin mode with the Intersection join and Intersection off becomes a shell.
+  The Pipe and RectoVerso modes, the Arc join, and Intersection on stop the history.
+  `AllowMultiFace` on a pipe changes nothing when its profile is one face; with a profile
+  that is not proved to be one face, the pipe stops the history.
 
 Hidden container visibility takes precedence over a child's own shown flag, including
 nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.
@@ -93,6 +97,15 @@ Other uses keep the history flattened with a specific placement reason.
 A simple binder over a resolved construction plane can likewise be carried in its attached
 sketches. A binder used by a later feature remains a blocker when its source geometry
 reference is not resolved; the report says `a binder used by a later feature is not mapped yet`.
+A Body that starts with a copy of another object's shape (a base feature, as made from another
+Body, a part's stored solid, or a pattern) keeps its later steps. The copy comes over as an
+imported solid: the shape the document stores for that step, with its placement, not a live
+link to the source, and the report names the source. Copies of copies and several copies of
+one object each take their own stored shape. When later steps follow and the document keeps no
+single solid for the copy as it was before them, the step is refused and the original geometry
+stays. A copy does not lift the one-timeline limit: where a document's Bodies are separate
+timelines of one part, only one of them has its history rebuilt.
+
 A linked copy in another modeling root keeps the earlier primary history as a partial
 history; the other root retains its original geometry.
 
@@ -133,7 +146,12 @@ Dutchman preserves those edges when it removes the hidden intermediate shapes. I
 straight edges and open circular arcs only when their midpoint identifies exactly one edge
 on SolidCraft's replay at that step, with matching ends and length. An ambiguous pick, a
 missing base shape or another unsupported curve stops the editable prefix, with the
-reason reported. When targeting SolidCraft 0.44.1 or newer, a closed circular rim
+reason reported. A picked face stands for its boundary edges, and `UseAllEdges` for every
+edge of the base shape. A seam, and an edge where planes or cylinders run on tangentially,
+is passed over, as there is nothing to blend. Each remaining edge needs the same proof. A
+face or base shape with an edge whose geometry isn't stored is refused, and so is
+`UseAllEdges` when the input holds several solid bodies or the base isn't the step just
+before. When targeting SolidCraft 0.44.1 or newer, a closed circular rim
 also maps if its seam, opposite midpoint, and tangent describe a circle, and rebuilt arc
 pieces cover that circle exactly once on one body. The proof compares plane, radius, and
 angular coverage rather than seam endpoints, then picks each rebuilt piece. An additional
@@ -433,11 +451,11 @@ Body. Examples include:
 - Source selections that aren't resolved, profiles picked by a point inside them, and sketches
   with text, conic curves, or a constraint the macro doesn't draw.
 - Intersect operations, and combines across bodies.
-- Extrudes with a thin wall or taper, or from or to a point or face, and counterbored,
-  countersunk, or face-ended holes.
+- Extrudes with a thin wall or taper, or from or to a point or face that the source does not
+  resolve, and counterbored, countersunk, or face-ended holes.
 - Sweeps along body edges or a 3D sketch; fixed-orientation, guided, twisted, scaled, or
-  binormal sweeps and lofts; lofts ending at a point; coils about an axis other than Z; and hollow coils beside other
-  bodies.
+  binormal sweeps and lofts; lofts ending at a point; coils about an axis other than Z; and
+  hollow coils beside other bodies.
 - Patterns of bodies, along a path, in two directions, or centered on their original.
 
 A hole's thread label and the curves of a 3D sketch are left out of a part that is otherwise

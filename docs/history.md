@@ -806,6 +806,10 @@ Bézier spline pieces, up to 200 pieces, sharing their endpoints. Uniform spline
 spline. Profiles and sweep paths select the entire chain; constraints that cannot apply to
 a chain are left out with an Info message. A loft whose section or guide rail uses such a
 chain is not mapped yet: more edges in a section would make a different lofted surface.
+A ruled solid loft through more than two sections is written as one two-section loft for each
+pair of neighboring sections, named "... segment N" but for the last, which keeps the feature's
+name. A later mirror or pattern of the loft repeats all of them. A FreeCAD solid loft section
+stored as one edge of a sketch is read as that sketch's one closed outline.
 A loft section that takes several loops of one sketch (the whole sketch, or a list of its
 profiles) is not mapped yet either: the source can loft the filled outer loop where the loops
 read as a ring, so whether an inner loop is a hole is not known.
@@ -870,7 +874,8 @@ is at the selected edge. It needs SolidCraft 0.60 or newer; older targets keep t
 report the reason, because their other placements put the wall somewhere else. SolidCraft
 measures a flange height from where the outer faces meet, so a height measured from the inner
 faces is written as the equal outer height, without a link to its parameter. A stated K-factor
-must be the base sheet's. Partial widths, object-ended heights, adjacent/tangent bend placement,
+must be the base sheet's. Partial widths and tangent bend placement (except the FreeCAD walls
+below), object-ended heights, adjacent bend placement,
 flanges flipped to the other side of the sheet, and flanges after a cut or another shape change keep the
 geometry and report the reason. Final-body edges alone never select a flange.
 A flange's height, angle, and radius can be read from a file whose edge for it was not. Dutchman
@@ -906,7 +911,20 @@ inside bend radius, and any supplied K-factor become a separate sheet rule. A fl
 own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
-with SolidCraft's own bend radius in its rule. A symmetric
+with SolidCraft's own bend radius in its rule.
+
+A wall FreeCAD's sheet metal add-on made stands on an ordinary pad. When cadmpeg states such a
+wall as a flange and the target is SolidCraft 0.60 or newer, the pad is written as a base flange
+with the same profile and thickness, and the wall as an edge flange on it. This happens only when
+the pad is the one body so far, a plain rectangle with a one-way fixed or parameter-driven depth,
+and the wall's edge is proven to lie between its cap and its side. A pad depth driven by a
+parameter keeps it. The rebuilt shape must match the original. A wall that stops short of its
+edge's ends keeps both gaps and its rectangular relief; round reliefs that are cut, gaps narrower
+than the relief, and gaps on several edges are not supported yet. Walls mitered at a corner map at
+90 degrees inside the sheet's edges. The K-factor, a cut relief, and the miter gap become fixed
+numbers in the sheet's rule, and the report says so.
+
+A symmetric
 width is one sweep to both sides of the profile, on SolidCraft 0.60.0 or newer. A width that differs
 to each side is one sweep from a copy of the profile at the far side; editing the original profile
 sketch doesn't change the copy, and such a flange stays editable only when it rebuilds the
