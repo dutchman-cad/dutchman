@@ -331,15 +331,11 @@ fn diagonal((low, high): Corners) -> f64 {
         .sqrt()
 }
 
-/// Compares the bodies the source stores after a step with the replay's there. The source's
-/// list can leave bodies out, so a replay with more is no difference. One with fewer is, unless
-/// the number of stored bodies is no evidence. A stored body of several pieces can be several
-/// bodies in the replay, since STEP brings each piece in by itself, so no difference is certain
-/// with one.
 /// Whether the stored state proves that no hole was filled: every body agrees in shape, and
-/// both sides say its face count. A filled hole can be too small a volume to see.
+/// both sides say its face count. A filled hole can be too small a volume to see. A count the
+/// source gives only as a range proves nothing: the missing face can be the hole's.
 pub(crate) fn proves_holes(stored: &StoredStep, replayed: &[Replayed]) -> bool {
-    stored.bodies.iter().all(|body| body.faces.is_some())
+    stored.bodies.iter().all(|body| body.faces.is_some_and(|(joined, stored)| joined == stored))
         && replayed.iter().all(|body| body.faces.is_some())
         && compare(stored, replayed) == Agreement::Matches { shape: true }
 }
@@ -379,6 +375,11 @@ fn equal_solids(want: &[Replayed], got: &[Replayed]) -> bool {
     })
 }
 
+/// Compares the bodies the source stores after a step with the replay's there. The source's
+/// list can leave bodies out, so a replay with more is no difference. One with fewer is, unless
+/// the number of stored bodies is no evidence. A stored body of several pieces can be several
+/// bodies in the replay, since STEP brings each piece in by itself, so no difference is certain
+/// with one.
 pub(crate) fn compare(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     match compare_whole(stored, replayed) {
         Agreement::Differs(_) if stored.bodies.iter().any(|body| body.pieces > 1) => {
@@ -512,6 +513,8 @@ mod tests {
         assert!(!equal_solids(&[unknown], &[replayed]));
         assert!(!equal_solids(&[replayed], &[unknown]));
         stored.faces = None;
+        assert!(!proves_holes(&state(&stored), &[replayed]));
+        stored.faces = Some((6, 7));
         assert!(!proves_holes(&state(&stored), &[replayed]));
         stored.faces = Some((6, 6));
         assert!(proves_holes(&state(&stored), &[replayed]));
