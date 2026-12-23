@@ -4441,7 +4441,7 @@ mod tests {
                 }},
                 "unit": [{"symbol":"mm", "power":1}],
                 "definition": {"kind":"expression", "value": {"kind":"neutral", "value": {
-                    "text":"5 mm", "refs":[], "measures":[]
+                    "text":"5[mm]", "refs":[], "measures":[]
                 }}},
                 "value": {"kind":"number", "value":5.0},
                 "native_options": {}, "source_settings": {}

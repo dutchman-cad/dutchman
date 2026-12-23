@@ -3676,7 +3676,7 @@ fn each_remaining_taper_refusal_names_what_is_missing() {
         ),
         (
             json!({"end":lit(json!(0.1)),"neutral":"origin",
-                "holes":{"kind":"angles","value":{"end":lit(json!(0.2))}}}),
+                "holes":{"kind":"angles","end":lit(json!(0.2))}}),
             "inner loops their own angles",
         ),
     ] {
@@ -5645,13 +5645,7 @@ fn open_join_sides_reach_the_projected_row() {
 
 #[test]
 fn solidworks_imported_uses_ordinal_state_or_safe_final_body() {
-    let imported = || {
-        feature(
-            1,
-            "Imported",
-            json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
-        )
-    };
+    let imported = || feature(1, "Imported", native("sldprt:Imported"));
     for ir in [
         design_only(vec![imported()], vec![], None),
         with_final_cube(design_only(vec![imported()], vec![], None)),
@@ -5670,11 +5664,7 @@ fn solidworks_imported_uses_ordinal_state_or_safe_final_body() {
 fn solidworks_imported_refuses_a_changed_final_body() {
     let ir = design_only(
         vec![
-            feature(
-                1,
-                "Imported",
-                json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
-            ),
+            feature(1, "Imported", native("sldprt:Imported")),
             feature(2, "Cut", extrude(1, Some(blind(2.0)), cut())),
         ],
         vec![],
@@ -5713,11 +5703,7 @@ fn solidworks_imported_final_body_survives_later_independent_body() {
     use cadmpeg_ir::design::refs::EntityRef;
     let mut ir = design_only(
         vec![
-            feature(
-                1,
-                "Imported",
-                json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
-            ),
+            feature(1, "Imported", native("sldprt:Imported")),
             feature(2, "Separate", extrude(1, Some(blind(2.0)), new_body())),
         ],
         vec![],
