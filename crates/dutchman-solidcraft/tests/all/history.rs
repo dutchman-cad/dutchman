@@ -3079,6 +3079,14 @@ fn written(model: &Model) -> (Vec<u8>, Report) {
 }
 
 fn helical_history(change: impl FnOnce(&mut Value)) -> Model {
+    helical_history_in(change, |_| {})
+}
+
+/// `helical_history` with a change to the rest of the model as well.
+fn helical_history_in(
+    change: impl FnOnce(&mut Value),
+    surroundings: impl FnOnce(&mut Value),
+) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
@@ -3111,6 +3119,7 @@ fn helical_history(change: impl FnOnce(&mut Value)) -> Model {
         "tolerance": 0.0001, "allow_multi_profile_faces": false
     }}}}});
     change(&mut m["features"][1]["definition"]["value"]["operation"]["value"]);
+    surroundings(m);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
@@ -3296,21 +3305,21 @@ fn helical_turn_parameters_drive_the_replayed_coil() {
 
 /// A flat spiral of a 2 mm round section that starts 10 mm from the axis: 5 mm pitch, 2 turns.
 fn spiral_history(left: bool) -> Model {
-    let model = helical_history(|d| {
-        d["op"] = json!("new_body");
-        d["construction"]["law"] = json!("pitch_turns_angle");
-        d["construction"]["travel"] = json!({"kind": "radial", "height": 10.0});
-        d["construction"]["turns"] = json!(2.0);
-        d["construction"]["left_handed"] = json!(left);
-    });
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let m = &mut wire["model"];
-    m["sketches"][0]["placement"]["frame"]["normal"] = json!({"x": 0.0, "y": -1.0, "z": 0.0});
-    m["parameters"][2]["expression"] = json!("2");
-    m["parameters"][2]["value"]["value"] = json!(2.0);
-    let mut model = model;
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    helical_history_in(
+        |d| {
+            d["op"] = json!("new_body");
+            d["construction"]["law"] = json!("pitch_turns_angle");
+            d["construction"]["travel"] = json!({"kind": "radial", "height": 10.0});
+            d["construction"]["turns"] = json!(2.0);
+            d["construction"]["left_handed"] = json!(left);
+        },
+        |m| {
+            m["sketches"][0]["placement"]["frame"]["normal"] =
+                json!({"x": 0.0, "y": -1.0, "z": 0.0});
+            m["parameters"][2]["expression"] = json!("2");
+            m["parameters"][2]["value"]["value"] = json!(2.0);
+        },
+    )
 }
 
 #[test]

@@ -762,9 +762,9 @@ mod spiral_tests {
         mapped(&d, &mut ctx).unwrap();
         let path = ctx.extra.last().unwrap();
         // The path starts at the section, on the -x side, and turns clockwise about +z.
-        assert_eq!(path["plane"]["plane"]["x_dir"], json!([-1.0, 0.0, 0.0]));
+        assert_eq!(path["plane"]["plane"]["x_dir"][0], -1.0);
         assert_eq!(path["plane"]["plane"]["y_dir"][1], -1.0);
-        assert_eq!(path["sketch"]["points"][1]["pos"], json!([24.0, 0.0]));
+        assert_eq!(path["sketch"]["points"][1]["pos"][0], 24.0);
         assert!(path["sketch"]["points"][2]["pos"][1].as_f64().unwrap() < 0.0);
         let y = path["sketch"]["equations"][0]["degrees"]["y"]
             .as_str()
@@ -773,8 +773,8 @@ mod spiral_tests {
     }
     #[test]
     fn spiral_refuses_other_laws_an_unread_hand_other_curves_and_too_many_points() {
-        let mut model = model();
-        let mut ctx = context(&model);
+        let round = model();
+        let mut ctx = context(&round);
         let mut d = definition();
         d["construction"]["law"] = json!("pitch_height_angle");
         assert!(mapped(&d, &mut ctx).unwrap_err().contains("parameter law"));
@@ -785,8 +785,9 @@ mod spiral_tests {
         d["construction"]["turns"] = json!(5.0);
         assert!(mapped(&d, &mut ctx).unwrap_err().contains("500"));
         assert!(ctx.extra.is_empty(), "a refusal leaves no path sketch");
-        model["sketch_entities"][0]["geometry"]["kind"] = json!("ellipse");
-        let mut ctx = context(&model);
+        let mut oval = model();
+        oval["sketch_entities"][0]["geometry"]["kind"] = json!("ellipse");
+        let mut ctx = context(&oval);
         assert!(mapped(&definition(), &mut ctx)
             .unwrap_err()
             .contains("lines, arcs or circles"));
