@@ -1065,7 +1065,7 @@ fn onshape_assembly(
     let parts = placed_parts(&model.ir, &studios, &template, report)?;
     let assembly = crate::assembly::onshape(&model, &parts, report)?;
     // The holder must not write cadmpeg's geometry or history a second time.
-    model.ir = cadmpeg_ir::CadIr::empty();
+    *model.ir = cadmpeg_ir::CadIr::empty();
     model.fidelity = None;
     model.source_step = None;
     model.assembly = Some(assembly);

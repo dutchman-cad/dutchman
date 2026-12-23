@@ -1134,7 +1134,7 @@ fn a_start_offset_bound_to_a_parameter_keeps_the_parameter() {
         let mut wire = serde_json::to_value(&model.ir).unwrap();
         wire["design"]["features"][1]["definition"]["operation"]["value"]["origin"] =
             json!({"kind":"offset","value":{"kind":binding,"value":common::parameter_id(2)}});
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let doc = write_synthetic(&model, &mut report);
         let extrude = doc["features"]
             .as_array()
@@ -1166,7 +1166,7 @@ fn a_start_offset_bound_to_a_parameter_that_is_zero_keeps_its_name_and_sign() {
             ));
         wire["design"]["features"][1]["definition"]["operation"]["value"]["origin"] =
             json!({"kind":"offset","value":{"kind":binding,"value":common::parameter_id(5)}});
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let doc = write_synthetic(&model, &mut report);
         let extrude = doc["features"]
             .as_array()

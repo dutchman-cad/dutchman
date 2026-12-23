@@ -14143,7 +14143,7 @@ fn two_flange_steps() -> Model {
     second["definition"]["value"]["value"]["edges"]["value"]["edges"] =
         json!(["test:sheet:historical-edge#back"]);
     m["features"].as_array_mut().unwrap().push(second);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -43736,7 +43736,7 @@ fn without_body_kinds(mut model: Model, edit: impl FnOnce(&mut Value)) -> Model 
         records["shells"][0]["unstated"] = json!("members");
         edit(records);
     }
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 
@@ -43783,7 +43783,7 @@ fn custom_feature_first(stored: bool) -> Model {
             }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
         }),
     );
-    model.ir = common::legacy::from_value(wire).unwrap();
+    *model.ir = common::legacy::from_value(wire).unwrap();
     let Some(mut records) = records else {
         return model;
     };
@@ -43798,7 +43798,7 @@ fn custom_feature_first(stored: bool) -> Model {
         .unwrap();
     records["of"]["value"]["value"]["value"] = custom["id"].clone();
     design["evaluations"] = json!([records]);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     without_body_kinds(model, |_| {})
 }
 

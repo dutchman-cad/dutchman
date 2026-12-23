@@ -1115,11 +1115,11 @@ pub(super) fn freeze_custom(feature: &Value, ctx: &mut Context) -> Result<(Value
         .find(|(known, _)| *known == body.id)
         .map(|(_, name)| name.clone());
     let kept = if added {
-        unique_name(&body, ctx)
+        unique_name(body.name.as_deref(), ctx)
     } else {
         known
             .or_else(|| names.first().cloned())
-            .unwrap_or_else(|| unique_name(&body, ctx))
+            .unwrap_or_else(|| unique_name(body.name.as_deref(), ctx))
     };
     if replaces {
         let id = ctx.id();

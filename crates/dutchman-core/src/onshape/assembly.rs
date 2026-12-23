@@ -132,7 +132,7 @@ pub(super) fn read(
     assembly.joint_notes = mates.notes;
     let mut model = template;
     // The holder must not write cadmpeg's geometry/history a second time.
-    model.ir = cadmpeg_ir::CadIr::empty();
+    *model.ir = cadmpeg_ir::CadIr::empty();
     model.assembly = Some(assembly);
     Ok(model)
 }
