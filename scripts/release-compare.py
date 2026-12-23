@@ -169,8 +169,11 @@ def convert(program, design, threads):
     if solidcraft:
         # The system's own figure is the largest process of all, which can be SolidCraft.
         peak = max((mb for is_solidcraft, _, mb in samples.values() if not is_solidcraft), default=0) or peak
+    # Below zero when Dutchman ended without waiting for a SolidCraft it started, as a run stopped
+    # with exit 2 can: the system's figure then lacks that process, so Dutchman's own is unknown.
+    own_cpu = usage.ru_utime + usage.ru_stime - solidcraft_cpu
     return {
-        'cpu': round(max(usage.ru_utime + usage.ru_stime - solidcraft_cpu, 0), 2),
+        'cpu': round(own_cpu, 2) if own_cpu >= 0 else None,
         'peak_mb': peak,
         'solidcraft_cpu': round(solidcraft_cpu, 2),
         'solidcraft_peak_mb': max((mb for _, _, mb in solidcraft), default=0),
@@ -254,7 +257,11 @@ def judge(old, new, limit, cpu_slack, memory_slack):
         return DIFFERENT, notes
     verdict = OK
     for label, key, unit, slack in (('CPU', 'cpu', 's', cpu_slack), ('memory', 'peak_mb', 'MB', memory_slack)):
-        before, after = (min(run[key] for run in runs if ending(run) in shared) for runs in (old, new))
+        before, after = (min((run[key] for run in runs if ending(run) in shared and run[key] is not None),
+                             default=None) for runs in (old, new))
+        if before is None or after is None:
+            notes.append(f'{label} not judged: no run could be counted')
+            continue
         ratio = f'{after / before:.2f} times' if before else 'no ratio'
         over = after > limit * before and after - before > slack
         notes.append(f'{label} {before} {unit} to {after} {unit}, {ratio}' + (' (over)' if over else ''))

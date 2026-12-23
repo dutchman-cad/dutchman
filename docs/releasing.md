@@ -200,8 +200,9 @@ them the newest or the default. Published changelog entries are not checked.
    entry (use `--date YYYY-MM-DD` to override today), review it, add any known issue, and stage
    the deleted fragments. It follows the release tag, so it builds nothing.
 
-In short: bump pull request, notes pull request, CPU and memory comparison, `vX.Y.Z-rc.1`, fixes,
-and `rc.2`, `vX.Y.Z` on the chosen candidate's commit, draft in about five minutes, publish, fold the CHANGELOG.
+In short: bump pull request, notes pull request, the comparison with the last release,
+`vX.Y.Z-rc.1`, fixes, and `rc.2`, `vX.Y.Z` on the chosen candidate's commit, draft in about five
+minutes, publish, fold the CHANGELOG.
 
 If a release cannot be drafted because its candidate files are gone (they expire after 30
 days) or the candidate run cannot be used, tag a new candidate on the commit, wait for it to

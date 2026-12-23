@@ -159,6 +159,29 @@ class ReleaseCompareTests(unittest.TestCase):
         self.assertIn('the --new program is missing', errors.getvalue())
         self.assertFalse((self.folder / 'old.count').exists())
 
+    def test_own_cpu_below_zero_is_not_counted(self):
+        def unwaited(root, samples, done):
+            # A SolidCraft that was sampled, but whose time the system never added to Dutchman's.
+            samples[-1] = (True, 500.0, 10)
+            done.wait()
+
+        program = self.program('new', [{'error': {'message': 'not supported yet'}}])
+        with mock.patch.object(COMPARE, 'watch', unwaited):
+            run = COMPARE.convert(program, self.design, 1)
+        self.assertEqual(run['exit'], 2)
+        self.assertIsNone(run['cpu'])
+
+    def test_a_run_without_its_own_cpu_is_not_judged_on_cpu(self):
+        def run(cpu):
+            return {'cpu': cpu, 'peak_mb': 100, 'solidcraft_cpu': 0, 'exit': 2, 'wrote': False,
+                    'mode': None, 'rebuilt': None, 'memory_stop': None}
+
+        for old, new in ((None, 60), (60, None)):
+            with self.subTest(old=old, new=new):
+                verdict, notes = COMPARE.judge([run(old)], [run(new)], 1.2, 5, 200)
+                self.assertEqual(verdict, COMPARE.OK)
+                self.assertIn('CPU not judged: no run could be counted', notes)
+
     def test_every_memory_message_is_read(self):
         for message, held, free in (
             (low_memory(20, 1)['error']['message'], 20.0, 1.0),
