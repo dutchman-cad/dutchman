@@ -861,6 +861,116 @@ fn material_lost_in_the_middle_of_a_history_stops_it_there() {
     }
 }
 
+/// Answers every step with the same bodies, so no step after the first changes anything.
+#[derive(Debug)]
+struct Unchanging {
+    bodies: Value,
+    batch: bool,
+}
+impl SolidCraftEvaluator for Unchanging {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.batch
+    }
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(json!({"bodies": self.bodies, "timeline": []}))
+    }
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        _: Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        assert!(self.batch);
+        Ok(commands
+            .iter()
+            .map(|_| json!({"bodies": self.bodies, "timeline": []}))
+            .collect())
+    }
+}
+
+/// Two 10 mm cubes, 50 mm apart, of which the replay changes neither: its third edit, a
+/// Boolean of the kind `operation`, was given the wrong one. `volumes`: the first cube's in the
+/// source after each step.
+fn wrong_body_walk(operation: &str, volumes: [f64; 3], batch: bool) -> StateWalk {
+    use dutchman_core::design_history::states::measures::StoredBox;
+    let (model, step, mut history) = stated_fixture();
+    history.features[2]["operation"] = json!(operation);
+    for (row, volume) in volumes.into_iter().enumerate() {
+        set_volume(&mut history, row, Some(volume));
+        let state = history.stored_states.get_mut(&row).unwrap();
+        let mut second = state.bodies[0].clone();
+        let bounds = ([50.0, 0.0, 0.0], [60.0, 10.0, 10.0]);
+        second.id = "synthetic:body#2".into();
+        second.bounds = Some(StoredBox {
+            outer: bounds,
+            inner: Some(bounds),
+        });
+        second.volume = Some((1000.0, 0.0));
+        second.centroid = Some(([55.0, 5.0, 5.0], 0.0));
+        state.bodies.push(second);
+    }
+    let cube = |x: f64| {
+        json!({"volume_mm3": 1000.0, "center_of_mass": [x + 5.0, 5.0, 5.0],
+            "bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 10.0]}})
+    };
+    SolidCraftWriter::new()
+        .evaluator(std::sync::Arc::new(Unchanging {
+            bodies: json!([cube(0.0), cube(50.0)]),
+            batch,
+        }))
+        .target_version(Some(SolidCraftVersion::default()))
+        .state_walk(&model, &history, &step)
+}
+
+#[test]
+fn a_cut_on_the_wrong_body_stops_the_history_at_the_cut() {
+    for batch in [false, true] {
+        for (operation, what, after) in [
+            // Too small a change for the state after the cut alone to show it: without the state
+            // before it, the history stopped only at the next step.
+            ("cut", "cut", 999.95),
+            ("cut", "cut", 800.0),
+            ("join", "join", 1000.05),
+            ("intersect", "intersection", 800.0),
+        ] {
+            let found = wrong_body_walk(operation, [1000.0, after, 700.0], batch);
+            let (source, reason) = found.stop.unwrap();
+            assert_eq!(source, 1, "{operation} {after}, batch {batch}: {reason}");
+            assert!(
+                reason.contains(&format!(
+                    "Synthetic edit 3: this {what} changes nothing in the rebuilt design, but in \
+                     the source it changes a body's volume from 1000.000000 mm³ to {after:.6} mm³"
+                )),
+                "{reason}"
+            );
+        }
+        // Nothing after the cut differs enough to be noticed either.
+        let found = wrong_body_walk("cut", [1000.0, 999.95, 999.95], batch);
+        assert_eq!(found.stop.unwrap().0, 1);
+    }
+}
+
+#[test]
+fn a_cut_that_removes_nothing_in_the_source_either_stays() {
+    for batch in [false, true] {
+        let found = wrong_body_walk("cut", [1000.0; 3], batch);
+        assert_eq!(found.stop, None);
+        assert_eq!(confirmed(&found), [0, 1, 2]);
+        // A later difference is the later step's.
+        let found = wrong_body_walk("cut", [1000.0, 1000.0, 700.0], batch);
+        let (source, reason) = found.stop.unwrap();
+        assert_eq!(source, 2);
+        assert!(
+            reason.contains("Synthetic edit 4: body differs"),
+            "{reason}"
+        );
+        // An edit that is no Boolean is judged by the state after it alone.
+        let found = wrong_body_walk("new_body", [1000.0, 999.95, 999.95], batch);
+        assert_eq!(found.stop, None);
+    }
+}
+
 #[test]
 fn an_outside_cut_whose_stored_state_disagrees_is_proved_without_it() {
     use history::infer::{Fit, Measure};
@@ -957,5 +1067,121 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
         assert_eq!(compared.confirmed, confirmed.into_iter().collect());
         let unsure: &[&str] = if walk.is_some() { &["Mirror"] } else { &[] };
         assert_eq!(compared.unsure, unsure);
+    }
+}
+
+/// Answers every design with this one body.
+#[derive(Debug)]
+struct OneBody(Value);
+impl SolidCraftEvaluator for OneBody {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(json!({"bodies": [self.0], "timeline": []}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands are needed".into())
+    }
+}
+
+/// A 10 mm square face with round holes of 1 mm radius, extruded by 10 mm or turned once about
+/// an axis 5 mm beside it. The holes lie symmetrically, so a filled one moves no center and
+/// changes no box: only the volume and the face count tell.
+#[test]
+fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
+    use std::f64::consts::PI;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Known {
+        Shape,
+        VolumeAtTheSteps,
+        VolumeAtTheEnd,
+        PlaceAtTheSteps,
+        PlaceAtTheEnd,
+    }
+    let said = |revolve: bool, holes: u32, filled: bool, known: Known| {
+        let (model, step, mut history) = stated_fixture();
+        // The volume one square millimeter of the face makes, and the faces of a full body.
+        let (kind, high, sweep, sides, area) = if revolve {
+            ("revolve", [10.0, 15.0, 15.0], 20.0 * PI, 4, 800.0 * PI)
+        } else {
+            ("extrude", [10.0; 3], 10.0, 6, 600.0)
+        };
+        let low = if revolve {
+            [0.0, -15.0, -15.0]
+        } else {
+            [0.0; 3]
+        };
+        let center = [0, 1, 2].map(|k: usize| f64::midpoint(low[k], high[k]));
+        let volume = |holes: u32| (100.0 - PI * f64::from(holes)) * sweep;
+        let made = if filled { 0 } else { holes };
+        let body = json!({"volume_mm3": volume(made), "center_of_mass": center,
+            "faces": sides + made, "area_mm2": area, "bbox": {"min": low, "max": high}});
+        for feature in &mut history.features {
+            feature["type"] = json!(kind);
+        }
+        let shape = known == Known::Shape;
+        for state in history.stored_states.values_mut() {
+            let stored = &mut state.bodies[0];
+            let bounds = stored.bounds.as_mut().unwrap();
+            (bounds.outer, bounds.inner) = ((low, high), Some((low, high)));
+            let measured = shape || known == Known::VolumeAtTheSteps;
+            stored.volume = measured.then_some((volume(holes), 0.0));
+            stored.centroid = measured.then_some((center, 0.0));
+            let sides = u64::from(sides + holes);
+            stored.faces = shape.then_some((sides, sides));
+        }
+        if matches!(known, Known::VolumeAtTheEnd | Known::PlaceAtTheEnd) {
+            history.stored_states.clear();
+        }
+        let measured = shape || known == Known::VolumeAtTheEnd;
+        history.stored_bodies.insert(
+            4,
+            vec![verify::StoredBody {
+                lengths: Some([0, 1, 2].map(|k: usize| high[k] - low[k])),
+                center,
+                exact: true,
+                volume: measured.then(|| volume(holes)),
+                faces: measured.then(|| u64::from(sides + holes)),
+            }],
+        );
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(OneBody(body)))
+            .target_version(Some(SolidCraftVersion::default()));
+        let mut mapping = history::map(&model, &mut Report::default(), writer.resolved_version());
+        mapping.result = Ok(history);
+        let check = writer
+            .partial(
+                &model,
+                &mut mapping,
+                &step,
+                None,
+                &mut Report::default(),
+                None,
+            )
+            .unwrap();
+        format!("{check:?}")
+    };
+    let says_match = |said: &str| said.contains("the bodies they make match the ones");
+    for revolve in [false, true] {
+        for holes in [1, 2] {
+            for known in [
+                Known::Shape,
+                Known::VolumeAtTheSteps,
+                Known::VolumeAtTheEnd,
+                Known::PlaceAtTheSteps,
+                Known::PlaceAtTheEnd,
+            ] {
+                let filled = said(revolve, holes, true, known);
+                assert!(
+                    !says_match(&filled),
+                    "revolve {revolve}, {holes} holes, {known:?}: {filled}"
+                );
+                // The right body is said to match where its shape is known, and only there.
+                let right = said(revolve, holes, false, known);
+                assert_eq!(
+                    says_match(&right),
+                    !matches!(known, Known::PlaceAtTheSteps | Known::PlaceAtTheEnd),
+                    "revolve {revolve}, {holes} holes, {known:?}: {right}"
+                );
+            }
+        }
     }
 }
