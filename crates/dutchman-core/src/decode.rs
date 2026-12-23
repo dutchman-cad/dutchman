@@ -1078,26 +1078,41 @@ fn refuse_left_out_options(
     }
     let mut features = serde_json::to_value(&ir.design.features)
         .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
-    for row in features.as_array_mut().into_iter().flatten() {
-        let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
-        let Some(step) = steps.iter().find(|step| {
-            text("native_ref") == Some(step.feature.as_str())
-                || text("name") == Some(step.step.as_str())
-        }) else {
-            continue;
+    let Some(rows) = features.as_array_mut() else {
+        return Ok(());
+    };
+    for step in steps {
+        // The id names one step. A display name can name several, or none when it is empty.
+        let key = cadmpeg_ir::ids::IdentityKey::encode_key_text(&step.feature).to_string();
+        let same = |row: &serde_json::Value| {
+            let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
+            text("id").is_some_and(|id| crate::design_history::names_step(id, &key))
+                || text("native_ref") == Some(step.feature.as_str())
         };
+        let known = rows.iter().any(same);
         let reason = format!(
             "cadmpeg's history leaves out its option {}, which is not supported yet",
             step.option
         );
-        if let Some(settings) = row
-            .pointer_mut("/definition/operation/value/source_settings")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            settings.insert(
-                "dutchman:projection_refusal".into(),
-                serde_json::json!({"kind":"text","value":{"kind":"literal","value":reason}}),
-            );
+        for row in rows.iter_mut() {
+            let name = row.get("name").and_then(serde_json::Value::as_str);
+            let meant = if known {
+                same(row)
+            } else {
+                name == Some(step.step.as_str())
+            };
+            if !meant {
+                continue;
+            }
+            if let Some(settings) = row
+                .pointer_mut("/definition/operation/value/source_settings")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                settings.insert(
+                    "dutchman:projection_refusal".into(),
+                    serde_json::json!({"kind":"text","value":{"kind":"literal","value":&reason}}),
+                );
+            }
         }
     }
     ir.design.features = serde_json::from_value(features)
@@ -4651,6 +4666,49 @@ mod tests {
             "content":{"kind":"embedded","data":
                 base64::engine::general_purpose::STANDARD.encode(bytes)}
         })
+    }
+
+    #[cfg(feature = "onshape")]
+    #[test]
+    fn a_left_out_option_stops_its_own_step_and_no_other_of_its_name() {
+        use crate::onshape::shared::LeftOutOption;
+        let fillet = |key: &str, name: &str| {
+            serde_json::json!({"id":format!("onshape:design:feature#{key}"),"name":name,
+                "definition":{"operation":{"kind":"fillet","value":{
+                    "sets":[],"controls":{"corners":[],"limits":[],"transitions":[]},
+                    "native_options":{},"source_settings":{}}}}})
+        };
+        let mut ir = cadmpeg_ir::CadIr::empty();
+        ir.design.features = serde_json::from_value(serde_json::json!([
+            fillet("plain", "Fillet"),
+            fillet("smooth", "Fillet"),
+            // The codec shows the id of a step that has no name.
+            fillet("unnamed", "unnamed"),
+        ]))
+        .unwrap();
+        let left_out = |feature: &str, step: &str| LeftOutOption {
+            feature: feature.into(),
+            step: step.into(),
+            option: "smoothCorners",
+        };
+        super::refuse_left_out_options(
+            &mut ir,
+            &[left_out("smooth", "Fillet"), left_out("unnamed", "")],
+        )
+        .unwrap();
+        let rows = serde_json::to_value(&ir.design.features).unwrap();
+        let refused: Vec<bool> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                row.pointer(
+                    "/definition/operation/value/source_settings/dutchman:projection_refusal",
+                )
+                .is_some()
+            })
+            .collect();
+        assert_eq!(refused, [false, true, true]);
     }
 
     #[cfg(feature = "onshape")]
