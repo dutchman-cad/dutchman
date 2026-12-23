@@ -974,6 +974,51 @@ mod tests {
     }
 
     #[test]
+    fn releasing_display_meshes_keeps_the_projected_history() {
+        use crate::design_history::{tests as design, PROJECTION_CALLS};
+        let mut source = cube();
+        source.ir = design::with_final_cube(design::block(Some(design::blind(5.0)))).into();
+        let target = "synthetic:display:tessellation#triangle";
+        source.ir.model.tessellations.push(
+            cadmpeg_ir::tessellation::Tessellation::new(
+                target.try_into().unwrap(),
+                cadmpeg_ir::tessellation::TessellationMesh::List {
+                    vertices: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+                        .map(|[x, y]| cadmpeg_ir::math::Point3::new(x, y, 0.0))
+                        .to_vec(),
+                    triangles: vec![[0, 1, 2]],
+                },
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        source.ir.model.appearance_bindings.push(
+            serde_json::from_value(json!({
+                "id": "synthetic:display:binding#mesh",
+                "target": {"entity": {"kind": "tessellation", "value": target}},
+                "appearance": "synthetic:display:appearance#paint", "channels": {}
+            }))
+            .unwrap(),
+        );
+        let calls = || PROJECTION_CALLS.with(Cell::get);
+        let before = calls();
+        let kept = source.ir.keep_history();
+        assert!(kept.rows().is_some());
+        // A part is released while it is decoded and again when it is read as a part.
+        for _ in 0..2 {
+            release_solidworks_display(&mut source, &mut Report::default());
+            assert!(source.ir.model.tessellations.is_empty());
+            assert!(source.ir.model.appearance_bindings.is_empty());
+            assert_eq!(source.ir.history().rows(), kept.rows());
+        }
+        assert_eq!(calls(), before + 1);
+        // A projection of the document without the meshes gives the same rows.
+        source.ir.release_history();
+        assert_eq!(source.ir.history().rows(), kept.rows());
+        assert_eq!(calls(), before + 2);
+    }
+
+    #[test]
     fn display_meshes_are_released_without_changing_exact_geometry_or_history() {
         use cadmpeg_ir::math::Point3;
         use cadmpeg_ir::tessellation::{Tessellation, TessellationMesh};
