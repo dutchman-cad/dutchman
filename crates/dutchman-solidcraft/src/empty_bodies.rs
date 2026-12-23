@@ -5,13 +5,17 @@
 //! SolidCraft lists both with no bounding box, and neither evaluation nor inspection says which
 //! faces a body it can't measure has: `model.faces` does. Which STEP item a body came from is
 //! found by opening each import alone, with every item named after its record.
+//!
+//! A box that is only a point or a line holds nothing either; a flat surface's box does. A STEP
+//! item without any face needs no SolidCraft to be seen ([`drop_bare`]). When leaving bodies out
+//! leaves a design without features, it is refused ([`nothing_left`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::time::Duration;
 
-use dutchman_core::{MissingGeometry, Report, Severity, Stage};
-use serde_json::{json, Value};
+use dutchman_core::{Error, MissingGeometry, Report, Severity, Stage};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::{container::Container, step, SolidCraftEvaluator};
@@ -19,10 +23,30 @@ use crate::{container::Container, step, SolidCraftEvaluator};
 /// The most imports opened alone to find their empty bodies.
 const MAX_IMPORTS: usize = 64;
 
-/// Whether a body may be without any geometry: no bounding box, and either no faces or a body
-/// SolidCraft could not measure at all. [`Seen`] tells the two apart.
-pub(crate) fn is_suspect(faces: Option<u64>, has_box: bool, unmeasured: bool) -> bool {
-    !has_box && (faces == Some(0) || (faces.is_none() && unmeasured))
+/// A box side below this, in millimeters, has no size.
+const NO_SIZE: f64 = 1e-9;
+
+const LEFT_OUT: &str = "geometry/empty-body-left-out";
+
+const EXPORT_STEP: &str = "export STEP from the source program and convert that";
+
+/// Whether a box is more than a point or a line: at least two of its sides have a size.
+pub(crate) fn has_extent(low: &[f64], high: &[f64]) -> bool {
+    low.iter()
+        .zip(high)
+        .filter(|(low, high)| (**high - **low).abs() > NO_SIZE)
+        .count()
+        >= 2
+}
+
+/// Whether a body may be without any geometry: a box that is a point or a line, or no box and
+/// either no faces or a body SolidCraft could not measure at all. `extent` is [`has_extent`] of
+/// its box, when it has one. [`Seen`] tells them apart.
+pub(crate) fn is_suspect(faces: Option<u64>, extent: Option<bool>, unmeasured: bool) -> bool {
+    match extent {
+        Some(extent) => !extent,
+        None => faces == Some(0) || (faces.is_none() && unmeasured),
+    }
 }
 
 /// What an evaluation says of one body, or of all the bodies made of one STEP item.
@@ -30,15 +54,27 @@ pub(crate) fn is_suspect(faces: Option<u64>, has_box: bool, unmeasured: bool) ->
 struct Seen {
     /// The faces SolidCraft states; `None` when it doesn't say.
     faces: Option<u64>,
-    has_box: bool,
+    /// [`has_extent`] of its box; `None` without one.
+    extent: Option<bool>,
     unmeasured: bool,
+}
+
+/// The corner `end` of an evaluated body's box.
+fn corner(body: &Value, end: &str) -> Option<Vec<f64>> {
+    let corner = body.get("bbox")?.get(end)?.as_array()?;
+    corner.iter().map(Value::as_f64).collect()
 }
 
 impl Seen {
     fn of(body: &Value) -> Self {
         Self {
             faces: body.get("faces").and_then(Value::as_u64),
-            has_box: body.get("bbox").is_some_and(|bbox| !bbox.is_null()),
+            // A box whose corners can't be read is not claimed to have no size.
+            extent: body.get("bbox").filter(|bbox| !bbox.is_null()).map(|_| {
+                corner(body, "min")
+                    .zip(corner(body, "max"))
+                    .is_none_or(|(low, high)| has_extent(&low, &high))
+            }),
             unmeasured: body
                 .get("error")
                 .and_then(Value::as_str)
@@ -47,17 +83,24 @@ impl Seen {
     }
 
     fn suspect(self) -> bool {
-        is_suspect(self.faces, self.has_box, self.unmeasured)
+        is_suspect(self.faces, self.extent, self.unmeasured)
     }
 
-    /// SolidCraft states that there is nothing: no box and no faces.
+    fn has_box(self) -> bool {
+        self.extent == Some(true)
+    }
+
+    /// SolidCraft states that there is nothing: a box without size, or no box and no faces.
     fn proven_empty(self) -> bool {
-        !self.has_box && self.faces == Some(0)
+        match self.extent {
+            Some(extent) => !extent,
+            None => self.faces == Some(0),
+        }
     }
 
-    /// Without a box, and either unmeasured or stated to have no faces.
+    /// Without a box of any size, and either unmeasured or proven empty.
     fn unplaced(self) -> bool {
-        !self.has_box && (self.unmeasured || self.faces == Some(0))
+        !self.has_box() && (self.unmeasured || self.proven_empty())
     }
 
     /// Whether this shows everything `before` did, and something more: a box, or more faces.
@@ -66,9 +109,9 @@ impl Seen {
         match before.faces {
             Some(was) => {
                 let now = self.faces.unwrap_or(0);
-                (now >= was && self.has_box) || now > was
+                (now >= was && self.has_box()) || now > was
             }
-            None => self.has_box,
+            None => self.has_box(),
         }
     }
 
@@ -78,7 +121,7 @@ impl Seen {
                 .faces
                 .zip(other.faces)
                 .map(|(one, two)| one.saturating_add(two)),
-            has_box: self.has_box || other.has_box,
+            extent: self.extent.max(other.extent),
             unmeasured: self.unmeasured || other.unmeasured,
         }
     }
@@ -142,13 +185,16 @@ impl Filled {
         for body in &self.bodies {
             let Body { name, faces, .. } = body;
             if body.left_out {
+                let why = if *faces == 0 {
+                    "it has no faces".to_owned()
+                } else {
+                    format!("SolidCraft shows no geometry for its {faces} faces, as written or as surfaces; not supported yet")
+                };
                 say(
                     Severity::Dropped,
                     name,
-                    "geometry/empty-body-left-out",
-                    format!(
-                        "body \"{name}\" is left out: SolidCraft shows none of its {faces} faces, as written or as surfaces; not supported yet"
-                    ),
+                    LEFT_OUT,
+                    format!("body \"{name}\" is left out: {why}. To get it, {EXPORT_STEP}"),
                 );
             } else {
                 let shown = body.shown.map_or_else(String::new, |shown| {
@@ -159,7 +205,7 @@ impl Filled {
                     name,
                     "geometry/empty-body-surfaces",
                     format!(
-                        "SolidCraft showed no geometry for body \"{name}\", so its faces are written as separate open surfaces, not a solid{shown}. Check them against the source"
+                        "SolidCraft showed no geometry for body \"{name}\", so its faces are written as separate open surfaces, not a solid{shown}. For the solid, {EXPORT_STEP}"
                     ),
                 );
             }
@@ -170,7 +216,7 @@ impl Filled {
                 name,
                 "geometry/body-not-measured",
                 format!(
-                    "SolidCraft can't measure body \"{name}\", so nothing confirms that it matches the source; it is kept as written. Check it against the source"
+                    "SolidCraft can't measure body \"{name}\", so nothing confirms that it matches the source; it is kept as written. To get a body that can be checked, {EXPORT_STEP}"
                 ),
             );
         }
@@ -302,6 +348,190 @@ fn probe(
     Some(Probe { items, notes })
 }
 
+/// The imports of `doc` that are not suppressed: where each is, its id, and its STEP.
+fn imports(doc: &Value) -> Vec<(usize, u64, String)> {
+    rows(doc, "features")
+        .enumerate()
+        .filter(|(_, feature)| {
+            feature.get("type").and_then(Value::as_str) == Some("import")
+                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        })
+        .filter_map(|(at, feature)| {
+            Some((
+                at,
+                feature.get("id")?.as_u64()?,
+                feature.get("step_blob")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+type Archive<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
+
+/// The STEP text stored at `path`, within the import limit.
+fn step_text(archive: &mut Archive<'_>, path: &str) -> Option<String> {
+    let mut text = String::new();
+    archive
+        .by_name(path)
+        .ok()?
+        .take(step::MAX_STEP_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() <= step::MAX_STEP_BYTES).then_some(text)
+}
+
+/// The import's body names, when it names each of its items.
+fn body_names<'a>(feature: &'a Map<String, Value>, items: &[step::Item]) -> Option<&'a Vec<Value>> {
+    feature
+        .get("body_names")
+        .and_then(Value::as_array)
+        .filter(|names| names.len() == items.len())
+}
+
+/// What the design calls the body of item `index`.
+fn body_name(feature: &Map<String, Value>, items: &[step::Item], index: usize) -> String {
+    let name = body_names(feature, items)
+        .and_then(|names| names.get(index)?.as_str())
+        .or_else(|| items.get(index).map(|item| item.name.as_str()))
+        .unwrap_or_default();
+    if name.trim().is_empty() {
+        feature
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Import")
+            .to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Points the import at `written`, its STEP without the items of `remove`.
+fn replace_step(
+    feature: &mut Map<String, Value>,
+    items: &[step::Item],
+    remove: &BTreeSet<u64>,
+    written: String,
+    blobs: &mut BTreeMap<String, Vec<u8>>,
+) {
+    let kept = body_names(feature, items).map(|names| {
+        names
+            .iter()
+            .zip(items)
+            .filter(|(_, item)| !remove.contains(&item.id))
+            .map(|(name, _)| name.clone())
+            .collect()
+    });
+    if let Some(kept) = kept {
+        feature.insert("body_names".to_owned(), Value::Array(kept));
+    }
+    let digest: String = Sha256::digest(written.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let path = format!("blobs/{digest}.step");
+    feature.insert("step_blob".to_owned(), Value::String(path.clone()));
+    blobs.insert(path, written.into_bytes());
+}
+
+/// Takes the features `removed` out of `doc` and its timeline groups.
+fn drop_features(doc: &mut Value, removed: &BTreeSet<u64>) -> Option<()> {
+    let gone = |id: Option<u64>| id.is_some_and(|id| removed.contains(&id));
+    doc.get_mut("features")?
+        .as_array_mut()?
+        .retain(|feature| !gone(feature.get("id").and_then(Value::as_u64)));
+    if let Some(groups) = doc.get_mut("timeline_groups").and_then(Value::as_array_mut) {
+        for group in groups.iter_mut() {
+            if let Some(features) = group.get_mut("features").and_then(Value::as_array_mut) {
+                features.retain(|id| !gone(id.as_u64()));
+            }
+        }
+        groups.retain(|group| rows(group, "features").next().is_some());
+    }
+    Some(())
+}
+
+/// `design` without the imported solids and surface models that hold no face at all, which the
+/// STEP itself shows, so this needs no SolidCraft. `None` when there are none.
+pub(crate) fn drop_bare(design: &[u8]) -> Option<Filled> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(design)).ok()?;
+    let mut doc: Value = serde_json::from_reader(archive.by_name("document.json").ok()?).ok()?;
+    let mut blobs = BTreeMap::new();
+    let mut found = Vec::new();
+    let mut removed_features = BTreeSet::new();
+    for (at, id, path) in imports(&doc) {
+        let Some(text) = step_text(&mut archive, &path) else {
+            continue;
+        };
+        let bare = step::bare_items(&text);
+        if bare.is_empty() {
+            continue;
+        }
+        let Some((items, written)) =
+            step::items(&text).zip(step::restate_items(&text, &BTreeSet::new(), &bare, false))
+        else {
+            continue;
+        };
+        let feature = doc
+            .get_mut("features")?
+            .as_array_mut()?
+            .get_mut(at)?
+            .as_object_mut()?;
+        for (index, item) in items.iter().enumerate() {
+            if bare.contains(&item.id) {
+                found.push(Body {
+                    name: body_name(feature, &items, index),
+                    faces: 0,
+                    shown: None,
+                    left_out: true,
+                    solid: item.solid,
+                });
+            }
+        }
+        if items.iter().all(|item| bare.contains(&item.id)) {
+            removed_features.insert(id);
+        } else {
+            replace_step(feature, &items, &bare, written, &mut blobs);
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    drop_features(&mut doc, &removed_features)?;
+    Some(Filled {
+        bytes: Some(crate::opening::replace_document(archive, &doc, &blobs).ok()?),
+        bodies: found,
+        unmeasured: Vec::new(),
+    })
+}
+
+/// Refuses a design that has no feature left once its bodies without geometry are left out.
+pub(crate) fn nothing_left(design: &[u8], report: &Report) -> Result<(), Error> {
+    let names: Vec<String> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(LEFT_OUT))
+        .map(|loss| format!("\"{}\"", loss.subject))
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let empty = zip::ZipArchive::new(Cursor::new(design))
+        .ok()
+        .and_then(|mut archive| {
+            let doc: Value =
+                serde_json::from_reader(archive.by_name("document.json").ok()?).ok()?;
+            let empty = rows(&doc, "features").next().is_none();
+            Some(empty)
+        });
+    if empty != Some(true) {
+        return Ok(());
+    }
+    Err(Error::NoGeometry(format!(
+        "nothing is left to write: no geometry can be written for {}; {EXPORT_STEP}",
+        names.join(", ")
+    )))
+}
+
 /// What to do with `design`'s bodies that may be empty; `None` when it lists none, with no run
 /// beyond the evaluation the checks already make of it. `timeout` bounds each run and,
 /// together, the search.
@@ -317,20 +547,7 @@ pub(crate) fn fill(
     let started = dutchman_core::time::Instant::now();
     let mut archive = zip::ZipArchive::new(Cursor::new(design)).ok()?;
     let mut doc: Value = serde_json::from_reader(archive.by_name("document.json").ok()?).ok()?;
-    let imports: Vec<(usize, u64, String)> = rows(&doc, "features")
-        .enumerate()
-        .filter(|(_, feature)| {
-            feature.get("type").and_then(Value::as_str) == Some("import")
-                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-        })
-        .filter_map(|(at, feature)| {
-            Some((
-                at,
-                feature.get("id")?.as_u64()?,
-                feature.get("step_blob")?.as_str()?.to_owned(),
-            ))
-        })
-        .collect();
+    let imports = imports(&doc);
     // SolidCraft says on an import what it could not make of it; without that, look at all.
     let warned: BTreeSet<u64> = rows(&result, "timeline")
         .filter(|row| {
@@ -353,15 +570,9 @@ pub(crate) fn fill(
         if started.elapsed() >= timeout {
             break;
         }
-        let mut text = String::new();
-        let read = archive
-            .by_name(&path)
-            .ok()?
-            .take(step::MAX_STEP_BYTES as u64 + 1)
-            .read_to_string(&mut text);
-        if read.is_err() || text.len() > step::MAX_STEP_BYTES {
+        let Some(text) = step_text(&mut archive, &path) else {
             continue;
-        }
+        };
         let Some(items) = step::items(&text) else {
             continue;
         };
@@ -431,30 +642,12 @@ pub(crate) fn fill(
             .as_array_mut()?
             .get_mut(at)?
             .as_object_mut()?;
-        let names = feature
-            .get("body_names")
-            .and_then(Value::as_array)
-            .filter(|names| names.len() == items.len())
-            .cloned();
-        let feature_name = feature
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("Import")
-            .to_owned();
         for (index, item) in items.iter().enumerate() {
             if !surfaces.contains(&item.id) && !remove.contains(&item.id) {
                 continue;
             }
-            let name = names
-                .as_ref()
-                .and_then(|names| names.get(index)?.as_str())
-                .unwrap_or(&item.name);
             found.push(Body {
-                name: if name.trim().is_empty() {
-                    feature_name.clone()
-                } else {
-                    name.to_owned()
-                },
+                name: body_name(feature, &items, index),
                 faces: item.faces as u64,
                 shown: shown.get(&item.id).copied().flatten(),
                 left_out: remove.contains(&item.id),
@@ -465,32 +658,12 @@ pub(crate) fn fill(
             removed_features.insert(id);
             continue;
         }
-        if let Some(names) = names {
-            let kept: Vec<Value> = names
-                .into_iter()
-                .zip(&items)
-                .filter(|(_, item)| !remove.contains(&item.id))
-                .map(|(name, _)| name)
-                .collect();
-            feature.insert("body_names".to_owned(), Value::Array(kept));
-        }
-        let digest: String = Sha256::digest(written.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let path = format!("blobs/{digest}.step");
-        feature.insert("step_blob".to_owned(), Value::String(path.clone()));
-        blobs.insert(path, written.into_bytes());
+        replace_step(feature, &items, &remove, written, &mut blobs);
     }
     let bytes = if found.is_empty() {
         None
     } else {
-        doc.get_mut("features")?.as_array_mut()?.retain(|feature| {
-            !feature
-                .get("id")
-                .and_then(Value::as_u64)
-                .is_some_and(|id| removed_features.contains(&id))
-        });
+        drop_features(&mut doc, &removed_features)?;
         Some(crate::opening::replace_document(archive, &doc, &blobs).ok()?)
     };
     let last = match &bytes {

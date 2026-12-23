@@ -147,6 +147,53 @@ pub(crate) fn items(text: &str) -> Option<Vec<Item>> {
     )
 }
 
+/// Whether `text` holds an empty list closing a record, as a shell or surface model without
+/// faces does.
+fn closes_an_empty_list(text: &str) -> bool {
+    text.match_indices('(').any(|(at, _)| {
+        text.get(at..)
+            .and_then(|rest| rest.strip_prefix('('))
+            .and_then(|rest| rest.trim_start().strip_prefix(')'))
+            .is_some_and(|rest| rest.trim_start().starts_with(')'))
+    })
+}
+
+/// The solids and surface models of `text` that hold no face: each of their shells is there and
+/// lists nothing. A face of a kind this module does not know still counts as one.
+pub(crate) fn bare_items(text: &str) -> BTreeSet<u64> {
+    // Most files have no empty list at all, and need no parsing.
+    if !closes_an_empty_list(text) {
+        return BTreeSet::new();
+    }
+    let Some(step) = parse(text) else {
+        return BTreeSet::new();
+    };
+    let bare_shell = |id: &u64| {
+        step.records.get(id).is_some_and(|shell| {
+            ["CLOSED_SHELL", "OPEN_SHELL"].contains(&shell.kind())
+                && shell.refs().is_empty()
+                && closes_an_empty_list(shell.text)
+        })
+    };
+    step.records
+        .iter()
+        .filter(|(_, record)| record.is_item())
+        .filter(|(_, record)| {
+            let shells = record.refs();
+            if shells.is_empty() {
+                return closes_an_empty_list(record.text);
+            }
+            shells.iter().all(|shell| match step.records.get(shell) {
+                Some(oriented) if oriented.kind() == "ORIENTED_CLOSED_SHELL" => {
+                    oriented.refs().iter().all(bare_shell)
+                }
+                _ => bare_shell(shell),
+            })
+        })
+        .map(|(id, _)| *id)
+        .collect()
+}
+
 /// The inside of the first string of `definition`.
 fn quoted(definition: &str) -> Option<Range<usize>> {
     let start = definition.find('\'')?.checked_add(1)?;
@@ -336,6 +383,19 @@ mod tests {
         assert_eq!(surfaces.matches("= EDGE_CURVE('',#").count(), 2);
         assert_eq!(surfaces.matches("= VERTEX_POINT('',#20)").count(), 2);
         assert_eq!(items(&surfaces).unwrap()[0].faces, 2);
+    }
+
+    #[test]
+    fn only_an_item_whose_shells_list_nothing_is_bare() {
+        assert!(bare_items(TWO_FACES).is_empty());
+        let text = TWO_FACES.replace(
+            "ENDSEC;END",
+            "#30=CLOSED_SHELL('',());#31=MANIFOLD_SOLID_BREP('None',#30);\
+#32=SHELL_BASED_SURFACE_MODEL('Nothing',( ));#33=OPEN_SHELL('',(#40));\
+#34=SHELL_BASED_SURFACE_MODEL('Unknown face',(#33));#35=MANIFOLD_SOLID_BREP('Gone',#99);\
+ENDSEC;END",
+        );
+        assert_eq!(bare_items(&text), BTreeSet::from([31, 32]));
     }
 
     #[test]
