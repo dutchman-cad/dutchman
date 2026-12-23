@@ -64,6 +64,7 @@ enum Read<'r> {
     Flats(usize),
     Hole(usize),
     MayHoldBodies(usize),
+    SplitKeep(usize),
     Step(usize),
     Seeds(&'r str),
     Producer(&'r str),
@@ -159,6 +160,11 @@ pub(super) fn read(
         if plan.joins_unread_targets(id) {
             reads.push((index.nearest_visit(id), Read::MayHoldBodies(at)));
         }
+        if operation(plan, id).is_some_and(|step| body::curve_split_target(step).is_some()) {
+            // A sketch before the split stores no state: its input is then the state before that.
+            let visit = index.input_visit(id).max(index.step_visit(id));
+            reads.push((visit, Read::SplitKeep(at)));
+        }
         reads.push((index.step_visit(id), Read::Step(at)));
     }
     for id in &producers {
@@ -185,6 +191,7 @@ pub(super) fn read(
     let mut stored_inputs = BTreeSet::new();
     let mut proven_joins = BTreeMap::new();
     let mut removed_bodies = BTreeMap::new();
+    let mut split_keeps = BTreeMap::new();
     let mut hole_targets = BTreeMap::new();
     let mut hole_changes = BTreeMap::new();
     let mut hole_wires = BTreeMap::new();
@@ -289,6 +296,12 @@ pub(super) fn read(
                 // topology row, and still holds its bodies.
                 if let Some(id) = members.get(at).filter(|id| index.input_may_hold_bodies(id)) {
                     stored_inputs.insert(id.clone());
+                }
+            }
+            Read::SplitKeep(at) => {
+                let Some(id) = members.get(at) else { continue };
+                if let Some(body) = operation(plan, id).and_then(body::curve_split_target) {
+                    split_keeps.insert(id.clone(), index.split_keep(id, body));
                 }
             }
             Read::Producer(id) => {
@@ -398,6 +411,7 @@ pub(super) fn read(
     plan.stored_inputs = stored_inputs;
     plan.proven_joins = proven_joins;
     plan.removed_bodies = removed_bodies;
+    plan.split_keeps = split_keeps;
     plan.hole_targets = hole_targets;
     plan.hole_changes = hole_changes;
     plan.hole_wires = hole_wires;

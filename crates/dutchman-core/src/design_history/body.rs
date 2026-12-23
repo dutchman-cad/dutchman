@@ -242,7 +242,7 @@ pub(super) fn project(
                     Some("sketch") if label == "split_face" => {
                         json!({"kind":"path","value":tool})
                     }
-                    Some("path") if label == "split_face" => {
+                    Some("path") => {
                         let selection = payload(tool);
                         let picks = selection
                             .pointer("/picks/value")
@@ -262,8 +262,12 @@ pub(super) fn project(
                                     let curves: Option<Vec<_>> = picks?.iter().map(|pick| {
                                         let target = pick.get("target")?;
                                         let id = payload(target).as_str()?;
+                                        // A body split's pick may carry the record it was
+                                        // read from beside the curve it names.
                                         (kind(target) == Some("sketch_entity")
-                                            && pick.as_object().is_some_and(|fields| fields.len() == 1)).then_some(id)
+                                            && pick.as_object().is_some_and(|fields| fields.keys().all(|key| {
+                                                key == "target" || (key == "native" && label == "split_body")
+                                            }))).then_some(id)
                                     }).collect();
                                     Some(json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves?}}))
                                 }
@@ -271,6 +275,33 @@ pub(super) fn project(
                                 _ => None,
                             }
                         }).unwrap_or_else(|| json!({"kind":"unresolved"}));
+                        if label == "split_body" {
+                            // A body split needs the curves themselves and the stored pieces.
+                            if path.get("kind").and_then(Value::as_str) != Some("sketch_curves") {
+                                return Err("its splitting sketch curves are not resolved".into());
+                            }
+                            let sketch = path
+                                .pointer("/value/sketch")
+                                .and_then(Value::as_str)
+                                .ok_or("its splitting sketch is not resolved")?;
+                            dependencies.push(
+                                super::ops::carrier(sketch, feature, plan, sketches)?.to_owned(),
+                            );
+                            let keep = plan
+                                .split_keeps
+                                .get(feature)
+                                .ok_or("its split does not name one stored body to cut")?
+                                .as_ref()
+                                .map_err(|why| {
+                                    format!("which piece keeps the body is not known: {why}")
+                                })?;
+                            if let Some(fields) = row.as_object_mut() {
+                                fields.insert(
+                                    "keep".into(),
+                                    json!({"body":keep.body,"piece":keep.piece,"at":keep.at}),
+                                );
+                            }
+                        }
                         json!({"kind":"path","value":path})
                     }
                     Some("sketch") => {
@@ -1642,6 +1673,29 @@ fn selection_kind(pick: &Value) -> Option<&Value> {
     }
 }
 
+/// The body a split of one body by sketch curves cuts.
+pub(super) fn curve_split_target(operation: &Value) -> Option<&str> {
+    if kind(operation) != Some("split") {
+        return None;
+    }
+    let mode = payload(operation).get("mode")?;
+    let tool = mode.pointer("/tools/tools/picks/value/0")?;
+    if selection_kind(tool).and_then(Value::as_str) != Some("sketch_entity") {
+        return None;
+    }
+    let [pick] = mode.pointer("/targets/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let target = pick.get("target")?;
+    if kind(target) == Some("body") {
+        return payload(target).as_str();
+    }
+    let [entity] = pick.get("resolved")?.as_array()?.as_slice() else {
+        return None;
+    };
+    (kind(entity) == Some("body")).then(|| payload(entity).as_str())?
+}
+
 /// Consume the understood Inventor control before any unread-options handling.
 fn normalize_inventor_options(operation: &Value) -> Result<Value, String> {
     let mut result = operation.clone();
@@ -1734,7 +1788,10 @@ fn normalize_unread(operation: &Value) -> Result<Value, String> {
     }
     let mut row = normalize(&stated).map_err(|_| refusal())?;
     if kind(&row) != Some("split_body")
-        || row.pointer("/value/tool/kind").and_then(Value::as_str) == Some("sketch")
+        || matches!(
+            row.pointer("/value/tool/kind").and_then(Value::as_str),
+            Some("sketch" | "path")
+        )
     {
         return Err(refusal());
     }
@@ -1975,13 +2032,23 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             json!({"kind":"sketch","value":sketches.first()})
         }
         _ if label == "split_face" => json!({"kind":"unsupported"}),
-        "sketch_entity" => {
-            return Err("splitting a body by sketch curves is not supported yet, only by planes and flat faces; the final shape is kept".into())
-        }
+        "sketch_entity" => json!({"kind":"path","value":selection}),
         _ => return Err("its splitting tool is not supported yet".into()),
     };
-    // A projected split states no extension, so its method is what stops it.
-    if !crosses {
+    // Sketch curves cut along the sketch normal; SolidCraft sweeps them the same way.
+    let by_curves = tool_kind == "sketch_entity" && label == "split_body";
+    if by_curves {
+        if pieces.is_none() {
+            return Err("splitting a body by sketch curves is supported only when the source keeps every piece; the final shape is kept".into());
+        }
+        if !intersects
+            && mode.get("method")
+                != Some(&json!({"kind":"project","value":{"kind":"sketch_normal"}}))
+        {
+            return Err("its split method is not supported yet".into());
+        }
+    // A split projected another way states no extension, so its method is what stops it.
+    } else if !crosses {
         return Err("its split method is not supported yet".into());
     }
     let extend = match tools.get("extend") {
@@ -2008,6 +2075,10 @@ fn normalize(operation: &Value) -> Result<Value, String> {
                 "method".into(),
                 json!({"kind":"surface_intersection","extend":extend}),
             );
+        }
+    } else if by_curves {
+        if let Some(fields) = mapped.as_object_mut() {
+            fields.insert("extend".into(), json!(extend));
         }
     } else if extend {
         match tool_kind {

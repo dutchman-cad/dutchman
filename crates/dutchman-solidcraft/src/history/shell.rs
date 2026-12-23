@@ -65,13 +65,14 @@ pub(super) fn map(
     {
         return Err("this shell corner continuation is not supported yet".to_owned());
     }
-    let body = if carried {
+    // The faces to open on each body, one shell each; no body when SolidCraft finds it.
+    let shells = if carried {
         // The rebuilt body its faces are found on, written once they are.
-        None
+        vec![(None, points)]
     } else if let Some(selection) = definition.get("bodies").filter(|v| !v.is_null()) {
         let names = super::modify::body_names(feature, selection, ctx)?;
         match names.as_slice() {
-            [name] => Some(name.clone()),
+            [name] => vec![(Some(name.clone()), points)],
             _ => return Err("shelling several bodies at once is not supported yet".to_owned()),
         }
     } else {
@@ -84,26 +85,60 @@ pub(super) fn map(
             .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
             .collect();
         match names.into_iter().collect::<Vec<_>>().as_slice() {
-            [name] => Some((*name).clone()),
+            [name] => vec![(Some((*name).clone()), points)],
             // No name to state, and no other body that could be meant.
-            [] if on_the_only_body(selection, ctx, preceding) => None,
-            _ => return Err("its shell target is not a unique earlier named body".to_owned()),
+            [] if on_the_only_body(selection, ctx, preceding) => vec![(None, points)],
+            _ => by_owner(feature, selection, points, ctx)
+                .ok_or("its shell target is not a unique earlier named body")?,
         }
     };
     let offered = super::live::expression(ctx, feature, Slot::ShellThickness, thickness);
-    let id = ctx.id();
-    let mut out = json!({"id": id,
-        "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Shell{id}")),
-        "type": "shell", "suppressed": false, "faces": points,
-        "thickness": format!("{thickness} mm"),
-        "direction": direction, "tangent_chain": false});
-    if let (Some(body), Some(fields)) = (body, out.as_object_mut()) {
-        fields.insert("body".to_owned(), json!(body));
+    let mut made: Option<Value> = None;
+    for (body, points) in shells {
+        let id = ctx.id();
+        let mut out = json!({"id": id,
+            "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Shell{id}")),
+            "type": "shell", "suppressed": false, "faces": points,
+            "thickness": format!("{thickness} mm"),
+            "direction": direction, "tangent_chain": false});
+        if let (Some(body), Some(fields)) = (body, out.as_object_mut()) {
+            fields.insert("body".to_owned(), json!(body));
+        }
+        if let (Some(name), Some(fields)) = (offered.clone(), out.as_object_mut()) {
+            super::live::offer(fields, "thickness", name);
+        }
+        ctx.extra.extend(made.replace(out));
     }
-    if let (Some(name), Some(fields)) = (offered, out.as_object_mut()) {
-        super::live::offer(fields, "thickness", name);
+    made.ok_or_else(|| "its removed faces are not given".to_owned())
+}
+
+/// The points of the removed faces, grouped by the body the feature's input state says holds
+/// each face. One wall thickness hollows each of those bodies on its own, so one shell per
+/// body is the source's shell. `None` when a face's body is not a unique earlier named one.
+fn by_owner(
+    feature: &Value,
+    selection: &Value,
+    points: Vec<[f64; 3]>,
+    ctx: &Context,
+) -> Option<Vec<(Option<String>, Vec<[f64; 3]>)>> {
+    if selection.get("kind").and_then(Value::as_str) != Some("historical") {
+        return None;
     }
-    Ok(out)
+    let value = selection.get("value")?;
+    let faces = value.get("faces")?.as_array()?;
+    if faces.len() != points.len() {
+        return None;
+    }
+    let mut shells: Vec<(Option<String>, Vec<[f64; 3]>)> = Vec::new();
+    for (face, point) in faces.iter().zip(points) {
+        let one = json!({"state": value.get("state"), "faces": [face]});
+        let body = Some(super::modify::face_owner(feature, Some(&one), ctx)?);
+        match shells.iter_mut().find(|(known, _)| *known == body) {
+            Some((_, points)) => points.push(point),
+            None => shells.push((body, vec![point])),
+        }
+    }
+    Some(shells)
 }
 
 /// Whether a Creo shell whose removed faces are named by their extrude can only mean the body of
@@ -183,5 +218,59 @@ mod tests {
         let (mapped, queued) = shell(false);
         assert!(mapped.unwrap_err().contains("was not rebuilt"));
         assert_eq!(queued, 0);
+    }
+
+    /// The square top faces of boxes T and B, both opened by one shell.
+    fn shelled(owners: Value) -> Result<(Value, Vec<Value>), String> {
+        let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let mut edges = Vec::new();
+        for (face, z) in [("t-top", 10.0), ("b-top", 30.0)] {
+            for (n, (a, b)) in corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .enumerate()
+            {
+                edges.push(
+                    json!({"edge": format!("{face}-{n}"), "faces": [face], "supports": [],
+                    "start": at(a.0, a.1, z), "end": at(b.0, b.1, z),
+                    "interior": at((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, z),
+                    "tangent": at((b.0 - a.0) / 10.0, (b.1 - a.1) / 10.0, 0.0)}),
+                );
+            }
+        }
+        let model = json!({"bodies": [{"id": "t", "name": "T"}, {"id": "b", "name": "B"}],
+            "feature_input_topologies": [{"id": "s", "input_of": "shell",
+                "bodies": ["t", "b"], "faces": ["t-top", "b-top"],
+                "face_owners": owners, "edge_geometry": edges}]});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("t".into(), "T".into()));
+        ctx.named_bodies.push(("b".into(), "B".into()));
+        let definition = json!({"thickness": 1.0, "outward": false,
+            "removed_faces": {"kind": "historical",
+                "value": {"state": "s", "faces": ["t-top", "b-top"]}}});
+        let last = map(&json!({"id": "shell"}), &definition, &mut ctx, &[])?;
+        Ok((last, ctx.extra.clone()))
+    }
+
+    #[test]
+    fn a_shell_with_open_faces_on_two_bodies_is_one_shell_each() {
+        let (last, first) =
+            shelled(json!([{"face": "t-top", "body": "t"}, {"face": "b-top", "body": "b"}]))
+                .unwrap();
+        assert_eq!(first.len(), 1);
+        for (shell, body, height) in [(&first[0], "T", 10.0), (&last, "B", 30.0)] {
+            assert_eq!(shell["type"], "shell");
+            assert_eq!(shell["body"], body);
+            assert_eq!(shell["thickness"], "1 mm");
+            assert_eq!(shell["direction"], "inside");
+            assert_eq!(shell["faces"].as_array().map(Vec::len), Some(1));
+            assert_eq!(shell["faces"][0][2], height);
+        }
+        assert_ne!(first[0]["id"], last["id"]);
+
+        // A face no body holds leaves the whole shell out.
+        let why = shelled(json!([{"face": "t-top", "body": "t"}])).unwrap_err();
+        assert!(why.contains("not a unique earlier named body"), "{why}");
     }
 }

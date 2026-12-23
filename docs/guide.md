@@ -642,6 +642,9 @@ chain is not mapped yet (more edges in a section would change the lofted surface
 Fusion Remove features leave out a stored body only when no later active feature produces
 that body again. This preserves solids re-created under the same body identity.
 
+A shell that opens faces on several bodies is written as one shell on each body, with the same
+thickness, when the feature's input state says which body holds each face.
+
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
 plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
 no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
@@ -650,9 +653,14 @@ too: their plane extends through the target body. With "Extend Splitting Tool"
 off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
 the faces reach across the body. With the setting on, a Split Body by flat
 faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
-it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
-as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
-body or a sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
+it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a
+whole sketch as the tool stops the Split with a named reason, and the final shape is kept. A
+Split Body by sketch curves that keeps every piece is written as a split by those curves, swept
+along the sketch normal, when they form one open chain of lines and arcs and the stored states
+show which piece keeps the body. With "Extend Splitting Tool" off, SolidCraft refuses the split
+unless the curves as drawn cut the body through. It needs SolidCraft 0.69 or newer. A split by
+a surface body or a whole sketch, a trim, or a split whose kept pieces the source doesn't state
+is not supported
 yet. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original
 geometry.
@@ -1185,7 +1193,8 @@ selecting among several input bodies is not supported yet. The original geometry
 Older targets keep the previous point-only representation.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
+thickness and inward or outward direction, and one earlier named body, or for open faces on
+several bodies an input state that says which body holds each face. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling. A face that the source names only
 by its own identity is found by the plane or cylinder that the pick states, when exactly one

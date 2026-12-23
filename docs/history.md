@@ -588,6 +588,9 @@ resolved placement or binder source geometry remains a blocker, with its reason 
 These Info notes remain when another feature or a replay mismatch flattens the history.
 A body inside a hidden container is hidden even when its own flag says it is shown.
 
+A shell that opens faces on several bodies is written as one shell on each body, with the same
+thickness, when the feature's input state says which body holds each face.
+
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
 plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
 no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
@@ -597,9 +600,14 @@ off, SolidCraft has to confirm the history unless two stored pieces with flat si
 the faces reach across the body. A target body that the source names only by a surface of one of
 its faces is that face's body. With the setting on, a Split Body by flat
 faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
-it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
-as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
-body or a sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
+it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a
+whole sketch as the tool stops the Split with a named reason, and the final shape is kept. A
+Split Body by sketch curves that keeps every piece is written as a split by those curves, swept
+along the sketch normal, when they form one open chain of lines and arcs and the stored states
+show which piece keeps the body. With "Extend Splitting Tool" off, SolidCraft refuses the split
+unless the curves as drawn cut the body through. It needs SolidCraft 0.69 or newer. A split by
+a surface body or a whole sketch, a trim, or a split whose kept pieces the source doesn't state
+is not supported
 yet. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original
 geometry.
