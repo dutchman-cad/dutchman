@@ -363,7 +363,9 @@ fn split_tool_faces(selection: &Value, feature: &str, plan: &Plan) -> Result<Val
             );
         }
     }
-    historical(Some(&bare), feature, plan)
+    // The source's own record beside a pick is provenance: the resolved face, held by the
+    // split's input state, is what the tool names.
+    historical_faces(Some(&bare), feature, plan, true)
 }
 
 /// The surface the input topology states for `face`, where it states one.
@@ -415,6 +417,17 @@ pub(super) fn historical(
     feature: &str,
     plan: &Plan,
 ) -> Result<Value, String> {
+    historical_faces(selection, feature, plan, false)
+}
+
+/// The selected faces of `feature`'s input state. With `allow_native`, a pick the source states
+/// by its own record is taken by the face it resolves to.
+fn historical_faces(
+    selection: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+    allow_native: bool,
+) -> Result<Value, String> {
     let mut states = plan
         .input_topologies
         .iter()
@@ -426,7 +439,7 @@ pub(super) fn historical(
     let faces = named_with_resolved_native(
         selection,
         "face",
-        false,
+        allow_native,
         super::json::state_input_after(state),
     )?;
     let held = state
