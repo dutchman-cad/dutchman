@@ -1026,7 +1026,7 @@ fn a_loft_settles_its_target_bodies_as_an_extrude_does() {
                 held: ["a", "b", "c"].map(str::to_owned).into(),
                 changed: changed.iter().map(|id| (*id).to_owned()).collect(),
                 gone: Vec::new(),
-                made: false,
+                made: Vec::new(),
             }),
         );
         scoped(&operation, "loft", &plan)

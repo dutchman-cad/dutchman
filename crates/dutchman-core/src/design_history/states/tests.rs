@@ -216,7 +216,7 @@ fn the_current_model_is_the_state_after_the_last_step_of_a_part() {
     );
     let touched = index.touched_bodies(&feature_id(4)).unwrap();
     assert_eq!(touched.gone, [second]);
-    assert!(!touched.made);
+    assert!(touched.made.is_empty());
 }
 
 #[test]
@@ -3730,6 +3730,64 @@ fn a_move_takes_the_bodies_of_an_out_of_date_state_at_its_own_place() {
         vec![first]
     });
     assert_eq!(row["kind"], "move_body", "{row} {messages}");
+}
+
+#[test]
+fn a_move_of_a_body_its_input_does_not_hold_takes_the_one_the_states_show_moved() {
+    // Two bodies; the second goes `moved` along X, under the id `after`, and the Move states 3.
+    let project = |moved: f64, after: &str| {
+        let pick = json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+            "resolved":[{"kind":"body","value":"synthetic:later:body#0"}]});
+        let ir = design_only(
+            vec![
+                feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+                feature(
+                    2,
+                    "Shift",
+                    json!({"kind":"transform_bodies","value":{
+                        "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
+                        "mode":{"kind":"move"},
+                        "transformation":{"steps":[{"kind":"point_to_point","value":{
+                            "from":construction(xyz([0.0; 3])),
+                            "to":construction(xyz([3.0, 0.0, 0.0]))}}]},
+                        "native_options":{},"source_settings":{}}}),
+                ),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let earlier = elsewhere(&ir);
+        let still = placed_copy(&earlier, "still", 50.0);
+        let before = joined(&still, &placed_copy(&earlier, "mover", 20.0));
+        let after = joined(&still, &placed_copy(&earlier, after, 20.0 + moved));
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["evaluations"] = json!([state(1, 1, &before), state(2, 2, &after)]);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+        let row = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(2))
+            .unwrap()["definition"]["value"]
+            .clone();
+        let messages: Vec<String> = report.losses().iter().map(|l| l.detail.clone()).collect();
+        (row, messages.join("\n"))
+    };
+    for after in ["mover", "later"] {
+        let (row, messages) = project(3.0, after);
+        assert_eq!(row["kind"], "move_body", "{row} {messages}");
+        assert_eq!(
+            row["value"]["bodies"]["value"]["bodies"],
+            json!(["synthetic:mover:body#0"])
+        );
+    }
+    // The body that changed did not move as the step states, so it need not be the picked one.
+    let (row, messages) = project(4.0, "mover");
+    assert_ne!(row["kind"], "move_body", "{row}");
+    assert!(messages.contains("moved as the step states"), "{messages}");
 }
 
 /// The records of `earlier` renamed to `name` and placed `x` along X.

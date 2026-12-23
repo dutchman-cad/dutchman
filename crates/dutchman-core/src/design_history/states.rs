@@ -33,6 +33,7 @@ use super::omitted::OmittedBodies;
 mod chains;
 mod hole_change;
 pub mod measures;
+mod motion;
 mod qualified;
 pub mod solid;
 
@@ -181,8 +182,8 @@ pub(super) struct Touched {
     pub(super) changed: Vec<String>,
     /// Those the output state no longer holds.
     pub(super) gone: Vec<String>,
-    /// Whether the output state holds a body the input state does not.
-    pub(super) made: bool,
+    /// Those only the output state holds.
+    pub(super) made: Vec<String>,
 }
 
 /// Where a feature stands: its scope, the position before it and the position after it.
@@ -1531,7 +1532,7 @@ impl<'a> StateIndex<'a> {
     /// that appears or vanishes across the step leaves the answer open.
     pub(super) fn changed_bodies(&self, feature: &str) -> Result<Vec<String>, String> {
         let touched = self.touched_bodies(feature)?;
-        if touched.made || !touched.gone.is_empty() {
+        if !touched.made.is_empty() || !touched.gone.is_empty() {
             return Err("a body appeared or vanished across the step".into());
         }
         if touched.changed.is_empty() {
@@ -1595,7 +1596,11 @@ impl<'a> StateIndex<'a> {
                 .filter(|id| !new.contains_key(*id))
                 .cloned()
                 .collect(),
-            made: new.keys().any(|id| !old.contains_key(id)),
+            made: new
+                .keys()
+                .filter(|id| !old.contains_key(*id))
+                .cloned()
+                .collect(),
             held: old.into_keys().collect(),
         })
     }
