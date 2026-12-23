@@ -288,6 +288,8 @@ and any other set keeps its usual `size`:
   `fraction` is a position on the whole chain of the set's edges, 0 at its start and 1 at its end.
   With `"along": "edge"`, the station names that one `edge` (as in `edges`), and `fraction` is a
   position on it, 0 at the edge's `start` and 1 at its `end`, as that edge is handed over.
+  The file doesn't say whether a fraction counts by length or by the curve's own parameter. On
+  lines and arcs the two are the same.
 - `start` says where the chain begins. `first_edge_start` is the `start` of the first edge of the
   set, as that edge is handed over. When the file's own edge runs the other way, `start` is the
   vertex instead. `{"kind": "vertex", "at": [x, y, z]}` is the vertex the source
