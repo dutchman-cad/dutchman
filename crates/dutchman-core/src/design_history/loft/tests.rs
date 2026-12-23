@@ -89,6 +89,15 @@ fn projects_source_operands_and_refuses_unknown_settings() {
 }
 
 #[test]
+fn recorded_dependencies_do_not_stop_a_loft() {
+    let mut doc = document();
+    let plain = operand(&doc).unwrap();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"onshape:dependency_operation_ids":{"kind":"list","value":[]}});
+    assert_eq!(operand(&doc).unwrap(), plain);
+}
+
+#[test]
 fn unread_topological_edge_rails_keep_the_named_refusal() {
     let mut doc = document();
     let path =
@@ -474,4 +483,37 @@ fn a_loft_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
     )
     .unwrap();
     assert_eq!(row["value"]["op"], "new_body");
+}
+
+fn with(path: &str, value: Value) -> Result<Value, String> {
+    let mut doc = document();
+    let loft = &mut doc["design"]["features"][2]["definition"]["operation"]["value"];
+    let (parent, key) = path.rsplit_once('/').expect("a path below the loft");
+    loft.pointer_mut(parent).expect("the parent is in the loft")[key] = value;
+    operand(&doc)
+}
+
+fn literal(state: bool) -> Value {
+    json!({"kind":"literal","value":state})
+}
+
+#[test]
+fn controls_that_state_the_plain_loft_are_accepted() {
+    let plain = operand(&document()).unwrap();
+    for (path, value) in [
+        ("/shape/relimit", literal(true)),
+        ("/shape/smoothing", json!({})),
+        ("/sections/0/flip", literal(false)),
+        ("/sections/0/trim_support", literal(false)),
+        ("/sections/1/condition", json!({"kind":"free"})),
+        ("/correspondence", json!({"connectors":[]})),
+    ] {
+        assert_eq!(with(path, value).as_ref(), Ok(&plain), "{path}");
+    }
+}
+
+#[test]
+fn a_loft_along_a_spine_is_refused() {
+    let refusal = with("/spine", json!({"kind":"computed"})).unwrap_err();
+    assert!(refusal.contains("spine control"), "{refusal}");
 }

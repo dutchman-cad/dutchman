@@ -37,9 +37,11 @@ mod boolean_scope;
 mod carrier;
 mod coil;
 pub(crate) mod configuration;
+mod construction;
 mod datum;
 mod dress_up;
 mod extent;
+pub mod handover;
 mod helix;
 pub mod hidden;
 mod hole;
@@ -52,6 +54,7 @@ mod ops;
 mod parameters;
 mod pattern;
 mod pick;
+pub(crate) use pattern::restates_note;
 mod plane;
 mod primitive;
 mod profile_reference;
@@ -67,6 +70,7 @@ mod spatial_profiles;
 pub mod states;
 mod sweep;
 pub(crate) mod timeline;
+mod whole_sketches;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -184,6 +188,15 @@ pub(crate) fn literal_bool(dimension: &Value) -> Option<bool> {
 /// The stable report subject of this projection.
 const SUBJECT: &str = "design history";
 
+/// Whether an Onshape reader diagnostic says only that the reader didn't replay a step's
+/// stored geometry. Sheet-metal controls are read all the same, and rebuilt geometry is
+/// checked here, so it refuses no step.
+pub(crate) fn replay_only_diagnostic(detail: &str) -> bool {
+    detail.starts_with("sheet-metal stored geometry replay is unresolved")
+}
+
+/// An extrude ends at a constructed plane, whose stored position replaces its construction.
+pub const CODE_PLANE_LIMIT_FIXED: &str = "design-history/plane-limit-fixed";
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
 /// A step whose body the source does not settle, tried on the only body there is.
@@ -204,6 +217,8 @@ pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// A datum plane nothing refers to was left out because its position was not read.
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
+/// The loss code of a step left out because it makes construction geometry only.
+pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 /// What the report says of a joint or rigid group that the design reader could not decode.
@@ -374,8 +389,19 @@ const PINNED_SAMPLES: usize = 3;
 
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+    project_planned(ir, design, report).map(|(rows, projected, _)| (rows, projected))
+}
+
+/// [`project_design`], with the plan the rows were built from. A design saved without history
+/// has rows for its sketches and no plan. The plan's input topologies are in the rows.
+fn project_planned<'a>(
+    ir: &CadIr,
+    design: &'a Value,
+    report: &mut Report,
+) -> Option<(Value, Projected, Option<Plan<'a>>)> {
     if states_no_history(design) {
-        return project_without_history(design, report);
+        return project_without_history(design, report)
+            .map(|(rows, projected)| (rows, projected, None));
     }
     if ir.design.features.is_empty() {
         return None;
@@ -398,6 +424,49 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
+    // A source diagnostic can refuse a particular feature without discarding the
+    // recipe before it. Unscoped diagnostics establish no feature boundary.
+    for loss in report.losses() {
+        if !matches!(
+            loss.code.as_deref(),
+            Some("onshape/history.evaluation-boundary-partial" | "onshape/history.not-supported")
+        ) || replay_only_diagnostic(&loss.detail)
+        {
+            continue;
+        }
+        let Some((_, subject)) = loss.detail.rsplit_once("; subject: ") else {
+            continue;
+        };
+        if subject.is_empty() {
+            continue;
+        }
+        let identities: Vec<_> = plan
+            .features
+            .iter()
+            .filter(|(id, feature)| {
+                id.as_str() == subject || text(feature, "native_ref") == Some(subject)
+            })
+            .map(|(id, feature)| (id.clone(), restates_note(&loss.detail, feature)))
+            .collect();
+        if !identities.is_empty() {
+            for (id, restated) in identities {
+                if !restated {
+                    plan.order.refusals.insert(id, loss.detail.clone());
+                }
+            }
+            continue;
+        }
+        let mut names = plan
+            .features
+            .iter()
+            .filter(|(_, feature)| text(feature, "name") == Some(subject));
+        if let Some((id, feature)) = names.next() {
+            if names.next().is_none() && !restates_note(&loss.detail, feature) {
+                plan.order.refusals.insert(id.clone(), loss.detail.clone());
+            }
+        }
+    }
+
     plan.split_out = ir.fragment;
     plan.final_solids = ir
         .geometry
@@ -427,6 +496,40 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     }
     let outputs_index = states::StateIndex::new(ir);
     imported::prepare(&mut plan, ir, &outputs_index);
+    if plan.features.keys().any(|id| id.starts_with("onshape:")) {
+        let axis_states: Vec<_> = plan
+            .order
+            .members
+            .iter()
+            .filter_map(|id| {
+                outputs_index.input_topology(id).or_else(|| {
+                    outputs_index.input_bodies(id).filter(|state| {
+                        state
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                    })
+                })
+            })
+            .collect();
+        let bodies: BTreeSet<_> = axis_states
+            .iter()
+            .filter_map(|state| state.get("bodies").and_then(Value::as_array))
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        for body in bodies {
+            if let Some(producer) = body::body_creation_producer(body, &plan, &axis_states) {
+                plan.creation_proofs.insert(body.to_owned());
+                plan.creation_producers.insert(body.to_owned(), producer);
+            }
+        }
+        for id in &plan.order.members {
+            if let Some(producer) = ops::input_axis_producer(id, &plan, &axis_states) {
+                plan.axis_producers.insert(id.clone(), producer);
+            }
+        }
+    }
     plan.datum_inputs = plan
         .order
         .members
@@ -442,6 +545,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .collect();
     plan.collect_join_proofs(&outputs_index);
     plan.collect_target_producers(&outputs_index);
+    plan.collect_seed_solids(&outputs_index);
     // Count consumers before resolving or cloning any stored input topology.
     plan.input_topology_limit_exceeded = plan
         .order
@@ -468,14 +572,27 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 {
                     outputs_index.input_bodies(id)
                 } else {
-                    let mut topology = outputs_index.input_topology(id).or_else(|| {
-                        plan.features
-                            .get(id)
-                            .and_then(|f| f.pointer("/definition/operation/kind"))
-                            .and_then(Value::as_str)
-                            .filter(|kind| matches!(*kind, "transform_bodies" | "delete_bodies"))
-                            .and_then(|_| outputs_index.input_bodies(id))
-                    })?;
+                    let mut topology = outputs_index
+                        .input_topology(id)
+                        .or_else(|| {
+                            plan.features
+                                .get(id)
+                                .and_then(|f| f.pointer("/definition/operation/kind"))
+                                .and_then(Value::as_str)
+                                .filter(|kind| {
+                                    matches!(*kind, "transform_bodies" | "delete_bodies")
+                                })
+                                .and_then(|_| outputs_index.input_bodies(id))
+                        })
+                        .or_else(|| {
+                            // An empty body state proves that nothing precedes the feature.
+                            outputs_index.input_bodies(id).filter(|state| {
+                                state
+                                    .get("bodies")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(Vec::is_empty)
+                            })
+                        })?;
                     if plan
                         .features
                         .get(id)
@@ -631,6 +748,17 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         })
         .cloned()
         .collect();
+    let construction::Constructions { steps, refusals } = construction::find(&plan, &outputs_index);
+    plan.constructions = steps;
+    plan.after_possible_body = after_possible_body(
+        &plan.order.members,
+        &plan.owners,
+        &plan.features,
+        &plan.constructions,
+    );
+    for (id, reason) in refusals {
+        plan.order.refusals.entry(id).or_insert(reason);
+    }
     let mut out = Rows::default();
     plan.result_topologies = plan
         .order
@@ -646,6 +774,22 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                     .map(|body| body.id)
                     .collect();
             }
+            if bodies.is_empty() {
+                bodies.extend(
+                    plan.creation_producers
+                        .iter()
+                        .filter(|(_, producer)| *producer == id)
+                        .map(|(body, _)| body.clone()),
+                );
+            }
+            if bodies.is_empty() && id.starts_with("onshape:") {
+                bodies = outputs_index.final_outputs(id);
+            }
+            if bodies.is_empty() && id.starts_with("onshape:") {
+                bodies = outputs_index.named_outputs(id);
+            }
+            bodies.sort();
+            bodies.dedup();
             if let Some(mut topology) = plan
                 .features
                 .get(id)
@@ -870,7 +1014,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     }
     // The last read of the stored states: free them before the rows are assembled.
     drop(outputs_index);
-    out.finish(report, plan)
+    let (rows, projected) = out.finish(report, &mut plan)?;
+    Some((rows, projected, Some(plan)))
 }
 
 /// The history the design states, ahead of any row.
@@ -908,6 +1053,11 @@ struct Plan<'a> {
     target_producers: BTreeMap<String, Vec<String>>,
     /// What each of those features can have made when its own result does not tell.
     target_windows: BTreeMap<String, states::BodyWindow>,
+    /// The solids around each pattern that names a seed body by its feature's result.
+    seed_solids: BTreeMap<String, states::Solids>,
+    axis_producers: BTreeMap<String, String>,
+    creation_proofs: BTreeSet<String>,
+    creation_producers: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
     unevaluated: BTreeSet<String>,
     /// The number of solid bodies the finished design or part holds.
@@ -921,6 +1071,8 @@ struct Plan<'a> {
     final_body_count: Option<usize>,
     /// The source saves a sheet body.
     saves_sheet: bool,
+    /// Steps that make construction geometry only, left out of the history.
+    constructions: BTreeSet<String>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -998,7 +1150,23 @@ impl<'a> Plan<'a> {
             .collect();
     }
 
-    /// Reads the stored result of every feature that a Boolean or hole target names.
+    /// Reads the solids around every pattern that names a seed body by a feature's result.
+    fn collect_seed_solids(&mut self, index: &states::StateIndex<'_>) {
+        self.seed_solids = self
+            .features
+            .iter()
+            .filter(|(_, feature)| {
+                feature
+                    .pointer("/definition/operation/value/seeds/bodies/picks/value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|picks| picks.iter().any(|p| body::named_feature(p).is_some()))
+            })
+            .filter_map(|(id, _)| Some((id.clone(), index.solids_around(id)?)))
+            .collect();
+    }
+
+    /// Reads the stored result of every feature that a Boolean target, hole target or pattern
+    /// seed names.
     fn collect_target_producers(&mut self, index: &states::StateIndex<'_>) {
         let named: BTreeSet<&str> = self
             .features
@@ -1007,6 +1175,7 @@ impl<'a> Plan<'a> {
                 [
                     "/definition/operation/value/output/boolean/targets/picks/value",
                     "/definition/operation/value/targets/picks/value",
+                    "/definition/operation/value/seeds/bodies/picks/value",
                 ]
                 .into_iter()
                 .filter_map(|path| feature.pointer(path)?.as_array())
@@ -1213,20 +1382,9 @@ impl<'a> Plan<'a> {
             .enumerate()
             .map(|(position, id)| (id.clone(), position))
             .collect();
-        let mut after_possible_body = BTreeSet::new();
-        let mut producing = BTreeSet::new();
-        for id in &order.members {
-            let owner = owners.get(id).cloned();
-            if producing.contains(&owner) {
-                after_possible_body.insert(id.clone());
-            }
-            let operation = features
-                .get(id)
-                .and_then(|feature| feature.pointer("/definition/operation"));
-            if !matches!(operation.and_then(kind), Some("sketch" | "datum")) {
-                producing.insert(owner);
-            }
-        }
+        // No step is known to make construction geometry only yet.
+        let after_possible_body =
+            after_possible_body(&order.members, &owners, &features, &BTreeSet::new());
         Ok(Self {
             imported: BTreeMap::new(),
             design,
@@ -1244,6 +1402,10 @@ impl<'a> Plan<'a> {
             hole_wires: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             target_windows: BTreeMap::new(),
+            seed_solids: BTreeMap::new(),
+            axis_producers: BTreeMap::new(),
+            creation_proofs: BTreeSet::new(),
+            creation_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated: BTreeSet::new(),
             final_solids: 0,
@@ -1251,6 +1413,7 @@ impl<'a> Plan<'a> {
             split_out: false,
             final_body_count: None,
             saves_sheet: false,
+            constructions: BTreeSet::new(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -1421,6 +1584,7 @@ impl<'a> Plan<'a> {
                             | "pattern"
                             | "transform_bodies"
                             | "delete_bodies"
+                            | "combine"
                     )
                 )
             })
@@ -1557,6 +1721,24 @@ impl<'a> Plan<'a> {
             bound: Vec::new(),
             owner: self.owners.get(id).cloned().flatten(),
         };
+        if self.constructions.contains(id) {
+            let mut row = out.row(&header);
+            if let Some(properties) = row
+                .get_mut("source_properties")
+                .and_then(Value::as_object_mut)
+            {
+                properties.insert("construction_only".into(), json!("true"));
+            }
+            set_operation(&mut row, native_operation("construction geometry"));
+            report.push_coded(
+                Severity::Info,
+                &header.name,
+                CODE_CONSTRUCTION_STEP,
+                "the step was left out because it makes construction geometry only and changes no solid; the rebuilt part must match the original",
+            );
+            out.features.push(row);
+            return;
+        }
         // Assembly features do not change the part's body state. Their outcomes come
         // from the assembly mapper, including refusals, rather than stopping this history.
         // So is a joint the reader typed but could not decode. Its row is marked, so that the
@@ -1758,6 +1940,35 @@ impl<'a> Plan<'a> {
                 }),
             None => ops::project(&normalized, id, self, sketches, binder),
         };
+        let built = built.and_then(|(definition, mut dependencies)| {
+            let mut picks = Vec::new();
+            native_pick_producers(&normalized, &mut picks);
+            for producer in picks {
+                if self.order.refusals.contains_key(producer)
+                    || self
+                        .features
+                        .get(producer)
+                        .and_then(|row| unsupported_envelope(row))
+                        .is_some()
+                {
+                    return Err("its native pick producer is ambiguous or not supported yet".into());
+                }
+                if !self
+                    .positions
+                    .get(producer)
+                    .zip(self.positions.get(id))
+                    .is_some_and(|(before, current)| before < current)
+                {
+                    return Err(
+                        "its native pick producer is not an earlier resolved feature".into(),
+                    );
+                }
+                if !dependencies.iter().any(|dependency| dependency == producer) {
+                    dependencies.push(producer.to_owned());
+                }
+            }
+            Ok((definition, dependencies))
+        });
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let evaluated = binder.evaluated();
@@ -1791,6 +2002,18 @@ impl<'a> Plan<'a> {
             if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {
                 report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
                     "the plane keeps its stored position; the link to what the plane was made from isn't kept");
+            }
+            if kind(operation) == Some("extrude")
+                && operation
+                    .pointer("/value/span")
+                    .is_some_and(extent::fixes_a_constructed_plane)
+            {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_PLANE_LIMIT_FIXED,
+                    "the plane it ends at keeps its stored position; the link to what the plane was made from isn't kept",
+                );
             }
             for name in evaluated {
                 report.push_coded(
@@ -2006,6 +2229,32 @@ fn sketch_operation(sketch: &str) -> Value {
     json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}})
 }
 
+/// The features with an earlier step of their component that can have made a body.
+fn after_possible_body(
+    members: &[String],
+    owners: &BTreeMap<String, Option<String>>,
+    features: &BTreeMap<String, &Value>,
+    constructions: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut after = BTreeSet::new();
+    let mut producing = BTreeSet::new();
+    for id in members {
+        let owner = owners.get(id).cloned();
+        if producing.contains(&owner) {
+            after.insert(id.clone());
+        }
+        let operation = features
+            .get(id)
+            .and_then(|feature| feature.pointer("/definition/operation"));
+        if !constructions.contains(id)
+            && !matches!(operation.and_then(kind), Some("sketch" | "datum"))
+        {
+            producing.insert(owner);
+        }
+    }
+    after
+}
+
 /// The sketch a feature of the `sketch` operation names.
 fn sketch_of(feature: &Value) -> Option<&str> {
     let operation = feature.pointer("/definition/operation")?;
@@ -2032,6 +2281,25 @@ fn suppressed(feature: &Value) -> Result<Option<bool>, String> {
 
 /// A refusal for what a feature states outside its operation that changes its result.
 fn unsupported_envelope(feature: &Value) -> Option<String> {
+    if let Some(reason) = feature
+        .pointer(
+            "/definition/operation/value/source_settings/dutchman:projection_refusal/value/value",
+        )
+        .and_then(Value::as_str)
+    {
+        return Some(reason.to_owned());
+    }
+
+    if text(feature, "id").is_some_and(|id| id.starts_with("onshape:"))
+        && feature.get("unstated").is_some()
+        && feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            == Some("hole")
+    {
+        return Some("the reader assumed missing hole controls; replay of these unstated controls is not supported yet".into());
+    }
+
     // Datums validate provenance and apply their own fully resolved placement.
     if feature
         .pointer("/definition/operation/kind")
@@ -2262,8 +2530,22 @@ impl Rows {
                 {
                     report.push(Severity::Info, &header.name, "The source extrusion ended at a vertex; it is now a fixed length measured from the profile plane.");
                 }
+                // A plane made from other geometry has its own note already.
+                if definition.pointer("/value/source_plane_limit") == Some(&json!(true))
+                    && !operation
+                        .pointer("/value/span")
+                        .is_some_and(extent::fixes_a_constructed_plane)
+                {
+                    report.push_coded(
+                        Severity::Info,
+                        &header.name,
+                        CODE_PLANE_LIMIT_FIXED,
+                        "the plane it ends at keeps its stored position; the extrusion no longer follows the plane",
+                    );
+                }
                 if let Some(fields) = definition.get_mut("value").and_then(Value::as_object_mut) {
                     fields.remove("source_vertex_limit");
+                    fields.remove("source_plane_limit");
                 }
                 let unread_sheet_options = definition
                     .pointer("/value/unread_sheet_options")
@@ -2294,6 +2576,10 @@ impl Rows {
                         properties.insert("helix_sweep".into(), json!(center.to_string()));
                     }
                 }
+                let unread_bend_relief = definition
+                    .pointer("/value/unread_bend_relief")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
@@ -2335,6 +2621,14 @@ impl Rows {
                             .map(|options| options.keys().cloned().collect::<Vec<_>>().join(", "))
                             .unwrap_or_else(|| "sheet-metal rule options".to_owned());
                         report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; rebuilt geometry must match the original"));
+                    }
+                    if let Some(shape) = unread_bend_relief {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            "design-history/native-options-unread",
+                            format!("sheet-metal bend relief shape was not read: {shape}; rebuilt geometry must match the original"),
+                        );
                     }
                     if unread_source_settings_count > 0 {
                         report.push_coded(
@@ -2408,8 +2702,9 @@ impl Rows {
         self.features.push(row);
     }
 
-    /// Assembles the rows. They are moved: `json!` would copy every one of them.
-    fn finish(self, report: &mut Report, plan: Plan<'_>) -> Option<(Value, Projected)> {
+    /// Assembles the rows. They are moved: `json!` would copy every one of them. The plan loses
+    /// its input and result topologies to the rows.
+    fn finish(self, report: &mut Report, plan: &mut Plan<'_>) -> Option<(Value, Projected)> {
         if self.features.is_empty() {
             return None;
         }
@@ -2418,7 +2713,6 @@ impl Rows {
             sketches: self.sketches.len(),
             unprojected: self.unprojected,
         };
-        let mut plan = plan;
         // What a shell's side was proved from isn't part of the written design.
         for fields in plan
             .input_topologies
@@ -2429,16 +2723,37 @@ impl Rows {
             fields.remove("shell_result");
             fields.remove("corner_changes");
         }
+        let admitted: BTreeSet<_> = self
+            .features
+            .iter()
+            .filter(|row| {
+                text(row, "id").is_none_or(|id| !id.starts_with("onshape:"))
+                    || row
+                        .pointer("/definition/value/kind")
+                        .and_then(Value::as_str)
+                        != Some("native")
+                    || text(row, "id")
+                        .and_then(|id| plan.features.get(id))
+                        .and_then(|feature| feature.pointer("/definition/operation/kind"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| {
+                            !matches!(kind, "native" | "unresolved" | "fillet" | "chamfer")
+                        })
+            })
+            .filter_map(|row| text(row, "id").map(str::to_owned))
+            .collect();
+        plan.input_topologies
+            .retain(|state| text(state, "input_of").is_some_and(|id| admitted.contains(id)));
         let constraints = sketch::constraints(plan.design, &self.sketches);
         let rows: serde_json::Map<String, Value> = [
             ("sketch_constraints", Value::from(constraints)),
             (
                 "feature_input_topologies",
-                Value::from(plan.input_topologies),
+                Value::from(std::mem::take(&mut plan.input_topologies)),
             ),
             (
                 "feature_result_topologies",
-                Value::from(plan.result_topologies),
+                Value::from(std::mem::take(&mut plan.result_topologies)),
             ),
             ("features", Value::from(self.features)),
             ("sketches", Value::from(self.sketches)),
@@ -2508,6 +2823,36 @@ fn set_operation(row: &mut Value, operation: Value) {
             "definition".to_owned(),
             json!({"kind": "operation", "value": operation}),
         );
+    }
+}
+
+/// Preserve the provenance of native picks after resolving their input identities.
+fn native_pick_producers<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::Array(rows) => {
+            for row in rows {
+                native_pick_producers(row, out);
+            }
+        }
+        Value::Object(fields) => {
+            if value.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                && value
+                    .pointer("/target/value/within/kind")
+                    .and_then(Value::as_str)
+                    == Some("feature")
+            {
+                if let Some(producer) = value
+                    .pointer("/target/value/within/value")
+                    .and_then(Value::as_str)
+                {
+                    out.push(producer);
+                }
+            }
+            for child in fields.values() {
+                native_pick_producers(child, out);
+            }
+        }
+        _ => {}
     }
 }
 

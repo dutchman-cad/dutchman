@@ -49,6 +49,13 @@ pub(super) fn project(
         sketches,
         binder,
     )?;
+    let seed_operand = operation.get("seeds");
+    let producers = seed_operand.and_then(|seeds| result_picks(seeds.get("bodies")?));
+    if let Some(producers) = producers {
+        if seed_operand.and_then(|seeds| seeds.get("join")) != Some(&Value::Bool(false)) {
+            copies_stay_apart(&producers, &pattern, feature, plan)?;
+        }
+    }
     let mut value = json!({"seeds": seeds, "pattern": pattern});
     if operation
         .pointer("/seeds/method/kind")
@@ -60,6 +67,38 @@ pub(super) fn project(
         }
     }
     Ok((json!({"kind": "pattern", "value": value}), dependencies))
+}
+
+/// Whether an Onshape diagnostic only says that the reader's replay of stored geometry has no
+/// pattern or mirror, about a feature whose design operation reads it completely.
+pub(crate) fn restates_note(detail: &str, feature: &Value) -> bool {
+    ["linearPattern", "circularPattern", "mirror"]
+        .iter()
+        .any(|kind| {
+            detail
+                .strip_prefix(kind)
+                .is_some_and(|rest| rest.starts_with(" features are not supported yet; kept "))
+        })
+        && feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            == Some("pattern")
+        && feature.get("unstated").is_none()
+        // The pinned reader states the direction of the selected reference for a reversed
+        // run or axis, so such a step keeps the note.
+        && !feature
+            .pointer("/definition/operation/value/layout")
+            .is_some_and(reverses)
+}
+
+fn reverses(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| key == "reversed" && value == &json!(true) || reverses(value)),
+        Value::Array(items) => items.iter().any(reverses),
+        _ => false,
+    }
 }
 
 /// The seeds as the row states them, and the feature rows they read.
@@ -129,6 +168,10 @@ fn seeds(
                     Vec::new(),
                 ));
             }
+            if let Some(producers) = result_picks(selection) {
+                let (value, dependencies) = result_seeds(selection, &producers, feature, plan)?;
+                return Ok((json!([{"kind":"bodies","value":value}]), dependencies));
+            }
             let bodies = super::body::selection(Some(selection))?;
             let input_pick = selection
                 .pointer("/picks/value")
@@ -160,6 +203,125 @@ fn seeds(
             Ok((json!([{"kind":"bodies","value":value}]), Vec::new()))
         }
         _ => Err("its seeds are malformed".to_owned()),
+    }
+}
+
+/// The features whose results the picks name, when every pick names one and states no body
+/// identity of its own.
+fn result_picks(selection: &Value) -> Option<Vec<&str>> {
+    selection
+        .pointer("/picks/value")?
+        .as_array()
+        .filter(|picks| !picks.is_empty() && picks.len() <= 10_000)?
+        .iter()
+        .map(super::body::named_feature)
+        .collect()
+}
+
+/// A feature's result is a body seed when that feature made exactly one body and the
+/// pattern's input state holds it.
+fn result_seeds(
+    selection: &Value,
+    producers: &[&str],
+    feature: &str,
+    plan: &Plan,
+) -> Result<(Value, Vec<String>), String> {
+    refuse_stated(selection, &["at", "picks"], &[])?;
+    if !selection
+        .get("at")
+        .is_some_and(|at| super::json::at_input(at, None))
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return Err("its body selection is not at its input state".into());
+    }
+    for pick in selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        refuse_stated(pick, &["target"], &[])?;
+    }
+    let state = plan
+        .input_topologies
+        .iter()
+        .find(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
+        .ok_or("its input topology is missing")?;
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .ok_or("its input bodies are missing")?;
+    let mut bodies: Vec<&str> = Vec::with_capacity(producers.len());
+    for producer in producers {
+        let body = super::body::feature_body(producer, feature, held, plan)
+            .map_err(|why| why.replacen("its target body", "its seed body", 1))?;
+        if bodies.contains(&body) {
+            return Err("its body selection repeats a body".into());
+        }
+        bodies.push(body);
+    }
+    Ok((
+        json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),
+        producers.iter().map(|id| (*id).to_owned()).collect(),
+    ))
+}
+
+/// The copies of a whole-shape pattern join the original where they meet, and SolidCraft's body
+/// pattern keeps them as separate bodies. Both agree only when the stored result holds every
+/// copy of every seed solid on its own.
+fn copies_stay_apart(
+    producers: &[&str],
+    pattern: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<(), String> {
+    let solids = plan.seed_solids.get(feature).ok_or(
+        "its copies may join the original, and the design stores no result that shows they stay apart; joined copies are not supported yet",
+    )?;
+    let instances = instance_total(pattern)
+        .ok_or("joined copies are not supported yet for this pattern layout")?;
+    let seed = producers.iter().try_fold(0_usize, |total, producer| {
+        let [body] = plan.target_producers.get(*producer)?.as_slice() else {
+            return None;
+        };
+        total.checked_add(*solids.before.get(body)?)
+    });
+    let before = solids
+        .before
+        .values()
+        .try_fold(0_usize, |total, count| total.checked_add(*count));
+    let expected = seed
+        .filter(|seed| *seed > 0)
+        .zip(before)
+        .zip(
+            instances
+                .checked_sub(1)
+                .and_then(|n| usize::try_from(n).ok()),
+        )
+        .and_then(|((seed, before), copies)| seed.checked_mul(copies)?.checked_add(before));
+    if expected != Some(solids.after) {
+        return Err(
+            "its stored result does not hold every copy as a separate solid; joined copies are not supported yet"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// How many instances, the original among them, a single-run layout places.
+fn instance_total(pattern: &Value) -> Option<u64> {
+    let count = |run: &Value| run.get("count").and_then(Value::as_u64);
+    match kind(pattern)? {
+        "mirror" => Some(2),
+        "circular" => count(pattern),
+        "linear" if pattern.get("omitted_instances").is_none() => {
+            let first = count(pattern)?;
+            match pattern.get("second") {
+                Some(second) => first.checked_mul(count(second)?),
+                None => Some(first),
+            }
+        }
+        _ => None,
     }
 }
 
@@ -1064,6 +1226,25 @@ mod tests {
     }
 
     #[test]
+    fn only_the_replay_note_of_a_read_pattern_is_set_aside() {
+        let note =
+            "mirror features are not supported yet; kept the final STEP geometry; subject: M";
+        let feature = json!({"definition": {"operation": {"kind": "pattern"}}});
+        assert!(super::restates_note(note, &feature));
+        let other = "reapplyFeatures requires an instance evaluation order; subject: M";
+        assert!(!super::restates_note(other, &feature));
+        let unread = json!({"definition": {"operation": {"kind": "unresolved"}}});
+        assert!(!super::restates_note(note, &unread));
+        let mut partial = feature.clone();
+        partial["unstated"] = json!({});
+        assert!(!super::restates_note(note, &partial));
+        let mut reversed = feature.clone();
+        reversed["definition"]["operation"]["value"] =
+            json!({"layout": {"value": {"axis": {"inputs": [{"reversed": true}]}}}});
+        assert!(!super::restates_note(note, &reversed));
+    }
+
+    #[test]
     fn incomplete_direction_keeps_named_refusal() {
         use super::stated_direction;
         let mut first = constructed_run(
@@ -1297,6 +1478,72 @@ mod tests {
         let native = json!({"codec": "test", "value": {"kind": "integers", "value": [325]}});
         assert!(super::refuse_stated(&json!({"native": native}), super::KEYS, &[]).is_ok());
         assert!(super::refuse_stated(&json!({"twist": true}), super::KEYS, &[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod result_seed_tests {
+    use super::*;
+
+    fn design() -> Value {
+        json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})
+    }
+
+    fn plan(design: &Value) -> Plan<'_> {
+        let mut plan = Plan::new(design).unwrap();
+        plan.positions.insert("maker".into(), 0);
+        plan.positions.insert("pattern".into(), 1);
+        plan.target_producers
+            .insert("maker".into(), vec!["body".into()]);
+        plan.input_topologies = vec![json!({"id":"state","input_of":"pattern","bodies":["body"]})];
+        plan
+    }
+
+    fn operand() -> Value {
+        json!({"kind":"bodies","join":true,"bodies":{"at":{"kind":"input"},"picks":{"kind":"named",
+            "value":[{"target":{"kind":"feature_result","value":"maker"}}]}}})
+    }
+
+    #[test]
+    fn a_feature_result_seed_is_the_one_body_that_feature_made() {
+        let design = design();
+        let mut plan = plan(&design);
+        let (rows, dependencies) = seeds(Some(&operand()), "pattern", &plan).unwrap();
+        assert_eq!(
+            rows,
+            json!([{"kind":"bodies","value":{"kind":"historical",
+                "value":{"state":"state","bodies":["body"]}}}])
+        );
+        assert_eq!(dependencies, vec!["maker"]);
+        plan.target_producers
+            .insert("maker".into(), vec!["body".into(), "other".into()]);
+        assert_eq!(
+            seeds(Some(&operand()), "pattern", &plan).unwrap_err(),
+            "its seed body is named by a feature that made 2 bodies; exactly one is supported"
+        );
+        plan.target_producers
+            .insert("maker".into(), vec!["gone".into()]);
+        assert!(seeds(Some(&operand()), "pattern", &plan)
+            .unwrap_err()
+            .contains("no longer exists"));
+    }
+
+    #[test]
+    fn joined_copies_need_a_result_that_holds_each_apart() {
+        let design = design();
+        let mut plan = plan(&design);
+        let layout = json!({"kind":"linear","count":3,"spacing":30.0});
+        let check = |plan: &Plan| copies_stay_apart(&["maker"], &layout, "pattern", plan);
+        assert!(check(&plan).unwrap_err().contains("stores no result"));
+        let solids = |after| super::super::states::Solids {
+            before: [("body".to_owned(), 1)].into(),
+            after,
+        };
+        plan.seed_solids.insert("pattern".into(), solids(3));
+        assert_eq!(check(&plan), Ok(()));
+        plan.seed_solids.insert("pattern".into(), solids(1));
+        assert!(check(&plan).unwrap_err().contains("separate solid"));
     }
 }
 

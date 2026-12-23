@@ -1083,6 +1083,7 @@ fn prepare_history(
         None
     };
 
+    part_report.append(std::mem::take(&mut mapping.notes));
     crate::note_circle_lofts(part, &mapping, checked.as_ref(), &mut part_report);
     mapping.withdraw_notes(&mut part_report);
     crate::report_sketches(&mapping.features, &mut part_report);
@@ -2133,6 +2134,11 @@ impl Builder<'_> {
                 .map(|body| (component, body.clone())),
         );
         self.next_id = history.next_id;
+        debug_assert_eq!(
+            history::order::forward(&history.features),
+            None,
+            "a step is written before what it uses"
+        );
         self.features.append(&mut history.features);
         if let Some(bodies) = history
             .replayed_bodies

@@ -41,17 +41,11 @@ impl History {
         let stated = self.stated_bodies();
         self.features
             .iter()
-            .flat_map(|feature| {
-                let lists = super::BODY_LISTS
-                    .iter()
-                    .filter_map(move |key| feature.get(*key).and_then(Value::as_array))
-                    .flatten();
-                let fields = super::BODY_FIELDS
-                    .iter()
-                    .filter_map(move |key| feature.get(*key));
-                lists.chain(fields)
+            .flat_map(super::order::references)
+            .filter_map(|reference| match reference {
+                super::order::Reference::Body(name) => Some(name),
+                _ => None,
             })
-            .filter_map(Value::as_str)
             .filter(|name| !stated.contains(*name))
             .map(str::to_owned)
             .collect()

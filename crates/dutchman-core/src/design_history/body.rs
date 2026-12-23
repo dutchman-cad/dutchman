@@ -727,7 +727,7 @@ fn comes_earlier(producer: &str, feature: &str, plan: &Plan) -> bool {
 }
 
 /// The one body an earlier feature made, while the consumer's input still holds it.
-fn feature_body<'a>(
+pub(super) fn feature_body<'a>(
     producer: &str,
     feature: &str,
     held: &[Value],
@@ -783,6 +783,52 @@ pub(super) fn every_body_by_producer(
         return None;
     }
     Some(match_producers(&producers, feature, held, plan))
+}
+
+/// Whether the stored states speak against a pick that names a body only by its feature: the
+/// feature does not come earlier, its body is gone, or it made none or several and the picks
+/// cannot tell which. The design record must not name such a body again. `false` when nothing
+/// is stored to judge the picks by.
+pub(super) fn producer_picks_refuted(picks: &[Value], feature: &str, plan: &Plan) -> bool {
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| super::implicit_input_of(s, feature));
+    let Some(state) = states.next() else {
+        return false;
+    };
+    let Some(held) = state.get("bodies").and_then(Value::as_array) else {
+        return false;
+    };
+    let identities: BTreeSet<_> = held.iter().filter_map(Value::as_str).collect();
+    if states.next().is_some() || identities.len() != held.len() {
+        return true;
+    }
+    let mut named = BTreeSet::new();
+    picks.iter().any(|pick| {
+        let Some(producer) = named_feature(pick) else {
+            return false;
+        };
+        let repeated = !named.insert(producer);
+        if plan.positions.contains_key(producer) && !comes_earlier(producer, feature, plan) {
+            return true;
+        }
+        if plan.target_producers.contains_key(producer) {
+            return feature_body(producer, feature, held, plan).is_err()
+                && !result_body(pick, feature, plan)
+                    .is_some_and(|body| identities.contains(body.as_str()));
+        }
+        plan.target_windows
+            .get(producer)
+            .filter(|window| comes_earlier(&window.stored_after, feature, plan))
+            .is_some_and(|window| {
+                repeated
+                    || !window
+                        .bodies
+                        .iter()
+                        .any(|body| identities.contains(body.as_str()))
+            })
+    })
 }
 
 fn match_producers(
@@ -1017,6 +1063,32 @@ fn picked_bodies(
             .then(|| payload(entity).as_str())
             .flatten()
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)));
+        if kind(entity) == Some("native")
+            && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape")
+            && entity.pointer("/value/within/kind").and_then(Value::as_str) != Some("feature")
+        {
+            return Err("its native body has no proved producer; an explicit producer contradicts stored topology or remains unresolved".into());
+        }
+        // A native pick names the body by the source's own id in the input state's names.
+        if body.is_none() && kind(entity) == Some("native") {
+            if let Some(native) = pick.get("native").filter(|name| !name.is_null()) {
+                let named: Vec<&str> = state
+                    .get("entity_names")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| {
+                        row.pointer("/entity/kind").and_then(Value::as_str) == Some("body")
+                            && row.get("native") == Some(native)
+                    })
+                    .filter_map(|row| row.pointer("/entity/value").and_then(Value::as_str))
+                    .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
+                    .collect();
+                if let [id] = named.as_slice() {
+                    body = Some(*id);
+                }
+            }
+        }
         if body.is_none() && kind(entity) == Some("face") {
             body = sole_owner(state, Some(payload(entity)));
         }
@@ -1042,6 +1114,46 @@ fn picked_bodies(
         let body = body
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
             .ok_or(refusal)?;
+        let mut producers: Vec<String> = entity
+            .pointer("/value/within/value")
+            .and_then(Value::as_str)
+            .map(|id| vec![id.to_owned()])
+            .unwrap_or_default();
+        if feature.starts_with("onshape:") {
+            if let Some(operations) = plan.features.get(feature)
+                .and_then(|row| row.pointer("/definition/operation/value/source_settings/onshape:dependency_operation_ids/value"))
+                .and_then(Value::as_array)
+            {
+                for operation in operations.iter().take(10_000) {
+                    if let Some((native, _)) = operation.pointer("/value/value").and_then(Value::as_str).and_then(|op| op.rsplit_once('.')) {
+                        let id = format!("onshape:model:feature#{}", cadmpeg_ir::ids::IdentityKey::encode_key_text(native));
+                        if plan.features.get(&id).is_some_and(|row| !super::timeline::independent_group_feature(row)) {
+                            if !plan.creation_proofs.contains(body) {
+                                return Err("its explicit producer contradicts stored topology: the body's creation transition is ambiguous".into());
+                            }
+                            producers.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        for producer in producers {
+            if let (Some(created), Some(current)) =
+                (plan.positions.get(&producer), plan.positions.get(feature))
+            {
+                if plan.input_topologies.iter().any(|earlier| {
+                    text(earlier, "input_of")
+                        .and_then(|id| plan.positions.get(id))
+                        .is_some_and(|position| position > created && position < current)
+                        && earlier
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(|held| !held.iter().any(|id| id.as_str() == Some(body)))
+                }) {
+                    return Err("its explicit producer contradicts stored topology: the body disappeared before this input".into());
+                }
+            }
+        }
         repeats.repeats(pick, body)?;
         add(body);
     }
@@ -1067,6 +1179,46 @@ fn sole_owner<'a>(state: &'a Value, face: Option<&Value>) -> Option<&'a str> {
         .filter_map(|row| text(row, "body"));
     let first = owners.next()?;
     owners.all(|owner| owner == first).then_some(first)
+}
+
+/// A reused native identity or a snapshot gap cannot establish a created body.
+pub(super) fn body_creation_producer(body: &str, plan: &Plan, states: &[Value]) -> Option<String> {
+    let mut absent = None;
+    for state in states {
+        let Some(position) = text(state, "input_of").and_then(|id| plan.positions.get(id)) else {
+            continue;
+        };
+        let Some(bodies) = state.get("bodies").and_then(Value::as_array) else {
+            continue;
+        };
+        if !bodies.iter().any(|id| id.as_str() == Some(body)) {
+            absent = Some(*position);
+            continue;
+        }
+        let start = absent?;
+        let count = position.checked_sub(start)?;
+        let candidates: Vec<_> = plan
+            .order
+            .members
+            .iter()
+            .skip(start)
+            .take(count)
+            .filter(|id| {
+                plan.features.get(*id).is_some_and(|feature| {
+                    !super::timeline::independent_group_feature(feature)
+                        && feature
+                            .pointer("/definition/operation/kind")
+                            .and_then(Value::as_str)
+                            != Some("datum")
+                })
+            })
+            .collect();
+        return match candidates.as_slice() {
+            [producer] => Some((*producer).clone()),
+            _ => None,
+        };
+    }
+    None
 }
 
 pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
@@ -1409,7 +1561,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             if name.as_str() == EXTEND_TOOL {
                 return !(by_plane && extends_plane(name, option));
             }
-            kind(operation) == Some("split") && !dependency_identities(name, option)
+            kind(&operation) == Some("split") && !dependency_identities(name, option)
         }) {
             if key == "source_settings" && name == EXTEND_TOOL {
                 return Err(if by_plane {

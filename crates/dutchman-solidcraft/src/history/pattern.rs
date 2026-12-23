@@ -67,7 +67,7 @@ pub(crate) fn map(
                     .ok_or("it patterns a feature that did not map")?;
                 if let Some(group) = ctx.pattern_features.get(id) {
                     if splits_a_new_body(group, preceding) {
-                        return Err("patterns of a two-sided extrude that makes a new body are not supported yet: its second side would join the original body".to_owned());
+                        return Err("patterns of a two-sided extrude that makes a new body, or of a new body from several sketches, are not supported yet: the later sweeps would join the original body".to_owned());
                     }
                     features.extend(group.iter().cloned());
                 } else {
@@ -193,7 +193,8 @@ pub(crate) fn map(
     Ok(out)
 }
 
-/// Whether `group` holds the two halves of a split extrude whose first makes a new body.
+/// Whether `group` holds the sweeps of one source feature whose first makes a new body: the two
+/// halves of a split extrude, or one extrude or revolve for each of several sketches.
 fn splits_a_new_body(group: &[String], preceding: &[Value]) -> bool {
     let row = |name: Option<&String>| {
         preceding
@@ -204,7 +205,9 @@ fn splits_a_new_body(group: &[String], preceding: &[Value]) -> bool {
         row.and_then(|row| row.get(key)).and_then(Value::as_str) == Some(value)
     };
     field(row(group.first()), "operation", "new_body")
-        && field(row(group.last()), "type", "extrude")
+        && ["extrude", "revolve"]
+            .iter()
+            .any(|kind| field(row(group.last()), "type", kind))
 }
 
 /// Each stage adds copies of the whole instance set produced so far. A pattern feature
@@ -811,6 +814,35 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_of_a_revolve_over_several_sketches_repeats_cuts_but_no_new_body() {
+        let wire = Value::Null;
+        let definition = json!({"seeds": [{"kind": "feature", "value": "ring"}],
+            "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "spacing": 20.0, "count": 3, "omitted_instances": [], "symmetric": false}});
+        let sweeps = ["Ring (sketch 1)".to_owned(), "Ring".to_owned()];
+        for (operations, accepted) in [(["cut", "cut"], true), (["new_body", "join"], false)] {
+            let mut ctx = Context::testing(&wire);
+            ctx.feature_names.insert("ring".into(), "Ring".into());
+            ctx.pattern_features.insert("ring".into(), sweeps.to_vec());
+            let mut preceding: Vec<Value> = sweeps
+                .iter()
+                .zip(operations)
+                .map(|(name, operation)| {
+                    json!({"type": "revolve", "name": name, "operation": operation})
+                })
+                .collect();
+            let feature = json!({"id": "copies", "name": "Copies"});
+            let mapped = map(&feature, &definition, &mut ctx, &mut preceding);
+            if accepted {
+                assert_eq!(mapped.unwrap()["features"], json!(sweeps));
+            } else {
+                let why = mapped.unwrap_err();
+                assert!(why.contains("a new body from several sketches"), "{why}");
+            }
+        }
+    }
+
+    #[test]
     fn linear_patterns_become_rectangular() {
         let linear = json!({"kind": "linear", "direction": {"x": 2.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 3, "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 15.0, "count": 2, "symmetric": false}, "omitted_instances": [], "symmetric": false});
         assert_eq!(
@@ -929,5 +961,35 @@ mod tests {
             layout(Some(&json!({"kind": "unresolved", "form": "mirror"}))).unwrap_err(),
             "cadmpeg does not decode its mirror pattern layout yet"
         );
+    }
+}
+
+#[cfg(test)]
+mod multiple_sweep_tests {
+    use super::*;
+
+    #[test]
+    fn patterns_and_mirrors_expand_the_complete_source_feature() {
+        for pattern in [
+            json!({"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"spacing":4.0,"count":3,"symmetric":false,"omitted_instances":[]}),
+            json!({"kind":"mirror","plane_origin":{"x":0.0,"y":0.0,"z":0.0},"plane_normal":{"x":1.0,"y":0.0,"z":0.0}}),
+        ] {
+            let wire = Value::Null;
+            let mut ctx = Context::testing(&wire);
+            ctx.feature_names.insert("source".into(), "Sweep".into());
+            ctx.pattern_features
+                .insert("source".into(), vec!["First sweep".into(), "Sweep".into()]);
+            let result = map(
+                &json!({"id":"copies","name":"Copies"}),
+                &json!({"seeds":[{"kind":"feature","value":"source"}],"pattern":pattern}),
+                &mut ctx,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(
+                result.get("features"),
+                Some(&json!(["First sweep", "Sweep"]))
+            );
+        }
     }
 }

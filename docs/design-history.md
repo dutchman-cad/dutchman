@@ -303,6 +303,15 @@ cannot establish global model-space curve equivalence and direction. Core maps
 cadmpeg warnings to Degraded; it does not upgrade such a witness to a global proof
 or silently discard the warning when STEP geometry accompanies native history.
 
+Onshape's reader doesn't replay the stored geometry of a sheet-metal step and says so. That
+diagnostic refuses no step here: the step's controls are read, and its rebuilt body is checked.
+
+An Onshape sheet-metal rule that states only the shape of its bend relief keeps the sheet; the
+report names the shape as not read. A relief width or depth stops the step. An Onshape edge pick
+that names no input edge is matched by its ends, midpoint, and direction, and must match exactly
+one. A flange whose source states no height datum, or that turns away from the side of its picked
+edge, stays a named unsupported step.
+
 Flange selection first checks whether every selected edge belongs to the historical
 input body, then checks whether that input carries edge geometry. A foreign edge
 therefore keeps its specific refusal even when the input geometry is incomplete.
@@ -389,3 +398,8 @@ states that the result is a solid.
 A loft section or guide may be a sketch that belongs to the loft itself and that no timeline
 feature carries. We write it just before the loft. A sketch owned by a later feature, or
 carried by a feature that does not come before the loft, is refused.
+
+Linked design source scopes stay in their companion document. Their features do
+not replay in the host before the insert, where their body names would collide
+with the inserted bodies. This does not establish captured Boolean results:
+those still require evidence from the decoded history.

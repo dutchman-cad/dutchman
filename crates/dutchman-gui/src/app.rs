@@ -1136,6 +1136,16 @@ impl App {
         self.updater.open_settings_for_test();
     }
 
+    /// Opens Settings with the Community modules section open on invented modules in a fixed
+    /// state (UI tests and screenshots only). Nothing is read, fetched, or installed.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_modules(&mut self, scene: crate::modules_panel::Scene) {
+        self.updater.modules = crate::modules_panel::Panel::preview(scene);
+        self.updater.combined.locale = crate::i18n::current_locale();
+        self.updater.open_settings_for_test();
+    }
+
     /// Opens the Onshape panel without keys on `link`, with CAD Lifeboat's files under `cad` (UI
     /// tests and screenshots only).
     #[cfg(feature = "test-support")]

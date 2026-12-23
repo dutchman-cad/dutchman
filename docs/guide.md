@@ -423,6 +423,12 @@ Without a stored result, Dutchman keeps the final imported shape and reports
 mismatches also keep the final imported shape. Surface checks cover up to eight bodies;
 larger states remain refused.
 
+Reading a design has a memory limit of its own: half of the memory free on the computer, at
+least 4 GiB and at most 32 GiB. A design that needs more stops with a message naming the limit
+and the free memory. Close other programs, use a computer with more memory, or export the
+design from Fusion in smaller pieces (the designs of a `.f3z`, or a design's components, as
+separate `.f3d` files). `--part` does not help here, because the whole design is read first.
+
 History checks stay on by default and fit themselves to free memory. If a second build
 will not fit after reading the design, the built file is still written and verification
 is reported incomplete with `History check skipped: needs about N GB, M GB free`.
@@ -1177,7 +1183,9 @@ Older targets keep the previous point-only representation.
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and one earlier named body. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
-faces cannot establish which face existed before shelling.
+faces cannot establish which face existed before shelling. A face that the source names only
+by its own identity is found by the plane or cylinder that the pick states, when exactly one
+face of the input lies on it.
 
 Some files (Creo parts) store no model before a shell and name the removed face only by the
 feature that made it. Dutchman rebuilds such a shell when the only step before it that builds
@@ -1685,7 +1693,8 @@ a proven chain direction: their radius stations are not bound to a source start 
 which is not supported yet`. Mapping a radius law requires
 an ordered, directed input chain with its radius positions bound to that traversal.
 Carrier sample order alone does not supply that binding. The editable prefix and original
-final geometry are retained when the direction is unresolved.
+final geometry are retained when the direction is unresolved. A radius law that runs along
+one picked edge needs no separate start: it starts where the edge's own direction starts.
 
 The SolidCraft plugin checks estimated memory and time before native decoding. When it
 says the design is too large to open inside SolidCraft, use the

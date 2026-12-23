@@ -806,6 +806,25 @@ impl<'a> StateIndex<'a> {
         found
     }
 
+    /// The ids of the bodies `feature` made, and of their faces and edges, as far as the design
+    /// stores them.
+    pub(super) fn entities_made_by(&self, feature: &str) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        for body in self.made_by(feature) {
+            if let Some(evaluation) = self.evaluations.ids.get(body.evaluation.as_str()) {
+                if let Some(state) = self.resolve(evaluation) {
+                    add_entities(state.state.records(), &body.id, &mut found);
+                }
+            }
+            found.insert(body.id);
+        }
+        for body in self.final_outputs(feature) {
+            add_entities(&self.ir.geometry, &body, &mut found);
+            found.insert(body);
+        }
+        found
+    }
+
     /// The bodies only a captured result of `feature`'s own tool holds: its complete result, as
     /// the producer stated it, rather than the state of the model where a later feature's input
     /// was sampled.
@@ -1314,6 +1333,39 @@ impl<'a> StateIndex<'a> {
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
         Some((before.len(), after.len()))
     }
+    /// The solids of the states around `feature`: per body before it, and in all after it.
+    /// The state after the last feature of a scope is its current geometry.
+    pub(super) fn solids_around(&self, feature: &str) -> Option<Solids> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, _, before) = bodies(self, place.scope, &place.before)?;
+        let mut held = BTreeMap::new();
+        for region in &before.state.records().regions {
+            let count: &mut usize = held.entry(region.body.as_str().to_owned()).or_default();
+            *count = count.saturating_add(1);
+        }
+        let after = match bodies(self, place.scope, &place.after) {
+            Some((_, _, state)) => state.state.records().regions.len(),
+            None => {
+                let current = place.scope.current.iter().find(|current| {
+                    current.at == place.after
+                        && current.status
+                            == cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+                })?;
+                let ids: BTreeSet<&str> = current.bodies.iter().map(|id| id.as_str()).collect();
+                self.ir
+                    .geometry
+                    .regions
+                    .iter()
+                    .filter(|region| ids.contains(region.body.as_str()))
+                    .count()
+            }
+        };
+        Some(Solids {
+            before: held,
+            after,
+        })
+    }
+
     /// Body inventory for a pattern, including states with several bodies so the
     /// mapper can report the ambiguity rather than falling back to final identities.
     pub(super) fn input_bodies(&self, feature: &str) -> Option<Value> {
@@ -1385,6 +1437,26 @@ impl<'a> StateIndex<'a> {
                         .is_some_and(|state| self.hides(evaluation, &state))
                 })
         })
+    }
+
+    /// Whether `body` stands unmoved in the stored state just before `feature`, so its surfaces
+    /// and its edges share one frame.
+    pub(super) fn input_body_unmoved(&self, feature: &str, body: &str) -> bool {
+        input_evaluation(self, feature, None)
+            .and_then(|evaluation| self.resolve(evaluation))
+            .is_some_and(|state| {
+                state
+                    .state
+                    .records()
+                    .bodies
+                    .iter()
+                    .find(|row| row.id.as_str() == body)
+                    .is_some_and(|row| {
+                        row.transform.is_none_or(|transform| {
+                            transform == cadmpeg_ir::transform::Transform::identity()
+                        })
+                    })
+            })
     }
 
     /// The exact stored input evaluation projected to selection topology.
@@ -1630,6 +1702,14 @@ impl<'a> StateIndex<'a> {
     }
 }
 
+/// How many solids the states around a feature hold.
+pub(super) struct Solids {
+    /// By body, before the feature.
+    pub before: BTreeMap<String, usize>,
+    /// In all, after it.
+    pub after: usize,
+}
+
 /// A stored state's evaluation id, body names by body id, and records.
 type StateBodies = (String, BTreeMap<String, Option<String>>, Rc<StoredState>);
 
@@ -1760,6 +1840,25 @@ fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
         .filter(|face| shells.contains(face.shell.as_str()))
         .map(|face| face.id.as_str().to_owned())
         .collect()
+}
+
+/// Adds the ids of the faces and edges of `body` in `topology`.
+fn add_entities(topology: &Topology, body: &str, out: &mut BTreeSet<String>) {
+    let faces = faces(topology, body);
+    let loops: BTreeSet<&str> = topology
+        .loops
+        .iter()
+        .filter(|ring| faces.contains(ring.face.as_str()))
+        .map(|ring| ring.id.as_str())
+        .collect();
+    out.extend(
+        topology
+            .coedges
+            .iter()
+            .filter(|coedge| loops.contains(coedge.owner_loop.as_str()))
+            .map(|coedge| coedge.edge.as_str().to_owned()),
+    );
+    out.extend(faces);
 }
 
 /// The bodies the state after `feature` holds that the state before it does not, and the final
@@ -2245,14 +2344,12 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     }
     let mut kept = Vec::new();
     let mut face_geometry = Vec::new();
+    let mut unsampled_faces = Vec::new();
     let mut owners = Vec::new();
     for (face, row) in &faces {
         let face = face.as_str();
         if let Some(body) = owner(face) {
             owners.push(json!({"face": face, "body": body}));
-        }
-        if unsampled.contains(face) {
-            continue;
         }
         let Some(surface) = row
             .surface
@@ -2264,6 +2361,11 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         else {
             continue;
         };
+        // Left out of the members, but its surface still makes a witness of it ambiguous.
+        if unsampled.contains(face) {
+            unsampled_faces.push(object([("face", json!(face)), ("surface", surface)]));
+            continue;
+        }
         let reversed = match row.sense.as_ref().and_then(Value::as_str) {
             Some("forward") => false,
             Some("reversed") => true,
@@ -2298,6 +2400,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         ("entity_names", Value::Array(entity_names)),
         ("face_geometry", Value::Array(face_geometry)),
         ("face_owners", Value::Array(owners)),
+        ("unsampled_faces", Value::Array(unsampled_faces)),
         ("body_writers", json!([])),
         ("vertices", json!([])),
     ]))

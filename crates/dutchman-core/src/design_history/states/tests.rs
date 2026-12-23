@@ -842,6 +842,38 @@ fn datums_do_not_claim_bodies_or_resolve_output_snapshots() {
 }
 
 #[test]
+fn chained_state_keeps_body_replaces_face_and_removes_edge() {
+    let mut changed_face = Value::Null;
+    let mut removed_edge = Value::Null;
+    let ir = history(|earlier, nothing| {
+        let mut delta = nothing.clone();
+        changed_face = earlier["faces"][0].clone();
+        changed_face["loops"] = json!({"kind":"unspecified","loops":[]});
+        delta["faces"] = json!([changed_face]);
+        removed_edge = earlier["edges"][0]["id"].clone();
+        let mut later = state(2, 2, &delta);
+        later["content"]["base"] = json!({"kind":"evaluation","value":"test:design:evaluation#1"});
+        later["content"]["delta"]["removed"] = json!([{"kind":"edge","value":removed_edge}]);
+        vec![state(1, 1, earlier), later]
+    });
+    let index = super::StateIndex::new(&ir);
+    let base = index.records("test:design:evaluation#1").unwrap();
+    let later = index.records("test:design:evaluation#2").unwrap();
+    assert_eq!(later.bodies, base.bodies);
+    assert_eq!(later.edges.len() + 1, base.edges.len());
+    assert!(!later
+        .edges
+        .iter()
+        .any(|edge| json!(edge.id) == removed_edge));
+    let face = later
+        .faces
+        .iter()
+        .find(|face| json!(face.id) == changed_face["id"])
+        .unwrap();
+    assert_eq!(serde_json::to_value(face).unwrap(), changed_face);
+}
+
+#[test]
 fn design_history_empty_deltas_share_base_state() {
     let ir = history(|records, nothing| {
         let base = state(1, 1, records);
@@ -1632,7 +1664,9 @@ fn finishing_the_rows_moves_them_instead_of_copying_them() {
     let mut out = crate::design_history::Rows::default();
     out.features.push(json!({"id": "feature"}));
     let feature = out.features[0]["id"].as_str().unwrap().as_ptr();
-    let (rows, _) = out.finish(&mut crate::Report::default(), plan).unwrap();
+    let (rows, _) = out
+        .finish(&mut crate::Report::default(), &mut plan)
+        .unwrap();
     assert_eq!(
         rows["feature_input_topologies"][0]["id"]
             .as_str()

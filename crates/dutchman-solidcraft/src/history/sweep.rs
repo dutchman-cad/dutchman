@@ -115,6 +115,16 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .and_then(Value::as_str)
     {
         None | Some("corrected_frenet") => {}
+        // Along a path in one plane, keeping the section's angle to the path tangent is the
+        // rotation-minimizing sweep.
+        Some("follow_path") if planar_path(definition.get("path")) => {}
+        Some("follow_path") => {
+            return Err(
+                "sweeps that follow a path not drawn in one plane sketch are not \
+                mapped yet: how the source turns the profile along it is not known"
+                    .to_owned(),
+            )
+        }
         Some("fixed") => {
             extra.insert("orientation".to_owned(), json!("parallel"));
         }
@@ -387,6 +397,15 @@ fn order(ends: &[[[f64; 3]; 2]]) -> Option<Vec<usize>> {
         (curve, side) = (next, entered);
     }
     (order.len() == ends.len()).then_some(order)
+}
+
+/// Whether a path is curves of one plane sketch.
+fn planar_path(path: Option<&Value>) -> bool {
+    matches!(
+        path.and_then(|path| path.get("kind"))
+            .and_then(Value::as_str),
+        Some("sketch" | "sketch_curves")
+    )
 }
 
 /// The SolidCraft sketch feature and curve ids a path of sketch curves uses; `what` names it
@@ -715,6 +734,19 @@ mod construction_tests {
         assert!(chain(Some(&entries), &ctx)
             .unwrap_err()
             .contains("do not meet end to end"));
+    }
+
+    #[test]
+    fn only_a_plane_sketch_path_is_known_to_be_flat() {
+        for (kind, planar) in [
+            ("sketch", true),
+            ("sketch_curves", true),
+            ("spatial_sketch_curves", false),
+            ("historical_edges", false),
+        ] {
+            assert_eq!(planar_path(Some(&json!({"kind": kind}))), planar, "{kind}");
+        }
+        assert!(!planar_path(None));
     }
 
     #[test]

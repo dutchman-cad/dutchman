@@ -957,6 +957,28 @@ mod tests {
     }
 
     #[test]
+    fn input_radius_ignores_a_state_that_a_selection_pins() {
+        let state = json!({"id":"input","input_of":"thread","face_geometry":[{"face":"f",
+            "surface":{"kind":"cylinder","axis":{"x":0.0,"y":0.0,"z":1.0},
+                "origin":{"x":0.0,"y":0.0,"z":0.0},"radius":5.0}}]});
+        let mut pinned = state.clone();
+        pinned["id"] = json!("pinned");
+        pinned["selection_at"] = json!({"kind":"pinned"});
+        let model = json!({"feature_input_topologies":[state, pinned]});
+        let ctx = Context::testing(&model);
+        assert_eq!(
+            input_radius(
+                &json!({"id":"thread"}),
+                &ctx,
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                4.925
+            ),
+            Some(5.0)
+        );
+    }
+
+    #[test]
     fn design_class_diameter_uses_the_witness_even_when_the_input_pick_resolves() {
         let mut model = model();
         let witness = model["surfaces"][0]["geometry"]["value"].clone();

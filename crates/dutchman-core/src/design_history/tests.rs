@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 
 use super::ops::{refuse_stated, EXTRUDE_KEYS, REVOLVE_KEYS};
 use super::{
-    Projected, CODE_CONSTRUCTION, CODE_DECLINED, CODE_FEATURE, CODE_PROJECTED, CODE_ROLLED_BACK,
-    CODE_UNPLACED_PLANE,
+    Projected, CODE_CONSTRUCTION, CODE_DECLINED, CODE_FEATURE, CODE_PLANE_LIMIT_FIXED,
+    CODE_PROJECTED, CODE_ROLLED_BACK, CODE_UNPLACED_PLANE,
 };
 use crate::Report;
 
@@ -365,6 +365,41 @@ fn the_extents_the_design_states_become_the_extents_the_mapper_reads() {
         assert_eq!(extrude["direction"]["kind"], direction, "{span}");
         assert_eq!(operation(&rows[1])["kind"], "extrude");
     }
+}
+
+#[test]
+fn a_symmetric_extrusion_to_a_vertex_becomes_a_fixed_length_and_says_so() {
+    let to_vertex = |z: f64| {
+        json!({"kind":"symmetric","limit":{"kind":"to_point","value":{"inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{"kind":"native"},
+                    "witness":{"point":{"x":2.0,"y":3.0,"z":z},"curves":[]}}]}}}
+        }],"after":[],"resolved_in":{}}}})
+    };
+    for z in [6.0, -6.0] {
+        let mut ir = block(Some(to_vertex(z)));
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let value = &operation(&rows(&ir)[1])["value"];
+        assert_eq!(
+            value["extent"],
+            json!({"kind":"symmetric","side":{"termination":{"kind":"blind","length":12.0}}})
+        );
+        assert!(value.get("source_vertex_limit").is_none());
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("ended at a vertex")));
+    }
+    let mut ir = block(Some(to_vertex(0.0)));
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert_eq!(operation(&rows(&ir)[1])["kind"], "native");
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("lies on the sketch plane")));
 }
 
 #[test]
@@ -1211,6 +1246,106 @@ fn creo_datum_provenance_converts_with_an_info_note() {
     assert!(notes[0].detail.contains("creo:parents"));
     assert!(notes[0].detail.contains("creo:parent_feature_ids"));
     assert!(notes[0].detail.contains("creo:schema_class"));
+}
+
+#[test]
+fn an_extrude_to_a_constructed_plane_ends_at_its_stored_position_with_a_note() {
+    let plane = |after: Value| {
+        json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"to_plane","value":{
+            "inputs":[],"after":after,"resolved_in":{},"resolved":{"origin":xyz([0.0, 0.0, 8.0]),
+            "normal":xyz([0.0, 0.0, 1.0]),"x_axis":xyz([1.0, 0.0, 0.0])}}}})
+    };
+    let moved = json!([{"kind":"translate","value":{"axis":"z",
+        "distance":{"kind":"literal","value":2.0}}}]);
+    for (after, noted) in [(moved, true), (json!([]), false)] {
+        let mut ir = design_only(
+            vec![feature(
+                1,
+                "Block",
+                extrude(1, Some(plane(after)), new_body()),
+            )],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let mut report = Report::default();
+        assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+        let rows = rows(&ir);
+        let row = rows
+            .iter()
+            .find(|row| operation(row)["kind"] == "extrude")
+            .unwrap();
+        assert_eq!(
+            operation(row)["value"]["extent"]["side"]["termination"]["plane"]["origin"]["z"],
+            8.0
+        );
+        assert_eq!(
+            codes(&report).contains(&CODE_PLANE_LIMIT_FIXED.to_owned()),
+            noted
+        );
+    }
+}
+
+/// An end at a plane parallel to the sketch, at height `z`.
+fn to_plane(z: f64) -> Value {
+    json!({"kind":"to_plane","value":{"inputs":[],"after":[],"resolved_in":{},
+        "resolved":{"origin":xyz([1.0, 2.0, z]),"normal":xyz([0.0, 0.0, 1.0]),
+            "x_axis":xyz([1.0, 0.0, 0.0])}}})
+}
+
+#[test]
+fn stored_planes_on_one_side_of_the_sketch_become_a_slab_with_a_note() {
+    let length = |v: f64| json!({"termination":{"kind":"blind","length":v}});
+    for (start, end, extent, direction, begin) in [
+        // From 3 to 8 mm ahead: 5 mm of material.
+        (
+            to_plane(3.0),
+            to_plane(8.0),
+            json!({"kind":"two_sided","first":length(8.0),"second":length(-3.0)}),
+            "profile_normal",
+            json!({"kind":"profile_plane"}),
+        ),
+        // From 8 to 3 mm behind: 5 mm of material.
+        (
+            to_plane(-8.0),
+            to_plane(-3.0),
+            json!({"kind":"two_sided","first":length(8.0),"second":length(-3.0)}),
+            "reversed_profile_normal",
+            json!({"kind":"profile_plane"}),
+        ),
+        // From 3 mm ahead through the whole part.
+        (
+            to_plane(3.0),
+            json!({"kind":"through_all"}),
+            json!({"kind":"one_sided","side":{"termination":{"kind":"through_all"}}}),
+            "profile_normal",
+            json!({"kind":"offset_profile_plane","offset":3.0}),
+        ),
+    ] {
+        let mut ir = block(Some(json!({"kind":"between","start":start,"end":end})));
+        let mut report = Report::default();
+        assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+        let rows = rows(&ir);
+        let value = &operation(&rows[1])["value"];
+        assert_eq!(value["extent"], extent);
+        assert_eq!(value["direction"]["kind"], direction);
+        assert_eq!(value["start"], begin);
+        assert!(value.get("source_plane_limit").is_none());
+        let notes = codes(&report);
+        let notes = notes.iter().filter(|code| *code == CODE_PLANE_LIMIT_FIXED);
+        assert_eq!(notes.count(), 1);
+    }
+}
+
+#[test]
+fn a_symmetric_extrude_to_a_plane_becomes_a_fixed_length_with_a_note() {
+    let mut ir = block(Some(json!({"kind":"symmetric","limit":to_plane(-6.0)})));
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+    assert_eq!(
+        operation(&rows(&ir)[1])["value"]["extent"],
+        json!({"kind":"symmetric","side":{"termination":{"kind":"blind","length":12.0}}})
+    );
+    assert!(codes(&report).contains(&CODE_PLANE_LIMIT_FIXED.to_owned()));
 }
 
 #[test]
@@ -3435,6 +3570,34 @@ fn origin_neutral_tapers_keep_each_side_and_signed_angle() {
 }
 
 #[test]
+fn a_profile_sketch_no_step_carries_is_named_by_why_it_is_missing() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Sketch",
+            json!({"kind":"sketch","value":sketch_id(1)}),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    let mut orphan = design["sketches"][0].clone();
+    orphan["id"] = json!(sketch_id(8));
+    orphan["owner"] = json!(feature_id(8));
+    design["sketches"].as_array_mut().unwrap().push(orphan);
+    let plan = super::Plan::new(&design).unwrap();
+    let sketches = super::sketch::Sketches::new(&design);
+    for (sketch, why) in [
+        (8, "no step of this history carries it"),
+        (9, "was not read from the source design"),
+    ] {
+        let reason =
+            super::ops::carrier(&sketch_id(sketch), &feature_id(1), &plan, &sketches).unwrap_err();
+        assert!(reason.contains(why), "{reason}");
+    }
+}
+
+#[test]
 fn non_origin_taper_neutral_planes_remain_refused() {
     let mut op = extrude(1, Some(blind(3.0)), new_body());
     op["value"]["draft"] =
@@ -3513,7 +3676,7 @@ fn each_remaining_taper_refusal_names_what_is_missing() {
         ),
         (
             json!({"end":lit(json!(0.1)),"neutral":"origin",
-                "holes":{"kind":"angles","value":{"end":lit(json!(0.2))}}}),
+                "holes":{"kind":"angles","end":lit(json!(0.2))}}),
             "inner loops their own angles",
         ),
     ] {
@@ -5731,6 +5894,133 @@ fn solidworks_imported_accounts_for_complete_mixed_output() {
                 rows["features"][0]["definition"]["value"]["kind"],
                 "base_feature"
             );
+        }
+    }
+}
+
+#[test]
+fn named_source_boundary_refuses_only_the_middle_feature() {
+    let ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(2.0)), new_body())),
+            feature(2, "Middle", extrude(2, Some(blind(3.0)), new_body())),
+            feature(3, "Last", extrude(3, Some(blind(4.0)), new_body())),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    let mut report = Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "onshape/history.evaluation-boundary-partial",
+        "no proven input state; subject: Middle",
+    );
+    let (model, _) = super::project(&ir, &mut report).unwrap();
+    let features = model["features"].as_array().unwrap();
+    let operation = |id: String| {
+        features
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()
+            .pointer("/definition/value/kind")
+            .unwrap()
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(operation(feature_id(1)), "extrude");
+    assert_eq!(operation(feature_id(2)), "native");
+}
+
+#[test]
+fn unscoped_source_boundary_keeps_editable_history() {
+    let ir = block(Some(blind(2.0)));
+    let mut report = Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "onshape/history.evaluation-boundary-partial",
+        "some historical states have no rollback evidence",
+    );
+    let (_, projected) = super::project(&ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 0);
+    assert!(projected.features > 0);
+}
+
+#[test]
+fn source_boundary_prefers_identity_and_declines_ambiguous_display_names() {
+    let ir = design_only(
+        vec![
+            feature(1, "Shared", extrude(1, Some(blind(2.0)), new_body())),
+            feature(2, "Shared", extrude(2, Some(blind(3.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    for (subject, refused) in [(feature_id(2), true), ("Shared".to_owned(), false)] {
+        let mut report = Report::default();
+        report.push_coded(
+            crate::Severity::Degraded,
+            "history",
+            "onshape/history.evaluation-boundary-partial",
+            format!("no proven input state; subject: {subject}"),
+        );
+        let (model, projected) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(projected.unprojected, usize::from(refused));
+        let features = model["features"].as_array().unwrap();
+        for (id, expected) in [
+            (feature_id(1), "extrude"),
+            (feature_id(2), if refused { "native" } else { "extrude" }),
+        ] {
+            let row = features.iter().find(|row| row["id"] == id).unwrap();
+            assert_eq!(row["definition"]["value"]["kind"], expected);
+        }
+    }
+}
+
+#[test]
+fn onshape_variable_step_keeps_parameter_bound_design_history() {
+    for reassign in [false, true] {
+        let mut parameter = length_parameter(1, "Depth", Some(7.5));
+        parameter["position"] = json!(0);
+        parameter["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
+            "value":{"text":"7.5[mm]","refs":[],"measures":[]}}});
+        let mut parameters = vec![parameter.clone()];
+        let mut features = vec![feature(2, "Assignment", native("onshape:assignVariable"))];
+        if reassign {
+            parameter["id"] = json!("test:design:parameter#2");
+            parameter["position"] = json!(1);
+            parameters.push(parameter);
+            features.push(feature(
+                3,
+                "Assignment again",
+                native("onshape:assignVariable"),
+            ));
+        }
+        features.push(feature(
+            1,
+            "Block",
+            extrude(1, Some(blind_to(bound(1))), new_body()),
+        ));
+        let mut ir = design_with_parameters(features, vec![square_sketch(1, 1)], None, parameters);
+        let mut report = Report::default();
+        let projected = project(&mut ir, &mut report).unwrap();
+        let rows = rows(&ir);
+        if reassign {
+            assert!(projected.unprojected > 0);
+            assert!(serde_json::to_string(&rows)
+                .unwrap()
+                .contains("position-scoped variable reassignment"));
+        } else {
+            assert_eq!(projected.unprojected, 0);
+            assert_eq!(operation(&rows[0])["kind"], "tree_node");
+            assert!(serde_json::to_string(&rows).unwrap().contains("Depth"));
+            let parameters = super::parameters(&ir);
+            assert_eq!(parameters[0].entry.expression, "7.5 mm");
         }
     }
 }

@@ -953,6 +953,160 @@ fn addin_install_screenshots() {
     std::fs::write(dir.join(format!("addins-index-{language}.md")), index).unwrap();
 }
 
+/// Settings > Community modules, on invented modules: a current list, the saved copy, downloads
+/// turned off, no list at all, an install running, the question before an install, an update, and
+/// a removal, a failed install, and a withdrawn module that is installed. Day and night at
+/// 1280x800 and day in a smaller window. Run it with `DUTCHMAN_GUI_SCREENSHOTS=<folder>`; it
+/// re-runs itself per language.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn community_modules_screenshots() {
+    use dutchman_gui::modules_panel::Scene;
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_MODULES_SHOT_LANGUAGE") else {
+        std::fs::create_dir_all("/tmp/demo").unwrap();
+        for language in ["en", "de"] {
+            let screenshot_state = screenshot_state::State::new();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "community_modules_screenshots"])
+                .env("DUTCHMAN_MODULES_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+                .current_dir("/tmp/demo")
+                .envs(screenshot_state.env())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    };
+    let language = language.to_string_lossy().into_owned();
+    let cases = [
+        (
+            "1-current",
+            Scene::Fresh,
+            "A current list: one module installed with an update waiting, one to install, one with no download here, one for another Dutchman.",
+        ),
+        (
+            "2-saved",
+            Scene::Saved,
+            "The copy saved earlier, with its age and why; Install and Update give way to the reason.",
+        ),
+        (
+            "3-downloads-off",
+            Scene::DownloadsOff,
+            "Downloads are turned off: the saved copy, and no way to install.",
+        ),
+        (
+            "4-no-list",
+            Scene::NoList,
+            "Downloads are turned off and nothing was saved.",
+        ),
+        (
+            "5-installing",
+            Scene::Installing,
+            "An install is running; every button waits.",
+        ),
+        (
+            "6-confirm-install",
+            Scene::ConfirmInstall,
+            "The question before installing: the facts, the warning, and Cancel first.",
+        ),
+        (
+            "7-confirm-update",
+            Scene::ConfirmUpdate,
+            "The question before updating, with the version it replaces.",
+        ),
+        (
+            "8-confirm-remove",
+            Scene::ConfirmRemove,
+            "The question before removing.",
+        ),
+        (
+            "9-failed",
+            Scene::Failed,
+            "An install that failed says why and changes nothing.",
+        ),
+        (
+            "10-withdrawn",
+            Scene::Withdrawn,
+            "An installed module the list withdrew: a warning with the reason, and Remove.",
+        ),
+    ];
+    let mut index = String::new();
+    for (state, scene, description) in cases {
+        for (theme, preference, size) in [
+            ("day", ThemePreference::Light, egui::vec2(1280.0, 800.0)),
+            ("night", ThemePreference::Dark, egui::vec2(1280.0, 800.0)),
+            ("narrow", ThemePreference::Light, egui::vec2(820.0, 620.0)),
+        ] {
+            if language != "en" && theme != "day" {
+                continue;
+            }
+            let mut harness = Harness::builder()
+                .with_size(size)
+                .build_eframe(|cc| test_app(cc));
+            harness.ctx.set_theme(preference);
+            harness.state_mut().preview_solidcraft(Some("0.66.0"));
+            harness.state_mut().preview_modules(scene);
+            harness.run_steps(8);
+            let heading = match language.as_str() {
+                "de" => "Community-Module",
+                _ => "Community modules",
+            };
+            harness
+                .query_all_by_label(heading)
+                .next()
+                .unwrap()
+                .scroll_to_me();
+            harness.run_steps(8);
+            shot(
+                &mut harness,
+                &dir,
+                &mut index,
+                &format!("modules-{state}-{language}"),
+                theme,
+                description,
+            );
+        }
+    }
+    std::fs::write(dir.join(format!("modules-index-{language}.md")), index).unwrap();
+}
+
+/// The section shows in Settings with its explanation and a button per state, and the question
+/// before an install has Cancel first. Invented modules; nothing is read or fetched.
+#[cfg(feature = "test-support")]
+#[test]
+fn settings_has_community_modules_with_a_question_before_installing() {
+    use dutchman_gui::modules_panel::Scene;
+    let mut h = harness();
+    h.state_mut().preview_modules(Scene::Fresh);
+    h.run_steps(8);
+    assert!(h.query_all_by_label("Community modules").count() >= 1);
+    h.get_by_label("Example Viewer");
+    h.get_by_label("Update Example Viewer");
+    h.get_by_label("Remove Example Viewer");
+    h.get_by_label("Install Example Reports");
+    // No button for a module that cannot be installed here.
+    assert!(h.query_by_label("Install Example Exporter").is_none());
+    assert!(h.query_by_label("Install Example Future").is_none());
+
+    h.state_mut().preview_modules(Scene::ConfirmInstall);
+    h.run_steps(8);
+    assert!(h.query_all_by_label("Install Example Reports?").count() >= 1);
+    h.get_by_label("Before you install:");
+    assert!(h.get_by_label("Cancel").accesskit_node().is_focused());
+
+    h.state_mut().preview_modules(Scene::Withdrawn);
+    h.run_steps(8);
+    h.get_by_label_contains("Warning: example-legacy was withdrawn from the list.");
+    h.get_by_label("Remove Example Legacy");
+    assert!(h.query_by_label("Update Example Legacy").is_none());
+}
+
 #[test]
 fn designs_convert_from_the_window() {
     let out = tempfile::tempdir().unwrap();

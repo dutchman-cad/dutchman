@@ -17,12 +17,24 @@ pub(super) const OUTSIDE_RESULT: &str = "_outside_result";
 pub(crate) const OUTSIDE_BOUNDS: &str = "_outside_bounds";
 /// The names of the bodies an outside cut states it changes.
 pub(crate) const OUTSIDE_TARGETS: &str = "_outside_targets";
+/// What the report says about how far a proven open profile cut reaches.
+pub(crate) const OUTSIDE_NOTE: &str = "_outside_note";
+
+/// No stored shape decides between the two readings of an extension.
+pub(crate) const CUTS_SECOND_PART: &str = "the extended open profile leaves the body and meets a second part of it; the file does not say if the cut stops at the first exit, so Dutchman assumed that it cuts the second part too";
+/// The stored shape has the second part whole.
+pub(crate) const STOPS_AT_FIRST_EXIT: &str = "the extended open profile leaves the body and meets a second part of it; the original shape shows that the cut stops at the first exit";
+/// The replay gave no edges to compare.
+pub(crate) const REACH_UNCHECKED: &str = "Dutchman could not check if the extended open profile meets a second part of the body, and assumed that the cut takes everything the profile meets";
 /// The profile pick of an outside cut's region sketch, taken off the sketch by the cut.
 const OUTSIDE_PROFILES: &str = "_outside_profiles";
 
 pub(super) const SHAPE_RESULT: &str = "_shape_result";
 /// The second half of a split extrude, which carries the result check of the first.
 pub(super) const SPLIT_RESULT: &str = "_split_result";
+/// The last cut of a source step over several sketches. The regions of its sweeps have proofs of
+/// their own, so without a recorded result it needs none, but it must leave a body.
+pub(crate) const SEVERAL_RESULT: &str = "_several_result";
 
 /// A join closed inside an earlier extrude, after a step that can have removed material there.
 pub(super) const EARLIER_REMOVAL: &str = "_earlier_removal";
@@ -43,6 +55,57 @@ pub(super) const AXIAL_NOTE: &str = "_axial_end_note";
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
 
+/// Resolve a scoped Boolean only through bodies already written by the history.
+pub(super) fn boolean_targets(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(selection) = definition.get("targets") else {
+        return Ok(None);
+    };
+    const REASON: &str = "a Boolean targeting only some input bodies is not supported yet";
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err(format!(
+            "{REASON} before SolidCraft 0.60.0; choose a newer target"
+        ));
+    }
+    if let Some(names) = held_names(feature, selection, ctx) {
+        return Ok(Some(names));
+    }
+    super::modify::body_names(feature, selection, ctx)
+        .map(Some)
+        .map_err(|why| format!("{REASON}: {why}"))
+}
+
+/// The names of an input selection whose every body an earlier feature named by the id the
+/// input state holds it by, as a design-layer state does. `None` leaves the selection to the
+/// matching of states that hold bodies by ids of their own.
+fn held_names(feature: &Value, selection: &Value, ctx: &Context) -> Option<Vec<String>> {
+    if selection.get("kind")?.as_str()? != "historical" {
+        return None;
+    }
+    let state = ctx.row(
+        "feature_input_topologies",
+        selection.pointer("/value/state")?.as_str()?,
+    )?;
+    if state.get("input_of")? != feature.get("id")? {
+        return None;
+    }
+    let held = state.get("bodies")?.as_array()?;
+    let selected = selection
+        .pointer("/value/bodies")?
+        .as_array()
+        .filter(|ids| !ids.is_empty() && ids.len() <= 256)?;
+    if !selected.iter().all(|id| held.contains(id)) {
+        return None;
+    }
+    let bodies = json!({"kind": "bodies", "value": selected});
+    let names = super::modify::body_names(feature, &bodies, ctx).ok()?;
+    let distinct: std::collections::BTreeSet<_> = names.iter().collect();
+    (distinct.len() == names.len()).then_some(names)
+}
+
 /// Maps an extrude feature whose operation is `definition`.
 pub(crate) fn map(
     feature: &Value,
@@ -50,6 +113,32 @@ pub(crate) fn map(
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Result<Value, String> {
+    let Some(all) = super::next_end::as_through_all(feature, definition, ctx)? else {
+        return map_ends(feature, definition, ctx, preceding);
+    };
+    let mut out = map_ends(feature, &all, ctx, preceding)?;
+    // A thin extrusion states its own span, so its ends were not changed.
+    if let Some(fields) = out
+        .as_object_mut()
+        .filter(|fields| !fields.contains_key("thin"))
+    {
+        fields.insert(super::next_end::NEXT_RESULT.to_owned(), Value::Bool(true));
+    }
+    Ok(out)
+}
+
+/// Maps an extrude feature with the ends `definition` states.
+fn map_ends(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Value, String> {
+    // The projected selection. It applies, errors included, only where the typed record's
+    // targets do not.
+    let scoped_targets = boolean_targets(feature, definition, ctx);
+    let every_input_body =
+        definition.get("every_input_body").and_then(Value::as_bool) == Some(true);
     let surface = definition.get("solid").and_then(Value::as_bool) == Some(false);
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -358,7 +447,7 @@ pub(crate) fn map(
             // The first face is proven only over the drawn profile. The region of such a cut
             // reaches past it, where another face can come first.
             if cuts_a_region(definition) {
-                return Err("a cut outside a profile or beside an open profile that ends at the next face is not supported yet: the first face is not proven for the whole cut region".to_owned());
+                return Err("a cut outside a profile or beside an open profile that ends at the next face or at the first of several faces is not supported yet: that face is not proven for the whole cut region".to_owned());
             }
             if face_profile
                 || number(definition.pointer("/extent/side/draft"))
@@ -499,7 +588,11 @@ pub(crate) fn map(
                         .flatten()
                 })
         }) {
-            extent.insert("distance".to_owned(), json!(expression));
+            // SolidCraft keeps the length along the normal in `distance`. The first side of a
+            // reversed two-sided extrude runs the other way, so its length is `distance2`.
+            let against = !forward && extent.contains_key("distance2");
+            let key = if against { "distance2" } else { "distance" };
+            extent.insert(key.to_owned(), json!(expression));
         }
     }
     if let Some(expression) = thin
@@ -807,6 +900,27 @@ pub(crate) fn map(
     if surface && operation != "new_body" {
         return Err("sheet extrude boolean operations are not supported yet".to_owned());
     }
+    // A typed thin extrusion refuses targets it cannot resolve, as it refused every named
+    // target before. Other extrudes keep combining with the bodies they meet, as before.
+    let targets = match stored_targets(feature, ctx) {
+        // A list proven to be the whole input is the join's mapping, without names.
+        _ if operation == "new_body" || every_input_body => None,
+        Ok(targets) => targets,
+        Err(_) if matches!(scoped_targets, Ok(Some(_))) => None,
+        Err(why) => {
+            return Err(format!(
+                "its target bodies are not resolved: {why}; an extrude that combines with only some bodies needs them, so it is not supported yet"
+            ))
+        }
+    };
+    if targets.is_some() && !crate::VersionGate::StoredBodyTargets.supported(ctx.target_version) {
+        return Err("an extrude that combines with only some bodies needs SolidCraft 0.57 or newer to name them; kept the final geometry".to_owned());
+    }
+    // One Boolean has one target list: the typed one, else the projected one.
+    let targets = match targets {
+        Some(typed) => Some(typed),
+        None => scoped_targets?,
+    };
     let body_names = body_names(feature, ctx, operation);
     if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
@@ -1000,7 +1114,142 @@ pub(crate) fn map(
     if let (Some(names), Some(fields)) = (body_names, out.as_object_mut()) {
         fields.insert("body_names".to_owned(), json!(names));
     }
+    if let (Some(targets), Some(fields)) = (targets, out.as_object_mut()) {
+        fields.insert("targets".to_owned(), json!(targets));
+    }
     Ok(out)
+}
+
+/// Most target bodies one Boolean names that are resolved.
+const MAX_TARGETS: usize = 256;
+
+/// The bodies an extrude's typed design record says its Boolean combines with. `Ok(None)`
+/// when the record states no selection to resolve: no record, a new body, no targets, all
+/// bodies, or a selection cadmpeg did not read or gave only as native picks (opaque, so not
+/// interpreted; a thin extrusion refuses them). A pick resolves only as an earlier feature's
+/// named CADIR body or as the one body an earlier feature made; a body pick that resolves to
+/// no unique named body is an error.
+pub(super) fn stored_targets(
+    feature: &Value,
+    ctx: &Context,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let mut records = ctx
+        .design
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|f| f.get("id").and_then(Value::as_str) == Some(id));
+    let (Some(record), None) = (records.next(), records.next()) else {
+        return Ok(None);
+    };
+    let Some(boolean) = record.pointer("/definition/operation/value/output/boolean") else {
+        return Ok(None);
+    };
+    if boolean.get("kind").and_then(Value::as_str) != Some("apply") {
+        return Ok(None);
+    }
+    let Some(targets) = boolean.get("targets") else {
+        return Ok(None);
+    };
+    match targets.get("kind").and_then(Value::as_str) {
+        Some("all") => return Ok(None),
+        Some("selected") => {}
+        _ => return Err("its target selection is malformed".to_owned()),
+    }
+    if targets
+        .pointer("/at/kind")
+        .and_then(Value::as_str)
+        .is_some_and(|at| at != "input")
+    {
+        return Err("its target bodies are picked in another state than its input".to_owned());
+    }
+    let picks = match targets.pointer("/picks/kind").and_then(Value::as_str) {
+        Some("unread") => return Ok(None),
+        Some("named") => targets
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .ok_or("its target selection is malformed")?,
+        Some("rule") => return Err("a rule-based target selection is not supported yet".to_owned()),
+        _ => return Err("its target selection is malformed".to_owned()),
+    };
+    if picks.is_empty() {
+        return Err("it selects no target bodies".to_owned());
+    }
+    if !picks.iter().all(names_a_body) {
+        return Ok(None);
+    }
+    if picks.len() > MAX_TARGETS {
+        return Err(format!("it selects more than {MAX_TARGETS} target bodies"));
+    }
+    let mut ids = Vec::new();
+    for pick in picks {
+        let body = target_body(pick, ctx)?;
+        if ids.contains(&body) {
+            return Err("it selects one body twice".to_owned());
+        }
+        ids.push(body);
+    }
+    let selection = json!({"kind": "bodies", "value": ids});
+    super::modify::body_names(feature, &selection, ctx).map(Some)
+}
+
+/// Whether a target pick names a body in a form [`stored_targets`] resolves: a body generated
+/// by a feature, or a feature's result.
+pub(super) fn names_a_body(pick: &Value) -> bool {
+    let Some(target) = pick.get("target") else {
+        return false;
+    };
+    let value = target.get("value");
+    match target.get("kind").and_then(Value::as_str) {
+        Some("entity") => {
+            value.and_then(|v| v.get("kind")).and_then(Value::as_str) == Some("generated")
+                && value
+                    .and_then(|v| v.pointer("/value/kind"))
+                    .and_then(Value::as_str)
+                    == Some("body")
+        }
+        Some("feature_result") => true,
+        _ => false,
+    }
+}
+
+/// The CADIR body id one target pick names.
+fn target_body(pick: &Value, ctx: &Context) -> Result<String, String> {
+    let target = pick.get("target").ok_or("its target pick is malformed")?;
+    let value = target.get("value");
+    let made_by = match target.get("kind").and_then(Value::as_str) {
+        // A body generated by a feature, by structured name.
+        Some("entity")
+            if value.and_then(|v| v.get("kind")).and_then(Value::as_str) == Some("generated")
+                && value
+                    .and_then(|v| v.pointer("/value/kind"))
+                    .and_then(Value::as_str)
+                    == Some("body") =>
+        {
+            value.and_then(|v| v.pointer("/value/feature"))
+        }
+        Some("feature_result") => value,
+        _ => return Err("a target pick does not name a body".to_owned()),
+    };
+    let feature = made_by
+        .and_then(Value::as_str)
+        .ok_or("its target pick is malformed")?;
+    let outputs = ctx
+        .row("features", feature)
+        .and_then(|row| row.get("outputs"))
+        .and_then(Value::as_array)
+        .ok_or("a target body's feature states no output body")?;
+    match outputs.as_slice() {
+        [body] => body
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "a target body's feature output is malformed".to_owned()),
+        _ => Err("a target body's feature does not make exactly one body".to_owned()),
+    }
 }
 
 /// Only split cases the single-feature writer previously refused. Keep all existing
@@ -1022,13 +1271,17 @@ fn split_extent(definition: &Value, forward: bool) -> bool {
 }
 
 /// Whether the extrude cuts a region closed by a helper boundary around the body.
-fn cuts_a_region(definition: &Value) -> bool {
-    definition.get("open_side").is_some()
-        || definition.get("outside").is_some_and(|value| {
-            !value.is_null()
-                && value != &json!(false)
-                && value != &json!({"kind":"literal","value":false})
-        })
+pub(super) fn cuts_a_region(definition: &Value) -> bool {
+    definition.get("open_side").is_some() || cuts_outside(definition)
+}
+
+/// Whether the extrude states that it cuts everything outside its profile.
+pub(super) fn cuts_outside(definition: &Value) -> bool {
+    definition.get("outside").is_some_and(|value| {
+        !value.is_null()
+            && value != &json!(false)
+            && value != &json!({"kind":"literal","value":false})
+    })
 }
 
 /// A union of opposite sweeps distributes over join and cut, but not intersection:
@@ -1141,16 +1394,7 @@ fn prove_first_side(
     ctx: &mut Context,
     proofs: std::ops::Range<usize>,
 ) {
-    let at = ctx.extra.len();
-    for pending in ctx
-        .blends
-        .iter_mut()
-        .skip(proofs.start)
-        .take(proofs.len())
-        .filter(|pending| pending.extra.is_none())
-    {
-        pending.extra = Some(at);
-    }
+    prove_next_extra(ctx, proofs);
     let (Some(first), Some(second)) = (a.as_object_mut(), b.as_object_mut()) else {
         return;
     };
@@ -1164,8 +1408,23 @@ fn prove_first_side(
     }
 }
 
+/// Gives `proofs` to the feature that is written to `ctx.extra` next, so that they run on the
+/// body before that feature and not on the body before the last one of the source step.
+pub(super) fn prove_next_extra(ctx: &mut Context, proofs: std::ops::Range<usize>) {
+    let at = ctx.extra.len();
+    for pending in ctx
+        .blends
+        .iter_mut()
+        .skip(proofs.start)
+        .take(proofs.len())
+        .filter(|pending| pending.extra.is_none())
+    {
+        pending.extra = Some(at);
+    }
+}
+
 /// A pending proof with no input edge or face: only the feature's result is checked.
-fn result_only() -> super::blend::Pending {
+pub(super) fn result_only() -> super::blend::Pending {
     super::blend::Pending {
         feature: 0,
         outcome: 0,
@@ -2163,6 +2422,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn scoped_boolean_targets_resolve_states_that_hold_final_body_ids() {
+        let held = ["test:brep:body#0", "test:brep:body#1"];
+        let model = json!({"feature_input_topologies":[
+            {"id":"input","input_of":"consumer","bodies":held}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.named_bodies.extend([
+            (held[0].into(), "Body A".into()),
+            (held[1].into(), "Body B".into()),
+        ]);
+        let definition = json!({"targets":{"kind":"historical","value":{
+            "state":"input","bodies":[held[1]]}}});
+        let consumer = json!({"id":"consumer","ordinal":3});
+        assert_eq!(
+            boolean_targets(&consumer, &definition, &ctx).unwrap(),
+            Some(vec!["Body B".into()])
+        );
+        // Another feature's state, and a body no earlier feature named, prove nothing.
+        assert!(boolean_targets(&json!({"id":"other","ordinal":3}), &definition, &ctx).is_err());
+        ctx.named_bodies.truncate(1);
+        assert!(boolean_targets(&consumer, &definition, &ctx).is_err());
+    }
+
+    #[test]
+    fn scoped_boolean_targets_preserve_the_other_body() {
+        let model = json!({"features":[
+            {"id":"seed-a","ordinal":1,"outputs":["a"],"source_properties":{"affected_bodies":"1"}},
+            {"id":"seed-b","ordinal":2,"outputs":["b"],"source_properties":{"affected_bodies":"2"}}],
+            "feature_input_topologies":[{"id":"input","input_of":"consumer","bodies":["input:1","input:2"]}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.named_bodies
+            .extend([("a".into(), "Body A".into()), ("b".into(), "Body B".into())]);
+        let feature = json!({"id":"consumer","ordinal":3});
+        for op in ["join", "cut", "intersect"] {
+            let definition = json!({"op":op,"targets":{"kind":"historical","value":{"state":"input","bodies":["input:1"]}}});
+            assert_eq!(
+                boolean_targets(&feature, &definition, &ctx).unwrap(),
+                Some(vec!["Body A".into()])
+            );
+            assert_eq!(ctx.named_bodies.len(), 2);
+            ctx.target_version = "0.59.0".parse().unwrap();
+            assert!(boolean_targets(&feature, &definition, &ctx)
+                .unwrap_err()
+                .contains("before SolidCraft 0.60.0"));
+            ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+            let mut unresolved = definition.clone();
+            unresolved["targets"]["value"]["bodies"] = json!(["input:3"]);
+            assert!(boolean_targets(&feature, &unresolved, &ctx)
+                .unwrap_err()
+                .starts_with("a Boolean targeting only some input bodies is not supported yet"));
+        }
+    }
+
     fn extent(extent: Option<&Value>, forward: bool) -> Result<Map<String, Value>, String> {
         super::extent(
             &Value::Null,
@@ -2422,6 +2736,138 @@ mod tests {
         }
         assert!(operation(Some(&json!("unresolved"))).is_err());
     }
+
+    /// A cut whose design record applies to `targets`, beside two earlier one-body features.
+    fn targeted(targets: Value) -> (Value, Value) {
+        let model = json!({"features": [
+            {"id": "feature:a", "outputs": ["body:a"]},
+            {"id": "feature:b", "outputs": ["body:b"]},
+            {"id": "feature:c", "outputs": ["body:c"]},
+            {"id": "feature:both", "outputs": ["body:a", "body:b"]},
+            {"id": "feature:cut", "outputs": ["body:a"]},
+        ]});
+        let design = json!({"features": [{
+            "id": "feature:cut",
+            "definition": {"operation": {"value": {"output": {"boolean": {
+                "kind": "apply",
+                "op": {"kind": "cut"},
+                "targets": targets,
+            }}}}},
+        }]});
+        (model, design)
+    }
+
+    fn picks(targets: Vec<Value>) -> Value {
+        let value: Vec<Value> = targets.into_iter().map(|t| json!({"target": t})).collect();
+        json!({"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "named", "value": value}})
+    }
+
+    fn made_by(feature: &str) -> Value {
+        json!({"kind": "entity", "value": {
+            "kind": "generated",
+            "value": {"kind": "body", "feature": feature},
+        }})
+    }
+
+    fn resolve(targets: Value) -> Result<Option<Vec<String>>, String> {
+        let (model, design) = targeted(targets);
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        ctx.named_bodies = vec![
+            ("body:a".to_owned(), "Body A".to_owned()),
+            ("body:b".to_owned(), "Body B".to_owned()),
+        ];
+        stored_targets(&json!({"id": "feature:cut"}), &ctx)
+    }
+
+    #[test]
+    fn stored_targets_name_one_of_two_input_bodies() {
+        let one = Ok(Some(vec!["Body A".to_owned()]));
+        assert_eq!(
+            resolve(picks(vec![
+                json!({"kind": "feature_result", "value": "feature:a"})
+            ])),
+            one
+        );
+        assert_eq!(resolve(picks(vec![made_by("feature:a")])), one);
+        assert_eq!(
+            resolve(picks(vec![
+                json!({"kind": "feature_result", "value": "feature:b"}),
+                made_by("feature:a"),
+            ])),
+            Ok(Some(vec!["Body B".to_owned(), "Body A".to_owned()]))
+        );
+    }
+
+    #[test]
+    fn stored_targets_without_a_selection_keep_the_previous_mapping() {
+        assert_eq!(resolve(json!({"kind": "all"})), Ok(None));
+        assert_eq!(
+            resolve(
+                json!({"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "unread"}})
+            ),
+            Ok(None)
+        );
+        let (model, design) = targeted(picks(vec![made_by("feature:a")]));
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        ctx.named_bodies = vec![("body:a".to_owned(), "Body A".to_owned())];
+        // Native picks are opaque: they are not interpreted, even beside a body pick.
+        for native in [
+            picks(vec![json!({"kind": "native", "value": {}})]),
+            picks(vec![
+                made_by("feature:a"),
+                json!({"kind": "native", "value": {}}),
+            ]),
+        ] {
+            assert_eq!(resolve(native), Ok(None));
+        }
+        // Another feature's record is not this feature's selection.
+        assert_eq!(stored_targets(&json!({"id": "feature:a"}), &ctx), Ok(None));
+    }
+
+    #[test]
+    fn unresolved_stored_targets_say_why() {
+        let refused = |targets: Value, why: &str| {
+            assert_eq!(resolve(targets), Err(why.to_owned()));
+        };
+        refused(
+            picks(vec![
+                json!({"kind": "feature_result", "value": "feature:both"}),
+            ]),
+            "a target body's feature does not make exactly one body",
+        );
+        refused(
+            picks(vec![
+                json!({"kind": "feature_result", "value": "feature:missing"}),
+            ]),
+            "a target body's feature states no output body",
+        );
+        refused(
+            picks(vec![made_by("feature:c")]),
+            "it selects a body that an earlier feature has not named",
+        );
+        refused(
+            picks(vec![
+                made_by("feature:a"),
+                json!({"kind": "feature_result", "value": "feature:a"}),
+            ]),
+            "it selects one body twice",
+        );
+        refused(picks(vec![]), "it selects no target bodies");
+        refused(
+            json!({"kind": "selected", "at": {"kind": "output"}, "picks": {"kind": "named", "value": []}}),
+            "its target bodies are picked in another state than its input",
+        );
+        refused(
+            json!({"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "rule"}}),
+            "a rule-based target selection is not supported yet",
+        );
+        refused(
+            json!({"kind": "named"}),
+            "its target selection is malformed",
+        );
+    }
 }
 
 /// Bound all preceding additive extrusions, then invert the whole planar profile by
@@ -2466,6 +2912,10 @@ fn legacy_outside_region(
                 continue
             }
             Some("extrude") if op.get("op").and_then(Value::as_str) == Some("cut") => continue,
+            // The row names only the first of its sketches: the box would miss the others.
+            Some("extrude") if op.get("additional_sweeps").is_some() => {
+                return Err(refused.to_owned())
+            }
             Some("block") => {
                 let (low, extent) = super::primitive::box_bounds(op)?;
                 let [x, y, z] = low;
@@ -2645,7 +3095,7 @@ fn enclosed_sketch(
 fn enclosed_sketch_side(
     id: u64,
     frame: ([f64; 3], [f64; 3], [f64; 3]),
-    mut entities: Vec<Value>,
+    entities: Vec<Value>,
     points: Vec<[f64; 3]>,
     margin: f64,
     source: Option<&Value>,
@@ -2654,7 +3104,6 @@ fn enclosed_sketch_side(
     let refused =
         "an outside cut has no finite bounds inside SolidCraft size limits; not supported yet";
     let (origin, x, y) = frame;
-    let profile_entities = entities.clone();
     let mut low_u = f64::INFINITY;
     let mut low_v = f64::INFINITY;
     let mut high_u = f64::NEG_INFINITY;
@@ -2681,7 +3130,7 @@ fn enclosed_sketch_side(
     }
     // A profile can reach past the measured bodies; a boundary across it would close
     // another region.
-    for [u, v] in profile_entities.iter().flat_map(curve_extent) {
+    for [u, v] in entities.iter().flat_map(curve_extent) {
         low_u = low_u.min(u);
         high_u = high_u.max(u);
         low_v = low_v.min(v);
@@ -2709,10 +3158,29 @@ fn enclosed_sketch_side(
         [high_u + pad, high_v + pad],
         [low_u - pad, high_v + pad],
     ];
+    enclosed_in(id, frame, entities, corners, margin, source, open_side)
+}
+
+/// The region sketch of `entities` inside the rectangle `corners`, listed counterclockwise.
+fn enclosed_in(
+    id: u64,
+    frame: ([f64; 3], [f64; 3], [f64; 3]),
+    mut entities: Vec<Value>,
+    corners: [[f64; 2]; 4],
+    margin: f64,
+    source: Option<&Value>,
+    open_side: Option<&Value>,
+) -> Result<Value, String> {
+    let refused =
+        "an outside cut has no finite bounds inside SolidCraft size limits; not supported yet";
+    let (origin, x, y) = frame;
+    let profile_entities = entities.clone();
+    let [low, _, high, _] = corners;
     let mut meeting = None;
+    let mut extensions = Vec::new();
     if let Some(side) = open_side {
         let closed = super::open_region::enclose(&entities, corners, side.as_str())?;
-        (entities, meeting) = (closed.rows, closed.meeting);
+        (entities, meeting, extensions) = (closed.rows, closed.meeting, closed.extensions);
     } else {
         for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
             let [u, v] = *a;
@@ -2760,14 +3228,15 @@ fn enclosed_sketch_side(
             json!({
                 "origin": origin, "x": x, "y": y,
                 "entities": profile_entities, "margin": margin,
-                "low": [low_u - pad, low_v - pad],
-                "high": [high_u + pad, high_v + pad],
+                "low": low,
+                "high": high,
             }),
         );
     }
     if let Some(side) = open_side {
         if let Some(bounds) = copy.get_mut(OUTSIDE_BOUNDS).and_then(Value::as_object_mut) {
             bounds.insert("open_side".to_owned(), side.clone());
+            bounds.insert("extensions".to_owned(), json!(extensions));
             if let Some(meeting) = meeting {
                 bounds.insert("meeting".to_owned(), json!(meeting));
             }
@@ -2944,7 +3413,7 @@ pub(crate) fn rebuild_outside(
             }
         }
     }
-    let mut copy = enclosed_sketch_side(
+    let copy = enclosed_sketch_side(
         sketch,
         frame,
         entities,
@@ -2953,6 +3422,73 @@ pub(crate) fn rebuild_outside(
         None,
         bounds.get("open_side"),
     )?;
+    replace_region(history, at, sketch, copy)
+}
+
+/// Whether the feature cuts with a region closed around an open profile.
+pub(crate) fn is_open_cut(cut: &Value) -> bool {
+    cut.get("operation").and_then(Value::as_str) == Some("cut")
+        && cut
+            .get(OUTSIDE_BOUNDS)
+            .is_some_and(|bounds| bounds.get("open_side").is_some())
+}
+
+/// Close the region of the open profile cut at `at` where its extensions first leave the body.
+pub(crate) fn stop_at_first_exit(
+    history: &mut super::History,
+    at: usize,
+    stops: &[super::Stop],
+) -> Result<(), String> {
+    let refused = "the open profile cut cannot be ended at the first exit from the body";
+    let cut = history.features.get(at).ok_or(refused)?;
+    let bounds = cut.get(OUTSIDE_BOUNDS).ok_or(refused)?;
+    let read = |key: &str| -> Result<[f64; 3], String> {
+        serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())
+    };
+    let corner = |key: &str| -> Result<[f64; 2], String> {
+        serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())
+    };
+    let frame = (read("origin")?, read("x")?, read("y")?);
+    let [left, bottom] = corner("low")?;
+    let [right, top] = corner("high")?;
+    let entities: Vec<Value> =
+        serde_json::from_value(bounds.get("entities").cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())?;
+    let margin = bounds
+        .get("margin")
+        .and_then(Value::as_f64)
+        .ok_or(refused)?;
+    let sketch = cut.get("sketch").and_then(Value::as_u64).ok_or(refused)?;
+    let mut profile = super::open_region::spline_poles(&entities);
+    profile.extend(entities.iter().flat_map(curve_extent));
+    let corners = super::open_region::narrowed(
+        [[left, bottom], [right, bottom], [right, top], [left, top]],
+        stops,
+        &profile,
+    )
+    .ok_or(refused)?;
+    let copy = enclosed_in(
+        sketch,
+        frame,
+        entities,
+        corners,
+        margin,
+        None,
+        bounds.get("open_side"),
+    )?;
+    replace_region(history, at, sketch, copy)
+}
+
+/// Give the cut at `at` the region in `copy`, a rebuilt row of its region sketch.
+fn replace_region(
+    history: &mut super::History,
+    at: usize,
+    sketch: u64,
+    mut copy: Value,
+) -> Result<(), String> {
+    let refused = "the outside cut region could not be rebuilt";
     let crossing_selection = copy
         .as_object_mut()
         .and_then(|fields| fields.remove(OUTSIDE_PROFILES));
@@ -3155,6 +3691,49 @@ mod open_cut_tests {
     }
 
     #[test]
+    fn a_cut_ends_between_the_legs_of_a_u() {
+        let line = json!({"id":"line","geometry":{"kind":"line",
+            "start":{"u":0.5,"v":8.0},"end":{"u":1.5,"v":8.0}}});
+        let region = enclosed_sketch_side(
+            1,
+            ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            vec![line],
+            vec![[0.0; 3], [10.0; 3]],
+            0.01,
+            None,
+            Some(&json!("left")),
+        )
+        .unwrap();
+        let cut = json!({"id":2,"sketch":1,"operation":"cut",
+            OUTSIDE_BOUNDS:region[OUTSIDE_BOUNDS]});
+        assert!(is_open_cut(&cut));
+        let mut history = super::super::History {
+            features: vec![region, cut],
+            ..Default::default()
+        };
+        // The top edges of the two legs, on the wall of the cut.
+        let edge = |a: f64, b: f64| crate::verify::ReplayedEdge {
+            start: [a, 8.0, 0.0],
+            end: [b, 8.0, 0.0],
+            mid: [(a + b) / 2.0, 8.0, 0.0],
+            length: b - a,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let bounds = &history.features[1][OUTSIDE_BOUNDS];
+        let stops =
+            super::super::second_parts(bounds, &[], &[edge(0.0, 2.0), edge(8.0, 10.0)]).unwrap();
+        let outline = history.features[0]["sketch"].clone();
+        stop_at_first_exit(&mut history, 1, &stops).unwrap();
+        assert_ne!(history.features[0]["sketch"], outline);
+        let bounds = &history.features[1][OUTSIDE_BOUNDS];
+        assert!((bounds["high"][0].as_f64().unwrap() - 5.0).abs() < 1e-9);
+        assert!(bounds["high"][1].as_f64().unwrap() > 10.0);
+        assert!(bounds["low"][0].as_f64().unwrap() < 0.0);
+    }
+
+    #[test]
     fn crossing_complement_uses_a_hole_selection() {
         let arc = json!({"id":"arc","geometry":{"kind":"arc",
             "center":{"u":0.0,"v":0.0},"radius":1.0,
@@ -3326,12 +3905,41 @@ mod open_cut_tests {
     }
 
     #[test]
-    fn an_open_cut_to_the_next_face_is_refused_beyond_its_drawn_profile() {
+    fn an_open_cut_to_the_next_face_needs_the_result_beyond_its_drawn_profile() {
         let model = open_cut_model();
         let mut ctx = Context::testing(&model);
         let extent = json!({"kind":"one_sided","side":{"termination":{"kind":"through_next"}}});
-        let why = mapped_open_cut(&mut ctx, &model, extent).unwrap_err();
+        let cut = mapped_open_cut(&mut ctx, &model, extent).unwrap();
+        // The stored input proves the first face over the drawn profile only, so it is not used.
+        assert_eq!(cut["extent"]["through_all"], true);
+        assert_eq!(cut[super::super::next_end::NEXT_RESULT], true);
+        let faces = json!({"kind":"one_sided","side":{"termination":{"kind":"to_shape","target":{
+            "kind":"historical","value":{"state":"input","faces":["near","far"]}}}}});
+        let mut ctx = Context::testing(&model);
+        let why = mapped_open_cut(&mut ctx, &model, faces).unwrap_err();
         assert!(why.contains("whole cut region"), "{why}");
+    }
+
+    #[test]
+    fn an_open_cut_to_the_next_face_on_both_sides_is_proven_once() {
+        let mut model = open_cut_model();
+        model["feature_input_topologies"] = json!([]);
+        let mut ctx = Context::testing(&model);
+        let next = json!({"termination":{"kind":"through_next"}});
+        let extent = json!({"kind":"two_sided","first":next,"second":next});
+        let second = mapped_open_cut(&mut ctx, &model, extent).unwrap();
+        let first = ctx.extra.last().unwrap();
+        for half in [first, &second] {
+            assert_eq!(half["extent"]["through_all"], true);
+        }
+        assert_ne!(
+            first["extent"]["direction"], second["extent"]["direction"],
+            "each half runs its own way"
+        );
+        // The comparison runs after both halves.
+        let mark = super::super::next_end::NEXT_RESULT;
+        assert!(first.get(mark).is_none());
+        assert_eq!(second[mark], true);
     }
 
     #[test]
@@ -3381,10 +3989,10 @@ mod open_cut_tests {
             &mut mapping,
             |_, _, _| Err("no replay is needed".to_owned()),
             |_, _| super::super::infer::Fit::Unknown,
-            |history, id, last, outside| {
+            |history, id, last, check| {
                 let row = history.features.iter().find(|row| row["id"] == id).unwrap();
                 assert!(row.get(OUTSIDE_BOUNDS).is_some());
-                checked.push((json!(id), last, outside));
+                checked.push((json!(id), last, check));
                 Ok(super::super::infer::Fit::Matches(
                     super::super::infer::Measure {
                         against: dutchman_core::InferredAgainst::StoredBodies,
@@ -3397,8 +4005,16 @@ mod open_cut_tests {
         assert_eq!(
             checked,
             vec![
-                (first["id"].clone(), false, true),
-                (second["id"].clone(), true, true)
+                (
+                    first["id"].clone(),
+                    false,
+                    super::super::ResultCheck::Outside
+                ),
+                (
+                    second["id"].clone(),
+                    true,
+                    super::super::ResultCheck::Outside
+                )
             ]
         );
         for row in &mapping.result.unwrap().features {

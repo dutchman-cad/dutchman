@@ -373,3 +373,11 @@ fn a_sweep_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
     .unwrap();
     assert_eq!(row["value"]["shape"]["op"], "new_body");
 }
+
+#[test]
+fn recorded_dependencies_are_no_sweep_option() {
+    let ids = json!({"onshape:dependency_feature_ids":{"kind":"list","value":[]},
+        "onshape:dependency_operation_ids":{"kind":"list","value":[]}});
+    assert!(native_options(&json!({"native_options":{},"source_settings":ids})).is_ok());
+    assert!(native_options(&json!({"native_options":ids,"source_settings":{}})).is_err());
+}
