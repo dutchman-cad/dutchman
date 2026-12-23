@@ -441,10 +441,12 @@ script from OpenSCAD and try again. See [OpenSCAD](openscad.md).
 
 Each note leads with one plain sentence: what is missing or different, and what you can do
 about it. Notes that change nothing you see (records STEP has no place for or keeps as they are,
-an edge tolerance, a timeline folder, a placement statistic of nothing) are left out of the default view. `--verbose` prints every note as
+an edge tolerance, a step already deleted in the source, a timeline folder, a placement statistic of nothing) are left out of the default view. `--verbose` prints every note as
 Dutchman wrote it, `LEVEL: SUBJECT: MESSAGE` with the code first in the subject, and the JSON
 report always keeps every note, with the sentence added as `summary`
-([JSON report](json.md)). A note without a plain sentence yet prints as before. The sentences
+([JSON report](json.md)). A note without a plain sentence yet prints as before. For a Creo part, a
+sentence that starts "Dutchman worked out" means the file doesn't state that value: it was
+derived from the finished shape or assumed, so check what the sentence names. The sentences
 live in one table, `PLAIN_NOTES` in `crates/dutchman-core/src/plain_notes.rs`. Beside an
 editable history that was not checked, the text report says what "unverified" means (SolidCraft
 did not replay it and compare the result with the original shape; it is not a warning that the
