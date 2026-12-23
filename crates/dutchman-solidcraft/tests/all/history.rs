@@ -3461,7 +3461,8 @@ fn steps_on_faces_stated_by_their_planes() -> Model {
     raised["value"]["profile"] = picked([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
     let offset = json!({"kind": "offset", "value": {"sets": [{
         "faces": picked([0.0, 0.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-        "distance": {"kind": "literal", "value": 2.0}}], "result": {"kind": "move"}}});
+        "distance": {"kind": "literal", "value": 2.0}}], "result": {"kind": "move"},
+        "native_options": {}, "source_settings": {}}});
     let root = wire["design"]["scopes"][0]["roots"][0].clone();
     for (id, name, operation) in [
         ("f3d:model:feature#3", "Lift", offset),
