@@ -774,6 +774,10 @@ pub enum VersionGate {
     CurvedTerminalFace,
     /// To Object with an offset from a curved face.
     OffsetSurfaceEnd,
+    /// Offset Surface (`surface_offset`): faces copied at a distance as a surface body.
+    OffsetSurfaceBody,
+    /// Offset Surface faces that meet at a sharp edge move as one sheet (`corners`).
+    OffsetSurfaceCorners,
     /// To Object on a whole cylindrical terminal face.
     CylindricalTerminalFace,
     /// Removals of whole bodies (`remove`).
@@ -846,6 +850,9 @@ pub enum VersionGate {
     /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
     /// window.
     HollowCoil,
+    /// Patterns that leave out positions (`skip`). New work, so it starts at the default
+    /// target, inside the support window.
+    PatternSkip,
 }
 
 impl VersionGate {
@@ -880,6 +887,8 @@ impl VersionGate {
             Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
             Self::OffsetSurfaceEnd => SolidCraftVersion::V0_65_0,
+            Self::OffsetSurfaceBody => SolidCraftVersion::V0_60_0,
+            Self::OffsetSurfaceCorners => SolidCraftVersion::V0_69_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
@@ -896,7 +905,8 @@ impl VersionGate {
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
             | Self::DatumPointedHoleEnd
-            | Self::FlangeMaterialOutside => SolidCraftVersion::V0_69_0,
+            | Self::FlangeMaterialOutside
+            | Self::PatternSkip => SolidCraftVersion::V0_69_0,
         }
     }
 
@@ -7726,9 +7736,75 @@ pub(crate) const OUTSIDE_TOO_SMALL: &str =
 pub(crate) const MEETS_INSIDE: &str =
     "the extensions of an open profile meet inside the body, and no stored result shows which one goes on";
 
+/// An arc that stays inside the body all the way round has no wall to end its extensions on.
+pub(crate) const CIRCLE_INSIDE: &str =
+    "the circle of an open profile's arc, continued, never leaves the part, and no stored result shows what it cuts";
+
 /// A cut without a stated target takes material from every body its region meets.
 pub(crate) const OPEN_CUT_TARGET: &str =
     "an open profile cut does not state its target body, several bodies exist before it, and no stored result shows which ones it cuts";
+
+/// Marks a region whose replayed input bodies are all parts of the source's one body, so a
+/// cut without targets takes from each one it meets, as the source does.
+pub(crate) const ONE_SOURCE_BODY: &str = "one_source_body";
+
+/// Whether `body`'s box lies wholly beside the single straight line of an open profile, on
+/// the side that keeps its material. Any other profile proves nothing.
+fn beside_the_cut(bounds: &Value, body: &Placed) -> bool {
+    let clear = || -> Option<bool> {
+        let vector = |key: &str| -> Option<[f64; 3]> {
+            serde_json::from_value(bounds.get(key)?.clone()).ok()
+        };
+        let (origin, x, y) = (vector("origin")?, vector("x")?, vector("y")?);
+        let side = match bounds.get("open_side")?.as_str()? {
+            "left" => 1.0,
+            "right" => -1.0,
+            _ => return None,
+        };
+        let mut curves = bounds.get("entities")?.as_array()?.iter().filter(|row| {
+            row.get("construction").and_then(Value::as_bool) != Some(true)
+                && row.pointer("/geometry/kind").and_then(Value::as_str) != Some("point")
+        });
+        let (Some(line), None) = (curves.next(), curves.next()) else {
+            return None;
+        };
+        if line.pointer("/geometry/kind")?.as_str()? != "line" {
+            return None;
+        }
+        let at = |end: &str, key: &str| line.pointer(&format!("/geometry/{end}/{key}"))?.as_f64();
+        let start = [at("start", "u")?, at("start", "v")?];
+        let [du, dv] = [at("end", "u")? - start[0], at("end", "v")? - start[1]];
+        let length = du.hypot(dv);
+        if !length.is_finite() || length <= 0.0 {
+            return None;
+        }
+        let (center, lengths) = (body.center?, body.lengths?);
+        for sx in [-0.5, 0.5] {
+            for sy in [-0.5, 0.5] {
+                for sz in [-0.5, 0.5] {
+                    let delta: Vec<f64> = center
+                        .iter()
+                        .zip(lengths)
+                        .zip([sx, sy, sz])
+                        .zip(origin)
+                        .map(|(((c, length), sign), o)| c + sign * length - o)
+                        .collect();
+                    let along = |axis: [f64; 3]| -> f64 {
+                        delta.iter().zip(axis).map(|(d, a)| d * a).sum()
+                    };
+                    // Positive on the removed side of the line.
+                    let depth =
+                        side * (du * (along(y) - start[1]) - dv * (along(x) - start[0])) / length;
+                    if !depth.is_finite() || depth > -crate::tolerances::FACE_POSITION_MM {
+                        return Some(false);
+                    }
+                }
+            }
+        }
+        Some(true)
+    };
+    clear() == Some(true)
+}
 
 /// An estimated outside-cut rectangle is sufficient only when it encloses every
 /// measured input box, with the same positional clearance as profile proofs.
@@ -7757,8 +7833,36 @@ pub(crate) fn outside_contained(
             return Err(mismatch.to_owned());
         }
     }
-    if targets.is_none() && bodies.len() > 1 && bounds.get("open_side").is_some() {
-        return Err(OPEN_CUT_TARGET.to_owned());
+    if targets.is_none()
+        && bodies.len() > 1
+        && bounds.get("open_side").is_some()
+        && bounds.get(ONE_SOURCE_BODY).is_none()
+    {
+        // A body the region does not meet cannot be the target. With one left, that is it.
+        let met: Vec<usize> = bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| bounds.get("axis").is_some() || !beside_the_cut(bounds, body))
+            .map(|(index, _)| index)
+            .collect();
+        if met.len() != 1 {
+            let named: Vec<&str> = names
+                .filter(|names| names.len() == bodies.len())
+                .map(|names| {
+                    met.iter()
+                        .filter_map(|&index| names.get(index).map(String::as_str))
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Err(if named.is_empty() {
+                OPEN_CUT_TARGET.to_owned()
+            } else {
+                format!(
+                    "{OPEN_CUT_TARGET} (the region may meet {})",
+                    named.join(", ")
+                )
+            });
+        }
     }
     // A revolved region is measured around its axis.
     if let Some(axis) = bounds.get("axis") {
@@ -7835,14 +7939,12 @@ pub(crate) fn outside_contained(
             }
         }
     }
-    if let Some(meeting) = bounds.get("meeting") {
-        let meeting: [f64; 2] =
-            serde_json::from_value(meeting.clone()).map_err(|_| refused.to_owned())?;
+    // Whether the box of a measured body along the sketch axes holds a sketch point.
+    let inside = |point: [f64; 2]| -> Result<bool, String> {
         for body in bodies {
             let center = body.center.ok_or(unmeasured)?;
             let lengths = body.lengths.ok_or(unmeasured)?;
-            // The box of the body along each sketch axis.
-            let inside = [x, y].iter().zip(meeting).all(|(axis, at)| {
+            let held = [x, y].iter().zip(point).all(|(axis, at)| {
                 let middle: f64 = center
                     .iter()
                     .zip(origin)
@@ -7856,9 +7958,28 @@ pub(crate) fn outside_contained(
                     .sum();
                 (at - middle).abs() <= half + crate::tolerances::FACE_POSITION_MM
             });
-            if inside {
-                return Err(MEETS_INSIDE.to_owned());
+            if held {
+                return Ok(true);
             }
+        }
+        Ok(false)
+    };
+    if let Some(meeting) = bounds.get("meeting") {
+        let meeting: [f64; 2] =
+            serde_json::from_value(meeting.clone()).map_err(|_| refused.to_owned())?;
+        if inside(meeting)? {
+            return Err(MEETS_INSIDE.to_owned());
+        }
+    }
+    if let Some(gap) = bounds.get("gap") {
+        let gap: Vec<[f64; 2]> =
+            serde_json::from_value(gap.clone()).map_err(|_| refused.to_owned())?;
+        let mut leaves = false;
+        for point in gap {
+            leaves |= !inside(point)?;
+        }
+        if !leaves {
+            return Err(CIRCLE_INSIDE.to_owned());
         }
     }
     Ok(())
@@ -7947,6 +8068,14 @@ mod outside_containment_tests {
             closed["meeting"] = serde_json::json!(meeting);
             assert_eq!(outside_contained(&closed, None, Some(&[body]), None), proof);
         }
+        for (gap, proof) in [
+            ([[0.5, 0.5], [3.0, 0.0]], Ok(())),
+            ([[0.5, 0.5], [0.0, 0.5]], Err(CIRCLE_INSIDE.to_owned())),
+        ] {
+            let mut round = bounds.clone();
+            round["gap"] = serde_json::json!(gap);
+            assert_eq!(outside_contained(&round, None, Some(&[body]), None), proof);
+        }
         // An open profile cut reaches every body unless its targets are stated.
         let mut open = bounds.clone();
         open["open_side"] = serde_json::json!("left");
@@ -7963,6 +8092,30 @@ mod outside_containment_tests {
             Some(&names)
         )
         .is_ok());
+        // Parts of the source's one body are all cut.
+        let mut one = open.clone();
+        one[ONE_SOURCE_BODY] = serde_json::json!(true);
+        assert!(outside_contained(&one, None, Some(&[body, body]), None).is_ok());
+        // A line along u at v = 0 removes what lies above it; a body below it is not met.
+        open["entities"] = serde_json::json!([{"geometry":{"kind":"line",
+            "start":{"u":-1.0,"v":0.0},"end":{"u":1.0,"v":0.0}}}]);
+        let below = Placed {
+            center: Some([0.0, -3.0, 0.0]),
+            ..body
+        };
+        assert!(outside_contained(&open, None, Some(&[body, below]), None).is_ok());
+        assert_eq!(
+            outside_contained(&open, None, Some(&[body, body]), Some(&names)),
+            Err(format!(
+                "{OPEN_CUT_TARGET} (the region may meet First, Second)"
+            ))
+        );
+        open["open_side"] = serde_json::json!("right");
+        assert_eq!(
+            outside_contained(&open, None, Some(&[body, below]), None),
+            Err(OPEN_CUT_TARGET.to_owned())
+        );
+
         let unmeasured = Placed {
             lengths: None,
             ..body

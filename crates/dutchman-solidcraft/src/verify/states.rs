@@ -190,6 +190,26 @@ fn allowance(bounds: Corners) -> f64 {
     (diagonal(bounds) * share).max(minimum)
 }
 
+/// What tells the box around all `replayed` bodies apart from the box the file stores for a
+/// step, if anything does.
+pub(crate) fn step_box_differs(stored: Corners, replayed: &[Replayed]) -> Option<String> {
+    let around = replayed.iter().map(|body| body.bounds).reduce(
+        |(mut low, mut high), (other_low, other_high)| {
+            for (value, other) in low.iter_mut().zip(other_low) {
+                *value = value.min(other);
+            }
+            for (value, other) in high.iter_mut().zip(other_high) {
+                *value = value.max(other);
+            }
+            (low, high)
+        },
+    );
+    let differs = around.is_none_or(|around| furthest(stored, around) > allowance(stored));
+    differs.then(|| {
+        "the box of its rebuilt body is not the box the file stores for this step".to_owned()
+    })
+}
+
 /// The stored box, when it is known closely enough to prove where the body is: the box around
 /// the body and the box it reaches are the same within the allowance.
 pub(crate) fn exact_box(stored: &StoredBox) -> Option<Corners> {

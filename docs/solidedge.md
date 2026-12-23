@@ -86,16 +86,27 @@ to what it was made from is not kept. Any other source option on a plane is refu
 
 ## Construction surfaces
 
-Solid Edge lists construction surfaces between the solid features. An offset surface that no
-later step uses is left out with an Info note, and the history goes on after it. So is a mirror
-or pattern of offset surfaces only. A step that
-uses the surface stops the history, and its reason names the surface. Other construction steps
-still stop the history until cadmpeg states that they make a construction body only. See
+Solid Edge lists construction surfaces between the solid features. An offset of flat, cylindrical,
+spherical or toroidal faces whose surface body the file stores is written as SolidCraft's Offset
+Surface, hidden when the file hides it. Any other offset surface that no later step uses is left
+out with an Info note, and the history goes on after it. So is a mirror or pattern of offset
+surfaces only. A step that uses the surface stops the history, and its reason names the surface;
+an extrusion that ends at the whole body is the one exception. Other construction steps still stop
+the history until cadmpeg states that they make a construction body only. See
 [Feature history](history.md) for the full rule.
+
+A body the file marks as construction geometry stays in the design, hidden. The mark names one
+body by its node and its partition. When the rebuilt history lacks only such bodies, because no
+step builds them, the history imports them as hidden shape and is compared with the original
+again. Every body must then match, so a missing or wrong design body still stops the history.
+The report says how many bodies no step builds. A mark that names no one body hides nothing, and
+the report counts it.
 
 ## Part copies
 
-A part copy brings in the body of another part and keeps a link to that part's file. When later
+A part copy brings in the body of another part and keeps a link to that part's file. When the
+part stores the copied body itself, that solid comes over, and the report says on the step that
+the link to the other file is severed. When later
 features change the body, the part no longer stores it as it was copied, so Dutchman looks for
 the linked file the way it looks for the parts of an assembly: beside the part first, then at the
 stored path and in the search folders. The body found there becomes an Import named after the

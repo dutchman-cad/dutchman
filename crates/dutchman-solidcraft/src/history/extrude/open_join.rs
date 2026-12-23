@@ -1,8 +1,12 @@
-//! The closed region of an open profile join, from the material of one earlier extrude.
+//! The closed region of an open profile join, from the material earlier steps left.
 use serde_json::Value;
 
+use super::planes::{self, Ends};
 use super::{dot, forward, number, start_offset, unit, v3, Context, ALONG_NORMAL};
 use crate::history;
+use crate::history::open_evidence::{self, Evidence};
+
+mod flange;
 
 /// The sketch plane as the source states it: origin, x, y and normal, matching the stored
 /// coordinates of the sketch's entities.
@@ -63,11 +67,25 @@ fn heights(definition: &Value, normal: [f64; 3], through: bool) -> Option<(f64, 
     Some((start + a.min(b), start + a.max(b)))
 }
 
-/// The earlier straight extrudes and cuts along the join's direction, as profiles over heights
-/// in the join sketch's frame, with their ordinals. A step it cannot read exactly is left out.
+/// Where a cut through everything is taken to end.
+const FAR: f64 = 1e5;
+
+fn rectangle(corners: [[f64; 2]; 4]) -> Option<history::open_region::Region> {
+    let [a, b, c, d] = corners;
+    let rows = [(a, b), (b, c), (c, d), (d, a)].map(|(p, q)| {
+        serde_json::json!({"geometry":{"kind":"line",
+            "start":{"u":p[0],"v":p[1]},"end":{"u":q[0],"v":q[1]}}})
+    });
+    history::open_region::Region::read(&rows, |p| p)
+}
+
+/// The earlier straight extrudes, cuts and base contour flanges that run along the join's
+/// direction or square to it, as profiles over heights in the join sketch's frame, with their
+/// ordinals. A step it cannot read exactly is left out.
 fn layers(
     ordinal: u64,
     [origin, x, y, normal]: [[f64; 3]; 4],
+    (low, high): (f64, f64),
     ctx: &Context,
 ) -> (Vec<history::open_region::Layer>, Vec<u64>) {
     let mut steps: Vec<(u64, &Value)> = ctx
@@ -79,65 +97,153 @@ fn layers(
     steps.sort_by_key(|(at, _)| *at);
     let (mut layers, mut used, mut curves) = (Vec::new(), Vec::new(), 0usize);
     for (at, base) in steps {
-        let op = history::operation(base);
-        let adds = match op.get("op").and_then(Value::as_str) {
-            None | Some("new_body" | "join") => true,
-            Some("cut") => false,
-            Some(_) => continue,
-        };
-        if history::operation_kind(base) != Some("extrude")
-            || !in_history(base, ctx)
-            || op.get("solid") == Some(&Value::Bool(false))
-            || op.get("open_side").is_some()
-            || super::cuts_a_region(op)
-            || !matches!(history::thin::map(base, ctx), Ok(None))
-        {
-            continue;
-        }
-        let Some(source) = op
-            .get("profile")
-            .map(history::profile::planar)
-            .filter(|profile| profile.get("kind").and_then(Value::as_str) == Some("sketch"))
-            .and_then(|profile| profile.get("value"))
-            .and_then(Value::as_str)
-        else {
+        let Some(swept) = sweep(base, ctx) else {
             continue;
         };
-        let Some([base_origin, u, v, up]) = stored_frame(source, ctx) else {
-            continue;
-        };
+        let [base_origin, u, v, up] = swept.frame;
         let turn = dot(normal, up);
-        let Some((bottom, top)) = heights(op, up, !adds).filter(|_| turn.abs() >= ALONG_NORMAL)
-        else {
+        let along = turn.abs() >= ALONG_NORMAL;
+        let square = turn.abs() <= 1.0 - ALONG_NORMAL;
+        let Some((bottom, top)) = swept.width.heights(up).filter(|_| along || square) else {
             continue;
         };
+        curves = curves.saturating_add(swept.rows.len());
+        if curves > 1024 {
+            break;
+        }
         let offset: [f64; 3] = std::array::from_fn(|i| {
             origin.get(i).copied().unwrap_or(0.0) - base_origin.get(i).copied().unwrap_or(0.0)
         });
         let height = dot(offset, up);
-        let span = if turn > 0.0 {
-            (bottom - height, top - height)
-        } else {
-            (height - top, height - bottom)
-        };
-        let entities = entities_of(source, ctx);
-        let Some(region) = history::open_region::Region::read(&entities, |[a, b]| {
-            let point: [f64; 3] = std::array::from_fn(|i| {
+        // A point of the step's sketch, from the join sketch's origin.
+        let point = |[a, b]: [f64; 2]| -> [f64; 3] {
+            std::array::from_fn(|i| {
                 a * u.get(i).copied().unwrap_or(0.0) + b * v.get(i).copied().unwrap_or(0.0)
                     - offset.get(i).copied().unwrap_or(0.0)
-            });
-            [dot(point, x), dot(point, y)]
-        }) else {
-            continue;
+            })
         };
-        curves = curves.saturating_add(entities.len());
-        if curves > 1024 {
-            break;
+        if along {
+            let span = if turn > 0.0 {
+                (bottom - height, top - height)
+            } else {
+                (height - top, height - bottom)
+            };
+            let Some(region) = history::open_region::Region::read(&swept.rows, |p| {
+                [dot(point(p), x), dot(point(p), y)]
+            }) else {
+                continue;
+            };
+            layers.push(history::open_region::Layer {
+                region,
+                span,
+                adds: swept.adds,
+            });
+        } else {
+            // The step's sketch holds the join's direction, so over the join's depth it is
+            // a set of rectangles: across its profile by the length of its own sweep.
+            let Some(side) = unit(history::sketch::cross(up, normal)) else {
+                continue;
+            };
+            let Some(section) = history::open_region::Region::read(&swept.rows, |p| {
+                [dot(point(p), side), dot(point(p), normal)]
+            }) else {
+                continue;
+            };
+            let near = (bottom - height).clamp(-FAR, FAR);
+            let far = (top - height).clamp(-FAR, FAR);
+            for (from, to) in section.across((low, high), !swept.adds) {
+                let corners = [(from, near), (to, near), (to, far), (from, far)].map(|(s, t)| {
+                    let at: [f64; 3] = std::array::from_fn(|i| {
+                        s * side.get(i).copied().unwrap_or(0.0)
+                            + t * up.get(i).copied().unwrap_or(0.0)
+                    });
+                    [dot(at, x), dot(at, y)]
+                });
+                let Some(region) = rectangle(corners) else {
+                    continue;
+                };
+                layers.push(history::open_region::Layer {
+                    region,
+                    span: (low, high),
+                    adds: swept.adds,
+                });
+            }
         }
-        layers.push(history::open_region::Layer { region, span, adds });
         used.push(at);
     }
     (layers, used)
+}
+
+/// One earlier step as a profile swept along its sketch's normal.
+struct Sweep<'a> {
+    /// Of the sketch whose coordinates the rows use: origin, x, y and normal.
+    frame: [[f64; 3]; 4],
+    rows: Vec<Value>,
+    width: Width<'a>,
+    adds: bool,
+}
+
+enum Width<'a> {
+    Extrude { definition: &'a Value, adds: bool },
+    Flange((f64, f64), &'a Value),
+}
+
+impl Width<'_> {
+    /// The heights the step fills above its sketch plane, along the sketch normal `up`.
+    fn heights(&self, up: [f64; 3]) -> Option<(f64, f64)> {
+        match self {
+            Self::Extrude { definition, adds } => heights(definition, up, !adds),
+            Self::Flange((low, high), direction) => {
+                let along = dot(unit(v3(Some(direction))?)?, up);
+                let (a, b) = (low * along, high * along);
+                (along.abs() >= ALONG_NORMAL).then_some((a.min(b), a.max(b)))
+            }
+        }
+    }
+}
+
+fn sweep<'a>(base: &'a Value, ctx: &Context) -> Option<Sweep<'a>> {
+    if !in_history(base, ctx) {
+        return None;
+    }
+    if flange::is_contour_flange(base) {
+        let read = flange::read(base, &ctx.sketches)?;
+        return Some(Sweep {
+            frame: read.frame,
+            rows: read.rows,
+            width: Width::Flange(read.width, read.direction),
+            adds: true,
+        });
+    }
+    let op = history::operation(base);
+    let adds = match op.get("op").and_then(Value::as_str) {
+        None | Some("new_body" | "join") => true,
+        Some("cut") => false,
+        Some(_) => return None,
+    };
+    if history::operation_kind(base) != Some("extrude")
+        || op.get("solid") == Some(&Value::Bool(false))
+        || op.get("open_side").is_some()
+        || super::cuts_a_region(op)
+        || !matches!(history::thin::map(base, ctx), Ok(None))
+    {
+        return None;
+    }
+    let sketch = op
+        .get("profile")
+        .map(history::profile::planar)
+        .filter(|profile| profile.get("kind").and_then(Value::as_str) == Some("sketch"))
+        .and_then(|profile| profile.get("value"))
+        .and_then(Value::as_str)?;
+    Some(Sweep {
+        frame: stored_frame(sketch, ctx)?,
+        rows: entities_of(sketch, ctx),
+        width: Width::Extrude {
+            definition: op,
+            adds,
+        },
+        adds,
+    })
 }
 
 fn entities_of(sketch: &str, ctx: &Context) -> Vec<Value> {
@@ -175,52 +281,123 @@ fn removes_after(after: u64, before: u64, known: &[u64], ctx: &Context) -> bool 
     })
 }
 
-/// Close a join's open profile on the material that earlier extrudes and cuts left there, or
-/// else inside one earlier extrude as it was made: its profile times its depth. Also says
-/// whether another step can have removed some of it; the comparison with the stored body
-/// decides that, and whether the closed join is right.
+/// An open profile join, closed.
+pub(super) struct Closed {
+    /// The id of the sketch of the closed region.
+    pub(super) sketch: u64,
+    /// Whether another step can have removed some of the material it is closed on.
+    pub(super) removed: bool,
+    /// Points around the closed region, when the join ends at slanted planes.
+    pub(super) outline: Option<Vec<[f64; 3]>>,
+}
+
+const REFUSED: &str = "an open profile join needs an earlier extrude of fixed depth that holds its closing edge over the whole depth; not supported yet for this input";
+
+/// The most times the closed region may widen the heights its closing edge must be proven over.
+const WIDENINGS: usize = 4;
+
+/// Close a join's open profile on the material that earlier steps left there over every height
+/// the join reaches. The comparison with the stored body decides whether the closed join is right.
+///
+/// With slanted `ends` the heights follow from the region, and the region from the heights: the
+/// material must hold the added edges over the whole range the closed region reaches.
 pub(super) fn region(
     feature: &Value,
     definition: &Value,
     sketch_id: &str,
     profiles: &Value,
+    ends: Option<&Ends>,
     ctx: &mut Context,
-) -> Result<(u64, bool), String> {
-    const HEIGHT: f64 = 1e-6;
-    let refused = "an open profile join needs an earlier extrude of fixed depth that holds its closing edge over the whole depth; not supported yet for this input";
+) -> Result<Closed, String> {
+    const UNMEASURED: &str = "an open profile join to a slanted plane needs curves that can be measured against it; not supported yet for this input";
     let ordinal = feature
         .get("ordinal")
         .and_then(Value::as_u64)
-        .ok_or(refused)?;
+        .ok_or(REFUSED)?;
     if profiles.get("type").and_then(Value::as_str) != Some("all") {
         return Err("an open profile join of selected curves is not supported yet".to_owned());
     }
-    let frame = stored_frame(sketch_id, ctx).ok_or(refused)?;
+    let frame = stored_frame(sketch_id, ctx).ok_or(REFUSED)?;
     let [origin, x, y, normal] = frame;
-    let (low, high) = swept_heights(definition, normal).ok_or(
-        "an open profile join needs a straight fixed depth without draft; not supported yet",
-    )?;
-    if ctx.arena("features").len() > 10_000 {
-        return Err(refused.to_owned());
-    }
     let entities = entities_of(sketch_id, ctx);
-    let side = profiles.get("open_side").and_then(Value::as_str);
-    let close = |ctx: &mut Context, rows: &[Value]| -> Result<u64, String> {
-        let id = ctx.id();
-        let (copy, _) = history::sketch::synthesized(id, "Open join region", (origin, x, y), rows)?;
-        ctx.extra.push(copy);
-        Ok(id)
+    let (mut low, mut high) = match ends {
+        Some(ends) => ends.range(frame, &entities).ok_or(UNMEASURED)?,
+        None => swept_heights(definition, normal).ok_or(
+            "an open profile join needs a straight fixed depth without draft; not supported yet",
+        )?,
     };
+    if ctx.arena("features").len() > 10_000 {
+        return Err(REFUSED.to_owned());
+    }
+    let side = profiles.get("open_side").and_then(Value::as_str);
+    let evidence = Evidence::read(definition);
+    for _ in 0..WIDENINGS {
+        // The stored box only refuses, so it is asked about the heights at each point.
+        let within = evidence.corners.map(|corners| {
+            move |p: [f64; 2]| {
+                let [u, v] = p;
+                let span = ends.map_or((low, high), |ends| {
+                    let at = std::array::from_fn(|i| {
+                        origin.get(i).copied().unwrap_or(0.0)
+                            + u * x.get(i).copied().unwrap_or(0.0)
+                            + v * y.get(i).copied().unwrap_or(0.0)
+                    });
+                    ends.span(normal, &at)
+                });
+                open_evidence::extruded(frame, span, corners, p)
+            }
+        });
+        let holds = within
+            .as_ref()
+            .map(|within| within as &dyn Fn([f64; 2]) -> bool);
+        let (rows, removed) = closing(ordinal, frame, (low, high), holds, (&entities, side), ctx)?;
+        let mut outline = None;
+        if let Some(ends) = ends {
+            let (bottom, top) = ends.range(frame, &rows).ok_or(UNMEASURED)?;
+            if bottom < low - HEIGHT || top > high + HEIGHT {
+                (low, high) = (low.min(bottom), high.max(top));
+                continue;
+            }
+            outline = planes::outline([origin, x, y], &rows);
+        }
+        let id = ctx.id();
+        let (copy, _) =
+            history::sketch::synthesized(id, "Open join region", (origin, x, y), &rows)?;
+        ctx.extra.push(copy);
+        return Ok(Closed {
+            sketch: id,
+            removed,
+            outline,
+        });
+    }
+    Err("an open profile join to slanted planes reaches farther each time it is closed on the material; not supported yet".to_owned())
+}
+
+/// Heights closer than this are the same.
+const HEIGHT: f64 = 1e-6;
+
+/// The curves of the closed region, proven over the heights `low` to `high`, on the material that
+/// earlier extrudes and cuts left there, or else inside one earlier extrude as it was made: its
+/// profile times its depth. Also says whether another step can have removed some of it.
+fn closing(
+    ordinal: u64,
+    frame: [[f64; 3]; 4],
+    (low, high): (f64, f64),
+    holds: Option<&dyn Fn([f64; 2]) -> bool>,
+    (entities, side): (&[Value], Option<&str>),
+    ctx: &Context,
+) -> Result<(Vec<Value>, bool), String> {
+    let [origin, x, y, normal] = frame;
     // The body as it stands: faces of several steps, and walls that later cuts made.
-    let (layers, used) = layers(ordinal, frame, ctx);
+    let (layers, used) = layers(ordinal, frame, (low, high), ctx);
     let first = used.first().copied();
     let mut composed = None;
     if !layers.is_empty() {
         let stock = history::open_region::Material::new(layers, (low, high));
-        match history::open_region::enclose_join(&entities, side, &stock) {
+        match open_evidence::enclose_join(entities, side, &stock, holds) {
             Ok(rows) => {
                 let removed = first.is_some_and(|at| removes_after(at, ordinal, &used, ctx));
-                return Ok((close(ctx, &rows)?, removed));
+                return Ok((rows, removed));
             }
             Err(why) => composed = Some(why),
         }
@@ -230,7 +407,9 @@ pub(super) fn region(
             .and_then(Value::as_u64)
             .is_some_and(|n| n < ordinal)
     };
-    let mut reason = refused.to_owned();
+    let mut reason = REFUSED.to_owned();
+    // With a stored box every closing that fits is read, to refuse two that differ.
+    let mut fitting: Vec<(Vec<Value>, bool)> = Vec::new();
     for base in ctx.arena("features").iter().filter(earlier) {
         let op = history::operation(base);
         if history::operation_kind(base) != Some("extrude")
@@ -285,7 +464,7 @@ pub(super) fn region(
         else {
             continue;
         };
-        match history::open_region::enclose_join(&entities, side, &region) {
+        match open_evidence::enclose_join(entities, side, &region, holds) {
             Ok(_) if !in_history(base, ctx) => {
                 reason = "the earlier extrude that holds the closing edge of this open profile join was left out, so the join has nothing to close against; not supported yet".to_owned();
             }
@@ -294,22 +473,43 @@ pub(super) fn region(
                     .get("ordinal")
                     .and_then(Value::as_u64)
                     .is_some_and(|at| removes_after(at, ordinal, &[], ctx));
-                return Ok((close(ctx, &rows)?, removed));
+                if holds.is_none() {
+                    return Ok((rows, removed));
+                }
+                fitting.push((rows, removed));
             }
             Err(why) if in_history(base, ctx) => reason = why,
             Err(_) => (),
         }
     }
+    if let Some((rows, removed)) = fitting.first() {
+        if fitting
+            .iter()
+            .any(|(other, _)| !open_evidence::same_region(rows, other))
+        {
+            return Err(open_evidence::TWO_CLOSINGS.to_owned());
+        }
+        // One of equal closings that no later step touched is enough.
+        let removed = *removed && fitting.iter().all(|(_, removed)| *removed);
+        return Ok((rows.clone(), removed));
+    }
     const NOWHERE: &str = "no closing edge inside";
+    let unread_flange = ctx
+        .arena("features")
+        .iter()
+        .any(|row| flange::is_contour_flange(row) && earlier(&row) && in_history(row, ctx));
     Err(match composed {
         // Every extrude alone fails the same way, so say what they fail to do together.
         Some(why)
             if why.contains(NOWHERE)
-                && (reason == refused || used.len() > 1 && reason.contains(NOWHERE)) =>
+                && (reason == REFUSED || used.len() > 1 && reason.contains(NOWHERE)) =>
         {
             "an open profile join has no closing edge on the material that earlier extrudes and cuts of fixed depth leave over the whole depth; not supported yet".to_owned()
         }
-        Some(why) if reason == refused => why,
+        Some(why) if reason == REFUSED => why,
+        None if reason == REFUSED && unread_flange => {
+            "an open profile join can close only on a contour flange here, whose section is read only from lines without attached edges, along or square to its sweep; this one is not supported yet".to_owned()
+        }
         _ => reason,
     })
 }
@@ -387,6 +587,15 @@ mod tests {
         sketches: &[(&str, [[f64; 2]; 4])],
         features: Vec<Value>,
     ) -> (Result<Value, String>, bool) {
+        join_to(blind(length), sketches, features)
+    }
+
+    /// [`join_on`] with its own extent.
+    fn join_to(
+        extent: Value,
+        sketches: &[(&str, [[f64; 2]; 4])],
+        features: Vec<Value>,
+    ) -> (Result<Value, String>, bool) {
         let frame = json!({"origin":{"x":0.0,"y":0.0,"z":0.0},"normal":{"x":0.0,"y":0.0,"z":1.0},
             "u_axis":{"x":1.0,"y":0.0,"z":0.0}});
         let mut entities = Vec::new();
@@ -422,6 +631,23 @@ mod tests {
         )
         .unwrap();
         ctx.sketches.insert("profile".into(), sketch);
+        for (name, _) in sketches {
+            let rows: Vec<Value> = model["sketch_entities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["sketch"] == *name)
+                .cloned()
+                .collect();
+            let (_, written) = history::sketch::synthesized(
+                2,
+                name,
+                ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                &rows,
+            )
+            .unwrap();
+            ctx.sketches.insert((*name).to_owned(), written);
+        }
         for (output, row) in features.iter().enumerate() {
             if row["left_out"] != true {
                 let id = row["id"].as_str().unwrap().to_owned();
@@ -430,7 +656,7 @@ mod tests {
         }
         let definition = json!({"profile":{"kind":"sketch","value":"profile"},"op":"join",
             "open_side":"right","solid":true,"start":{"kind":"profile_plane"},
-            "direction":{"kind":"profile_normal"},"extent":blind(length)});
+            "direction":{"kind":"profile_normal"},"extent":extent});
         let result = map(
             &json!({"id":"join","ordinal":9}),
             &definition,
@@ -441,6 +667,52 @@ mod tests {
             .as_ref()
             .is_ok_and(|mapped| mapped.get(EARLIER_REMOVAL).is_some());
         (result, removal)
+    }
+
+    /// The end of a side at the plane `z = height + slope * y`.
+    fn at_plane(height: f64, slope: f64) -> Value {
+        let length = slope.hypot(1.0);
+        json!({"termination":{"kind":"to_plane","plane":{
+            "origin":[0.0,0.0,height],
+            "normal":[0.0,-slope / length,1.0 / length],
+            "u_axis":[1.0,0.0,0.0]}}})
+    }
+
+    /// A join with `extent` on the rectangle extruded by 6.
+    fn slanted_join(extent: Value) -> Result<Value, String> {
+        let sketches = [("base", rect([-3.0, -3.0], [3.0, 0.0]))];
+        join_to(extent, &sketches, vec![block("base", 0)]).0
+    }
+
+    #[test]
+    fn a_join_to_slanted_planes_closes_on_material_that_holds_every_height() {
+        // From the sketch to z = 4 + y / 4: heights up to 5 over the region.
+        let mapped = slanted_join(json!({"kind":"one_sided","side":at_plane(4.0, 0.25)})).unwrap();
+        assert_eq!(mapped["extent"]["to_ref"]["type"], "plane");
+        assert_eq!(mapped[OUTSIDE_RESULT], true);
+        // Between z = 1 - y / 4 and z = 4 + y / 4.
+        let between = json!({"kind":"two_sided","first":at_plane(4.0, 0.25),
+            "second":at_plane(1.0, -0.25)});
+        assert_eq!(
+            slanted_join(between).unwrap()["extent"]["from_ref"]["type"],
+            "plane"
+        );
+    }
+
+    #[test]
+    fn a_join_whose_slanted_end_leaves_the_material_is_refused() {
+        // z = 5 + y / 2 reaches 7 over the drawn profile, above the 6 of the body.
+        let why = slanted_join(json!({"kind":"one_sided","side":at_plane(5.0, 0.5)})).unwrap_err();
+        assert!(why.contains("no closing edge"), "{why}");
+    }
+
+    #[test]
+    fn a_join_between_planes_that_cross_over_its_region_is_refused() {
+        // The planes cross at y = 2.
+        let extent = json!({"kind":"two_sided","first":at_plane(2.0, 0.5),
+            "second":at_plane(4.0, -0.5)});
+        let why = slanted_join(extent).unwrap_err();
+        assert!(why.contains("cross over the profile"), "{why}");
     }
 
     #[test]
@@ -465,6 +737,108 @@ mod tests {
         assert_eq!(result.unwrap()[SHAPE_RESULT], true);
         // The cut is part of the material, so nothing is left unaccounted.
         assert!(!removal);
+    }
+
+    /// A contour flange from (-3, 3) down to (-3, 0) and right to (3, 0), its sheet below the
+    /// floor line, swept `width` to both sides of the sketch plane.
+    fn flange(width: f64) -> Value {
+        json!({"id":"base","ordinal":0,"definition":{"kind":"operation","value":{
+        "kind":"sheet_metal_contour_flange","value":{"construction":{
+            "profile":{"kind":"sketch_entities","value":{"sketch":"base",
+                "entities":["base0","base1"]}},
+            "side":"right","thickness":1.0,"inside_radius":0.5,
+            "direction":{"x":0.0,"y":0.0,"z":1.0},
+            "extent":{"kind":"symmetric","side":{"termination":{"kind":"blind","length":width}}}
+        }}}}})
+    }
+
+    #[test]
+    fn a_join_closes_on_the_floor_of_a_contour_flange() {
+        let sketches = [("base", rect([-3.0, 0.0], [3.0, 3.0]))];
+        let symmetric = |width| {
+            // Lines 3 and 0 of the rectangle are the flange's two legs.
+            let mut step = flange(width);
+            step["definition"]["value"]["value"]["construction"]["profile"]["value"]["entities"] =
+                json!(["base3", "base0"]);
+            step
+        };
+        let (result, removal) = join_on(2.0, &sketches, vec![symmetric(8.0)]);
+        assert_eq!(result.unwrap()[SHAPE_RESULT], true);
+        assert!(!removal);
+        // A flange narrower than the join holds no closing edge over the whole depth.
+        let (result, _) = join_on(2.0, &sketches, vec![symmetric(2.0)]);
+        assert!(result
+            .unwrap_err()
+            .contains("no closing edge on the material"));
+    }
+
+    #[test]
+    fn a_join_closes_on_a_flange_web_that_runs_across_it() {
+        let frame = |normal: [f64; 3], u: [f64; 3]| {
+            json!({"kind":"resolved","frame":{"origin":{"x":0.0,"y":0.0,"z":0.0},
+                "normal":{"x":normal[0],"y":normal[1],"z":normal[2]},
+                "u_axis":{"x":u[0],"y":u[1],"z":u[2]}}})
+        };
+        // A channel along z: its web 20 wide on y 0..1, then a through cut that trims the
+        // web above z = 6.
+        let web = [
+            line("web", 0, [-10.0, -5.0], [-10.0, 0.0]),
+            line("web", 1, [-10.0, 0.0], [10.0, 0.0]),
+            line("web", 2, [10.0, 0.0], [10.0, -5.0]),
+        ];
+        let notch: Vec<Value> = {
+            let corners = rect([-9.0, 6.0], [9.0, 9.0]);
+            corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .take(4)
+                .enumerate()
+                .map(|(i, (a, b))| line("notch", i, *a, *b))
+                .collect()
+        };
+        let base = json!({"id":"web","ordinal":0,"definition":{"kind":"operation","value":{
+        "kind":"sheet_metal_contour_flange","value":{"construction":{
+            "profile":{"kind":"sketch_entities","value":{"sketch":"web",
+                "entities":["web0","web1","web2"]}},
+            "side":"left","thickness":1.0,"inside_radius":0.5,
+            "direction":{"x":0.0,"y":0.0,"z":1.0},
+            "extent":{"kind":"symmetric","side":{"termination":{"kind":"blind","length":16.0}}}
+        }}}}});
+        let cut = step(
+            "notch",
+            1,
+            json!({"profile":{"kind":"sketch","value":"notch"},"op":"cut",
+                "direction":{"kind":"profile_normal"},
+                "extent":{"kind":"symmetric","side":{"termination":{"kind":"through_all"}}}}),
+        );
+        let mut entities = web.to_vec();
+        entities.extend(notch);
+        let model = json!({"sketch_entities":entities,"features":[base,cut],"sketches":[
+            {"id":"web","placement":frame([0.0, 0.0, 1.0], [1.0, 0.0, 0.0])},
+            {"id":"notch","placement":frame([0.0, -1.0, 0.0], [1.0, 0.0, 0.0])}]});
+        let mut ctx = Context::testing(&model);
+        let (_, written) = history::sketch::synthesized(
+            2,
+            "Web",
+            ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            &web,
+        )
+        .unwrap();
+        ctx.sketches.insert("web".into(), written);
+        ctx.feature_ids.insert("web".into(), 50);
+        ctx.feature_ids.insert("notch".into(), 51);
+        // The join sketch is the plane x = 0: a tab off the web at the trimmed edge.
+        let tab = [
+            line("tab", 0, [1.0, 6.0], [-4.0, 6.0]),
+            line("tab", 1, [-4.0, 6.0], [-4.0, 5.0]),
+            line("tab", 2, [-4.0, 5.0], [0.0, 5.0]),
+        ];
+        let join = [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        let (layers, used) = layers(9, join, (-2.0, 2.0), &ctx);
+        assert_eq!(used, [0, 1]);
+        let stock = history::open_region::Material::new(layers, (-2.0, 2.0));
+        let rows = history::open_region::enclose_join(&tab, Some("left"), &stock).unwrap();
+        assert_eq!(rows.len(), 4);
     }
 
     #[test]

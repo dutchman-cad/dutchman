@@ -348,7 +348,7 @@ pub(super) fn contour_flange(
 /// Maps a contour flange attached to edges of the base sheet: one edge flange for each bend of
 /// its profile, on every picked edge at once. The first grows from the picked edges and each
 /// next one from the end of the flange before it. Walls of a Solid Edge sheet on edges that
-/// meet close their corner.
+/// meet take the gap of their corner.
 fn attached_contour(
     feature: &Value,
     definition: &Value,
@@ -410,7 +410,7 @@ fn attached_contour(
         return Err("an attached contour flange whose profile is not square to its first edge is not supported yet".to_owned());
     }
 
-    let mut corners = Vec::new();
+    let mut vertices = Vec::new();
     for (index, (curve, _, from, to)) in walked_chain(sketch, entities)?.into_iter().enumerate() {
         if curve.kind != "line" || !curve.pieces.is_empty() {
             return Err(
@@ -426,9 +426,9 @@ fn attached_contour(
                 .ok_or("its profile uses a curve whose ends are not known")
         };
         if index == 0 {
-            corners.push(at(from)?);
+            vertices.push(at(from)?);
         }
-        corners.push(at(to)?);
+        vertices.push(at(to)?);
     }
     let at_edge = |corner: Option<&V3>| {
         corner.and_then(|corner| {
@@ -437,11 +437,11 @@ fn attached_contour(
                 .find(|end| near(*corner, *end))
         })
     };
-    let start = if let Some(end) = at_edge(corners.first()) {
+    let start = if let Some(end) = at_edge(vertices.first()) {
         end
-    } else if let Some(end) = at_edge(corners.last()) {
+    } else if let Some(end) = at_edge(vertices.last()) {
         // The same sheet, walked away from the edge.
-        corners.reverse();
+        vertices.reverse();
         right = !right;
         end
     } else {
@@ -451,7 +451,7 @@ fn attached_contour(
     if dot(cross(first.outward, first.rise), sketch.normal) < 0.0 {
         right = !right;
     }
-    let section: Vec<P2> = corners
+    let section: Vec<P2> = vertices
         .iter()
         .map(|corner| {
             let from = difference(*corner, start);
@@ -460,7 +460,17 @@ fn attached_contour(
         .collect();
     let bends = section_bends(&section, right, thickness, radius)?;
     if corners(&picks) && from_solid_edge(ctx) {
-        close_corners(ctx, preceding);
+        // Walls that stop short of a corner were compared only as one upright wall with its
+        // inner face on the edge.
+        let outside = matches!(bends.as_slice(), [bend]
+            if bend.position == "material_outside"
+                && (bend.angle - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        let gap = if outside {
+            corner_gap(&picks, radius)
+        } else {
+            Ok(CLOSED_CORNER_GAP)
+        };
+        close_corners(ctx, preceding, gap)?;
     }
 
     // The comparison with the original decides whether the picked edges meet the same way.
@@ -516,15 +526,52 @@ fn attached_contour(
 /// The smallest gap a SolidCraft sheet rule takes, in mm: walls that close a corner.
 const CLOSED_CORNER_GAP: f64 = 0.01;
 
-/// Gives the base sheet of `preceding` a rule whose walls close their corners, unless the
-/// source states a gap of its own. A rule of SolidCraft's leaves a gap of one thickness, and a
-/// flange takes no gap of its own.
-fn close_corners(ctx: &mut Context, preceding: &mut [Value]) {
+/// The gap of a sheet rule that gives Solid Edge's corners to upright walls outside `picks`.
+/// The end walls of an open chain stop one bend radius before their corner, and a wall between
+/// two others runs to its corners. SolidCraft measures the gap across the corner's diagonal and
+/// gives both walls of a corner the same.
+fn corner_gap(picks: &[Pick], radius: f64) -> Result<f64, String> {
+    let mut walls = vec![0_usize; picks.len()];
+    let mut square = true;
+    for (index, pick) in picks.iter().enumerate() {
+        for (other_index, other) in picks.iter().enumerate() {
+            let (a, b) = pick.ends;
+            let (c, d) = other.ends;
+            if other_index == index || !(near(a, c) || near(a, d) || near(b, c) || near(b, d)) {
+                continue;
+            }
+            if let Some(count) = walls.get_mut(index) {
+                *count += 1;
+            }
+            let (along, across) = (difference(b, a), difference(d, c));
+            let product = dot(along, along) * dot(across, across);
+            square &= dot(along, across).abs() <= 1e-9 * product.sqrt();
+        }
+    }
+    let ends = walls.contains(&1);
+    if ends && walls.iter().any(|count| *count > 1) {
+        return Err("an attached contour flange on three or more edges in an open chain is not supported yet: its first and last walls stop a bend radius short of their corners and the walls between them do not, and SolidCraft gives both walls of a corner the same gap".to_owned());
+    }
+    Ok(if ends && square {
+        radius * std::f64::consts::SQRT_2
+    } else {
+        CLOSED_CORNER_GAP
+    })
+}
+
+/// Gives the base sheet of `preceding` a rule with the corner gap `gap`, unless the source
+/// states a gap of its own. A rule of SolidCraft's leaves a gap of one thickness, and a flange
+/// takes no gap of its own.
+fn close_corners(
+    ctx: &mut Context,
+    preceding: &mut [Value],
+    gap: Result<f64, String>,
+) -> Result<(), String> {
     let Some(base) = preceding
         .iter_mut()
         .find(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))
     else {
-        return;
+        return Ok(());
     };
     let Some(rule) = base
         .get("rule")
@@ -532,12 +579,13 @@ fn close_corners(ctx: &mut Context, preceding: &mut [Value]) {
         .and_then(|name| ctx.sheet_rules.iter().find(|known| known.name == name))
         .filter(|rule| rule.gap.is_none())
     else {
-        return;
+        return Ok(());
     };
+    let gap = gap?;
     let mut closed = rule.clone();
-    closed.gap = Some(CLOSED_CORNER_GAP);
+    closed.gap = Some(gap);
     // A rule of its own: the parts of an assembly share rules by name.
-    closed.name = format!("{} gap {CLOSED_CORNER_GAP} mm", rule.name);
+    closed.name = format!("{} gap {} mm", rule.name, super::helpers::clean(gap));
     if let Some(fields) = base.as_object_mut() {
         fields.insert("rule".to_owned(), json!(closed.name));
     }
@@ -548,6 +596,7 @@ fn close_corners(ctx: &mut Context, preceding: &mut [Value]) {
     {
         ctx.sheet_rules.push(closed);
     }
+    Ok(())
 }
 
 /// One bend of an attached contour flange as SolidCraft's edge flange takes it.
@@ -707,7 +756,7 @@ fn section_bend(
 
 /// Where a contour flange begins and ends along its travel direction, in mm from the plane of
 /// its profile. A single blind length may be negative.
-fn travel(extent: &Value) -> Result<(f64, f64), String> {
+pub(super) fn travel(extent: &Value) -> Result<(f64, f64), String> {
     let blind = |side: &str| -> Result<f64, String> {
         let side = extent.get(side).ok_or("its extent is malformed")?;
         if number(side.get("draft")).is_some_and(|draft| draft != 0.0) {
@@ -797,10 +846,10 @@ fn open_chain(sketch: &super::sketch::Mapped, entities: &[Value]) -> Result<Vec<
 }
 
 /// A curve of a chain, whether the chain runs along it, and the points it enters and leaves by.
-type Walked<'a> = (&'a super::sketch::Curve, bool, usize, usize);
+pub(super) type Walked<'a> = (&'a super::sketch::Curve, bool, usize, usize);
 
 /// The curves of `entities` as one open chain, in the order the source lists them.
-fn walked_chain<'a>(
+pub(super) fn walked_chain<'a>(
     sketch: &'a super::sketch::Mapped,
     entities: &[Value],
 ) -> Result<Vec<Walked<'a>>, String> {
@@ -3698,7 +3747,12 @@ mod stacked_tests {
 
     /// A 20 mm contour flange attached to `edges` of the sheet, its profile starting at the
     /// front left corner: the features it leaves and the sheet rules.
-    fn attached(format: &str, edges: &[Edge], gap: Option<f64>) -> (Vec<Value>, Vec<Value>) {
+    fn attached(
+        format: &str,
+        side: &str,
+        edges: &[Edge],
+        gap: Option<f64>,
+    ) -> Result<(Vec<Value>, Vec<Value>), String> {
         let model = inputs(&[edges]);
         let source = crate::testing::from_format(format);
         let mut ctx = Context::testing(&model);
@@ -3736,39 +3790,68 @@ mod stacked_tests {
         let definition = json!({"construction": {
             "profile": {"kind": "sketch_entities", "value": {"sketch": "p", "entities": ["e0"]}},
             "edges": picks(0, edges.len()),
-            "thickness": 2.0, "inside_radius": 3.0, "side": "left"}});
+            "thickness": 2.0, "inside_radius": 3.0, "side": side}});
         let flange = contour_flange(
             &json!({"id": "step0"}),
             &definition,
             &mut ctx,
             &mut features,
-        )
-        .unwrap();
+        )?;
         features.push(flange);
-        (
+        Ok((
             features,
             ctx.sheet_rules.iter().map(SheetRule::value).collect(),
-        )
+        ))
     }
 
     const RIGHT: Edge = ([40.0, 0.0, 2.0], [40.0, 30.0, 2.0]);
     const BACK: Edge = ([40.0, 30.0, 2.0], [0.0, 30.0, 2.0]);
 
-    #[test]
-    fn walls_on_edges_that_meet_close_their_corner() {
-        let (features, rules) = attached("solidedge", &[FRONT, RIGHT], None);
-        let rule = features[1]["rule"].as_str().unwrap();
-        assert_eq!(rule, "Sheet 2 mm R3 K0.4 gap 0.01 mm");
-        let closed = rules.iter().find(|known| known["name"] == rule).unwrap();
-        assert_eq!(closed["gap"], "0.01 mm");
-        assert_eq!(features[2]["type"], "sheet_flange");
+    const LEFT: Edge = ([0.0, 30.0, 2.0], [0.0, 0.0, 2.0]);
+
+    /// The rule of the base sheet after a flange on `edges`, and that rule's gap. Side "left"
+    /// puts the walls outside the edges, "right" over the sheet.
+    fn corner_rule(format: &str, side: &str, edges: &[Edge], gap: Option<f64>) -> (String, Value) {
+        let (features, rules) = attached(format, side, edges, gap).unwrap();
+        let name = features[1]["rule"].as_str().unwrap().to_owned();
+        let found = rules.iter().find(|known| known["name"] == name.as_str());
+        let written = found.map_or(Value::Null, |known| known["gap"].clone());
         assert!(features[2].get("start_setback").is_none());
+        (name, written)
+    }
+
+    #[test]
+    fn two_outside_walls_that_meet_stop_a_radius_short() {
+        let (name, gap) = corner_rule("solidedge", "left", &[FRONT, RIGHT], None);
+        // 3 mm short at each wall is 3 sqrt 2 across the diagonal.
+        assert_eq!(name, "Sheet 2 mm R3 K0.4 gap 4.24264068712 mm");
+        let written = gap.as_str().unwrap().strip_suffix(" mm").unwrap();
+        assert!((written.parse::<f64>().unwrap() - 4.242_640_687_119_286).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_ring_of_walls_and_walls_over_the_sheet_close_their_corners() {
+        for (side, edges) in [
+            ("left", &[FRONT, RIGHT, BACK, LEFT][..]),
+            ("right", &[FRONT, RIGHT]),
+            ("right", &[FRONT, RIGHT, BACK]),
+        ] {
+            let (name, gap) = corner_rule("solidedge", side, edges, None);
+            assert_eq!(name, "Sheet 2 mm R3 K0.4 gap 0.01 mm", "{side} {edges:?}");
+            assert_eq!(gap, "0.01 mm");
+        }
+    }
+
+    #[test]
+    fn an_open_chain_with_a_wall_between_two_others_is_refused() {
+        let why = attached("solidedge", "left", &[FRONT, RIGHT, BACK], None).unwrap_err();
+        assert!(why.contains("open chain"), "{why}");
     }
 
     #[test]
     fn a_wall_without_a_corner_keeps_its_sheet_rule() {
         for edges in [&[FRONT][..], &[FRONT, BACK]] {
-            let (features, rules) = attached("solidedge", edges, None);
+            let (features, rules) = attached("solidedge", "left", edges, None).unwrap();
             assert_eq!(features[1]["rule"], "Sheet 2 mm R3 K0.4", "{edges:?}");
             assert_eq!(rules.len(), 1);
             assert_eq!(rules[0]["gap"], "Thickness");
@@ -3778,9 +3861,11 @@ mod stacked_tests {
     #[test]
     fn a_stated_gap_or_another_source_keeps_the_sheet_rule() {
         for (format, gap) in [("solidedge", Some(0.5)), ("inventor", None)] {
-            let (features, rules) = attached(format, &[FRONT, RIGHT], gap);
-            assert_eq!(features[1]["rule"], "Sheet 2 mm R3 K0.4", "{format}");
-            assert_eq!(rules.len(), 1);
+            for edges in [&[FRONT, RIGHT][..], &[FRONT, RIGHT, BACK]] {
+                let (features, rules) = attached(format, "left", edges, gap).unwrap();
+                assert_eq!(features[1]["rule"], "Sheet 2 mm R3 K0.4", "{format}");
+                assert_eq!(rules.len(), 1);
+            }
         }
     }
 

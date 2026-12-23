@@ -213,23 +213,43 @@ pub(super) fn project(
                 }
                 _ => return Err("this shell offset mode is not supported yet".into()),
             };
-            // Equal overrides state the same wall as the default. Still prove
-            // their selections; an unresolved face must not disappear here.
+            // An override equal to the default states the same wall. Still prove its
+            // selection; an unresolved face must not disappear here. A different one
+            // is carried beside the uniform wall, for the writer to build or refuse.
             if let Some(overrides) = op.get("faces") {
                 let overrides = overrides
                     .as_array()
                     .filter(|faces| faces.len() <= 10_000)
                     .ok_or("its shell face thicknesses are not resolved")?;
+                let mut walls = Vec::new();
+                let mut stated = std::collections::BTreeMap::new();
                 for face in overrides {
                     refuse_stated(face, &["faces", "thickness"], &[])?;
-                    select(face.get("faces"))?;
+                    let faces = select(face.get("faces"))?;
                     let value = binder.number(
                         face.get("thickness")
                             .ok_or("its face shell thickness is not resolved")?,
                     )?;
-                    if row.get("thickness").and_then(Value::as_f64) != Some(value) {
-                        return Err("variable shell thickness is not supported yet".into());
+                    let ids = faces.pointer("/value/faces").and_then(Value::as_array);
+                    for id in ids.into_iter().flatten() {
+                        if stated
+                            .insert(id.to_string(), value)
+                            .is_some_and(|other| other != value)
+                        {
+                            return Err("its shell states two thicknesses for one face".into());
+                        }
                     }
+                    if row.get("thickness").and_then(Value::as_f64) != Some(value) {
+                        if faces.get("kind").and_then(Value::as_str) != Some("historical") {
+                            return Err("variable shell thickness is not supported yet".into());
+                        }
+                        walls.push(json!({"faces": faces, "thickness": value}));
+                    }
+                }
+                if !walls.is_empty() {
+                    row.as_object_mut()
+                        .ok_or("its shell is malformed")?
+                        .insert("face_thickness".into(), Value::Array(walls));
                 }
             }
             if let Some(join) = op.get("join") {

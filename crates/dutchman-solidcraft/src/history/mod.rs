@@ -40,12 +40,15 @@ mod modify;
 mod move_body;
 mod move_face;
 mod next_end;
+mod offset_surface;
+mod open_evidence;
 mod open_profile;
 mod open_region;
 pub(crate) mod order;
 pub(crate) mod params;
 mod part_split;
 mod pattern;
+mod placed_start;
 mod primitive;
 mod produced;
 mod profile;
@@ -54,6 +57,7 @@ mod refusal;
 mod revolve;
 mod several_sketches;
 mod sheet;
+pub(crate) mod sheet_cut;
 mod shell;
 mod sketch;
 mod spatial;
@@ -71,7 +75,10 @@ pub(crate) use extrude::{
     is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
     OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
 };
-pub(crate) use next_end::{end_at_next, group_differs, material_differs, MAX_GROUP, NEXT_RESULT};
+pub(crate) use next_end::{
+    end_at_next, first_stretch_differs, group_differs, material_differs, start_at, MAX_GROUP,
+    NEXT_RESULT,
+};
 pub(crate) use open_region::{second_parts, Stop};
 pub(crate) use revolve::open::{
     contains as revolved_region_contains, is_region as is_revolved_region,
@@ -164,6 +171,9 @@ pub(crate) struct History {
     /// The cuts of each such step over several sketches, by the id of its last cut, which is
     /// the one in `next_ends`. They are proven as one step.
     pub(crate) next_groups: BTreeMap<u64, Vec<u64>>,
+    /// The sketch plane of each cut in `next_ends` over one sketch, by feature id: its origin
+    /// and unit normal.
+    pub(crate) next_planes: BTreeMap<u64, ([f64; 3], [f64; 3])>,
     /// Open profile joins with no stored body of their own, by feature id, with the source
     /// feature as the report names it. A later comparison proves them ([`late_join`]).
     pub(crate) late_joins: BTreeMap<u64, String>,
@@ -182,6 +192,8 @@ pub(crate) struct History {
     /// history rebuilds has no STEP of its own, so the writer lists it in
     /// `visibility.hidden_bodies` instead.
     pub(crate) hidden_bodies: Vec<String>,
+    /// Each feature that builds a stored surface body: (its id, the CADIR body id).
+    pub(crate) surface_bodies: Vec<(u64, String)>,
     /// Ids of features whose source profile is the whole of a sketch with more than one
     /// profile. Which of them it takes isn't stated, so each is kept only when SolidCraft's
     /// check confirms the replay ([`History::first_unconfirmed`]).
@@ -1676,6 +1688,8 @@ pub(crate) struct Context<'a> {
     params: BTreeMap<String, String>,
     /// Mapped sketches by CADIR sketch id.
     sketches: BTreeMap<String, sketch::Mapped>,
+    /// See [`History::next_planes`].
+    next_planes: BTreeMap<u64, ([f64; 3], [f64; 3])>,
     /// Where the dimensions of each mapped sketch put its points, by CADIR sketch id.
     coordinates: BTreeMap<String, Vec<[Option<chain::Coordinate>; 2]>>,
     /// Mapped 3D sketches by CADIR spatial sketch id.
@@ -1700,6 +1714,11 @@ pub(crate) struct Context<'a> {
     native_loft_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
+    /// Names of the surface bodies the source hides. No later step takes a surface body, so
+    /// they are not among `named_bodies`.
+    hidden_surfaces: Vec<String>,
+    /// [`History::surface_bodies`] as the steps map.
+    surface_bodies: Vec<(u64, String)>,
     /// Ids of bodies an earlier step removed.
     removed_bodies: std::collections::BTreeSet<String>,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
@@ -1857,6 +1876,7 @@ impl<'a> Context<'a> {
             next_id: 1,
             params: BTreeMap::new(),
             sketches: BTreeMap::new(),
+            next_planes: BTreeMap::new(),
             coordinates: BTreeMap::new(),
             spatial: BTreeMap::new(),
             frozen_notes: BTreeMap::new(),
@@ -1884,6 +1904,8 @@ impl<'a> Context<'a> {
             unwritten_bodies: BTreeSet::new(),
             planes: BTreeMap::new(),
             builds: false,
+            hidden_surfaces: Vec::new(),
+            surface_bodies: Vec::new(),
             sheet_rules: Vec::new(),
             sheet_flanges: BTreeMap::new(),
             blends: Vec::new(),
@@ -2853,7 +2875,7 @@ fn format_hides_absorbed_sketches(format: &str) -> bool {
 
 /// The names of the bodies the history builds whose source body is hidden, once each.
 fn hidden_bodies(ctx: &Context) -> Vec<String> {
-    let mut names = Vec::new();
+    let mut names = ctx.hidden_surfaces.clone();
     for (id, name) in &ctx.named_bodies {
         let hidden = ctx
             .row("bodies", id)
@@ -3180,10 +3202,17 @@ fn map_into(
             ));
             continue;
         }
-        if construction_only(feature) {
+        if construction_only(feature) && !offset_surface::builds(feature, &ctx) {
             // The projection already reported the step. Nothing proves that no later step needs
             // the surface but the finished part, so the history stays hidden until it matches.
             ctx.topological_replay_required |= blocked.is_none();
+            if operation_kind(feature) == Some("surface_offset") {
+                report.push(
+                    Severity::Info,
+                    describe(feature),
+                    "the offset surface is left out: it cannot be written for this target; it changes no solid",
+                );
+            }
             out.push(outcome(
                 FeatureStatus::LeftOut,
                 Some("makes construction geometry only; changes no solid".to_owned()),
@@ -3512,7 +3541,11 @@ fn map_into(
                 history.not_needed += 1;
                 out.push(outcome(
                     FeatureStatus::NotNeeded,
-                    helpers::helix_reason(feature, &ctx),
+                    if operation_kind(feature) == Some("mirror_components") {
+                        Some(MIRRORS_STAY.to_owned())
+                    } else {
+                        helpers::helix_reason(feature, &ctx)
+                    },
                 ));
             }
             Ok(Mapped::Consumed) => {
@@ -3528,6 +3561,9 @@ fn map_into(
                     if fields.remove(NEXT_RESULT).is_some() {
                         if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                             history.next_ends.insert(id, describe(feature));
+                            if let Some(plane) = ctx.next_planes.remove(&id) {
+                                history.next_planes.insert(id, plane);
+                            }
                         }
                     }
                     for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
@@ -3997,6 +4033,7 @@ fn map_into(
         report.append(appearance_report);
     }
     history.hidden_bodies = hidden_bodies(&ctx);
+    history.surface_bodies = std::mem::take(&mut ctx.surface_bodies);
     history.hides_absorbed = hides_absorbed_sketches(model);
     history.looks = std::mem::take(&mut ctx.looks);
     history.default_bodies = std::mem::take(&mut ctx.default_bodies);
@@ -4478,6 +4515,9 @@ pub(crate) fn prove_blends(
     // Strip private source geometry before any render or replay. It is kept only for the
     // proofs, paired with the exact emitted result checkpoint.
     let checks = take_result_samples(mapping);
+    let mut pending = placed_start::take(mapping);
+    let mut refused = placed_start::settle(mapping, &mut pending, &mut replay);
+    let boxes = open_evidence::take(mapping);
     let mut stop = hole_sides::settle(mapping, &mut replay);
     prove_inputs(
         mapping,
@@ -4492,7 +4532,14 @@ pub(crate) fn prove_blends(
         .or_else(|| hole_sides::settle(mapping, &mut replay))
         .or_else(|| hole_sides::unsettled(mapping));
     hole_sides::stop_at(mapping, stop);
+    refused.extend(placed_start::settle(mapping, &mut pending, &mut replay));
+    refused.extend(placed_start::unsettled(pending));
+    // Each stop ends the history before its step, so the earliest one holds.
+    for stop in refused {
+        hole_sides::stop_at(mapping, Some(stop));
+    }
     next_end::prove(mapping, &mut result);
+    open_evidence::refuse(mapping, &boxes, &mut result);
     late_join::prove(mapping, &mut result);
 }
 
@@ -4509,6 +4556,11 @@ pub(crate) enum ResultCheck {
     NextGroup,
     /// That the same cut, ended at the next face, leaves the body the cut through everything does.
     NextWitness,
+    /// That the bodies after a step fill the box the file stores there.
+    StepBox(dutchman_core::design_history::states::measures::Corners),
+    /// That the same cut runs through nothing but the first stretch of material ahead of a
+    /// sketch that starts outside the bodies.
+    NextStretch,
 }
 
 /// Removes the private result samples from the rows of a history and returns them by row id.
@@ -5555,6 +5607,58 @@ pub(crate) fn leave_out(mapping: &mut Mapping, dropped: &BTreeSet<usize>, reason
     discard_reference_sketches(mapping);
 }
 
+/// Leaves out the offset surface that `why` says SolidCraft refused, as the construction
+/// geometry it is, so the steps after it stay. Whether `why` names one.
+pub(crate) fn leave_out_refused_surface(mapping: &mut Mapping, why: &str) -> bool {
+    let Ok(history) = &mut mapping.result else {
+        return false;
+    };
+    let Some(at) = history.features.iter().position(|feature| {
+        feature.get("type").and_then(Value::as_str) == Some("surface_offset")
+            && feature
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| why.starts_with(&format!("feature \"{name}\" failed:")))
+    }) else {
+        return false;
+    };
+    let removed = history.features.remove(at);
+    if let Some(marker) = history.marker.as_mut() {
+        if at < *marker {
+            *marker = marker.saturating_sub(1);
+        }
+    }
+    mapping
+        .references
+        .features
+        .retain(|feature| feature.get("id") != removed.get("id"));
+    if let Some(names) = removed.get("body_names").and_then(Value::as_array) {
+        history
+            .hidden_bodies
+            .retain(|hidden| !names.iter().any(|name| name.as_str() == Some(hidden)));
+    }
+    history.total = history.total.saturating_sub(1);
+    history.mapped = history.mapped.saturating_sub(1);
+    let source = removed
+        .get("id")
+        .and_then(Value::as_u64)
+        .and_then(|id| history.sources.remove(&id));
+    if let Some(outcome) = source.and_then(|source| mapping.features.get_mut(source)) {
+        outcome.status = FeatureStatus::LeftOut;
+        outcome.reason = Some("makes construction geometry only; changes no solid".to_owned());
+    }
+    let step = removed
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("offset surface");
+    mapping.notes.push(
+        Severity::Info,
+        step,
+        format!("the offset surface is left out: SolidCraft refused it ({why}); it changes no solid, and the later steps stay"),
+    );
+    true
+}
+
 /// Keeps the prefix before a failed source feature, plus independently placed sketches, each
 /// before the first step that uses it.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
@@ -6493,6 +6597,7 @@ fn unchanged_geometry(feature: &Value) -> bool {
             | "tree_node"
             | "insert_component"
             | "component_transfer"
+            | "mirror_components"
             | "assembly_joint"
             | "reference_image"
             | "cosmetic_thread"
@@ -6808,10 +6913,16 @@ fn map_feature(
             blend::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("move_face") => move_face::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("surface_offset") => {
+            offset_surface::map(feature, definition, ctx).map(Mapped::Feature)
+        }
         Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("hole") if definition.get("both_sides").is_some() => {
             hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)
+        }
+        Some("hole") if placed_start::applies(feature, definition) => {
+            placed_start::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding, report),
@@ -6938,12 +7049,17 @@ pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)
         .then_some((FeatureStatus::NotNeeded, "changes no shape"))
 }
 
+/// What a mirror of components is reported as when its copies are only placed.
+pub(crate) const MIRRORS_STAY: &str = "mirrors components; they stay placed";
+
 /// Assembly timeline rows build no part geometry; occurrences and joints carry them. A
 /// component transfer copies an occurrence or moves it to another owner: the occurrence
 /// tree places the result, whether or not cadmpeg resolves which occurrence it was.
 fn is_assembly_feature(feature: &Value) -> bool {
     match operation_kind(feature) {
-        Some("insert_component" | "component_transfer" | "assembly_joint") => true,
+        Some(
+            "insert_component" | "component_transfer" | "mirror_components" | "assembly_joint",
+        ) => true,
         // cadmpeg retains unresolved As-built joints as native operations with a stable
         // source tag. Display names may be edited and must never identify an operation.
         Some("native") => matches!(
@@ -8828,6 +8944,18 @@ mod tests {
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
         assert_eq!(statuses[1], FeatureStatus::Blocked);
+    }
+
+    #[test]
+    fn mirrored_components_build_no_geometry_and_stop_no_later_step() {
+        let row = json!({"id": "mirror", "definition": {"kind": "operation",
+            "value": {"kind": "mirror_components", "value": {}}}});
+        assert!(is_assembly_feature(&row));
+        assert!(!builds_geometry(&row));
+        assert_eq!(
+            shapeless(&row),
+            Some((FeatureStatus::NotNeeded, "changes no shape"))
+        );
     }
 
     #[test]

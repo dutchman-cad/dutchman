@@ -23,6 +23,13 @@ const KEPT: &str = "The cut ends at the next face in the source and now runs thr
 
 const GROUP_JOIN: &str = "a join of several sketches to the next face is not supported yet: the first face each sketch meets is not known";
 
+/// SolidCraft's words when To Next starts before the first face, where Solid Edge's next face
+/// cut goes on to the first stretch of material ahead.
+const STARTS_OUTSIDE: &str = "the profile starts outside the bodies";
+
+/// How far apart, in millimeters, the two starts that bracket the first face come.
+const FIRST_FACE: f64 = 0.01;
+
 /// The most cuts one step over several sketches may have here: each costs one replay.
 pub(crate) const MAX_GROUP: usize = 32;
 
@@ -169,6 +176,69 @@ pub(crate) fn end_at_next(history: &mut History, cuts: &[u64]) -> bool {
     true
 }
 
+/// Writes the one-sided cut `cut` to start `offset` along its sketch normal, and to end at the
+/// next face when `to_next`. False when the history has no such cut from its sketch plane.
+pub(crate) fn start_at(history: &mut History, cut: u64, offset: f64, to_next: bool) -> bool {
+    if to_next && !end_at_next(history, &[cut]) {
+        return false;
+    }
+    let Some(extent) = history
+        .features
+        .iter_mut()
+        .find(|row| row.get("id").and_then(Value::as_u64) == Some(cut))
+        .and_then(|row| row.get_mut("extent"))
+        .and_then(Value::as_object_mut)
+    else {
+        return false;
+    };
+    if extent.contains_key("start_offset") || extent.contains_key("from") {
+        return false;
+    }
+    let offset = format!("{} mm", super::helpers::clean(offset));
+    extent.insert("start_offset".to_owned(), Value::String(offset));
+    true
+}
+
+/// Why a cut through everything does more than cut the first stretch of material ahead of its
+/// sketch; `None` when it does no more. `whole` is the volume of each body it leaves, and
+/// `reach` how far the bodies before it lie ahead. `cut` gives the volumes a cut leaves that
+/// starts that far ahead, through everything or, with `true`, to the next face.
+///
+/// The farthest start that leaves `whole` lies just before the first face. From just past it,
+/// To Next cuts only the stretch it starts in, so equal volumes show that nothing lies behind
+/// that stretch, and a face that is not flat and square to the cut leaves them unequal.
+pub(crate) fn first_stretch_differs(
+    whole: &[f64],
+    reach: f64,
+    cut: &mut impl FnMut(f64, bool) -> Result<Result<Vec<f64>, String>, String>,
+) -> Result<Option<String>, String> {
+    let nothing = || {
+        Ok(Some(
+            "no first face was found ahead of the sketch".to_owned(),
+        ))
+    };
+    if !(reach.is_finite() && reach > 0.0) {
+        return nothing();
+    }
+    let (mut before, mut past) = (0.0, reach);
+    while past - before > FIRST_FACE {
+        let middle = before + (past - before) / 2.0;
+        if material_differs(whole, &cut(middle, false)??).is_none() {
+            before = middle;
+        } else {
+            past = middle;
+        }
+    }
+    let through = cut(past, false)??;
+    if material_differs(whole, &through).is_none() {
+        return nothing();
+    }
+    Ok(match cut(past, true)? {
+        Ok(next) => material_differs(&through, &next),
+        Err(why) => Some(why),
+    })
+}
+
 /// Why the body To Next leaves is not the one the cut through everything leaves, from the volume
 /// of each body; `None` when they are the same. To Next removes a part of what the cut through
 /// everything removes, so equal volumes are equal bodies.
@@ -266,7 +336,9 @@ pub(super) fn stored_volumes(history: &History, id: u64) -> bool {
 
 /// Keeps each cut of [`History::next_ends`] that the bodies stored after it prove. Without
 /// stored bodies the finished body proves it, or else the body before the step, and then the cut
-/// is written to end at the next face. The history stops at the first one that nothing proves.
+/// is written to end at the next face. A sketch outside the bodies keeps the cut through
+/// everything when nothing lies behind the first stretch of material ([`first_stretch_differs`]).
+/// The history stops at the first one that nothing proves.
 /// It runs after
 /// the other proofs, so the comparison with the finished body has every later step resolved.
 /// All cuts share that one comparison. The cuts of one step over several sketches are one entry:
@@ -331,6 +403,16 @@ pub(super) fn prove(
                     .unwrap_or_else(|| vec![id]);
                 match witness {
                     Ok(Fit::Matches(_)) if end_at_next(history, &cuts) => continue,
+                    // To Next from the sketch cuts nothing here, so it is started at the
+                    // first face. The cut stays written through everything.
+                    Ok(Fit::Differs(shown))
+                        if cuts.len() == 1 && shown.contains(STARTS_OUTSIDE) =>
+                    {
+                        match result(history, id, false, ResultCheck::NextStretch) {
+                            Ok(Fit::Matches(_)) => None,
+                            _ => Some(format!("{why} ({shown})")),
+                        }
+                    }
                     Ok(Fit::Differs(shown) | Fit::Exhausted(shown)) | Err(shown) => {
                         Some(format!("{why} ({shown})"))
                     }

@@ -422,3 +422,58 @@ fn each_cut_of_a_step_needs_a_wall_of_its_own() {
     assert!(group_differs(1000.0, &cuts(&[984.0, 968.0]), 900.0).is_err());
     assert!(group_differs(1000.0, &cuts(&[f64::NAN]), 900.0).is_err());
 }
+
+/// The volume of each body after a cut of area 1 through a block of 100 whose walls, ahead of
+/// the sketch, fill `walls`.
+fn cut_walls(walls: &[(f64, f64)], start: f64, to_next: bool) -> Result<Vec<f64>, String> {
+    let mut removed = 0.0;
+    for &(near, far) in walls.iter().filter(|wall| wall.1 > start) {
+        if to_next && removed == 0.0 && near > start {
+            return Err("the profile starts outside the bodies".to_owned());
+        }
+        removed += far - near.max(start);
+        if to_next {
+            break;
+        }
+    }
+    Ok(vec![100.0 - removed])
+}
+
+fn stretch(walls: &[(f64, f64)]) -> Option<String> {
+    let whole = cut_walls(walls, 0.0, false).unwrap();
+    first_stretch_differs(&whole, 40.0, &mut |start, to_next| {
+        Ok(cut_walls(walls, start, to_next))
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_sketch_outside_one_wall_cuts_the_same_through_everything() {
+    assert_eq!(stretch(&[(15.0, 35.0)]), None);
+}
+
+#[test]
+fn a_second_wall_behind_the_first_stretch_is_not_proven() {
+    assert_eq!(
+        stretch(&[(15.0, 20.0), (30.0, 35.0)]).as_deref(),
+        Some("material lies behind the first face")
+    );
+    assert!(stretch(&[]).is_some());
+}
+
+#[test]
+fn a_cut_starts_away_from_its_sketch_only_from_the_sketch_plane() {
+    let cut = json!({"id": 2, "type": "extrude", "operation": "cut",
+        "extent": {"direction": "negative", "through_all": true}});
+    let mut history = History {
+        features: vec![cut],
+        sources: [(2, 0)].into(),
+        ..History::default()
+    };
+    assert!(start_at(&mut history, 2, -15.0, true));
+    assert_eq!(
+        history.features[0]["extent"],
+        json!({"direction": "negative", "to_next": true, "start_offset": "-15 mm"})
+    );
+    assert!(!start_at(&mut history, 2, -15.0, false));
+}

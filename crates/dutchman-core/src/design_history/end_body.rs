@@ -3,6 +3,8 @@
 //! SolidCraft ends an extrusion on one face, not on a body. The end is rebuilt when the stored body
 //! is the offset of the faces that one earlier step copies: a flat copy ends at its plane, and any
 //! other copy ends at its offset from those faces. Every other end at a body is refused.
+//!
+//! The same proof names the offset steps whose surface body the writer can build.
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -217,7 +219,7 @@ fn end_of(faces: &[EndFace], copies: &[OffsetCopy]) -> Result<End, &'static str>
         .iter()
         .map(|face| Some((face.id.as_str(), face.carrier.as_ref()?)))
         .collect::<Option<_>>()
-        .ok_or("it ends at a surface body with free-form or cone faces, which is not supported yet: the offset that made it cannot be proven")?;
+        .ok_or("it ends at a surface body with free-form or cone faces, which is not supported yet: SolidCraft ends an extrude on one face, and neither the offset that made the body nor the one face the profile meets can be proven")?;
     let (_, first) = faces.first().ok_or("it ends at a body without faces")?;
     let mut fits = copies
         .iter()
@@ -277,19 +279,22 @@ fn copies(plan: &Plan, position: usize, binder: &Binder<'_>) -> Vec<OffsetCopy> 
                 .into_iter()
                 .flatten()
         })
-        .filter_map(|set| {
-            let faces = set
-                .pointer("/faces/picks/value")?
-                .as_array()?
-                .iter()
-                .map(|pick| pick.pointer("/witness/surface").and_then(carrier))
-                .collect();
-            Some(OffsetCopy {
-                faces,
-                distance: binder.number(set.get("distance")?).ok()?,
-            })
-        })
+        .filter_map(|set| offset_copy(set, binder))
         .collect()
+}
+
+/// The faces and the signed distance of one set of an offset step.
+fn offset_copy(set: &Value, binder: &Binder<'_>) -> Option<OffsetCopy> {
+    let faces = set
+        .pointer("/faces/picks/value")?
+        .as_array()?
+        .iter()
+        .map(|pick| pick.pointer("/witness/surface").and_then(carrier))
+        .collect();
+    Some(OffsetCopy {
+        faces,
+        distance: binder.number(set.get("distance")?).ok()?,
+    })
 }
 
 /// The faces of the sheet body `id`.
@@ -316,6 +321,111 @@ fn sheet_faces(ir: &CadIr, id: &str) -> Option<Result<Vec<EndFace>, &'static str
                 .and_then(carrier),
         })
         .collect()))
+}
+
+/// The offset steps among the construction steps whose surface body the writer can build, each
+/// with that body: its faces, the surface each is the offset of, the signed distance, and whether
+/// the source hides it.
+///
+/// A step is one of them only when the design stores exactly one sheet body that the step makes
+/// and no other step claims, and no copied face lies on another sheet body: a copy of a
+/// construction surface has no face on the rebuilt part to pick.
+pub(super) fn offset_bodies(ir: &CadIr, plan: &Plan<'_>) -> BTreeMap<String, Value> {
+    let binder = Binder::new(plan.design);
+    let copies: Vec<(&str, OffsetCopy)> = plan
+        .constructions
+        .iter()
+        .filter_map(|id| {
+            let operation = plan.features.get(id)?.pointer("/definition/operation")?;
+            if kind(operation) != Some("offset") {
+                return None;
+            }
+            let [set] = payload(operation).get("sets")?.as_array()?.as_slice() else {
+                return None;
+            };
+            let copy = offset_copy(set, &binder)?;
+            (copy.distance != 0.0 && !copy.faces.is_empty()).then_some((id.as_str(), copy))
+        })
+        .collect();
+    // SolidCraft's Intersect with no named target takes a surface body too, and then fails.
+    let intersects = || {
+        plan.features
+            .values()
+            .filter_map(|feature| feature.pointer("/definition/operation"))
+            .any(|operation| operation.to_string().contains("\"intersect\""))
+    };
+    if copies.is_empty() || intersects() {
+        return BTreeMap::new();
+    }
+    let sheets: Vec<(&str, bool, Vec<EndFace>)> = ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| body.kind == BodyKind::Sheet)
+        .filter_map(|body| {
+            let faces = sheet_faces(ir, body.id.as_str())?.ok()?;
+            Some((body.id.as_str(), body.visible == Some(false), faces))
+        })
+        .collect();
+    let copies: Vec<(&str, &OffsetCopy)> = copies.iter().map(|(id, copy)| (*id, copy)).collect();
+    offset_rows(&copies, &sheets)
+}
+
+/// The row of each offset step of `copies` that makes exactly one of `sheets` (body, hidden,
+/// faces), for [`offset_bodies`].
+fn offset_rows(
+    copies: &[(&str, &OffsetCopy)],
+    sheets: &[(&str, bool, Vec<EndFace>)],
+) -> BTreeMap<String, Value> {
+    let mut built: Vec<(&str, &str, Value)> = Vec::new();
+    for &(id, copy) in copies {
+        let mut matches = sheets.iter().filter_map(|(body, hidden, faces)| {
+            let faces: Vec<(&str, &Carrier)> = faces
+                .iter()
+                .map(|face| Some((face.id.as_str(), face.carrier.as_ref()?)))
+                .collect::<Option<_>>()?;
+            Some((*body, *hidden, sources(&faces, copy)?))
+        });
+        let (Some((body, hidden, faces)), None) = (matches.next(), matches.next()) else {
+            continue;
+        };
+        let copies_a_surface =
+            sheets
+                .iter()
+                .filter(|(other, ..)| *other != body)
+                .any(|(_, _, others)| {
+                    others
+                        .iter()
+                        .filter_map(|face| face.carrier.as_ref())
+                        .any(|other| {
+                            copy.faces
+                                .iter()
+                                .flatten()
+                                .any(|source| offset_of(&other.surface, &source.surface, 0.0))
+                        })
+                });
+        if copies_a_surface {
+            continue;
+        }
+        let faces: Vec<Value> = faces
+            .into_iter()
+            .map(|(face, source)| json!({"face": face, "source": source}))
+            .collect();
+        built.push((
+            id,
+            body,
+            json!({"body": body, "hidden": hidden, "distance": copy.distance, "faces": faces}),
+        ));
+    }
+    let mut claims: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, body, _) in &built {
+        *claims.entry(*body).or_default() += 1;
+    }
+    built
+        .into_iter()
+        .filter(|(_, body, _)| claims.get(body) == Some(&1))
+        .map(|(id, _, row)| (id.to_owned(), row))
+        .collect()
 }
 
 /// Replaces each extrusion end at an offset copy by the plane of the copy or by its offset from the

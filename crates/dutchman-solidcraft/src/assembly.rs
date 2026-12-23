@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// many times can be reached many ways.
 const MAX_HIDDEN_PATHS: usize = 4096;
 
+use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::ops::assembly::{MirrorComponents, MirrorOrientation, MirrorReversal};
 use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::placement::{compose, rigid, IDENTITY};
 use dutchman_core::{Assembly, Motion};
@@ -28,7 +30,7 @@ use serde_json::{json, Value};
 use crate::container::{split_import, Container};
 use crate::document::{column_major, component_name, feature_name, import_feature, Live, ORIGINAL};
 use crate::repeats::{self, PartPath};
-use crate::{history, step, verify, SolidCraftWriter, FORMAT, HISTORY};
+use crate::{component_mirrors, history, step, verify, SolidCraftWriter, FORMAT, HISTORY};
 
 /// Public callers may build an assembly without the core's read report. Account for
 /// reverse bindings that slicing could not attach to any of its component definitions.
@@ -255,6 +257,12 @@ pub(crate) fn write(
             "none of the assembly's parts has geometry SolidCraft can import".to_owned(),
         ));
     }
+    // Importing only places the copies; no step is written.
+    let (mirrors, mirrored) = if builder.writer.import_only {
+        Default::default()
+    } else {
+        builder.component_mirrors(model, assembly, &top, &joints)
+    };
     let start = builder.features.len();
     let mut hidden = builder.sketches(model);
     hidden.append(&mut builder.reference_sketches);
@@ -310,8 +318,15 @@ pub(crate) fn write(
             json!({"active": first.get("name"), "rules": builder.sheet_rules}),
         );
     }
-    if let (false, Some(fields)) = (joints.is_empty(), doc.as_object_mut()) {
-        fields.insert("assembly".to_owned(), json!({"joints": joints}));
+    let mut relations = serde_json::Map::new();
+    if !joints.is_empty() {
+        relations.insert("joints".to_owned(), json!(joints));
+    }
+    if !mirrors.is_empty() {
+        relations.insert("mirrors".to_owned(), json!(mirrors));
+    }
+    if let (false, Some(fields)) = (relations.is_empty(), doc.as_object_mut()) {
+        fields.insert("assembly".to_owned(), Value::Object(relations));
     }
     let (hidden_occurrences, left_shown) = hidden_paths(
         &builder.occurrences,
@@ -384,6 +399,7 @@ pub(crate) fn write(
             .design_rows
             .get_or_insert_with(|| design_rows(model));
         retain_unassigned_rows(model, projected, &mut builder.outcomes);
+        report_mirrors(&mirrored, &mut builder.outcomes);
     }
     if blocked_since(&builder.outcomes, before) {
         builder
@@ -1059,13 +1075,8 @@ pub(crate) fn prepare_history(
     };
     let mut checked = if confirmed {
         Some(verify::Outcome::Matches)
-    } else if let Ok(history) = &mut mapping.result {
-        if history.stop.is_some() {
-            None
-        } else {
-            let written = writer.history_design(part, history, step, Live::History, false)?;
-            Some(writer.check_replay(part, history, step, &written, progress, &mut part_report)?)
-        }
+    } else if mapping.result.as_ref().is_ok_and(|h| h.stop.is_none()) {
+        writer.check_whole(part, &mut mapping, step, progress, &mut part_report)?
     } else {
         None
     };
@@ -1530,6 +1541,184 @@ impl Builder<'_> {
             occurrences.push(Some(id));
         }
         Ok(occurrences)
+    }
+
+    /// The source's mirrors of components: the relations to write, and for each step whether
+    /// all its copies follow their sources or why they stay placed.
+    fn component_mirrors(
+        &mut self,
+        model: &Model,
+        assembly: &Assembly,
+        top: &[Option<u64>],
+        joints: &[Value],
+    ) -> (Vec<Value>, MirrorSteps) {
+        let mut relations = Vec::new();
+        let mut steps = MirrorSteps::new();
+        let mut followers = BTreeSet::new();
+        for feature in &model.ir.design.features {
+            let FeatureOperation::MirrorComponents(mirror) = &feature.definition.operation else {
+                continue;
+            };
+            let suppressed = serde_json::to_value(&feature.suppressed)
+                .ok()
+                .and_then(|state| state.get("value").unwrap_or(&state).as_bool());
+            if suppressed == Some(true) {
+                continue;
+            }
+            let written = if self.writer.resolved_version() < crate::SolidCraftVersion::V0_60_0 {
+                Err("a mirrored occurrence needs SolidCraft 0.60 or newer")
+            } else {
+                self.mirror_relations(model, assembly, top, joints, &followers, mirror)
+            };
+            steps.insert(
+                feature.id.as_str().to_owned(),
+                written.map(|written| {
+                    for (copy, relation) in written {
+                        followers.insert(copy);
+                        relations.push(relation);
+                    }
+                }),
+            );
+        }
+        for row in &mut self.occurrences {
+            if row
+                .get("id")
+                .and_then(Value::as_u64)
+                .is_some_and(|id| followers.contains(&id))
+            {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("grounded".to_owned(), json!(false));
+                }
+            }
+        }
+        (relations, steps)
+    }
+
+    /// One relation for each copy of `mirror`, with the copy's occurrence; all of them, or why
+    /// the step stays unwritten.
+    fn mirror_relations(
+        &self,
+        model: &Model,
+        assembly: &Assembly,
+        top: &[Option<u64>],
+        joints: &[Value],
+        followers: &BTreeSet<u64>,
+        mirror: &MirrorComponents,
+    ) -> Result<Vec<(u64, Value)>, &'static str> {
+        let stand_up = if self.writer.should_stand_up() {
+            dutchman_core::placement::STAND_UP_Y_TO_Z
+        } else {
+            IDENTITY
+        };
+        let stated = mirror
+            .plane
+            .resolved
+            .as_ref()
+            .ok_or("its mirror plane is not resolved")?;
+        let plane = component_mirrors::Plane::new(stated, &stand_up);
+        let occurrences: BTreeSet<&str> = model
+            .ir
+            .model
+            .occurrences
+            .iter()
+            .map(|occurrence| occurrence.id.as_str())
+            .collect();
+        let mut seeds = Vec::new();
+        let picks = serde_json::to_value(&mirror.seeds).map_err(|_| "its sources do not read")?;
+        component_mirrors::named(&picks, &occurrences, &mut seeds);
+        if seeds.len() != mirror.results.len() {
+            return Err("its sources and copies do not pair up");
+        }
+        let mut written: Vec<(u64, Value)> = Vec::new();
+        for (seed, result) in seeds.iter().zip(&mirror.results) {
+            let axis =
+                match &result.orientation {
+                    Some(MirrorOrientation::SeedAxes { reversed, .. }) => match reversed {
+                        MirrorReversal::X => 0,
+                        MirrorReversal::Y => 1,
+                        MirrorReversal::Z => 2,
+                        MirrorReversal::All => {
+                            return Err("a copy is reversed along all three of its axes")
+                        }
+                    },
+                    Some(MirrorOrientation::Native(_)) => {
+                        return Err("the orientation of a copy is the source's own")
+                    }
+                    None => return Err(
+                        "a copy is the opposite hand of its source, which SolidCraft would make \
+                         as a new part",
+                    ),
+                };
+            let seed = self.placed_at(model, assembly, top, &stand_up, seed)?;
+            let copy =
+                self.placed_at(model, assembly, top, &stand_up, result.occurrence.as_str())?;
+            let jointed = joints.iter().any(|joint| {
+                ["/a/occurrence", "/b/occurrence"]
+                    .iter()
+                    .any(|end| joint.pointer(end).and_then(Value::as_u64) == Some(copy.id))
+            });
+            if jointed {
+                return Err("a joint holds a copy");
+            }
+            if seed.id == copy.id
+                || followers.contains(&copy.id)
+                || written.iter().any(|(id, _)| *id == copy.id)
+            {
+                return Err("a copy already follows another occurrence or is its own source");
+            }
+            let relation = component_mirrors::relation(&seed, &copy, &plane, Some(axis))?;
+            written.push((copy.id, relation));
+        }
+        Ok(written)
+    }
+
+    /// The top assembly's one occurrence that stands where the source's occurrence `id` does.
+    fn placed_at<'a>(
+        &self,
+        model: &Model,
+        assembly: &'a Assembly,
+        top: &[Option<u64>],
+        stand_up: &[[f64; 4]; 3],
+        id: &str,
+    ) -> Result<component_mirrors::Placed<'a>, &'static str> {
+        const UNPLACED: &str = "its components are not each placed once by the top assembly";
+        let source = model
+            .ir
+            .model
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.id.as_str() == id)
+            .ok_or(UNPLACED)?;
+        let stored = source.transform.map_or(IDENTITY, |t| t.affine_rows());
+        let expected = compose(stand_up, &stored);
+        let definition = source.prototype.as_str();
+        let mut found = assembly
+            .placements
+            .iter()
+            .zip(top)
+            .filter_map(|(placement, id)| {
+                let id = (*id)?;
+                let (component, transform) = *self.placements.get(&id)?;
+                let same = assembly
+                    .definitions
+                    .get(placement.part)
+                    .and_then(Option::as_deref)
+                    == Some(definition)
+                    && transform
+                        .iter()
+                        .flatten()
+                        .zip(expected.iter().flatten())
+                        .all(|(a, b)| (a - b).abs() <= 1e-4);
+                let part = &assembly.parts.get(placement.part)?.ir;
+                same.then_some(component_mirrors::Placed {
+                    id,
+                    component,
+                    transform,
+                    part,
+                })
+            });
+        let only = found.next().ok_or(UNPLACED)?;
+        found.next().is_none().then_some(only).ok_or(UNPLACED)
     }
 
     fn timeline_groups(&mut self) -> Vec<Value> {
@@ -2421,6 +2610,28 @@ fn design_rows(model: &Model) -> dutchman_core::FeatureRows {
     model.ir.feature_rows()
 }
 
+/// Each mirror of components by its feature id: written, or why its copies stay placed.
+type MirrorSteps = BTreeMap<String, Result<(), &'static str>>;
+
+/// States on each mirror's row whether it was written.
+fn report_mirrors(steps: &MirrorSteps, rows: &mut [FeatureOutcome]) {
+    for row in rows {
+        let Some(step) = row.source_id.as_ref().and_then(|id| steps.get(id)) else {
+            continue;
+        };
+        if row.status != FeatureStatus::NotNeeded {
+            continue;
+        }
+        match step {
+            Ok(()) => {
+                row.status = FeatureStatus::Mapped;
+                row.reason = None;
+            }
+            Err(why) => row.reason = Some(format!("{} ({why})", history::MIRRORS_STAY)),
+        }
+    }
+}
+
 /// Why an assembly with steps of no part is only partly rebuilt.
 fn unassigned_check() -> Check {
     Check::Partial(
@@ -2480,6 +2691,7 @@ fn retain_unassigned_rows(
             == Some(true);
         // The occurrences hold where components are, whether or not the source's own step for a
         // placement is resolved.
+        let mirrors = kind == "mirror_components";
         let places = kind == "place"
             || (kind == "unresolved"
                 && stated
@@ -2490,6 +2702,8 @@ fn retain_unassigned_rows(
             (FeatureStatus::LeftOut, "suppressed in the source")
         } else if matches!(kind, "sketch" | "spatial_sketch" | "datum") {
             (FeatureStatus::NotNeeded, "no rebuilt step uses it")
+        } else if mirrors {
+            (FeatureStatus::NotNeeded, history::MIRRORS_STAY)
         } else if places {
             (FeatureStatus::NotNeeded, "changes no shape")
         } else if let Some(stated) = history::shapeless(row) {
@@ -3304,6 +3518,32 @@ mod feature_history_accounting_tests {
         // A second pass adds nothing.
         retain_unassigned_rows(&model, &source, &mut rows);
         assert_eq!(rows.len(), steps.len() - 1);
+    }
+
+    #[test]
+    fn feature_history_mirrored_components_say_whether_their_copies_follow() {
+        let row = |id: &str| {
+            json!({"id":id, "definition":{"kind":"operation",
+                "value":{"kind":"mirror_components", "value":{}}}})
+        };
+        let source = [row("followed"), row("placed")];
+        let mut rows = Vec::new();
+        assert!(!retain_unassigned_rows(
+            &model(cadmpeg_ir::CadIr::empty()),
+            &source,
+            &mut rows
+        ));
+        let steps = MirrorSteps::from([
+            ("followed".to_owned(), Ok(())),
+            ("placed".to_owned(), Err("a joint holds a copy")),
+        ]);
+        report_mirrors(&steps, &mut rows);
+        assert_eq!(rows[0].status, FeatureStatus::Mapped);
+        assert_eq!(rows[1].status, FeatureStatus::NotNeeded);
+        assert_eq!(
+            rows[1].reason.as_deref(),
+            Some("mirrors components; they stay placed (a joint holds a copy)")
+        );
     }
 
     #[test]

@@ -269,6 +269,9 @@ pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 
+/// A body copied from another file was brought over without its link to that file.
+pub const CODE_LINK_SEVERED: &str = "design-history/linked-copy-severed";
+
 /// A sweep or loft whose source states no body form was written as a solid.
 pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
 /// A step's target body is taken together with the copies a pattern made of it.
@@ -649,6 +652,7 @@ fn project_planned<'a>(
         refusals,
     } = construction::find(&plan, &entities);
     plan.constructions = constructions;
+    plan.offset_bodies = end_body::offset_bodies(ir, &plan);
     plan.after_possible_body = after_possible_body(
         &plan.order.members,
         &plan.owners,
@@ -920,6 +924,8 @@ struct Plan<'a> {
     saves_sheet: bool,
     /// Steps that make construction geometry only, left out of the history.
     constructions: BTreeSet<String>,
+    /// The offset steps among them whose surface body the writer can build.
+    offset_bodies: BTreeMap<String, Value>,
     /// The target lists that name bodies by the steps that made them.
     body_targets: body_targets::BodyTargets,
     result_topologies: Vec<Value>,
@@ -1316,6 +1322,7 @@ impl<'a> Plan<'a> {
             final_body_count: None,
             saves_sheet: false,
             constructions: BTreeSet::new(),
+            offset_bodies: BTreeMap::new(),
             body_targets: body_targets::BodyTargets::default(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
@@ -1704,13 +1711,20 @@ impl<'a> Plan<'a> {
             {
                 properties.insert("construction_only".into(), json!("true"));
             }
-            set_operation(&mut row, native_operation("construction geometry"));
-            report.push_coded(
-                Severity::Info,
-                &header.name,
-                CODE_CONSTRUCTION_STEP,
-                "the step was left out because it makes construction geometry only and changes no solid; the rebuilt part must match the original",
-            );
+            if let Some(surface) = self.offset_bodies.get(id) {
+                set_operation(
+                    &mut row,
+                    json!({"kind": "surface_offset", "value": surface}),
+                );
+            } else {
+                set_operation(&mut row, native_operation("construction geometry"));
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_CONSTRUCTION_STEP,
+                    "the step was left out because it makes construction geometry only and changes no solid; the rebuilt part must match the original",
+                );
+            }
             out.features.push(row);
             return;
         }
@@ -2699,6 +2713,17 @@ impl Rows {
                             .collect()
                     });
                 let unstated_body = definition.pointer("/value/unstated_body").is_some();
+                // A copy of another file's body whose own file stores the result.
+                let link_severed = kind(operation) == Some("stored")
+                    && operation
+                        .pointer("/value/origin/kind")
+                        .and_then(Value::as_str)
+                        == Some("linked")
+                    && kind(&definition) == Some("base_feature")
+                    && definition
+                        .pointer("/value/bodies/kind")
+                        .and_then(Value::as_str)
+                        == Some("resolved");
                 let assumptions: Vec<String> = definition
                     .pointer("/value/assumptions")
                     .and_then(Value::as_array)
@@ -2721,6 +2746,14 @@ impl Rows {
                             &header.name,
                             CODE_SHEET_ASSUMED,
                             assumption,
+                        );
+                    }
+                    if link_severed {
+                        report.push_coded(
+                            Severity::Degraded,
+                            &header.name,
+                            CODE_LINK_SEVERED,
+                            "it is a copy of a body from another file; the stored solid comes over, and the link to that file is severed, so later changes of that file are not followed",
                         );
                     }
                     let options = payload(operation)

@@ -14,6 +14,7 @@ mod assembly;
 // Advisory comparisons include native CLI snapshots; conversion checks use the evaluator.
 #[cfg(not(target_family = "wasm"))]
 pub mod compare;
+mod component_mirrors;
 mod container;
 mod document;
 pub mod drawing;
@@ -892,6 +893,12 @@ impl SolidCraftWriter {
             if check == history::ResultCheck::NextWitness {
                 return self.next_witness(model, history, id, step);
             }
+            if check == history::ResultCheck::NextStretch {
+                return self.next_stretch(model, history, id, step);
+            }
+            if let history::ResultCheck::StepBox(stored) = check {
+                return self.step_box_fit(model, history, id, step, stored);
+            }
             if next_cut && final_state {
                 return self.finished_fit(model, history, step, progress);
             }
@@ -1434,26 +1441,8 @@ impl SolidCraftWriter {
         let evaluator = self
             .selected_evaluator(&self.verification)
             .map_err(|_| "result verification is unavailable".to_owned())?;
-        // The volume of each body, or the step that fails.
-        let volumes = |prefix: &history::History| -> Result<Result<Vec<f64>, String>, String> {
-            let design = self
-                .history_design(model, prefix, step, Live::History, false)
-                .map_err(|_| "the result could not be prepared for verification".to_owned())?;
-            let (outcome, bodies) = verify::replay(evaluator.as_ref(), self.timeout, &design);
-            match outcome {
-                verify::Outcome::Matches => bodies
-                    .and_then(|bodies| {
-                        bodies
-                            .iter()
-                            .map(|body| body.volume)
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .map(Ok)
-                    .ok_or_else(|| "a body has no measured volume at this step".to_owned()),
-                verify::Outcome::Differs(why) => Ok(Err(why)),
-                verify::Outcome::Unverified(why) => Err(why),
-            }
-        };
+        let volumes =
+            |prefix: &history::History| self.body_volumes(model, prefix, step, evaluator.as_ref());
         // SolidCraft refuses To Next where part of the profile has no next face.
         let ended = match volumes(&next)? {
             Ok(ended) => ended,
@@ -1461,6 +1450,129 @@ impl SolidCraftWriter {
         };
         let whole = volumes(&through)??;
         Ok(match history::material_differs(&whole, &ended) {
+            Some(why) => Fit::Differs(why),
+            None => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            }),
+        })
+    }
+
+    /// The volume of each body `prefix` rebuilds, or why one of its steps fails.
+    fn body_volumes(
+        &self,
+        model: &Model,
+        prefix: &history::History,
+        step: &str,
+        evaluator: &dyn evaluator::SolidCraftEvaluator,
+    ) -> Result<Result<Vec<f64>, String>, String> {
+        let design = self
+            .history_design(model, prefix, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let (outcome, bodies) = verify::replay(evaluator, self.timeout, &design);
+        match outcome {
+            verify::Outcome::Matches => bodies
+                .and_then(|bodies| {
+                    bodies
+                        .iter()
+                        .map(|body| body.volume)
+                        .collect::<Option<Vec<_>>>()
+                })
+                .map(Ok)
+                .ok_or_else(|| "a body has no measured volume at this step".to_owned()),
+            verify::Outcome::Differs(why) => Ok(Err(why)),
+            verify::Outcome::Unverified(why) => Err(why),
+        }
+    }
+
+    /// Whether the cut `id`, through everything, cuts only the first stretch of material ahead
+    /// of its sketch ([`history::first_stretch_differs`]).
+    fn next_stretch(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let Some(&(origin, normal)) = history.next_planes.get(&id) else {
+            return Ok(Fit::Unknown);
+        };
+        let through = through_last(history, &[id]).unwrap_or_else(|| history.clone());
+        let mut before = through.clone();
+        let Some(row) = before.features.pop() else {
+            return Ok(Fit::Unknown);
+        };
+        if row.get("id").and_then(Value::as_u64) != Some(id) {
+            return Ok(Fit::Unknown);
+        }
+        // The side of the sketch the cut runs to, along its normal.
+        let way = match row.pointer("/extent/direction").and_then(Value::as_str) {
+            Some("negative") => -1.0,
+            _ => 1.0,
+        };
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let design = self
+            .history_design(model, &before, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let (outcome, bodies) = verify::replay(evaluator.as_ref(), self.timeout, &design);
+        if let verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) = outcome {
+            return Err(why);
+        }
+        let mut reach = 0.0_f64;
+        for body in bodies.ok_or("the bodies before the cut were not measured")? {
+            let (Some(center), Some(lengths)) = (body.center, body.lengths) else {
+                return Err("a body before the cut has no measured size".to_owned());
+            };
+            let mut far = 0.0;
+            for (((center, length), origin), normal) in
+                center.into_iter().zip(lengths).zip(origin).zip(normal)
+            {
+                far += (center - origin) * normal * way + (length * normal).abs() / 2.0;
+            }
+            reach = reach.max(far);
+        }
+        let whole = self.body_volumes(model, &through, step, evaluator.as_ref())??;
+        let why = history::first_stretch_differs(&whole, reach, &mut |ahead, to_next| {
+            let mut moved = through.clone();
+            if !history::start_at(&mut moved, id, ahead * way, to_next) {
+                return Err("the cut cannot be started away from its sketch".to_owned());
+            }
+            self.body_volumes(model, &moved, step, evaluator.as_ref())
+        })?;
+        Ok(match why {
+            Some(why) => Fit::Differs(why),
+            None => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            }),
+        })
+    }
+
+    /// Compares the box of all bodies after the step `id` with the box the file stores there.
+    fn step_box_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+        stored: dutchman_core::design_history::states::measures::Corners,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let prefix = through_last(history, &[id]);
+        let prefix = prefix.as_ref().unwrap_or(history);
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let design = self
+            .history_design(model, prefix, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let Some(bodies) = verify::states::replay(evaluator.as_ref(), self.timeout, &design) else {
+            return Ok(Fit::Unknown);
+        };
+        Ok(match verify::states::step_box_differs(stored, &bodies) {
             Some(why) => Fit::Differs(why),
             None => Fit::Matches(Measure {
                 against: dutchman_core::InferredAgainst::OriginalShape,
@@ -2927,6 +3039,9 @@ impl SolidCraftWriter {
     }
 
     fn stop_replay(&self, mapping: &mut history::Mapping, why: &str, report: &mut Report) -> bool {
+        if history::leave_out_refused_surface(mapping, why) {
+            return true;
+        }
         let Ok(history) = &mut mapping.result else {
             return false;
         };
@@ -3132,9 +3247,20 @@ impl SolidCraftWriter {
         if history.stop.is_some() {
             return Ok(Some((mapping, notes, None)));
         }
-        let written = self.history_design(model, history, step, Live::History, false)?;
-        let mut checks = Report::default();
-        let outcome = self.check(model, history, step, &written, progress, &mut checks)?;
+        let (outcome, checks) = loop {
+            let Ok(history) = &mapping.result else {
+                return Ok(None);
+            };
+            let written = self.history_design(model, history, step, Live::History, false)?;
+            let mut checks = Report::default();
+            let outcome = self.check(model, history, step, &written, progress, &mut checks)?;
+            if let verify::Outcome::Differs(why) = &outcome {
+                if history::leave_out_refused_surface(&mut mapping, why) {
+                    continue;
+                }
+            }
+            break (outcome, checks);
+        };
         if outcome != verify::Outcome::Matches && !custom {
             return Ok(None);
         }
@@ -3157,12 +3283,76 @@ impl SolidCraftWriter {
         None
     }
 
+    /// [`Self::check_replay`] of a whole history, again without each offset surface that
+    /// SolidCraft refuses. `None` when the mapping holds no history.
+    fn check_whole(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &mut Report,
+    ) -> Result<Option<verify::Outcome>, Error> {
+        loop {
+            let Ok(history) = &mut mapping.result else {
+                return Ok(None);
+            };
+            let written = self.history_design(model, history, step, Live::History, false)?;
+            // A check that is run again says nothing.
+            let mut said = Report::default();
+            let outcome = self.check_replay(model, history, step, &written, progress, &mut said)?;
+            if let verify::Outcome::Differs(why) = &outcome {
+                if history::leave_out_refused_surface(mapping, why) {
+                    continue;
+                }
+            }
+            report.append(said);
+            return Ok(Some(outcome));
+        }
+    }
+
+    /// [`Self::check_forms`], and for a replay short of bodies one more with the construction
+    /// bodies that no step holds imported into the history. `history` takes that Import only
+    /// when its comparison matches.
+    #[allow(clippy::too_many_arguments)]
+    fn check_replay(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        step: &str,
+        written: &[u8],
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &mut Report,
+    ) -> Result<verify::Outcome, Error> {
+        let mut first = Report::default();
+        let outcome = self.check_forms(model, history, step, written, progress, &mut first)?;
+        // A replay short of bodies may lack only construction bodies that no step builds. The
+        // same comparison with those added decides: every design body must still match.
+        if matches!(&outcome, verify::Outcome::Differs(why) if why.contains(" bodies replayed, ")) {
+            if let Some((mut kept, note)) = history::base::with_construction(history, model) {
+                let written = self.history_design(model, &kept, step, Live::History, false)?;
+                let mut second = Report::default();
+                let retried =
+                    self.check_forms(model, &mut kept, step, &written, progress, &mut second)?;
+                if matches!(retried, verify::Outcome::Matches) {
+                    *history = kept;
+                    report.append(second);
+                    report.push(Severity::Info, HISTORY, note);
+                    return Ok(retried);
+                }
+            }
+        }
+        report.append(first);
+        Ok(outcome)
+    }
+
     /// [`Self::check`], and when a history with an Inventor loft from a polygon to a circle
     /// differs in volume from the original, a second one with the circle written as a spline
     /// ([`history::spline_loft`]). `history` takes the spline only when that replay matches;
     /// otherwise it and `report` are as after the first. The choice changes the written file, so
     /// it has no time limit of its own: a slow computer must not choose differently.
-    fn check_replay(
+    #[allow(clippy::too_many_arguments)]
+    fn check_forms(
         &self,
         model: &Model,
         history: &mut history::History,
@@ -3189,6 +3379,11 @@ impl SolidCraftWriter {
                     report.append(notes);
                     return Ok(retried);
                 }
+            }
+        }
+        if let verify::Outcome::Differs(why) = &outcome {
+            if self.retry_sheet_cuts(model, history, why, step, progress, report)? {
+                return Ok(verify::Outcome::Matches);
             }
         }
         if let verify::Outcome::Differs(why) = &outcome {
@@ -3219,6 +3414,50 @@ impl SolidCraftWriter {
         }
         report.append(first);
         Ok(outcome)
+    }
+
+    /// Builds a cut SolidCraft refuses to keep in its sheet another way
+    /// ([`history::sheet_cut`]). `history` and `report` change only when the whole replay
+    /// then matches the original.
+    fn retry_sheet_cuts(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        why: &str,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &mut Report,
+    ) -> Result<bool, Error> {
+        for first in history::sheet_cut::fallbacks(model, history, why) {
+            let mut next = Some(first);
+            let mut built = Vec::new();
+            while let Some(trial) = next.take() {
+                built.push((trial.cut, trial.way));
+                let written =
+                    self.history_design(model, &trial.history, step, Live::History, false)?;
+                let mut second = Report::default();
+                let outcome =
+                    self.check(model, &trial.history, step, &written, progress, &mut second)?;
+                match outcome {
+                    verify::Outcome::Matches => {
+                        *history = trial.history;
+                        report.append(second);
+                        for (cut, way) in &built {
+                            report.push_coded(way.severity(), cut.as_str(), way.code(), way.note());
+                        }
+                        return Ok(true);
+                    }
+                    // The next cut SolidCraft refuses in the same sheet.
+                    verify::Outcome::Differs(why) => {
+                        next = history::sheet_cut::fallbacks(model, &trial.history, &why)
+                            .into_iter()
+                            .next();
+                    }
+                    verify::Outcome::Unverified(_) => {}
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// [`history::blend_listed_edges`] for a Solid Edge design, which stores every edge a blend
@@ -4720,13 +4959,11 @@ impl SolidCraftWriter {
                     self.prove_blends(model, &mut mapping, &step, progress)?;
                     (mapping, history_report)
                 };
-            if let (None, Ok(history)) = (&checked, &mut mapping.result) {
-                if history.stop.is_none() && !only_stored_geometry(&mapping.features) {
-                    let written =
-                        self.history_design(model, history, &step, Live::History, false)?;
-                    checked =
-                        Some(self.check_replay(model, history, &step, &written, progress, report)?);
-                }
+            if checked.is_none()
+                && mapping.result.as_ref().is_ok_and(|h| h.stop.is_none())
+                && !only_stored_geometry(&mapping.features)
+            {
+                checked = self.check_whole(model, &mut mapping, &step, progress, report)?;
             }
             if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
                 if let Some((confirmed, notes)) =
