@@ -366,16 +366,16 @@ fn arc_bounds(geometry: &Value, at: impl Fn([f64; 2]) -> f64) -> Option<(f64, f6
     let radius = number(geometry.get("radius")).filter(|radius| *radius > 0.0)?;
     let start = number(geometry.get("start_angle"))?;
     let end = number(geometry.get("end_angle"))?;
+    // Angles keep their signed sweep: a clockwise arc covers what its reverse covers.
+    let (from, sweep) = (start.min(end), (end - start).abs());
     let base = at([u, v]);
     let x = at([u + radius, v]) - base;
     let y = at([u, v + radius]) - base;
     let value = |angle: f64| base + x * angle.cos() + y * angle.sin();
-    let turn = (end - start).rem_euclid(TAU);
-    let turn = if turn == 0.0 { TAU } else { turn };
     let steepest = y.atan2(x);
     let (mut low, mut high) = (value(start).min(value(end)), value(start).max(value(end)));
     for angle in [steepest, steepest + std::f64::consts::PI] {
-        if (angle - start).rem_euclid(TAU) <= turn {
+        if (angle - from).rem_euclid(TAU) <= sweep {
             low = low.min(value(angle));
             high = high.max(value(angle));
         }

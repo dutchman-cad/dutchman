@@ -3630,6 +3630,82 @@ fn one_sided_revolves_bound_circular_profiles() {
     }
 }
 
+/// A quarter turn of the profile between a 10 mm arc about the sketch origin, from `start` to
+/// `end` (degrees), and its chord. The angles keep their signed sweep.
+fn arc_revolve(start: f64, end: f64) -> Model {
+    let mut model = ring_history(json!({"kind": "one_sided",
+        "termination": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2}}));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (start, end) = (start.to_radians(), end.to_radians());
+    let at = |angle: f64| [10.0 * angle.cos(), 10.0 * angle.sin()];
+    let m = &mut wire["model"];
+    m["sketch_entities"] = json!([
+        entity(
+            1,
+            json!({"kind": "arc", "center": {"u": 0.0, "v": 0.0}, "radius": 10.0,
+                "start_angle": start, "end_angle": end})
+        ),
+        line(2, at(end), at(start)),
+    ]);
+    m["sketches"][0]["profiles"] = json!([[
+        {"entity": "f3d:model:sketch-entity#1", "reversed": false},
+        {"entity": "f3d:model:sketch-entity#2", "reversed": false}
+    ]]);
+    m["features"][1]["definition"]["value"]["value"]["construction"]["value"]["profile"] =
+        whole_sketch();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn one_sided_revolves_bound_an_arc_by_what_it_covers_either_way_round() {
+    let _integration_test = crate::parallel_test();
+    // A half disk on the axis and a segment beside it, each drawn both ways.
+    let tall = 10.0 * 60.0_f64.to_radians().sin();
+    for (angles, half_height, volume) in [
+        (90.0, 10.0, std::f64::consts::PI * 1000.0 / 3.0),
+        // A ball less the 5 mm hole along its axis: a sphere as tall as the hole.
+        (60.0, tall, std::f64::consts::PI * tall.powi(3) / 3.0),
+    ] {
+        let mut turns = Vec::new();
+        for (start, end) in [(-angles, angles), (angles, -angles)] {
+            let (design, report) = written(&arc_revolve(start, end));
+            assert!(
+                history_line(&report).starts_with("2 of 2 features rebuilt"),
+                "{start} to {end}: {report:?}"
+            );
+            let (document, _) = convert(
+                &arc_revolve(start, end),
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            turns.push(document["features"][1]["angle"].clone());
+            let Some(cli) = solidcraft() else { continue };
+            let got = volumes(&cli, &design);
+            assert_eq!(got.len(), 1);
+            assert!((got[0] - volume).abs() / volume < 1e-3, "{got:?}");
+            let boxes = bounds(&cli, &design);
+            let expected = ([0.0, 0.0, -half_height], [10.0, 10.0, half_height]);
+            for axis in 0..3 {
+                // SolidCraft measures a curved face's extent from its mesh.
+                assert!(
+                    (boxes[0].0[axis] - expected.0[axis]).abs() < 1e-2
+                        && (boxes[0].1[axis] - expected.1[axis]).abs() < 1e-2,
+                    "{start} to {end}: {boxes:?}"
+                );
+            }
+        }
+        assert_eq!(turns[0], turns[1]);
+    }
+    // The rest of the same circle crosses the axis, whichever way it is drawn.
+    for (start, end) in [(-60.0, -300.0), (-300.0, -60.0), (60.0, 300.0)] {
+        let (_, report) = written(&arc_revolve(start, end));
+        assert!(
+            history_line(&report).contains("sweep side is not proven"),
+            "{start} to {end}: {report:?}"
+        );
+    }
+}
+
 #[test]
 fn a_one_sided_revolve_with_profiles_on_both_sides_names_the_missing_proof() {
     let _integration_test = crate::parallel_test();
