@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::appearance::AppearanceTarget;
+use cadmpeg_ir::geometry::Surface;
 use cadmpeg_ir::physics::PhysicsTarget;
 use cadmpeg_ir::topology::{Color, Face, Sense};
 use cadmpeg_ir::transform::Transform;
@@ -222,6 +223,8 @@ impl<'a> Colors<'a> {
 struct Shape<'a> {
     /// The faces of each body.
     faces: BTreeMap<&'a str, Vec<&'a Face>>,
+    face_ids: BTreeMap<&'a str, &'a Face>,
+    surfaces: BTreeMap<&'a str, &'a Surface>,
     face_edges: BTreeMap<&'a str, BTreeSet<&'a str>>,
     edge_faces: BTreeMap<&'a str, BTreeSet<&'a str>>,
 }
@@ -261,6 +264,16 @@ impl<'a> Shape<'a> {
         }
         Self {
             faces,
+            face_ids: shape
+                .faces
+                .iter()
+                .map(|face| (face.id.as_str(), face))
+                .collect(),
+            surfaces: shape
+                .surfaces
+                .iter()
+                .map(|surface| (surface.id.as_str(), surface))
+                .collect(),
             face_edges,
             edge_faces,
         }
@@ -279,7 +292,7 @@ impl<'a> Shape<'a> {
         let id = face.id.as_str();
         // A face with a part of its border missing has no inside we could be sure of.
         face.loops.boundary()?;
-        let surface = placed_surface(ir, face, moved)?;
+        let surface = self.placed_surface(face, moved)?;
         if text(&surface, "kind") == Some("unread") {
             return None;
         }
@@ -309,12 +322,10 @@ impl<'a> Shape<'a> {
                         .flatten()
                         .all(|beside| {
                             *beside == id
-                                || ir
-                                    .geometry
-                                    .faces
-                                    .iter()
-                                    .find(|face| face.id.as_str() == *beside)
-                                    .and_then(|face| placed_surface(ir, face, moved))
+                                || self
+                                    .face_ids
+                                    .get(beside)
+                                    .and_then(|face| self.placed_surface(face, moved))
                                     .is_some_and(|other| {
                                         ["kind", "radius"]
                                             .iter()
@@ -333,28 +344,26 @@ impl<'a> Shape<'a> {
         out.insert("point_on".into(), json!(place));
         Some(Value::Object(out))
     }
-}
 
-/// The surface of a face, moved to where its body is.
-fn placed_surface(ir: &CadIr, face: &Face, moved: Option<Transform>) -> Option<Value> {
-    let surface = ir
-        .geometry
-        .surfaces
-        .iter()
-        .find(|surface| surface.id == face.surface)?
-        .geometry
-        .solved()?;
-    let row = match moved {
-        Some(moved) => serde_json::to_value(cadmpeg_ir::geometry::placement::placed_surface(
-            moved, surface,
-        )?),
-        None => serde_json::to_value(surface),
+    /// The surface of a face, moved to where its body is.
+    fn placed_surface(&self, face: &Face, moved: Option<Transform>) -> Option<Value> {
+        let surface = self
+            .surfaces
+            .get(face.surface.as_str())?
+            .geometry
+            .solved()?;
+        let row = match moved {
+            Some(moved) => serde_json::to_value(cadmpeg_ir::geometry::placement::placed_surface(
+                moved, surface,
+            )?),
+            None => serde_json::to_value(surface),
+        }
+        .ok()?;
+        Some(geometry::surface(
+            &row,
+            matches!(face.sense, Sense::Reversed),
+        ))
     }
-    .ok()?;
-    Some(geometry::surface(
-        &row,
-        matches!(face.sense, Sense::Reversed),
-    ))
 }
 
 /// The material of each body by the body's id: its `name`, and its `density` in g/cm3.

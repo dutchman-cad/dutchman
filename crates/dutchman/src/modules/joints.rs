@@ -104,6 +104,21 @@ fn described(
             Err(why) => return Err(format!("one of its frames can't be used: {why}")),
         }
     }
+    // With frames that face each other, the second one seen from the first is the offset the
+    // joint states. With frames that point the same way, the offset the writers use runs the other
+    // way, and nothing shows which of the two the slide limits follow.
+    let same_way = column(&a, 2)
+        .iter()
+        .zip(column(&b, 2))
+        .map(|(a, b)| a * b)
+        .sum::<f64>()
+        > 0.0;
+    if stated.slide.is_some() && same_way {
+        return Err(
+            "its frames point the same way, and we can't say yet which way its slide limits count"
+                .to_owned(),
+        );
+    }
     let position = match position(kind, stated, &a, &b) {
         Ok(position) => position,
         // A suppressed joint holds nothing, so its parts may be anywhere.
@@ -378,6 +393,25 @@ mod tests {
         stated(&mut assembly).turn = Some((None, Some(-1.0)));
         let row = only(&assembly);
         assert_eq!(row["limits"], json!({"turn": {"max": -1.0}}));
+    }
+
+    #[test]
+    fn slide_limits_are_said_only_between_frames_that_face_each_other() {
+        let facing = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0, 0.0],
+        ];
+        for kind in ["slider", "cylindrical"] {
+            let mut assembly = joined(kind, at(0.0, 0.0, 7.0));
+            stated(&mut assembly).slide = Some((Some(0.0), Some(10.0)));
+            refused(&assembly, "which way its slide limits count");
+            stated(&mut assembly).frame_b = facing;
+            let row = only(&assembly);
+            assert_eq!(row["state"], "described", "{row}");
+            assert_eq!(row["limits"], json!({"slide": {"min": 0.0, "max": 10.0}}));
+            assert!((row["position"]["slide"].as_f64().unwrap() - 7.0).abs() < 1e-9);
+        }
     }
 
     #[test]
