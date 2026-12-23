@@ -252,7 +252,10 @@ fn input_state_body(
     if held_bodies.len() > 1 {
         return slot_bodies(source, held_bodies, selection, ctx)
             .or_else(|| made_bodies(source, held_bodies, selection, ctx))
-            .ok_or_else(|| UNSUPPORTED.to_owned());
+            .ok_or_else(|| match made_together(source, selection, ctx) {
+                Some(which) => format!("{UNSUPPORTED}: {which}"),
+                None => UNSUPPORTED.to_owned(),
+            });
     }
     let [held] = held_bodies else {
         return Err(UNSUPPORTED.to_owned());
@@ -268,7 +271,7 @@ fn input_state_body(
     if selected != held {
         return Err("it selects a body its input state does not hold".to_owned());
     }
-    if ctx.unnamed_bodies {
+    if ctx.unnamed() {
         return Err(
             "its one input body cannot be matched to a named body: an earlier feature made a body the history could not name"
                 .to_owned(),
@@ -340,6 +343,37 @@ fn made_bodies(
     Some(found)
 }
 
+/// Which selected body is one of several that an earlier step made at once, for the refusal:
+/// nothing then says which of the step's solids it is.
+fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
+    let selected = selection.pointer("/value/bodies")?.as_array()?;
+    selected.iter().take(MAX_HELD).find_map(|body| {
+        let body = body.as_str()?;
+        let step = maker(source, body, ctx)?;
+        let made: std::collections::BTreeSet<&str> = ctx
+            .arena("feature_result_topologies")
+            .iter()
+            .filter(|state| state.get("output_of").and_then(Value::as_str) == Some(step))
+            .flat_map(|state| {
+                state
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
+            .filter_map(|member| member.get("id").and_then(Value::as_str))
+            .collect();
+        let name = ctx.feature_names.get(step)?;
+        (made.len() > 1).then(|| {
+            format!(
+                "it picks one of the {} bodies {name} made together, and the source does not say which is which",
+                made.len()
+            )
+        })
+    })
+}
+
 /// Bodies of one input state that are named one by one to find the one left over.
 const MAX_HELD: usize = 256;
 
@@ -375,7 +409,7 @@ fn remaining_name(
     named: &dyn Fn(&Value) -> Option<String>,
     ctx: &Context,
 ) -> Option<String> {
-    if ctx.unnamed_bodies
+    if ctx.unnamed()
         || !ctx.unnamed_mirror_copies.is_empty()
         || held.len() > MAX_HELD
         || held.iter().filter(|other| *other == body).count() != 1
@@ -732,6 +766,21 @@ pub(super) fn combine(
     definition: &Value,
     ctx: &mut Context,
 ) -> Result<Value, String> {
+    let named = ctx.named_bodies.clone();
+    let generated = ctx.generated_bodies.clone();
+    let groups = ctx.body_groups.clone();
+    let out = super::body_groups::release(definition, ctx)
+        .and_then(|()| combine_named(source, definition, ctx));
+    // Kept tools stay as hard to tell apart as before.
+    if out.is_err() || definition.get("keep_tools").and_then(Value::as_bool) == Some(true) {
+        ctx.named_bodies = named;
+        ctx.generated_bodies = generated;
+        ctx.body_groups = groups;
+    }
+    out
+}
+
+fn combine_named(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let operands = definition
         .get("operands")
         .ok_or("its boolean operands are missing")?;
@@ -1192,7 +1241,7 @@ pub(super) fn split_face(
         names.extend(ctx.generated_bodies.iter().map(|(_, name)| name));
     }
     let body = match names.into_iter().collect::<Vec<_>>().as_slice() {
-        [name] if !ctx.unnamed_bodies => Some((*name).clone()),
+        [name] if !ctx.unnamed() => Some((*name).clone()),
         _ if all => face_owner(source, selection.get("value"), ctx),
         _ => None,
     }
@@ -1646,7 +1695,7 @@ fn selected_id(selection: &Value) -> Option<&str> {
 /// several and each is one live body by its id. A body divided or merged by an earlier feature
 /// leaves more bodies than names, or more names than bodies, and proves nothing.
 fn body_by_id(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
-    if selection.get("kind").and_then(Value::as_str) != Some("historical") || ctx.unnamed_bodies {
+    if selection.get("kind").and_then(Value::as_str) != Some("historical") || ctx.unnamed() {
         return None;
     }
     let state = ctx.row(
@@ -1690,7 +1739,7 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
             .map(|(_, name)| name.clone())
             .chain(ctx.generated_bodies.iter().map(|(_, name)| name.clone()))
             .collect();
-        if ctx.unnamed_bodies || names.len() != 1 {
+        if ctx.unnamed() || names.len() != 1 {
             return Err("its split target is not the only earlier named body".into());
         }
         names.into_iter().collect::<Vec<_>>()

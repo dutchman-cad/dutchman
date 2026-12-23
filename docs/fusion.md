@@ -97,9 +97,11 @@ timelines with empty slots also come through as neutral history. A Combine whose
 generated in another component binds them to the feature that made them. A Combine also maps
 when its input holds several bodies, as long as each body it selects is one an earlier feature
 named. The first body feature of a component is read against the bodies the model already held,
-so its new body keeps a name that a later cut or join of only some bodies can pick. A feature
-that made several bodies at once does not say which is which, and picking one of them stays
-unsupported. Selecting the same body twice, or a native body reference that resolves to no body, is
+so its new body keeps a name that a later cut or join of only some bodies can pick. An extrude
+or revolve that made several bodies at once does not say which is which, so picking one of them
+stays unsupported, and the reason names that step. A later Combine that takes all of them needs
+no such answer and maps: a join of all of them, or a cut, join, or intersection that uses all of
+them as tools. Selecting the same body twice, or a native body reference that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.

@@ -1012,7 +1012,7 @@ pub(super) fn freeze(feature: &Value, ctx: &mut Context) -> Option<Value> {
     };
     let held = held.id.as_str().to_owned();
     let body = ctx.states()?.sole_result(feature.get("id")?.as_str()?)?;
-    if ctx.unnamed_bodies || !ctx.generated_bodies.is_empty() {
+    if ctx.unnamed() || !ctx.generated_bodies.is_empty() {
         return None;
     }
     let names: BTreeSet<&str> = ctx
@@ -1085,7 +1085,7 @@ pub(super) fn custom_result(feature: &Value, ctx: &Context) -> Result<CustomResu
         Ok(body) => (body, false),
         Err(gap) => (states.sole_addition(id).ok_or_else(|| gap.reason())?, true),
     };
-    if !added && (ctx.unnamed_bodies || !ctx.generated_bodies.is_empty()) {
+    if !added && (ctx.unnamed() || !ctx.generated_bodies.is_empty()) {
         return Err("a body built before it has no name to replace it by".to_owned());
     }
     require_history_version(ctx)?;
