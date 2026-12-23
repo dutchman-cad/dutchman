@@ -905,6 +905,9 @@ impl SolidCraftWriter {
             if next_cut && final_state {
                 return self.finished_fit(model, history, step, progress);
             }
+            if check == history::ResultCheck::FinishedFaces {
+                return self.finished_faces_fit(model, history, id, step);
+            }
             let cli = self
                 .selected_evaluator(&self.verification)
                 .map_err(|_| "result verification is unavailable".to_owned())?;
@@ -1297,6 +1300,71 @@ impl SolidCraftWriter {
             Err(_) => Err("the final solid could not be prepared for comparison".to_owned()),
         }
     }
+    /// Looks for the faces that the step `id` makes among the faces of the original body,
+    /// as SolidCraft replays the history to that step and imports the original.
+    fn finished_faces_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let unprepared = |_| "the result could not be prepared for verification".to_owned();
+        let missing = "the step has no earlier step to compare with";
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let before = history
+            .features
+            .iter()
+            .position(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
+            .and_then(|at| history.features.get(at.checked_sub(1)?))
+            .and_then(|feature| feature.get("id").and_then(Value::as_u64))
+            .ok_or(missing)?;
+        let prefix = through_last(history, &[id]);
+        let prefix = prefix.as_ref().unwrap_or(history);
+        let design = self
+            .history_design(model, prefix, step, Live::History, false)
+            .map_err(unprepared)?;
+        let mut replayed = verify::replay_edges(
+            evaluator.as_ref(),
+            self.timeout,
+            &design,
+            &[before, id],
+            true,
+            false,
+        )?
+        .into_iter();
+        let before = replayed.next().ok_or(missing)??;
+        let after = replayed.next().ok_or(missing)??;
+        // The original alone: its import takes the next free id.
+        let mut alone = history.clone();
+        alone.features.clear();
+        let original = self
+            .history_design(model, &alone, step, Live::Original, false)
+            .map_err(unprepared)?;
+        let finished = verify::replay_edges(
+            evaluator.as_ref(),
+            self.timeout,
+            &original,
+            &[alone.next_id],
+            true,
+            false,
+        )?
+        .pop()
+        .ok_or("the original body was not replayed")??;
+        Ok(
+            match history::late_join::walls::check(&before, &after, &finished) {
+                Ok(()) => Fit::Matches(Measure {
+                    against: dutchman_core::InferredAgainst::OriginalShape,
+                    deviation: None,
+                }),
+                Err(why) => Fit::Differs(why),
+            },
+        )
+    }
+
     /// Writes the parameter names the mapping offers, each only where SolidCraft's replay
     /// with it gives the bodies the replay with its number gives. Without a replay every
     /// number stays, as it does for a name not proven within the check's time.

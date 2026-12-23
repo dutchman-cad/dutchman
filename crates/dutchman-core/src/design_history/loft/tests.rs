@@ -761,6 +761,8 @@ fn a_lofted_flange_joins_the_only_body_before_it() {
     flange["native_options"] = json!({
         "solidedge:neutral_factor":{"kind":"real","value":length(0.33)},
         "solidedge:lofted_flange_option_code":{"kind":"integer","value":{"kind":"literal","value":57}}});
+    let literal = |state: bool| json!({"kind":"literal","value":state});
+    doc["design"]["features"][2]["suppressed"] = literal(false);
     let mut first = doc["design"]["features"][2].clone();
     first["id"] = json!("first");
     first["definition"]["operation"]["value"] = flange.clone();
@@ -795,7 +797,7 @@ fn a_lofted_flange_joins_the_only_body_before_it() {
     );
     assert_eq!(row["native_option_names"].as_array().map(Vec::len), Some(2));
     // With no body before it, the unread target stays refused.
-    doc["design"]["features"][3]["suppressed"] = json!(true);
+    doc["design"]["features"][3]["suppressed"] = literal(true);
     let refusal = settled(&doc).unwrap_err();
     assert!(refusal.contains("combination targets"), "{refusal}");
 }

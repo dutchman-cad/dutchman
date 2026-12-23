@@ -37,6 +37,9 @@ pub(super) fn project(
     {
         return Err("Inventor corner seams aren't supported yet".into());
     }
+    if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("corner_seam") {
+        return Ok((closed_corner(sheet, binder)?, Vec::new()));
+    }
     let inherited = governing_sheet(sheet, feature, plan, binder)?;
     let sheet = &inherited;
     let source_settings = unread_source_settings(sheet, plan);
@@ -1570,6 +1573,143 @@ fn freecad_wall_options(sheet: &Value, row: &mut Value, binder: &Binder<'_>) -> 
 
 // This variant proves geometry and topology unchanged. The bend is provenance,
 // not a recipe requiring replay or correspondence with a newly built bend.
+/// The options that the Solid Edge reader states for a close corner.
+const CORNER_OPTIONS: [&str; 9] = [
+    "solidedge:corner_edge",
+    "solidedge:corner_closure_code",
+    "solidedge:corner_relief_code",
+    "solidedge:corner_relief_size",
+    "solidedge:corner_relief_offset",
+    "solidedge:corner_square_side",
+    "solidedge:corner_gap",
+    "solidedge:corner_overlap_ratio",
+    "solidedge:corner_cut_angle",
+];
+
+/// Offset below which a square cutout stays at the corner point and removes nothing, in mm.
+const NO_OFFSET: f64 = 1e-6;
+
+/// A closed corner of two walls, each ending square to its bend at `gap` from the inner face
+/// of the other. The writer finds the two flanges from the stored corner edge. The two edges
+/// of the seam are not read: Solid Edge stores only that one.
+fn closed_corner(sheet: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
+    if sheet
+        .get("source_settings")
+        .and_then(Value::as_object)
+        .is_some_and(|fields| !fields.is_empty())
+    {
+        return Err("its corner seam has source settings, which are not supported yet".into());
+    }
+    let data = sheet
+        .pointer("/kind/value")
+        .ok_or("its corner seam operands are missing")?;
+    super::ops::refuse_stated(data, &["corners", "seam", "relief", "rule"], &[])?;
+    let seam = data.get("seam").unwrap_or(&Value::Null);
+    if kind(seam) != Some("native")
+        || seam.get("value").and_then(Value::as_str) != Some("solidedge:corner-closed")
+    {
+        return Err("its corner seam is not a Solid Edge closed corner, the only seam whose walls SolidCraft is known to match; this is not supported yet".into());
+    }
+    if data
+        .get("corners")
+        .and_then(Value::as_array)
+        .is_none_or(|corners| corners.len() != 1)
+    {
+        return Err(
+            "its corner seam does not name exactly one corner, which is not supported yet".into(),
+        );
+    }
+    let options = sheet
+        .get("native_options")
+        .and_then(Value::as_object)
+        .ok_or("its closed corner states no corner edge and no gap")?;
+    if let Some(key) = options
+        .keys()
+        .find(|key| !CORNER_OPTIONS.contains(&key.as_str()))
+    {
+        let key: String = key.chars().take(128).collect();
+        return Err(format!("its corner option {key} is not supported yet"));
+    }
+    let length = |key: &str, what: &str| {
+        let option = options
+            .get(key)
+            .filter(|option| kind(option) == Some("length"))
+            .ok_or_else(|| format!("its closed corner states no {what}"))?;
+        let value = binder.number(payload(option))?;
+        if value.is_finite() && value >= 0.0 {
+            Ok(value)
+        } else {
+            Err(format!("its closed corner {what} is not a length"))
+        }
+    };
+    let gap = length("solidedge:corner_gap", "gap")?;
+    let relief = data
+        .get("relief")
+        .filter(|relief| !relief.is_null())
+        .ok_or("its closed corner states no corner relief")?;
+    let size = |key: &str, what: &str| {
+        let size = binder.number(
+            relief
+                .pointer(&format!("/value/{key}"))
+                .filter(|size| !size.is_null())
+                .ok_or_else(|| format!("its {what} corner relief states no size"))?,
+        )?;
+        if size.is_finite() && size > 0.0 {
+            Ok(size)
+        } else {
+            Err(format!(
+                "its {what} corner relief size is not a positive length"
+            ))
+        }
+    };
+    // SolidCraft's tear cuts nothing out.
+    let (shape, size) = match (kind(relief), relief.get("value").and_then(Value::as_str)) {
+        (Some("absent"), _) | (Some("native"), Some("solidedge:corner-relief-intersect")) => {
+            ("tear", None)
+        }
+        (Some("round"), _) => ("round", Some(size("diameter", "round")?)),
+        (Some("square"), _) => ("rectangular", Some(size("width", "square")?)),
+        (Some("native"), Some("solidedge:corner-relief-square")) => {
+            if length("solidedge:corner_relief_offset", "relief offset")? > NO_OFFSET {
+                return Err("its square corner relief is not centred on the corner point, and SolidCraft cuts a rectangular corner relief only there".into());
+            }
+            ("tear", None)
+        }
+        (Some("native"), Some(name)) => {
+            let name: String = name
+                .trim_start_matches("solidedge:corner-relief-")
+                .chars()
+                .take(64)
+                .collect();
+            return Err(format!("SolidCraft has no {name} corner relief"));
+        }
+        _ => return Err("its corner relief shape is not supported yet".into()),
+    };
+    let unread = "its corner edge is stored without both end points of a straight edge, which is not supported yet";
+    let selection = options
+        .get("solidedge:corner_edge")
+        .filter(|option| kind(option) == Some("selection"))
+        .map(payload)
+        .ok_or("its closed corner states no corner edge")?;
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or(unread)?;
+    let [_] = picks.as_slice() else {
+        return Err("its closed corner does not name exactly one corner edge".into());
+    };
+    let stored = stored_edges(picks)
+        .map_err(|_| unread.to_owned())?
+        .ok_or(unread)?;
+    let edge = stored.pointer("/value/0").ok_or(unread)?;
+    let mut value = json!({"edge":edge,"gap":gap,"relief_shape":shape});
+    if let (Some(size), Some(fields)) = (size, value.as_object_mut()) {
+        fields.insert("relief_size".into(), json!(size));
+    }
+    Ok(json!({"kind":"sheet_metal_closed_corner","value":value}))
+}
+
 fn unchanged_corner(data: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     super::ops::refuse_stated(data, &["bend"], &[])?;
     if plan.input_topologies.iter().any(|state| {

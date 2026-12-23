@@ -1015,11 +1015,23 @@ first and last walls stop short. SolidCraft doesn't miter the bends at a closed 
 does; the comparison with the original decides whether that matters. A flange on one edge, or on
 edges that don't meet, leaves the rule as it is, and so do other sources.
 
+A Solid Edge closed corner is written on SolidCraft 0.69.0 or newer, when its stored edge is one
+edge across the thickness at a corner of the base sheet and exactly two flanges meet there, both
+at 90 degrees. SolidCraft has no step for it. The gap becomes the gap of the sheet's rule, which
+SolidCraft measures across the corner's diagonal (the source's gap times the square root of 2),
+and the later flange takes the corner relief. A round relief is SolidCraft's round relief of the
+same diameter, and a square centered on the point where the bend centerlines meet is its
+rectangular relief. No relief, the intersect treatment, and a square with no offset cut nothing,
+and are written as a tear. These are fixed numbers, and the corner step can't be suppressed on its
+own. The rebuilt shape must match the original. A square with another offset, a U, V or mitered
+relief, overlapping walls, a second gap on one sheet and a second relief on one flange are refused
+with the reason. A corner seam from another program isn't written.
+
 A contour flange with its thickness centered
 on the profile, or a drafted, object-ended, oblique, or closed-profile one, keeps
 the source geometry and reports the reason. A sheet rule that doesn't say which bend radius it
 gives is read as giving the inside radius, and a bend relief is left out where the bend runs over a
-whole edge. The report notes each such reading, and the rebuilt shape must match the original. Unfold/refold history and corner relief that
+whole edge. The report notes each such reading, and the rebuilt shape must match the original. Unfold/refold history and other corner relief that
 changes geometry are not supported yet; sheet rules keep SolidCraft's defaults for relief
 settings. The report names the first feature that stops the history; the original geometry
 is still converted.
@@ -1709,6 +1721,12 @@ where needed; without a replay the history stops at the hole. A Solid Edge hole 
 to both sides without a counterbore or countersink is one hole from the start the reader states,
 with the whole length. A thread on it keeps no stated thread length.
 
+A hole at sketch points that ends at a stated point, on one side or both, reaches that point on
+one side only, and SolidCraft refuses it on the other ("the hole's To object is not ahead of the
+hole"). Dutchman turns such a hole on the replay and keeps the turn only where SolidCraft then
+accepts it. A hole that SolidCraft refuses both ways stops the history with that reason. Without
+a replay the hole stays as written.
+
 Planar solid cuts with a stated left or right open profile material side use extensions
 and helper boundary lines to close one chain of lines, arcs, and splines. A
 profile with separate lines or chains becomes one cut for each of them: every chain cuts
@@ -1773,7 +1791,11 @@ report says so. A join always needs a comparison with the source, because the re
 can also fill a hole or a gap that the profile spans. When the file stores no result for the
 step, the step is kept for a later comparison: with the bodies stored after the first later
 step that has them, or else with the final body. Joins that share a comparison stay or go
-together. An open profile that makes a new body retains the original geometry.
+together. When the history stops before both, the replayed bodies before and after the join are
+compared with the original body face by face. Every face the join makes or changes must be a
+face of the original, on the same plane or cylinder with the same area and edges, and no face
+the join removes may remain. A join whose faces a later step changed stays unproven. An open
+profile that makes a new body retains the original geometry.
 
 A solid revolve of an open profile with a stated material side cuts or joins the same way,
 in the half plane of the axis that holds the profile. The axis bounds the region: an

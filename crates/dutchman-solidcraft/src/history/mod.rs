@@ -32,7 +32,7 @@ mod helpers;
 mod hole;
 mod hole_sides;
 pub(crate) mod infer;
-mod late_join;
+pub(crate) mod late_join;
 mod live;
 pub(crate) use live::{drop_names, settle, NAMES};
 mod loft;
@@ -1206,8 +1206,8 @@ enum Mapped {
     Nothing,
     /// This SolidCraft feature.
     Feature(Value),
-    /// Written with an earlier feature (an attached plate's bend).
-    Consumed,
+    /// Written with an earlier feature (an attached plate's bend, a closed corner), and why.
+    Consumed(&'static str),
 }
 
 impl History {
@@ -3550,13 +3550,10 @@ fn map_into(
                     },
                 ));
             }
-            Ok(Mapped::Consumed) => {
+            Ok(Mapped::Consumed(how)) => {
                 history.mapped += 1;
                 history.not_needed += 1;
-                out.push(outcome(
-                    FeatureStatus::NotNeeded,
-                    Some("mapped with its plate".to_owned()),
-                ));
+                out.push(outcome(FeatureStatus::NotNeeded, Some(how.to_owned())));
             }
             Ok(Mapped::Feature(mut mapped)) => {
                 if let Some(fields) = mapped.as_object_mut() {
@@ -4518,7 +4515,9 @@ pub(crate) fn prove_blends(
     // proofs, paired with the exact emitted result checkpoint.
     let checks = take_result_samples(mapping);
     let mut pending = placed_start::take(mapping);
-    let mut refused = placed_start::settle(mapping, &mut pending, &mut replay);
+    // An end point shows the side of its hole, so those turn before any side is judged.
+    let mut refused = hole_sides::settle_ends(mapping, &mut replay);
+    refused.extend(placed_start::settle(mapping, &mut pending, &mut replay));
     let boxes = open_evidence::take(mapping);
     let mut stop = hole_sides::settle(mapping, &mut replay);
     prove_inputs(
@@ -4530,6 +4529,7 @@ pub(crate) fn prove_blends(
         checkpoint,
     );
     // An earlier step may have had no edges to replay with until its proof.
+    refused.extend(hole_sides::settle_ends(mapping, &mut replay));
     stop = stop
         .or_else(|| hole_sides::settle(mapping, &mut replay))
         .or_else(|| hole_sides::unsettled(mapping));
@@ -4566,6 +4566,8 @@ pub(crate) enum ResultCheck {
     /// Writes a cut to the next face, which has material behind that face, to end at the flat
     /// face it leaves through, where that leaves the same bodies.
     NextExit,
+    /// That the faces a join makes are faces of the finished body ([`late_join::walls`]).
+    FinishedFaces,
 }
 
 /// Removes the private result samples from the rows of a history and returns them by row id.
@@ -6931,6 +6933,10 @@ fn map_feature(
         }
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding, report),
+        Some("sheet_metal_closed_corner") => {
+            sheet::closed_corner(feature, definition, ctx, preceding, report)
+                .map(|()| Mapped::Consumed("written with its flanges"))
+        }
         Some("sheet_metal_base_flange") => {
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
         }
@@ -6953,7 +6959,7 @@ fn map_feature(
                 .and_then(Value::as_str)
                 .is_some_and(|id| ctx.consumed_bends.contains(id)) =>
         {
-            Ok(Mapped::Consumed)
+            Ok(Mapped::Consumed("mapped with its plate"))
         }
         Some("sheet_metal_bend") => Err(sheet::bend_refusal()),
         Some("stored_geometry") if feature.pointer("/source_properties/design_reference").is_some() => {
@@ -9238,7 +9244,7 @@ mod tests {
         let stored = json!({"id": "f#1", "ordinal": 0, "name": "Composite1", "suppressed": false, "outputs": outputs, "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}, "dependencies": [], "source_properties": {}, "source_content": []});
         match map_feature(&stored, &mut ctx, &mut Report::default(), &mut Vec::new())? {
             Mapped::Feature(mapped) => Ok(mapped),
-            Mapped::Nothing | Mapped::Consumed => Err("mapped to nothing".to_owned()),
+            Mapped::Nothing | Mapped::Consumed(_) => Err("mapped to nothing".to_owned()),
         }
     }
 
