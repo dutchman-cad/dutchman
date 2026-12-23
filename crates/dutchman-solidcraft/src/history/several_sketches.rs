@@ -468,6 +468,7 @@ mod tests {
                     check == super::super::ResultCheck::Outside,
                 )
             },
+            |_, _, _| Ok(super::super::infer::Fit::Unknown),
         );
         let rows = mapping.result.unwrap().features;
         for row in &rows {
