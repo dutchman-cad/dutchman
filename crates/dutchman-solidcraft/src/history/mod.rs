@@ -42,6 +42,7 @@ mod sheet;
 mod shell;
 mod sketch;
 mod spatial;
+pub(crate) mod stored_states;
 mod sweep;
 mod thin;
 mod thread;
@@ -88,6 +89,13 @@ pub(crate) struct History {
     /// The centers of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
+    /// The bodies a Fusion design stores right after a feature whose own proof needs its result,
+    /// by the id of the feature it became.
+    pub(crate) stored_results: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
+    /// The bodies a Fusion design stores after a source row, for the step-by-step check. Filled
+    /// by [`stored_states::measure`] once a history is about to be kept in part.
+    pub(crate) stored_states:
+        BTreeMap<usize, dutchman_core::design_history::states::measures::StoredStep>,
     pub(crate) params: Vec<Value>,
     pub(crate) features: Vec<Value>,
     /// The looks of the bodies the history makes, by body name.
@@ -699,10 +707,18 @@ impl History {
     }
 
     /// The source row of the first kept feature whose selection needs confirmation,
-    /// and why it cannot stay unconfirmed.
-    pub(crate) fn first_unconfirmed(&self) -> Option<(usize, String)> {
+    /// and why it cannot stay unconfirmed. The bodies after the rows in `confirmed` were
+    /// themselves found to match the source's.
+    pub(crate) fn first_unconfirmed(&self, confirmed: &BTreeSet<usize>) -> Option<(usize, String)> {
         self.features.iter().find_map(|feature| {
             let id = feature.get("id").and_then(Value::as_u64)?;
+            if self
+                .sources
+                .get(&id)
+                .is_some_and(|row| confirmed.contains(row))
+            {
+                return None;
+            }
             let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
             let why = if self.unconfirmed.contains(&id) {
                 format!(
@@ -950,13 +966,12 @@ impl History {
                     fields.insert(key.to_owned(), Value::from(id.saturating_add(offset)));
                 }
             }
-            // Hole locations reference their sketch inside the points selection.
-            if let Some(sketch) = fields
-                .get_mut("points")
-                .and_then(|points| points.get_mut("sketch"))
-            {
-                if let Some(id) = sketch.as_u64() {
-                    *sketch = Value::from(id.saturating_add(offset));
+            // Hole locations and pattern paths name their sketch inside their own row.
+            for (parent, key) in [("points", "sketch"), ("pattern", "path_sketch")] {
+                if let Some(sketch) = fields.get_mut(parent).and_then(|row| row.get_mut(key)) {
+                    if let Some(id) = sketch.as_u64() {
+                        *sketch = Value::from(id.saturating_add(offset));
+                    }
                 }
             }
             // A loft names the sketch of each section, and a sweep that of each rail.
@@ -1045,7 +1060,18 @@ impl History {
     /// stopped history, those whose feature is part of the imported shape, and the ones kept
     /// for reference only.
     pub(crate) fn folded_sketches(&self) -> Vec<u64> {
-        let used = self.used_sketches();
+        let mut used = self.used_sketches();
+        // A hole drills at the points of its sketch and a pattern follows the curves of its
+        // path sketch, so those sketches must stay before them.
+        used.extend(
+            self.features
+                .iter()
+                .flat_map(|feature| {
+                    ["/points/sketch", "/pattern/path_sketch"].map(|row| feature.pointer(row))
+                })
+                .flatten()
+                .filter_map(Value::as_u64),
+        );
         self.features
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"))
@@ -2331,6 +2357,7 @@ fn map_into(
             ordinal: feature.get("ordinal").and_then(Value::as_u64),
             variant: variant(feature),
             profile_unverified: false,
+            body_unchecked: false,
             reapplied: false,
             final_body: false,
             inferred: None,
@@ -2760,6 +2787,23 @@ fn map_into(
                     }) {
                         stored_body_faces(feature, &ctx, &mut centers);
                         history.stored_bodies.insert(id, centers);
+                    }
+                    // An outside cut and a face proof compare a result before the whole history
+                    // is known. Every other step is compared later.
+                    let early = emitted.get(extrude::OUTSIDE_RESULT).is_some()
+                        || ctx
+                            .blends
+                            .iter()
+                            .skip(blends)
+                            .any(|pending| pending.face.is_some());
+                    if early && out.last().is_some_and(|outcome| !outcome.final_body) {
+                        if let Some(bodies) = feature
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .and_then(|id| check.stored(id))
+                        {
+                            history.stored_results.insert(id, bodies);
+                        }
                     }
                 }
                 if !imported_body && whole_of_several(feature, &ctx) {
@@ -3717,6 +3761,38 @@ fn collect_strings(value: &Value, out: &mut Vec<String>) {
         Value::Object(fields) => fields.values().for_each(|item| collect_strings(item, out)),
         _ => {}
     }
+}
+
+/// The source rows whose bodies a check confirmed against the source's, each on its own: a check
+/// of one step adds only that step.
+pub(crate) type Confirmed = BTreeSet<usize>;
+
+/// Marks each kept source row that builds or edits a body and isn't `confirmed` as unchecked,
+/// and counts them. Sketches make no body, and an import is the source's own geometry.
+pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> usize {
+    let Ok(history) = &mapping.result else {
+        return 0;
+    };
+    let rows: BTreeSet<usize> = history
+        .features
+        .iter()
+        .filter(|feature| {
+            !matches!(
+                feature.get("type").and_then(Value::as_str),
+                Some("sketch" | "import")
+            )
+        })
+        .filter_map(|feature| history.sources.get(&feature.get("id")?.as_u64()?).copied())
+        .collect();
+    let mut count = 0;
+    for (index, feature) in mapping.features.iter_mut().enumerate() {
+        feature.body_unchecked = feature.status == FeatureStatus::Mapped
+            && !feature.reapplied
+            && rows.contains(&index)
+            && !confirmed.contains(&index);
+        count += usize::from(feature.body_unchecked);
+    }
+    count
 }
 
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
@@ -5256,6 +5332,7 @@ mod tests {
                 ordinal: None,
                 variant: None,
                 profile_unverified: false,
+                body_unchecked: false,
                 reapplied: false,
                 final_body: false,
                 inferred: None,
@@ -5282,6 +5359,55 @@ mod tests {
         assert!(split_blend(&mut over_limit, 1, 1, selections)
             .unwrap_err()
             .contains("10000 seeds"));
+    }
+
+    #[test]
+    fn a_check_of_one_step_clears_only_that_step() {
+        let row = |kind: &str| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        };
+        let kinds = ["sketch", "extrude", "fillet", "extrude"];
+        let mut mapping = Mapping {
+            notes: Report::default(),
+            result: Ok(History {
+                features: (1..)
+                    .zip(kinds)
+                    .map(|(id, kind)| json!({"id": id, "type": kind}))
+                    .collect(),
+                sources: [(1, 0), (2, 1), (3, 2), (4, 3)].into(),
+                ..History::default()
+            }),
+            features: kinds.map(row).into(),
+            references: History::default(),
+            keep_sketches: true,
+        };
+        for (confirmed, marked) in [
+            (vec![], vec![1, 2, 3]),
+            (vec![1], vec![2, 3]),
+            (vec![1, 3], vec![2]),
+            (vec![0, 1, 2, 3], vec![]),
+        ] {
+            let count = mark_unchecked(&mut mapping, &confirmed.into_iter().collect());
+            let found: Vec<usize> = (0..4)
+                .filter(|index| mapping.features[*index].body_unchecked)
+                .collect();
+            assert_eq!((count, found), (marked.len(), marked));
+        }
     }
 
     /// The reference sketches map the same from the arenas they read as from the whole
@@ -5481,6 +5607,22 @@ mod tests {
         assert_eq!(history.features[0]["id"], 13);
         assert_eq!(history.features[1]["points"]["sketch"], 13);
         assert_eq!(history.features[1]["points"]["ids"], json!(["p1"]));
+    }
+
+    #[test]
+    fn pattern_path_sketch_follows_relocated_history() {
+        let mut history = History {
+            features: vec![
+                json!({"id":3,"type":"sketch"}),
+                json!({"id":4,"type":"pattern",
+                    "pattern":{"type":"path","path_sketch":3,"path":["c1"]}}),
+            ],
+            ..History::default()
+        };
+        history.relocate(10, 2, "Part", &mut Default::default());
+        assert_eq!(history.features[0]["id"], 13);
+        assert_eq!(history.features[1]["pattern"]["path_sketch"], 13);
+        assert_eq!(history.features[1]["pattern"]["path"], json!(["c1"]));
     }
 
     #[test]
@@ -6645,9 +6787,9 @@ mod tests {
             sources: BTreeMap::from([(1, 0), (2, 1), (3, 2)]),
             ..History::default()
         };
-        assert_eq!(history.first_unconfirmed(), None);
+        assert_eq!(history.first_unconfirmed(&BTreeSet::new()), None);
         history.unconfirmed.insert(3);
-        let (source, why) = history.first_unconfirmed().unwrap();
+        let (source, why) = history.first_unconfirmed(&BTreeSet::new()).unwrap();
         assert_eq!(source, 2);
         assert!(
             why.starts_with("feature \"Extrude 4\": its profile is the whole of a sketch"),
@@ -6655,19 +6797,27 @@ mod tests {
         );
         history.unconfirmed.clear();
         history.measured.insert(3, "profile region");
-        let (source, why) = history.first_unconfirmed().unwrap();
+        let (source, why) = history.first_unconfirmed(&BTreeSet::new()).unwrap();
         assert_eq!(source, 2);
         assert!(
             why.contains("its profile region was inferred by measurement"),
             "{why}"
         );
         history.measured.insert(2, "starting face");
-        let (source, why) = history.first_unconfirmed().unwrap();
+        let (source, why) = history.first_unconfirmed(&BTreeSet::new()).unwrap();
         assert_eq!(source, 1);
         assert!(
             why.contains("its starting face was inferred by measurement"),
             "{why}"
         );
+        // Only the step's own agreement confirms it, not a later step's.
+        let first = |rows: &[usize]| {
+            let rows = rows.iter().copied().collect();
+            history.first_unconfirmed(&rows).map(|(source, _)| source)
+        };
+        assert_eq!(first(&[2]), Some(1));
+        assert_eq!(first(&[1]), Some(2));
+        assert_eq!(first(&[1, 2]), None);
     }
 
     #[test]
@@ -6762,6 +6912,7 @@ mod tests {
             ordinal: Some(0),
             variant: None,
             profile_unverified: false,
+            body_unchecked: false,
             reapplied: false,
             final_body,
             inferred: None,

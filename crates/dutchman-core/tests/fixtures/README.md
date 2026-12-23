@@ -22,6 +22,8 @@ geometry. It uses no external design or fixture file.
 | `fusion_split_body_plane.f3d` | A Fusion design of a 40 x 30 x 10 mm box split into two bodies (4500 and 7500 mm³) by a construction plane 15 mm from YZ, with "Extend Splitting Tool" on. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitbody_plane_on.f3d`, and dedicated CC0-1.0 (SHA-256 `9d6da1a8…958de025`). |
 | `fusion_split_face_plane.f3d` | The same box with its top face split by the same plane: one body of 12000 mm³ and seven faces. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitface_plane_on.f3d`, and dedicated CC0-1.0 (SHA-256 `483f3379…5e454825`). |
 | `fusion_split_body_origin.f3d` | A Fusion design of two boxes, one of them split by the YZ origin plane: three bodies of 8000 mm³. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitbody_origin.f3d`, and dedicated CC0-1.0 (SHA-256 `5e2672f4…5d9190e4`). |
+| `extrude_two_sided_signs.f3d` | A Fusion design (CC0-1.0, by tommrazek) of seven two-sided extrudes, each with a stored state. | Copied unchanged from cadmpeg's corpus, `corpus/f3d/` at `main` `8763b86798` (SHA-256 `0678d40f…d49f25`). |
+| `joint_revolute_limits.f3d` | A Fusion design (CC0-1.0, by tommrazek) of two components with one extruded body each, joined by a revolute joint. | As above (SHA-256 `b8b10e17…7eb7a`). |
 | `synthetic_cube.ipt` | An Inventor part envelope holding one solid 10 mm cube (one body, six faces) as its ASM kernel stream. | Generated (see below). |
 | `solidworks_cube.sldprt` | A SolidWorks part holding one solid 10 mm cube (one body, six faces) as a Parasolid partition in an authored native envelope, with no feature history. | Generated at cadmpeg `f4f0e51c299a556c3359be91e9e325100c25b0eb` (see below). |
 | `body_history.sldprt` | A SolidWorks part with a one-triangle body and an encoder-generated Keywords history summary, deliberately ignored by cadmpeg#2608 because SolidWorks does not store native history there. | Copied unchanged from cadmpeg `892efade6b496a0af7ac409568d4b165644b88d4`, `crates/cadmpeg-codec-sldprt/tests/golden/fixtures/authored_complete_history.sldprt` (introduced in PR #286, commit `3134762abc`). |
@@ -530,6 +532,12 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+The assembly variants in `tests/onshape.rs` are ZIP bundles built in memory from the
+public synthetic `onshape-plate-fillet.onshape-bundle` above. They duplicate that
+studio under two invented element IDs and add invented instances, a quarter-turn,
+and optional missing references. No private document contributes geometry, names,
+identifiers or dimensions.
+
 Alibre assembly fixtures in `alibre-asm-cc0/` are copied from cadmpeg’s public
 `corpus/alibre`; dimensions, authorship, and SHA-256 hashes are recorded in that
 directory’s README, carried by Dutchman commit 631d9775 (PR #1569).

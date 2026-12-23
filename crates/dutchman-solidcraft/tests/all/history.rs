@@ -4615,6 +4615,57 @@ fn a_hole_to_an_earlier_cap_keeps_a_point_on_that_face() {
     assert!(hole.get("depth").is_none());
 }
 
+/// `holed_cube` with a flat hole that ends on a face only the hole's own input state has: the
+/// cube's bottom before a later feature changed it, moved to height `z`.
+fn hole_to_an_input_face(z: f64) -> Model {
+    let mut input = Value::Null;
+    let model = holed_cube(4.0, |hole| {
+        historical_entry(false)(hole);
+        let fields = hole.as_object_mut().unwrap();
+        fields.remove("face");
+        input = fields.remove("feature_input").unwrap();
+        to_face_hole(hole);
+        hole["extent"]["face"]["value"]["faces"] = json!([HOLE_FACE]);
+    });
+    let mut geometry = input["edge_geometry"].clone();
+    for row in geometry.as_array_mut().unwrap() {
+        for key in ["start", "interior", "end"] {
+            row[key]["z"] = json!(z);
+        }
+    }
+    let edges: Vec<Value> = geometry
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["edge"].clone())
+        .collect();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["feature_input_topologies"] = json!([{"id": HOLE_INPUT,
+        "input_of": "f3d:model:feature#4", "edges": edges, "faces": [HOLE_FACE],
+        "edge_geometry": geometry, "bodies": [], "face_owners": [], "face_geometry": [],
+        "body_writers": [], "vertices": []}]);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_hole_to_a_face_a_later_feature_changed_ends_on_its_input_face() {
+    let _integration_test = crate::parallel_test();
+    let hole = mapped_hole(&hole_to_an_input_face(0.0)).unwrap();
+    assert_eq!(hole["to"][2], 0.0, "{hole}");
+    assert!(hole.get("depth").is_none(), "{hole}");
+}
+
+#[test]
+fn a_hole_to_an_input_face_the_part_never_had_is_refused() {
+    let _integration_test = crate::parallel_test();
+    // No cap of the cube lies at this height, so nothing proves the face.
+    let why = mapped_hole_at_version(&hole_to_an_input_face(4.0), Some("0.18.2")).unwrap_err();
+    assert!(why.contains("not proven to exist before the hole"), "{why}");
+}
+
 #[test]
 fn a_plain_drilled_to_face_hole_keeps_its_shoulder_depth() {
     let _integration_test = crate::parallel_test();
@@ -11566,6 +11617,84 @@ fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
             assert_eq!(document["sheet"]["rules"][0]["relief_width"], "Thickness");
         }
     }
+}
+
+/// [`input_edge_flange`] with the sheet under a rule of `radius` bends and K-factor 0.4, and the
+/// flange under one of `radius` bends and `k_factor`. `own` is the radius the flange states.
+fn ruled_edge_flange(radius: f64, k_factor: f64, own: Option<f64>) -> Model {
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let literal = |value: f64| json!({"kind": "literal", "value": value});
+    let design = &mut wire["design"];
+    let scope = design["scopes"][0]["definition"].clone();
+    let id = |name: &str| format!("test:design:sheet-metal-rule#{name}");
+    design["sheet_metal_rules"] = [("wall", 0.4), ("flange", k_factor)]
+        .into_iter()
+        .map(|(name, factor)| {
+            json!({
+                "id": id(name), "scope": scope, "thickness": literal(1.0),
+                "bend": {"radius": literal(radius), "radius_side": "inside"},
+                "allowance": {"kind": "k_factor", "value": literal(factor)},
+                "native_options": {}, "source_settings": {},
+            })
+        })
+        .collect();
+    let mut ruled = 0;
+    for feature in design["features"].as_array_mut().unwrap() {
+        let Some(sheet) = feature.pointer_mut("/definition/operation/value/kind") else {
+            continue;
+        };
+        let name = sheet["kind"].as_str().unwrap_or_default().to_owned();
+        if !["wall", "flange"].contains(&name.as_str()) {
+            continue;
+        }
+        let data = &mut sheet["value"];
+        data["rule"] = json!(id(&name));
+        if name == "flange" {
+            data["bend"] = json!({"radius_side": "inside"});
+            if let Some(own) = own {
+                data["bend"]["radius"] = literal(own);
+            }
+        }
+        ruled += 1;
+    }
+    assert_eq!(ruled, 2);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn an_edge_flange_takes_its_rules_values_unless_it_states_its_own() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (own, radius) in [(None, "3 mm"), (Some(5.0), "5 mm")] {
+        let (document, report) = convert(&ruled_edge_flange(3.0, 0.4, own), &writer);
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(document["features"][2]["radius"], radius);
+        assert_eq!(document["sheet"]["rules"][0]["k_factor"], "0.4");
+    }
+    // SolidCraft bends a flange with the K-factor of its sheet.
+    let (_, report) = convert(&ruled_edge_flange(3.0, 0.3, None), &writer);
+    assert!(
+        history_line(&report).contains("K-factor differs from the base sheet's"),
+        "{}",
+        history_line(&report)
+    );
+    // SolidCraft has no rule with a sharp bend: the flat sheet stays, a flange needs a radius.
+    let (document, report) = convert(&ruled_edge_flange(0.0, 0.4, None), &writer);
+    assert!(
+        history_line(&report).contains("2 of 3 features rebuilt")
+            && history_line(&report).contains("sharp bend"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["sheet"]["rules"][0]["bend_radius"], "Thickness");
+    let (document, _) = convert(&ruled_edge_flange(0.0, 0.4, Some(5.0)), &writer);
+    assert_eq!(document["features"][2]["radius"], "5 mm");
 }
 
 #[test]
@@ -20849,7 +20978,6 @@ fn partial_history_replays_beside_the_unchanged_original() {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1938: the replayed bodies have different names"]
 fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
     let _integration_test = crate::parallel_test();
     if !dutchman_core::Format::FreeCadDocument.can_convert() {
@@ -20927,12 +21055,12 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
                 .sum::<f64>(),
             9000.0
         );
-        assert!(
-            visible
-                .iter()
-                .all(|b| b["name"].as_str().unwrap().starts_with("F16b")),
-            "{visible:?}"
-        );
+        let mut names: Vec<_> = visible
+            .iter()
+            .map(|b| b["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Body", "SecondBody"]);
         assert!(bodies.iter().all(|b| b["visible"] == true));
         assert_eq!(replay[0]["name"], "Body1");
         assert_eq!(results[1]["bodies"], 2);
@@ -33228,7 +33356,6 @@ fn feature_reason(report: &Report, name: &str) -> Option<String> {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1933: cutting a FreeCAD history in the middle is refused"]
 fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
     // The cut keeps the finished design's stored shape, so the last kept feature is never the
     // source's last: the history stops there instead of being compared with that shape.
@@ -33276,15 +33403,18 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
     writer
         .write(&stopped, &mut std::io::sink(), &mut cut)
         .unwrap();
-    // Pad's own profile check blocks it in both; the cut adds no false replay difference.
-    assert_eq!(
-        cut.outcome().unwrap().mode,
-        whole.outcome().unwrap().mode,
+    // A cut history is always partial, as docs/command-line.md says: the rest is the stored shape.
+    assert_eq!(cut.outcome().unwrap().mode, Mode::PartialHistory, "{cut:?}");
+    // Pad is kept, judged on its own, and rebuilt.
+    let kept = &cut.outcome().unwrap().features;
+    assert!(
+        kept.iter().any(|feature| {
+            feature.name.as_deref() == Some("Pad")
+                && feature.status == dutchman_core::FeatureStatus::Mapped
+        }),
         "{cut:?}"
     );
     let pad = feature_reason(&cut, "Pad");
-    // Pad is kept and judged on its own: it is not missing from the outcome.
-    assert!(pad.is_some(), "{cut:?}");
     assert!(
         !pad.as_deref()
             .unwrap_or_default()
@@ -33417,6 +33547,131 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
     ));
     assert!(
         history_line(&report).contains("its direction is unresolved"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn native_helpers_keep_rectangle_circle_and_divided_rectangle_extrudes_mapped() {
+    let _integration_test = crate::parallel_test();
+    for outline in ["rectangle", "circle", "divided"] {
+        // The model's saved body is a 10 mm cube. A circle that reached its top face would
+        // rightly be refused, because the areas differ, so the circle ends inside the cube.
+        let height = if outline == "circle" { 5.0 } else { 10.0 };
+        let mut model = design_block(design_span(
+            json!({"kind":"at_origin"}),
+            design_amount(height),
+        ));
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+        if outline == "circle" {
+            entities.truncate(1);
+            entities[0]["definition"] = json!({"kind":"free","value":{"kind":"circle",
+                "value":{"center":{"u":5.0,"v":5.0},"radius":3.0}}});
+        } else if outline == "divided" {
+            for (i, start, end) in [(0, [0., 0.], [10., 10.]), (1, [10., 0.], [0., 10.])] {
+                let mut diagonal = entities[0].clone();
+                diagonal["id"] = json!(format!("se:design:sketch-entity#diagonal{i}"));
+                diagonal["construction"] = json!(false);
+                diagonal["definition"]["value"]["value"] = json!({
+                    "start":{"u":start[0],"v":start[1]},"end":{"u":end[0],"v":end[1]}});
+                entities.push(diagonal);
+            }
+        }
+        let mut axis = entities[0].clone();
+        axis["id"] = json!("se:design:sketch-entity#axis");
+        axis["construction"] = json!(true);
+        axis["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"}}});
+        entities.push(axis);
+        for (i, role) in ["start", "end"].into_iter().enumerate() {
+            entities.push(json!({"id":format!("se:design:sketch-entity#helper{i}"),
+                "sketch":"se:design:sketch#1","definition":{"kind":"defined","value":{
+                    "form":{"kind":"native","value":"creo:point"}}},
+                "roles":[{"of":"se:design:sketch-entity#axis","role":{"kind":role}}],
+                "native_options":{},"source_settings":{}}));
+        }
+        let mut unsolved = wire.clone();
+        unsolved["design"]["sketch_entities"][0]["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"}}});
+        let mut missing = model.clone();
+        missing.ir = dutchman_core::ir_wire::from_value(unsolved).unwrap();
+        let (document, _) = projected(missing);
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "extrude"));
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = projected(model);
+        assert_eq!(
+            types(&document)[..2],
+            [("sketch".to_owned(), false), ("extrude".to_owned(), false)],
+            "{outline}: {}",
+            history_line(&report)
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{outline}: {}",
+            history_line(&report)
+        );
+        if outline == "divided" {
+            assert_eq!(document["features"][1]["profiles"]["type"], "all");
+        }
+    }
+}
+
+/// A box from an extrude that starts 3 mm along its reversed direction, then a step whose
+/// source states only its own kind, so the history stops there.
+fn reversed_offset_then_unread() -> Model {
+    let mut operation = design_extrude(
+        1,
+        design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+        json!({"kind":"new_body"}),
+    );
+    operation["value"]["direction"]["reversed"] = json!({"kind":"literal","value":true});
+    operation["value"]["origin"] = json!({"kind":"offset","value":{"kind":"literal","value":3.0}});
+    design_cube(
+        vec![
+            design_feature(1, "Offset box", operation),
+            design_feature(
+                2,
+                "Vendor step",
+                json!({"kind": "native", "value": {"kind": "test:vendor", "native_options": {}, "source_settings": {}}}),
+            ),
+        ],
+        &[(1, 1)],
+        None,
+    )
+}
+
+#[test]
+fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
+    let _integration_test = crate::parallel_test();
+    let model = reversed_offset_then_unread();
+    let writer = match solidcraft() {
+        Some(cli) => SolidCraftWriter::new().verification(Verification::With(cli)),
+        None => SolidCraftWriter::new().verification(Verification::Off),
+    };
+    let (document, report) = convert(&model, &writer);
+    let extent = &document["features"][1]["extent"];
+    assert_eq!(extent["direction"], "negative");
+    assert_eq!(extent["start_offset"], "-3 mm");
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::PartialHistory);
+    let unchecked: Vec<_> = outcome
+        .features
+        .iter()
+        .filter(|feature| feature.body_unchecked)
+        .map(|feature| feature.name.clone().unwrap())
+        .collect();
+    assert_eq!(unchecked, ["Offset box"]);
+    assert!(
+        history_line(&report).ends_with(
+            "the position and shape of 1 rebuilt feature could not be confirmed against the \
+             original"
+        ),
         "{}",
         history_line(&report)
     );
