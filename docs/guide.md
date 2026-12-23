@@ -652,6 +652,15 @@ final-body face selections receive specific refusal reasons; conversion keeps th
 geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
+A body split whose file holds options Dutchman does not read stays editable only when
+SolidCraft's replay up to it shows which pieces the source kept. Dutchman tries both pieces
+and each single piece, and compares each result with the bodies the file records right after
+the split: their count, volumes, areas, boxes, and centers. When no later feature changes the
+geometry and the file records no such state, the final solids are compared instead. Exactly
+one result must match; an Info note then says the options were not read. Without a recorded
+state, with no match or several, or with `--no-verify`, the split is refused and conversion
+keeps the original geometry. This needs SolidCraft 0.60 or newer; older targets keep the original
+geometry with a named version reason.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
@@ -751,7 +760,7 @@ what can be read; **Converts** describes what the output can keep.
 | Inventor part | `.ipt` | Reads geometry | L3 | Geometry; feature history when every feature maps |
 | Inventor assembly | `.iam` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
 | SolidWorks part | `.sldprt` | Reads geometry | L4 | Geometry; feature history editable up to the first feature that doesn't map yet |
-| SolidWorks assembly | `.sldasm` | Reads geometry | L4 | Placed parts and sub-assemblies, read from their files in the project |
+| SolidWorks assembly | `.sldasm` | Reads geometry | L4 | Placed parts and sub-assemblies, read from their files in the project; mates that together fix a rigid, revolute, or slider joint |
 | FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
 | CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |

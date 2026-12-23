@@ -121,9 +121,10 @@ pub(super) fn resolve(
                     Stage::Input,
                     format!(
                         "{stored}: {err}; also looked beside the assembly in {}; \
-                         copy the referenced parts beside the assembly with their referenced \
-                         names, or zip the project with its parts and convert the ZIP",
-                        folder.display()
+                         add the missing part file \"{}\" to the assembly's folder and convert again, \
+                         or zip the project with its parts and convert the ZIP",
+                        folder.display(),
+                        file.unwrap_or(stored)
                     ),
                 )
             })?;
@@ -403,6 +404,49 @@ mod tests {
     }
 
     #[test]
+    fn missing_part_names_the_file_to_add_in_a_nine_part_assembly() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = cube();
+        // Nine distinct synthetic part references, plus a repeat of the missing ninth.
+        for i in 0..8 {
+            std::fs::write(dir.path().join(format!("Part{i}.SLDPRT")), []).unwrap();
+        }
+        let rows = (0..10)
+            .map(|i| {
+                occurrence(
+                    i,
+                    &format!(r"C:\Synthetic\part{}.sldprt", i.min(8)),
+                    json!({"kind":"root"}),
+                )
+            })
+            .collect();
+        let source = assembly(&cube, rows);
+        let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+        let mut report = Report::default();
+        let result = resolve(
+            &source,
+            &dir.path().join("Top.sldasm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(dir.path())),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.completeness().placed, 8);
+        assert_eq!(result.completeness().placements(), 10);
+        assert_eq!(result.left_out.len(), 2);
+        for left in &result.left_out {
+            assert_eq!(left.file.as_deref(), Some("part8.sldprt"));
+            assert!(left.reason.contains("not found"));
+            assert!(left
+                .reason
+                .contains("add the missing part file \"part8.sldprt\""));
+        }
+    }
+
+    #[test]
     fn resolved_configurations_place_distinct_bodies_and_components() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("part.sldprt"), []).unwrap();
@@ -518,7 +562,7 @@ mod tests {
             assert!(loss.detail.contains("looked beside the assembly"));
             assert!(loss
                 .detail
-                .contains("copy the referenced parts beside the assembly"));
+                .contains(&format!("add the missing part file \"{name}\"")));
             assert!(loss.detail.contains("zip the project with its parts"));
             assert!(result
                 .left_out
@@ -643,6 +687,138 @@ mod tests {
             .collect();
         assert_eq!(losses.len(), 1);
         assert!(losses[0].detail.contains("Long"));
+    }
+
+    /// A mate's name, its kind, and the axis or plane it picks on each part, in the assembly.
+    type StatedMate = (&'static str, &'static str, &'static str, [f64; 3], [f64; 3]);
+
+    /// `mates` as the design joints cadmpeg states between the first two occurrences of `source`.
+    fn mated(source: &Model, mates: &[StatedMate]) -> Model {
+        let mut wire = crate::ir_wire::to_value(&source.ir).unwrap();
+        let root = wire["model"]["product_definitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["storage"]["kind"] == "file" && row["storage"].get("source").is_none())
+            .unwrap()["id"]
+            .clone();
+        let placed: Vec<(Value, f64)> = wire["model"]["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["id"].clone(), row["transform"][0][3].as_f64().unwrap()))
+            .collect();
+        let xyz = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+        let features: Vec<Value> = mates
+            .iter()
+            .enumerate()
+            .map(|(index, (name, kind, on, at, along))| {
+                let side = |(id, x): &(Value, f64)| {
+                    let mut resolved = json!({"origin": xyz([at[0] - x, at[1], at[2]])});
+                    if *on == "plane" {
+                        resolved["normal"] = xyz(*along);
+                        resolved["x_axis"] = xyz([along[2], along[0], along[1]]);
+                    } else {
+                        resolved["direction"] = xyz(*along);
+                    }
+                    json!({"kind": on, "after": [], "resolved_in": {}, "resolved": resolved,
+                        "inputs": [{"reference": {"kind": "picks", "value": {
+                            "at": {"kind": "current"}, "picks": {"kind": "named", "value": [{
+                                "target": {"kind": "native", "value": {}},
+                                "native": {"codec": "sldprt",
+                                    "value": {"kind": "text", "value": "face"}},
+                                "context": {"kind": "occurrence", "value": [{"occurrence":
+                                    {"kind": "occurrence", "value": id}}]}}]}}}}]})
+                };
+                let free = json!({"kind": "literal", "value": false});
+                let (kind, options) = if *kind == "concentric" {
+                    (
+                        json!({"kind": kind}),
+                        json!({"sldprt:lock_rotation": {"kind": "bool", "value": free}}),
+                    )
+                } else {
+                    (json!({"kind": kind, "value": {}}), json!({}))
+                };
+                json!({"id": format!("sldprt:model:feature#mate-0-{index}"), "name": name,
+                    "suppressed": free, "definition": {"operation": {"kind": "joint", "value": {
+                        "connectors": [side(&placed[0]), side(&placed[1])], "kind": kind,
+                        "native_options": options, "source_settings": {}}}}})
+            })
+            .collect();
+        let members: Vec<Value> = features
+            .iter()
+            .map(|feature| json!({"kind": "feature", "value": feature["id"]}))
+            .collect();
+        let design = &mut wire["design"];
+        design["scopes"] = json!([{"definition": root, "roots": ["sldprt:model:container#mates"],
+            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]);
+        design["containers"] = json!([{"kind": "ordered", "value": {
+            "id": "sldprt:model:container#mates", "kind": "timeline", "members": members,
+            "folders": [], "rollback": {"kind": "end"}}}]);
+        design["features"] = json!(features);
+        Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..source.clone()
+        }
+    }
+
+    #[test]
+    fn mates_between_parts_in_their_own_files_become_a_joint_and_move_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Block.sldprt"), b"").unwrap();
+        let cube = cube();
+        let root = json!({"kind":"root"});
+        let source = assembly(
+            &cube,
+            vec![
+                occurrence(1, "Block.sldprt", root.clone()),
+                occurrence(2, "Block.sldprt", root),
+            ],
+        );
+        let resolved = |source: &Model| {
+            let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+            resolve(
+                source,
+                &dir.path().join("Top.sldasm"),
+                &mut Report::default(),
+                &decode,
+                &Finder::new(&PartSearch::default()),
+                &mut Vec::new(),
+                &mut SolidWorksReads::new(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let poses = |assembly: &Assembly| -> Vec<Placement3x4> {
+            assembly.placements.iter().map(|p| p.transform).collect()
+        };
+        let up = [0.0, 0.0, 1.0];
+        let pin = ("Concentric1", "concentric", "axis", [45.0, 5.0, 2.0], up);
+        let face = ("Coincident1", "coincident", "plane", [0.0, 0.0, 10.0], up);
+
+        let hinge = resolved(&mated(&source, &[pin, face]));
+        assert_eq!(poses(&hinge), poses(&resolved(&source)));
+        assert_eq!(hinge.joint_notes, []);
+        let [joint] = hinge.joints.as_slice() else {
+            panic!("not one joint: {:?}", hinge.joints);
+        };
+        assert_eq!((&joint.a, &joint.b), (&vec![0], &vec![1]));
+        assert!(!joint.suppressed);
+        let Motion::Revolute { angle, limits } = joint.motion else {
+            panic!("not revolute: {:?}", joint.motion);
+        };
+        assert!(angle.abs() < 1e-12 && limits.is_none());
+        // The hinge, at (45, 5, 10) in the assembly, from parts at x = 30 and 60.
+        assert_eq!(joint.frame_a.map(|row| row[3]), [15.0, 5.0, 10.0]);
+        assert_eq!(joint.frame_b.map(|row| row[3]), [-15.0, 5.0, 10.0]);
+
+        let loose = resolved(&mated(&source, &[pin]));
+        assert_eq!(poses(&loose), poses(&hinge));
+        assert!(loose.joints.is_empty());
+        assert_eq!(loose.joint_notes.len(), 1);
+        assert!(loose.joint_notes[0]
+            .text
+            .starts_with("joint 1: mate \"Concentric1\" is left out: "));
     }
 
     #[test]

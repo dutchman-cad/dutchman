@@ -42,6 +42,7 @@ mod extent;
 mod helix;
 pub mod hidden;
 mod hole;
+mod imported;
 mod json;
 mod loft;
 mod native_picks;
@@ -410,6 +411,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         );
     }
     let outputs_index = states::StateIndex::new(ir);
+    imported::prepare(&mut plan, ir, &outputs_index);
     plan.datum_inputs = plan
         .order
         .members
@@ -833,6 +835,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
 /// It borrows the serialized design, which holds every stored state: a copy of it would double
 /// the memory of a large history.
 struct Plan<'a> {
+    imported: BTreeMap<String, Result<Value, String>>,
     design: &'a Value,
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
@@ -1160,6 +1163,7 @@ impl<'a> Plan<'a> {
             }
         }
         Ok(Self {
+            imported: BTreeMap::new(),
             design,
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
@@ -1215,7 +1219,34 @@ impl<'a> Plan<'a> {
         json::rows(self.design, "features")
             .enumerate()
             .filter_map(|(index, feature)| {
-                feature.pointer("/definition/operation/value/link")?;
+                // A linked plane, a datum whose stored frame stands in for its members, or a
+                // plane with no frame of its own that rests on a built or an earlier plane.
+                let element = "/definition/operation/value/element/value";
+                let input = feature
+                    .pointer(element)
+                    .and_then(|value| value.pointer("/inputs/0/reference"));
+                let rests_on_a_plane = feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str)
+                    == Some("datum")
+                    && feature
+                        .pointer(element)
+                        .is_some_and(|value| value.get("resolved").is_none())
+                    && input.is_some_and(|reference| {
+                        kind(reference) == Some("built")
+                            || reference
+                                .pointer("/value/picks/value/0/target/kind")
+                                .and_then(Value::as_str)
+                                == Some("datum")
+                    });
+                if feature
+                    .pointer("/definition/operation/value/link")
+                    .is_none()
+                    && !datum::stored_member_plane(feature)
+                    && !rests_on_a_plane
+                {
+                    return None;
+                }
                 let projected = datum::project_in(feature, self).ok()?;
                 if kind(&projected) != Some("datum_plane") {
                     return None;
@@ -1557,7 +1588,9 @@ impl<'a> Plan<'a> {
                     out.spatial_entities.extend(entities);
                     out.spatial_constraints.extend(constraints);
                 }
-                Err(reason) => out.operation_feature(header, operation, Err(reason), report),
+                Err(reason) => {
+                    out.operation_feature(header, feature, operation, Err(reason), report)
+                }
             }
             return;
         }
@@ -1715,7 +1748,7 @@ impl<'a> Plan<'a> {
             .then(|| self.references.get(id))
             .flatten()
             .and_then(|value| value.as_ref().ok());
-        out.operation_feature(header, operation, built, report);
+        out.operation_feature(header, feature, operation, built, report);
         if let (Some(only), Some(properties)) = (
             only_body,
             out.features
@@ -2017,6 +2050,14 @@ impl Rows {
         let reason = match built {
             Ok((operation, sketch, entities, unstated)) => {
                 set_operation(&mut row, operation);
+                if let Some(note) = sketch.get("block_expansion_note") {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties.insert("block_expansion_note".into(), note.clone());
+                    }
+                }
                 if unstated {
                     if let Some(properties) = row
                         .get_mut("source_properties")
@@ -2062,6 +2103,7 @@ impl Rows {
     fn operation_feature(
         &mut self,
         header: Header,
+        feature: &Value,
         operation: &Value,
         built: BuiltOperation,
         report: &mut Report,
@@ -2101,6 +2143,10 @@ impl Rows {
         let label = kind(operation).unwrap_or("unknown");
         let reason = match built {
             Ok((mut definition, dependencies)) => {
+                let helix_sweep = definition
+                    .pointer_mut("/value/construction")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|fields| fields.remove("require_axis_plane"));
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
                 if kind(operation) == Some("datum") && payload(operation).get("link").is_some() {
@@ -2140,6 +2186,27 @@ impl Rows {
                     .pointer("/value/unread_source_settings_count")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                if label == "curve"
+                    && operation
+                        .pointer("/value/definition/kind")
+                        .and_then(Value::as_str)
+                        == Some("helix")
+                {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties.insert("helix_path".into(), json!("true"));
+                    }
+                }
+                if let Some(center) = helix_sweep {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties.insert("helix_sweep".into(), json!(center.to_string()));
+                    }
+                }
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
@@ -2148,6 +2215,15 @@ impl Rows {
                         .and_then(Value::as_object)
                         .filter(|options| !options.is_empty());
                     if label == "datum" {
+                        if datum::stored_member_plane(feature) {
+                            report.push_coded(
+                                Severity::Degraded,
+                                &header.name,
+                                "design-history/datum-members-unread",
+                                "Part of the plane's definition was not read; its stored frame supplies the placement.",
+                            );
+                        }
+
                         if let Some(options) = options {
                             report.push_coded(
                                 Severity::Info,

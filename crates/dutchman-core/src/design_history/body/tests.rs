@@ -1543,3 +1543,30 @@ fn an_earlier_result_is_not_bound_by_a_witnessed_native_pick() {
     let (row, _) = combine_selection(Some(&selection), "consumer", &plan).unwrap();
     assert_eq!(row["kind"], "generated");
 }
+
+#[test]
+fn a_split_body_with_the_sources_record_beside_it_binds_in_the_input_state() {
+    let plane = "test:design:feature#plane";
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.features.insert(
+        plane.into(),
+        Box::leak(Box::new(
+            json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{}}}}),
+        )),
+    );
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let operation = fusion_split("body", "bodies", datum_target(), true);
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"split","bodies":["test:model:body#1"]})];
+    let (row, _) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind":"historical","value":{"state":"input","bodies":["test:model:body#1"]}})
+    );
+    // A body that is not in the split's input state is not taken from elsewhere.
+    plan.input_topologies[0]["bodies"] = json!(["test:model:body#2"]);
+    assert!(project(&operation, "split", &plan, &sketches, &binder).is_err());
+}

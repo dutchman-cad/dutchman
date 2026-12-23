@@ -121,9 +121,9 @@ pub(super) fn project(
                 Some("one_side") => {
                     let thickness = payload(thickness);
                     let outward = match thickness.get("side").and_then(kind) {
-                        Some("inside") => false,
-                        Some("outside") => true,
-                        None | Some("native") => shell_side(
+                        Some("inside") => json!(false),
+                        Some("outside") => json!(true),
+                        None | Some("native") => match shell_side(
                             state.unwrap_or(&Value::Null),
                             &select(op.get("removed"))?,
                             binder.number(
@@ -131,10 +131,21 @@ pub(super) fn project(
                                     .get("value")
                                     .ok_or("its shell thickness is not resolved")?,
                             )?,
-                        )?,
+                        ) {
+                            Ok(side) => json!(side),
+                            // SolidWorks states no side; the writer tries both against the shape.
+                            Err(_) if feature.starts_with("sldprt:") => Value::Null,
+                            Err(why) => return Err(why),
+                        },
                         _ => return Err("this shell side rule is not supported yet".into()),
                     };
-                    json!({"removed_faces": select(op.get("removed"))?, "thickness": binder.number(thickness.get("value").ok_or("its shell thickness is not resolved")?)?, "outward": outward})
+                    let mut row = json!({"removed_faces": select(op.get("removed"))?, "thickness": binder.number(thickness.get("value").ok_or("its shell thickness is not resolved")?)?, "outward": outward});
+                    if outward.is_null() {
+                        if let Some(fields) = row.as_object_mut() {
+                            fields.insert("direction_unstated".into(), json!(true));
+                        }
+                    }
+                    row
                 }
                 _ => return Err("this shell offset mode is not supported yet".into()),
             };

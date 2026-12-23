@@ -38,6 +38,7 @@ mod placements;
 mod preview;
 mod repeats;
 mod replay;
+pub mod saved;
 mod source_params;
 mod step;
 mod tolerances;
@@ -1942,9 +1943,9 @@ impl SolidCraftWriter {
 
     /// [`Self::check`], and when a history with an Inventor loft from a polygon to a circle
     /// differs in volume from the original, a second one with the circle written as a spline
-    /// ([`history::spline_loft`]), with one time limit for all its evaluations. `history` takes
-    /// the spline only when that replay matches; otherwise it and `report` are as after the
-    /// first, with a note when the second ran out of time.
+    /// ([`history::spline_loft`]). `history` takes the spline only when that replay matches;
+    /// otherwise it and `report` are as after the first. The choice changes the written file, so
+    /// it has no time limit of its own: a slow computer must not choose differently.
     fn check_replay(
         &self,
         model: &Model,
@@ -1956,7 +1957,6 @@ impl SolidCraftWriter {
     ) -> Result<verify::Outcome, Error> {
         let mut first = Report::default();
         let outcome = self.check(model, history, step, written, progress, &mut first)?;
-        let mut out_of_time = false;
         // The pairing moves a volume and nothing else a check reads. Releases before this one
         // have not been measured with the spline section.
         if matches!(&outcome, verify::Outcome::Differs(why) if volume_differs(why))
@@ -1964,35 +1964,18 @@ impl SolidCraftWriter {
         {
             let lofts = history::spline_loft::circle_lofts(history, model);
             if let Some((splined, notes)) = history::spline_loft::as_splines(history, &lofts) {
-                if let Ok(cli) = self.selected_evaluator(&self.verification) {
-                    let written =
-                        self.history_design(model, &splined, step, Live::History, false)?;
-                    let limited = std::sync::Arc::new(evaluator::Deadline::new(cli, self.timeout));
-                    let mut writer = self.clone();
-                    writer.evaluator = Some(limited.clone());
-                    let mut second = Report::default();
-                    let retried =
-                        writer.check(model, &splined, step, &written, progress, &mut second)?;
-                    if matches!(retried, verify::Outcome::Matches) {
-                        *history = splined;
-                        report.append(second);
-                        report.append(notes);
-                        return Ok(retried);
-                    }
-                    out_of_time = limited.cut();
+                let written = self.history_design(model, &splined, step, Live::History, false)?;
+                let mut second = Report::default();
+                let retried = self.check(model, &splined, step, &written, progress, &mut second)?;
+                if matches!(retried, verify::Outcome::Matches) {
+                    *history = splined;
+                    report.append(second);
+                    report.append(notes);
+                    return Ok(retried);
                 }
             }
         }
         report.append(first);
-        if out_of_time {
-            report.push(
-                Severity::Info,
-                HISTORY,
-                "a second history check, with the round section of a loft written as a spline, \
-                 did not finish within the time limit, so the circle is kept"
-                    .to_owned(),
-            );
-        }
         Ok(outcome)
     }
 
@@ -2148,6 +2131,45 @@ impl history::infer::Host for Measuring<'_, '_> {
                 .refusal()
                 .map(Fit::Exhausted)
                 .unwrap_or(Fit::Unknown),
+        }
+    }
+
+    fn recorded_fit(&mut self, prefix: &history::History, recorded: &Model) -> history::infer::Fit {
+        use history::infer::{Fit, Measure};
+        let writer = self.writer;
+        if writer.memory_refusal().is_some() {
+            return Fit::Unknown;
+        }
+        let Ok(cli) = writer.selected_evaluator(&writer.verification) else {
+            return Fit::Unknown;
+        };
+        let _measuring = self.progress.map(|p| p.measuring());
+        // The recorded bodies alone, in the frame the replay is built in.
+        let mut alone = prefix.clone();
+        alone.features.clear();
+        let designs =
+            step::restate_for_imports(recorded, &mut Report::default()).and_then(|step| {
+                Ok((
+                    writer.history_design(recorded, &alone, &step, Live::Original, false)?,
+                    writer.history_design(self.model, prefix, self.step, Live::History, false)?,
+                ))
+            });
+        let Ok((original, replay)) = designs else {
+            return Fit::Unknown;
+        };
+        match verify::compare_recorded(
+            cli.as_ref(),
+            writer.timeout,
+            &replay,
+            &original,
+            solid_bodies(recorded),
+        ) {
+            verify::Outcome::Matches => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            }),
+            verify::Outcome::Differs(why) => Fit::Differs(why),
+            verify::Outcome::Unverified(_) => Fit::Unknown,
         }
     }
 
@@ -3353,6 +3375,7 @@ pub(crate) fn state_tolerances(report: &mut Report, outcome: &Outcome) {
 
 /// Mapped feature data shared with other output adapters. This is an internal workspace
 /// interface, not the SolidCraft document format or a stable public API.
+#[derive(Clone, Debug)]
 pub struct MappedHistory {
     /// Features in timeline order, or the first reason the history cannot be rebuilt.
     pub features: Result<Vec<Value>, String>,

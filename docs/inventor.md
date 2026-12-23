@@ -292,9 +292,7 @@ and circles off the center keep the circle without a note: which circle points I
 their corners to is not established. Targets older than SolidCraft 0.60 keep the circle.
 
 The second try runs only when the whole history is rebuilt. A design with a later step that is
-not supported keeps the circle. A design's lofts of this kind are changed together. The second try
-has one time limit for all its work, as long as the limit for one evaluation. If it does not finish
-in that time, the circle stays and the report says so.
+not supported keeps the circle. A design's lofts of this kind are changed together.
 
 When no placement survives, the error includes counts for the leading lookup, read, or
 transform reasons. Supply the project folder with `--search DIR` and check these reasons.

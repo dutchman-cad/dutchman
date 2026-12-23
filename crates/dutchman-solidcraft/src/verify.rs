@@ -795,6 +795,10 @@ pub enum VersionGate {
     /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
     /// 0.51.0; the gate starts at the default target, which is inside the support window.
     CornerJoin,
+    /// Body splits with unread options, kept when one replayed reading matches the recorded
+    /// bodies. The gate starts at the default target, which is inside the support window;
+    /// older targets keep the original geometry.
+    MeasuredSplit,
 }
 
 impl VersionGate {
@@ -832,6 +836,7 @@ impl VersionGate {
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::MeasuredSplit => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -933,6 +938,8 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
+    /// Oldest release supported by shell-direction inference.
+    pub const V0_58_3: Self = Self([0, 58, 3]);
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 
@@ -1489,7 +1496,7 @@ fn blocked_failure(cli: &Path) -> Option<String> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn launch_failure(cli: &Path, err: std::io::Error) -> String {
+pub(crate) fn launch_failure(cli: &Path, err: std::io::Error) -> String {
     blocked_failure(cli).unwrap_or_else(|| format!("cannot run {}: {err}", cli.display()))
 }
 
@@ -1652,6 +1659,56 @@ fn compare_measurements(
     } else {
         match_bodies(&replayed.bodies, &expected.bodies)
     }
+}
+
+/// Compares a replay with the `solids` solid bodies the source records at the same point, for a
+/// candidate that only this comparison can admit. The bodies are compared as
+/// [`compare_complete`] compares them: their count, and each one's box, center, volume, and
+/// area. Unlike it, a design SolidCraft could not evaluate or measure is `Unverified` on either
+/// side, never `Differs`, so a candidate is ruled out only by its measured shape.
+pub(crate) fn compare_recorded(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    history: &[u8],
+    recorded: &[u8],
+    solids: usize,
+) -> Outcome {
+    let measured = |name: &str, design: &[u8]| {
+        let eval = match evaluate(cli, timeout, name, design) {
+            Ok(Evaluation::Done(eval)) => eval,
+            Ok(Evaluation::Failed(why)) | Err(why) => return Err(why),
+        };
+        match eval.errors.first() {
+            Some(why) => Err(why.clone()),
+            None => Ok(eval),
+        }
+    };
+    let (expected, replayed) = match (measured("original", recorded), measured("history", history))
+    {
+        (Ok(expected), Ok(replayed)) => (expected, replayed),
+        (Err(why), _) | (_, Err(why)) => return Outcome::Unverified(why),
+    };
+    let bodies = |solids| Expected {
+        surfaced: 0,
+        solids,
+        sheets: 0,
+        single_body_regions: 0,
+    };
+    let mut problems = volume_problems(&expected.volumes(), bodies(solids));
+    problems.extend(volume_problems(
+        &replayed.volumes(),
+        bodies(replayed.bodies.len()),
+    ));
+    if solids == 0 || expected.bodies.len() != solids {
+        problems.push(format!(
+            "{} recorded bodies imported, {solids} expected",
+            expected.bodies.len()
+        ));
+    }
+    if !problems.is_empty() {
+        return Outcome::Unverified(problems.join("; "));
+    }
+    match_complete_bodies(&replayed.bodies, &expected.bodies)
 }
 
 /// A successful replay is not evidence that it can replace an unmeasurable source.
@@ -3874,7 +3931,7 @@ fn check_must_stop() -> bool {
 
 /// Waits for `child` until `deadline`, killing it then.
 #[cfg(not(target_family = "wasm"))]
-fn wait(
+pub(crate) fn wait(
     child: &mut Process,
     cli: &Path,
     deadline: Option<Instant>,

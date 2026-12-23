@@ -13,6 +13,9 @@ mod native_regions;
 #[path = "sketch_loci.rs"]
 mod loci;
 
+#[path = "sketch_blocks.rs"]
+mod blocks;
+
 use super::json::{kind, payload, rows, text, vector, xyz};
 use fragments::Loops;
 
@@ -93,6 +96,7 @@ impl<'a> Ids<'a> {
 
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
+    design: &'a Value,
     planes: BTreeMap<&'a str, Value>,
     sketches: BTreeMap<&'a str, &'a Value>,
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
@@ -180,6 +184,7 @@ impl<'a> Sketches<'a> {
             })
             .collect();
         Self {
+            design,
             planes,
             sketches,
             entities,
@@ -868,15 +873,61 @@ impl<'a> Sketches<'a> {
                 .get("construction")
                 .and_then(Value::as_bool)
                 .is_none();
-            if let Some(row) = entity_row(entity, sketch)? {
+            if blocks::is_instance(entity) {
+                let (expanded, _) = blocks::expand(self, self.design, entity, sketch, 0)?;
+                if rows.len().saturating_add(expanded.len()) > 100_000 {
+                    return Err("sketch block expansion exceeds 100000 entities".into());
+                }
+                rows.extend(expanded);
+            } else if entity
+                .pointer("/definition/value/form/kind")
+                .and_then(Value::as_str)
+                == Some("instanced")
+            {
+                // The instance expansion emits these members using their existing IDs.
+                let instance = entity
+                    .pointer("/definition/value/form/value/instance")
+                    .and_then(Value::as_str);
+                if !self
+                    .entities
+                    .get(sketch)
+                    .into_iter()
+                    .flatten()
+                    .any(|candidate| {
+                        text(candidate, "id") == instance && blocks::is_instance(candidate)
+                    })
+                {
+                    return Err("an instanced sketch member has no block instance; expansion is not supported yet".into());
+                }
+                continue;
+            } else if let Some(row) = entity_row(entity, sketch)? {
                 rows.push(row);
             }
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        if rows
+            .iter()
+            .filter_map(|r| text(r, "id"))
+            .any(|id| !ids.insert(id))
+        {
+            return Err("block expansion produces repeated entity identities; expansion is not supported yet".into());
         }
         loci::bindings(
             self.entities.get(sketch).map_or(&[][..], Vec::as_slice),
             &mut rows,
         );
         let mut row = json!({"id": sketch, "placement": self.placement(record), "profiles": self.boundaries(sketch)});
+        if self
+            .entities
+            .get(sketch)
+            .into_iter()
+            .flatten()
+            .any(|e| blocks::is_instance(e))
+        {
+            if let Some(object) = row.as_object_mut() {
+                object.insert("block_expansion_note".into(), json!("Block instances were expanded into editable sketch entities; SolidCraft stores the expanded entities without a reusable block."));
+            }
+        }
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
         }
@@ -1005,7 +1056,7 @@ pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Ve
         .get(sketch)
         .into_iter()
         .flatten()
-        .filter(|entity| unsolved(entity))
+        .filter(|entity| unsolved(entity) && !blocks::is_instance(entity))
         .filter_map(|entity| {
             let definition = entity.get("definition")?;
             Some(format!(
@@ -1262,6 +1313,20 @@ impl Sketches<'_> {
             }
             // Construction geometry does not partition a sketch's profile arrangement.
             if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if blocks::is_instance(entity) {
+                let (expanded, _) = blocks::expand(self, self.design, entity, sketch, 0)?;
+                for row in expanded {
+                    if row.get("construction").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
+                    if let (Some(id), Some(g)) = (text(&row, "id"), row.get("geometry")) {
+                        if kind(g) != Some("point") {
+                            curves.insert(id.to_owned(), g.clone());
+                        }
+                    }
+                }
                 continue;
             }
             if let Some(row) = entity_row(entity, sketch)? {
@@ -1865,6 +1930,28 @@ pub(super) fn whole_loops_as_profiles(selected: Value) -> Value {
 
 /// Relations whose operands have a direct counterpart in the mapper's planar rows.
 pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
+    let mut result = constraints_base(design, sketches);
+    let index = Sketches::new(design);
+    for sketch in sketches {
+        let Some(id) = text(sketch, "id") else {
+            continue;
+        };
+        for entity in index
+            .entities
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|e| blocks::is_instance(e))
+        {
+            if let Ok((_, constraints)) = blocks::expand(&index, design, entity, id, 0) {
+                result.extend(constraints);
+            }
+        }
+    }
+    result
+}
+
+fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
     let roles = loci::Roles::new(design);
     let mut projected_rows: Vec<Value> = rows(design, "sketch_constraints").filter_map(|row| {
         let sketch = text(row, "sketch")?;

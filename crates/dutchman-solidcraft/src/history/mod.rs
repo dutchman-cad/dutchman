@@ -258,9 +258,12 @@ fn compared_state(
     stored_body_centers(feature)
 }
 
-/// Measure a complete single polyhedral body from the captured output, rather
-/// than reading the final body's geometry or legacy checkpoint properties.
-fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
+/// The complete, current state the source stores right after `feature`, when it stores exactly
+/// one and that state stands on its own.
+fn captured_state(
+    feature: &Value,
+    ctx: &Context,
+) -> Option<std::rc::Rc<cadmpeg_ir::design::edit::state_view::ResolvedState>> {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let ir = &ctx.source?.ir;
     let id = feature.get("id")?.as_str()?;
@@ -305,7 +308,13 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     ) {
         return None;
     }
-    let state = ctx.states()?.resolved_state(evaluation)?;
+    ctx.states()?.resolved_state(evaluation)
+}
+
+/// Measure a complete single polyhedral body from the captured output, rather
+/// than reading the final body's geometry or legacy checkpoint properties.
+fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
+    let state = captured_state(feature, ctx)?;
     let topology = state.records();
     if [
         topology.points.len(),
@@ -1864,6 +1873,12 @@ pub(crate) struct Mapping {
 impl Mapping {
     /// Takes out of `report` what was said about sketches that are not written after all.
     pub(crate) fn withdraw_notes(&mut self, report: &mut Report) {
+        // A history can also be given up after its sketches were chosen. Then none is written,
+        // unless they are kept for reference.
+        if self.result.is_err() && !self.keep_sketches {
+            let notes = std::mem::take(&mut self.references.frozen_notes);
+            self.withdrawn.extend(notes.into_values());
+        }
         for (subject, detail) in self.withdrawn.drain(..) {
             report.withdraw(&subject, &detail);
         }
@@ -2202,6 +2217,9 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
             mapping
                 .withdrawn
                 .extend(id.and_then(|id| history.frozen_notes.remove(&id)));
+            if let Some(id) = id {
+                mapping.references.frozen_notes.remove(&id);
+            }
             if let Some(outcome) = id
                 .and_then(|id| history.sources.get(&id))
                 .and_then(|&row| mapping.features.get_mut(row))
@@ -2801,7 +2819,10 @@ fn map_into(
             Ok(Mapped::Nothing) => {
                 history.mapped += 1;
                 history.not_needed += 1;
-                out.push(outcome(FeatureStatus::NotNeeded, None));
+                out.push(outcome(
+                    FeatureStatus::NotNeeded,
+                    helpers::helix_reason(feature, &ctx),
+                ));
             }
             Ok(Mapped::Consumed) => {
                 history.mapped += 1;
@@ -3168,6 +3189,7 @@ fn map_into(
     }
     params::unsigned_dimensions(references, &ctx);
     references.next_id = ctx.next_id;
+    references.frozen_notes = ctx.frozen_notes.clone();
     // A sketch-only design has no source bodies to rebuild, even when native
     // timeline operations remain blocked. Other histories still need a body builder.
     let complete_sketches =
@@ -7763,5 +7785,44 @@ mod original_root_names {
             "Assembly part (Second)"
         );
         assert_eq!(looks.hidden_bodies, ["Assembly part (Second)"]);
+    }
+}
+
+#[cfg(test)]
+mod withdrawn_notes {
+    use super::*;
+
+    #[test]
+    fn a_history_given_up_late_takes_the_note_on_kept_curves_back() {
+        for (keep_sketches, given_up, stays) in [
+            (false, true, false),
+            (false, false, true),
+            (true, true, true),
+        ] {
+            let note = ("3D sketch \"Rail\"".to_owned(), "1 curve kept".to_owned());
+            let notes = BTreeMap::from([(3, note.clone())]);
+            let history = History {
+                frozen_notes: notes.clone(),
+                ..History::default()
+            };
+            let mut mapping = Mapping {
+                notes: Report::default(),
+                result: Ok(history),
+                features: Vec::new(),
+                references: History {
+                    frozen_notes: notes,
+                    ..History::default()
+                },
+                keep_sketches,
+                withdrawn: Vec::new(),
+            };
+            if given_up {
+                mapping.result = Err("the replay failed".to_owned());
+            }
+            let mut report = Report::default();
+            report.push(Severity::Info, note.0, note.1);
+            mapping.withdraw_notes(&mut report);
+            assert_eq!(report.losses().len(), usize::from(stays));
+        }
     }
 }

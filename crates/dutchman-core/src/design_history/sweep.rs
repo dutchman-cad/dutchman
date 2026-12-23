@@ -12,6 +12,9 @@ pub(super) fn project(
 ) -> Result<(Value, Vec<String>), String> {
     let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
+    if let Some(result) = super::helix::sweep(operation, feature, plan, _sketches, _binder) {
+        return result;
+    }
     native_options(operation)?;
     let sketches_rows: Vec<Value> = super::json::rows(plan.design, "sketches")
         .chain(super::json::rows(plan.design, "spatial_sketches"))
@@ -52,8 +55,13 @@ pub(super) fn project(
             .and_then(Value::as_str)
             == Some("named")
     {
+        // The section states its kind beside the profile's own fields.
+        let mut profile = operation.get("section").cloned();
+        if let Some(fields) = profile.as_mut().and_then(Value::as_object_mut) {
+            fields.remove("kind");
+        }
         let (selected, _) =
-            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches, true)?;
+            super::ops::swept_profile(profile.as_ref(), feature, plan, _sketches, true)?;
         if let Some(map) = normalized.as_object_mut() {
             map.insert("section".into(), json!({"kind":"generated"}));
         }

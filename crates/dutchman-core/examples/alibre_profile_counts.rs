@@ -124,9 +124,10 @@ fn proof_failure(reason: Option<&str>) -> Value {
         Some("its profile is read in a state other than its input") => {
             ("ops::profile", "selection state is not input")
         }
-        Some("it states a profile fit, which is not projected yet") => {
-            ("ops::refuse_stated", "profile fit is stated")
-        }
+        Some(
+            "this extrude states a profile fit, which is not projected yet"
+            | "this revolve states a profile fit, which is not projected yet",
+        ) => ("ops::refuse_stated", "profile fit is stated"),
         Some("a region boundary curve is not stated") => (
             "fragments::whole_ring",
             "selected carrier is absent, including filtered construction curves",

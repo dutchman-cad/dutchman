@@ -1105,6 +1105,24 @@ impl<'a> StateIndex<'a> {
         windows
     }
 
+    /// Complete new-body inventory at an import, including unchanged final bodies.
+    /// A missing input checkpoint is safe only at the container start.
+    pub(super) fn imported_outputs(&self, feature: &str) -> Option<BTreeSet<String>> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, after, _) = bodies(self, place.scope, &place.after)?;
+        let before = match bodies(self, place.scope, &place.before) {
+            Some((_, held, _)) => held,
+            None if matches!(place.before, Position::Start(_)) => BTreeMap::new(),
+            None => return None,
+        };
+        Some(
+            after
+                .into_keys()
+                .filter(|id| !before.contains_key(id))
+                .collect(),
+        )
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;

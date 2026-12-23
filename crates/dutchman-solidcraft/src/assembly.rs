@@ -203,6 +203,7 @@ pub(crate) fn write(
     let mut builder = Builder {
         progress,
         source_losses,
+        design_file: model.source_file.clone(),
         writer,
         prepared,
         container: Container::empty(),
@@ -616,7 +617,14 @@ pub(crate) fn plan(
     let repeats = repeats::find(assembly);
     let mut parts = Vec::new();
     repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
-    plan_parts(writer, &parts, report, &mut checks, &mut features);
+    plan_parts(
+        writer,
+        &parts,
+        model.source_file.as_deref(),
+        report,
+        &mut checks,
+        &mut features,
+    );
     let projected = if writer.import_only {
         Value::Null
     } else {
@@ -692,6 +700,7 @@ fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
 fn plan_parts(
     writer: &SolidCraftWriter,
     parts: &[&Model],
+    design_file: Option<&str>,
     report: &mut Report,
     checks: &mut Vec<(String, Check)>,
     features: &mut Vec<FeatureOutcome>,
@@ -733,7 +742,7 @@ fn plan_parts(
                 part,
                 &mapping.features,
                 reason.clone(),
-                report.history_left_out(Some(file)),
+                history_left_out(report, part, design_file),
             ),
         };
         report.push_part(part_history(part, &mapping.features, check));
@@ -804,6 +813,25 @@ fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> Part
             .count(),
         total: counted.count(),
     }
+}
+
+/// Why the decoder left out the history of `part` and wrote its geometry alone, when it did. A
+/// design read from a file of its own states its own loss under that file. A component embedded
+/// in the design's file has none of its own: it shares the design's, which says why no part of
+/// the design has history, not that the design carries none.
+fn history_left_out<'r>(
+    report: &'r Report,
+    part: &Model,
+    design_file: Option<&str>,
+) -> Option<&'r str> {
+    let file = part.source_file.as_deref().unwrap_or(&part.name);
+    report.history_left_out(Some(file)).or_else(|| {
+        if part.source_file.as_deref() == design_file {
+            report.history_left_out(None)
+        } else {
+            None
+        }
+    })
 }
 
 /// The check of a part whose history was not written for `reason`: flattened when it has
@@ -1215,6 +1243,8 @@ struct Builder<'r> {
     progress: Option<&'r dutchman_core::Progress<'r>>,
     /// The source's decode losses: evidence for each part's history, never written.
     source_losses: Vec<dutchman_core::Loss>,
+    /// The design's own source file, which the components embedded in it share.
+    design_file: Option<String>,
     prepared: std::vec::IntoIter<Option<PreparedPart>>,
     writer: &'r SolidCraftWriter,
     container: Container,
@@ -1852,7 +1882,8 @@ impl Builder<'_> {
                     part_report.push(Severity::Info, "sketches", detail);
                 }
                 self.report.append_prefixed(part_report, &file);
-                let left_out = self.report.history_left_out(Some(&file)).map(str::to_owned);
+                let left_out = history_left_out(self.report, part, self.design_file.as_deref())
+                    .map(str::to_owned);
                 let check = unwritten(part, &mapping.features, reason, left_out.as_deref());
                 if matches!(check, Check::Flattened(_)) {
                     self.histories.push((part.name.clone(), check.clone()));
@@ -2558,6 +2589,46 @@ fn independent_sketches_reuse_the_history_the_sketch_wire_projected() {
     // A sketch already reported is not reported again, and none written means none reported.
     assert!(independent_sketch_outcomes(&model, &held, &emitted, &second).is_empty());
     assert!(independent_sketch_outcomes(&model, &held, &BTreeMap::new(), &[]).is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn a_design_wide_left_out_history_is_every_embedded_components_stop_not_an_absence() {
+    let part = |source_file: Option<&str>| Model {
+        preview: None,
+        ir: cadmpeg_ir::CadIr::empty(),
+        fidelity: None,
+        name: "Bracket".to_owned(),
+        source_file: source_file.map(str::to_owned),
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
+    let mut report = Report::default();
+    report.push_coded_at(
+        Stage::Project,
+        Severity::Degraded,
+        "history",
+        "history/left-out-for-checks",
+        "left out: a reason",
+    );
+    // Embedded in the design's own file: the design's reason is the component's.
+    assert_eq!(
+        history_left_out(&report, &part(Some("a.f3d")), Some("a.f3d")),
+        Some("left out: a reason")
+    );
+    // Read from a file of its own: its history is its own to lose.
+    assert_eq!(
+        history_left_out(&report, &part(Some("b.f3d")), Some("a.f3d")),
+        None
+    );
+    // A design that left no history out leaves none out of its components.
+    assert_eq!(
+        history_left_out(&Report::default(), &part(Some("a.f3d")), Some("a.f3d")),
+        None
+    );
 }
 
 /// A component name as a parameter-name prefix: letters, digits and underscores.
