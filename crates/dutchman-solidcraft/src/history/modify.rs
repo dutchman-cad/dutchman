@@ -2481,6 +2481,69 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_picks_one_or_two_of_three_live_bodies_by_what_made_each() {
+        let ids = ["one", "two", "three"];
+        let members = |bodies: &[&str]| -> Vec<Value> {
+            bodies
+                .iter()
+                .map(|id| json!({"kind": "body", "id": id}))
+                .collect()
+        };
+        let picked = |results: Value, pick: &[&str]| {
+            let model = json!({"features": [
+                    {"id": "f:one", "ordinal": 1, "outputs": []},
+                    {"id": "f:two", "ordinal": 2, "outputs": []},
+                    {"id": "f:three", "ordinal": 3, "outputs": []},
+                    {"id": "f:cut", "ordinal": 4, "outputs": []}],
+                "feature_input_topologies": [{"id": "s", "input_of": "f:cut", "bodies": ids}],
+                "feature_result_topologies": results});
+            let mut ctx = Context::testing(&model);
+            // Only a producer with one result body gives that body its name.
+            for (step, body, name) in [
+                ("f:one", "one", "Body 1"),
+                ("f:two", "two", "Body 2"),
+                ("f:three", "three", "Body 3"),
+            ] {
+                let sole = model["feature_result_topologies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| {
+                        row["output_of"] == step
+                            && row["members"] == json!([{"kind": "body", "id": body}])
+                    });
+                if sole {
+                    ctx.generated_bodies
+                        .push(((step.into(), body.into()), name.into()));
+                }
+            }
+            let selection = json!({"kind": "historical",
+                "value": {"state": "s", "bodies": pick, "native": "n"}});
+            input_state_body(&json!({"id": "f:cut", "ordinal": 4}), &selection, &ctx)
+                .map(|names| names.into_iter().map(|(_, name)| name).collect::<Vec<_>>())
+        };
+        let result = |by: &str, bodies: &[&str]| json!({"id": format!("r:{by}"), "output_of": by, "members": members(bodies)});
+        let apart = json!([
+            result("f:one", &["one"]),
+            result("f:two", &["two"]),
+            result("f:three", &["three"])
+        ]);
+        assert_eq!(picked(apart.clone(), &["two"]).unwrap(), ["Body 2"]);
+        assert_eq!(
+            picked(apart, &["three", "one"]).unwrap(),
+            ["Body 3", "Body 1"]
+        );
+        // One step that made two bodies does not say which of them is which.
+        let pair = json!([
+            result("f:one", &["one", "two"]),
+            result("f:three", &["three"])
+        ]);
+        assert!(picked(pair, &["two"])
+            .unwrap_err()
+            .contains("several bodies"));
+    }
+
+    #[test]
     fn a_piece_of_a_split_is_picked_by_the_name_the_split_gave_it() {
         let model = json!({"features": [{"id": "f:split", "ordinal": 1, "outputs": []},
                 {"id": "f:cut", "ordinal": 2, "outputs": []}],

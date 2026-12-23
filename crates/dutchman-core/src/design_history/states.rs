@@ -1055,13 +1055,18 @@ impl<'a> StateIndex<'a> {
     }
 
     /// The state that stands right before a step. Sketches and datums store no state and change no
-    /// body, so after them it is the state stored after the step they follow. `None` when neither
-    /// is stored, or when the earlier one leaves bodies out.
+    /// body, so after them it is the state stored after the step they follow, or at the start of
+    /// the timeline when no step that can build a body comes before. `None` when none is stored,
+    /// or when the earlier one leaves bodies out.
     fn bodies_before(&self, place: &Place<'_>) -> Option<StateBodies> {
         if self.evaluations.at(place.scope, &place.before).is_some() {
             return bodies(self, place.scope, &place.before);
         }
-        let earlier = Position::After(Member::Feature(place.input_after.clone()?));
+        let earlier = match &place.input_after {
+            Some(previous) => Position::After(Member::Feature(previous.clone())),
+            None if self.opens_history(place) => timeline_start(place)?,
+            None => return None,
+        };
         if self.omits_at(place.scope, &earlier) {
             return None;
         }
@@ -1101,9 +1106,26 @@ impl<'a> StateIndex<'a> {
         if let Some(earlier) = &place.input_after {
             return held(&Position::After(Member::Feature(earlier.clone())));
         }
-        // Nothing before the first step of a scope that can build a body.
-        let rank = self.outputs.positions.get(&place.after)?;
-        let first = !self.outputs.places.iter().any(|(id, other)| {
+        if !self.opens_history(place) {
+            return None;
+        }
+        // Before the first step of a scope that can build a body, the model holds what the
+        // state at the timeline's start states, and nothing where none is stored there.
+        match timeline_start(place)
+            .filter(|start| self.evaluations.at(place.scope, start).is_some())
+        {
+            Some(start) if self.omits_at(place.scope, &start) => None,
+            Some(start) => held(&start),
+            None => Some(BTreeSet::new()),
+        }
+    }
+
+    /// Whether no step of the scope that can build a body comes before `place`.
+    fn opens_history(&self, place: &Place<'_>) -> bool {
+        let Some(rank) = self.outputs.positions.get(&place.after) else {
+            return false;
+        };
+        !self.outputs.places.iter().any(|(id, other)| {
             other.scope.definition == place.scope.definition
                 && !self.outputs.bodyless.contains(id.as_str())
                 && self
@@ -1111,8 +1133,7 @@ impl<'a> StateIndex<'a> {
                     .positions
                     .get(&other.after)
                     .is_none_or(|other| other < rank)
-        });
-        first.then(BTreeSet::new)
+        })
     }
 
     /// The bodies stored states prove `feature` made. [`Self::made_by`] counts every body after a
@@ -2422,6 +2443,12 @@ type StateBodies = (String, BTreeMap<String, Option<String>>, Rc<StoredState>);
 
 /// The bodies of the state of `scope` at `position`, with their names, when it is stored and
 /// resolves.
+/// The start of the root timeline that holds `place`.
+fn timeline_start(place: &Place<'_>) -> Option<Position> {
+    let root = place.scope.roots.get(place.timeline)?;
+    Some(Position::Start(root.clone()))
+}
+
 fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> Option<StateBodies> {
     let evaluation = index.evaluations.at(scope, position)?;
     let state = index.resolve(evaluation)?;

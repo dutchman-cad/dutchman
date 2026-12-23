@@ -147,6 +147,49 @@ fn a_step_after_a_sketch_makes_only_the_bodies_the_step_before_the_sketch_did_no
 }
 
 #[test]
+fn a_first_step_after_a_sketch_makes_only_what_the_state_at_the_start_does_not_hold() {
+    // A component's history can begin while the model already holds another body.
+    let ir = design_only(
+        vec![
+            sketch_feature(1),
+            feature(2, "Block", extrude(1, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let already = elsewhere(&ir);
+    let added: Value = serde_json::from_str(
+        &already
+            .to_string()
+            .replace("synthetic:earlier:", "synthetic:added:"),
+    )
+    .unwrap();
+    let mut both = already.clone();
+    for (arena, rows) in both.as_object_mut().unwrap() {
+        if let (Some(rows), Some(more)) = (rows.as_array_mut(), added[arena].as_array()) {
+            rows.extend(more.iter().cloned());
+        }
+    }
+    let root = ir.design.scopes[0].roots[0].as_str().to_owned();
+    let mut start = state(1, 2, &already);
+    start["of"]["value"] = json!({"kind":"start","value":root});
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([start, state(2, 2, &both)]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+
+    let made: Vec<String> = made_by(&ir, &feature_id(2))
+        .into_iter()
+        .map(|body| body.id)
+        .collect();
+    assert_eq!(made, ["synthetic:added:body#0"]);
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index.new_bodies(&feature_id(2)),
+        Some(vec!["synthetic:added:body#0".to_owned()])
+    );
+}
+
+#[test]
 fn a_step_that_only_takes_bodies_out_of_the_model_shows_which() {
     let (ir, _, second) = second_body_after_a_sketch();
     let index = super::StateIndex::new(&ir);
