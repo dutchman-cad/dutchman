@@ -111,7 +111,14 @@ fn wall(source: &Source<'_>, body: &Value, curves: Option<usize>) -> Result<Valu
                 }
                 _ => return Err("which side of its profile the wall lies on is not stated".into()),
             };
-            json!({"kind": "one_side", "side": side, "thickness": mm(value.get("value"))?})
+            let mut one = json!({"kind": "one_side", "side": side,
+                "thickness": mm(value.get("value"))?});
+            // The design says left and right as seen against the sketch's normal, and not which
+            // way along the profile to walk.
+            if let (true, Some(fields)) = (matches!(side, "left" | "right"), one.as_object_mut()) {
+                fields.insert("walk".into(), json!("not_stated"));
+            }
+            one
         }
         Some("symmetric") => json!({"kind": "both_sides", "total": mm(Some(value))?}),
         Some("offsets") => json!({"kind": "two_sides",
@@ -205,14 +212,83 @@ pub(super) fn variable_radius(
             _ => return Err("how its radius changes between stations is not known".to_owned()),
         },
     };
+    let (chain, spreads) = edges.map_or((Vec::new(), false), |edges| {
+        picks::blend_edges(source, id, edges)
+    });
+    if spreads {
+        return Err(
+            "the edges its radius runs along are not all listed, so its chain has no known \
+            start or order"
+                .to_owned(),
+        );
+    }
     let start = match stations.get("chain_start").filter(|start| !start.is_null()) {
-        None => json!({"kind": "first_edge_start"}),
         Some(start) => chain_start(source, id, edges, start)?,
+        None => {
+            // The design starts at the first edge's start vertex in the edge's own direction. An
+            // edge that runs against its curve starts at the other end here, so say the vertex.
+            let first = chain.first().zip(edges).and_then(|(first, edges)| {
+                let ends = stored_ends(source, id, edges, first)?;
+                ends.against
+                    .then_some(json!({"kind": "vertex", "at": ends.start}))
+            });
+            first.unwrap_or_else(|| json!({"kind": "first_edge_start"}))
+        }
     };
     Ok(
         json!({"kind": "variable", "stations": stations_out, "between": between,
         "start": start}),
     )
+}
+
+/// The ends of a stored edge as the file's edge states them, and whether this edge, which runs from
+/// its curve's `from` to its `to`, runs against them.
+struct StoredEnds {
+    /// The start vertex of the stored edge.
+    start: P3,
+    against: bool,
+}
+
+/// The stored shape before step `id` that `selection` reads.
+fn input_state<'a>(source: &Source<'a>, id: &str, selection: &Value) -> Option<&'a Value> {
+    let at = selection.get("at");
+    let pinned = at.and_then(|at| at.get("kind")).and_then(Value::as_str) == Some("pinned");
+    let mut states = source.plan.input_topologies.iter().filter(|state| {
+        text(state, "input_of") == Some(id)
+            && if pinned {
+                state.get("selection_at") == at
+            } else {
+                state.get("selection_at").is_none()
+            }
+    });
+    states.next().filter(|_| states.next().is_none())
+}
+
+/// What the stored edge behind `edge`, a pick of `selection`, says about its direction.
+fn stored_ends(
+    source: &Source<'_>,
+    id: &str,
+    selection: &Value,
+    edge: &Value,
+) -> Option<StoredEnds> {
+    if text(edge, "known") != Some("stored") {
+        return None;
+    }
+    let state = input_state(source, id, selection)?;
+    let edge_id = text(edge, "id")?;
+    let sample =
+        rows(state, "edge_geometry").find(|sample| text(sample, "edge") == Some(edge_id))?;
+    // The file's start and end are the positions of the edge's start and end vertices.
+    let (start, end) = (field3(sample, "start")?, field3(sample, "end")?);
+    let shown = field3(edge.get("edge")?, "start")?;
+    let apart = |a: P3, b: P3| {
+        let between = geometry::along(a, b, -1.0);
+        geometry::dot(between, between)
+    };
+    Some(StoredEnds {
+        start,
+        against: apart(shown, end) < apart(shown, start),
+    })
 }
 
 /// One station: where it lies and the radius there.
@@ -230,10 +306,15 @@ fn station(source: &Source<'_>, id: &str, point: &Value) -> Result<Value, String
     let place = match kind(along) {
         Some("chain") => json!({"along": "chain", "fraction": fraction}),
         Some("edge") => {
-            let (edges, _) = picks::blend_edges(source, id, payload(along));
+            // The selection is the `along` value itself: the edge's own fields sit beside `kind`.
+            let (edges, _) = picks::blend_edges(source, id, along);
             let [edge] = edges.as_slice() else {
                 return Err("a radius station is not on exactly one edge".to_owned());
             };
+            // The design counts from the stored edge's start. The edge is handed over from its
+            // curve's `from`, which is the stored edge's end when that runs against its curve.
+            let against = stored_ends(source, id, along, edge).is_some_and(|ends| ends.against);
+            let fraction = if against { 1.0 - fraction } else { fraction };
             json!({"along": "edge", "edge": edge, "fraction": fraction})
         }
         _ => return Err("where a radius station lies is not known".to_owned()),
@@ -264,22 +345,8 @@ fn chain_start(
 ) -> Result<Value, String> {
     let vertex = ops::stated_vertex(start, edges)
         .ok_or("the vertex its radius law starts at is not completely known")?;
-    let pinned = edges
-        .and_then(|edges| edges.pointer("/at/kind"))
-        .and_then(Value::as_str)
-        == Some("pinned");
-    let at = edges.and_then(|edges| edges.get("at"));
-    let mut states = source.plan.input_topologies.iter().filter(|state| {
-        text(state, "input_of") == Some(id)
-            && if pinned {
-                state.get("selection_at") == at
-            } else {
-                state.get("selection_at").is_none()
-            }
-    });
-    let state = states
-        .next()
-        .filter(|_| states.next().is_none())
+    let state = edges
+        .and_then(|edges| input_state(source, id, edges))
         .ok_or("the file stores no shape from before this step")?;
     // The stored edges are in the model's frame, and each names the vertex at either end.
     let point = rows(state, "edge_geometry").find_map(|sample| {
@@ -364,9 +431,13 @@ mod tests {
     // Drafts.
 
     fn flat(surface: Value) -> Value {
+        flat_as(surface, false)
+    }
+
+    fn flat_as(surface: Value, reversed: bool) -> Value {
         json!({"id": "f:design-input", "input_of": "f", "faces": ["face"], "bodies": ["body"],
             "edges": [], "edge_geometry": [],
-            "face_geometry": [{"face": "face", "surface": surface, "reversed": false}],
+            "face_geometry": [{"face": "face", "surface": surface, "reversed": reversed}],
             "face_owners": [{"face": "face", "body": "body"}]})
     }
 
@@ -411,6 +482,19 @@ mod tests {
             let step = drafts(vec![flat(top())], &drafted(angle, outward)).unwrap();
             assert_eq!(step["pull"], json!(pull), "{angle} {outward}");
             assert_eq!(step["angle"]["value"], angle);
+        }
+    }
+
+    #[test]
+    fn a_draft_pull_is_measured_from_the_neutral_face_pointing_out_of_the_body() {
+        // The stored plane's own normal points into the body, so the face's outward side is -z.
+        for (angle, outward, pull) in [
+            (0.1, false, [0.0, 0.0, -1.0]),
+            (0.1, true, [0.0, 0.0, 1.0]),
+            (-0.1, false, [0.0, 0.0, 1.0]),
+        ] {
+            let step = drafts(vec![flat_as(top(), true)], &drafted(angle, outward)).unwrap();
+            assert_eq!(step["pull"], json!(pull), "{angle} {outward}");
         }
     }
 
@@ -487,13 +571,68 @@ mod tests {
 
     #[test]
     fn a_station_on_one_edge_names_the_edge() {
-        let at = json!({"kind": "parameter", "value": {"along": {"kind": "edge", "value": edges()},
+        let mut along = edges();
+        along["kind"] = json!("edge");
+        let at = json!({"kind": "parameter", "value": {"along": along,
             "fraction": literal(0.5)}});
         let stations = json!({"points": [{"at": at, "value": literal(3.0)}]});
         let size = changing(&stations).unwrap();
         assert_eq!(size["stations"][0]["at"]["along"], "edge");
         assert_eq!(size["stations"][0]["at"]["fraction"], 0.5);
         assert_eq!(size["stations"][0]["at"]["edge"]["known"], "stored");
+    }
+
+    /// A half circle whose stored edge runs from its curve's end to its start.
+    fn reversed_arc_state() -> Value {
+        json!({"id": "input", "input_of": "blend", "edges": ["arc"],
+            "edge_geometry": [{"edge": "arc", "start": point(-5.0, 0.0, 0.0),
+                "end": point(5.0, 0.0, 0.0), "tangent": point(1.0, 0.0, 0.0),
+                "interior": point(0.0, 5.0, 0.0), "curve_kind": "circle", "faces": [],
+                "ends_vertices": {"start": "v0", "end": "v1"},
+                "carrier": {"curve": {"kind": "circle", "center": point(0.0, 0.0, 0.0),
+                    "axis": point(0.0, 0.0, 1.0), "ref_direction": point(1.0, 0.0, 0.0),
+                    "radius": 5.0}, "range": [0.0, std::f64::consts::PI]}}]})
+    }
+
+    fn arc_edges() -> Value {
+        json!({"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [{"target": {"kind": "edge", "value": "arc"}}]}})
+    }
+
+    #[test]
+    fn an_edge_that_runs_against_its_curve_counts_from_the_stored_edges_start() {
+        let mut along = arc_edges();
+        along["kind"] = json!("edge");
+        let at = json!({"kind": "parameter", "value": {"along": along,
+            "fraction": literal(0.25)}});
+        let stations = json!({"points": [{"at": at, "value": literal(3.0)}]});
+        let size = json!({"kind": "variable", "value": stations});
+        let size = with_source(vec![reversed_arc_state()], |source| {
+            variable_radius(source, "blend", Some(&arc_edges()), &size)
+        })
+        .unwrap();
+        // The edge is handed over from the curve's start, which is the stored edge's end.
+        let edge = &size["stations"][0]["at"]["edge"]["edge"];
+        assert_eq!(edge["start"], json!([5.0, 0.0, 0.0]));
+        assert_eq!(size["stations"][0]["at"]["fraction"], 0.75);
+        // So does the start of the chain: the vertex says which end it is.
+        assert_eq!(
+            size["start"],
+            json!({"kind": "vertex", "at": [-5.0, 0.0, 0.0]})
+        );
+    }
+
+    #[test]
+    fn a_chain_that_spreads_along_tangent_edges_is_refused() {
+        let spreading = json!({"at": {"kind": "input"}, "picks": {"kind": "rule", "value": {
+            "terms": [{"rule": {"kind": "explicit"}, "propagation": {"kind": "connected"},
+                "seeds": [{"target": {"kind": "edge", "value": "edge"}}]}],
+            "excluded": []}}});
+        let size = json!({"kind": "variable", "value": {"points": [along_chain(0.5, 1.0)]}});
+        let refused = with_source(vec![edge_state()], |source| {
+            variable_radius(source, "blend", Some(&spreading), &size)
+        });
+        assert!(refused.unwrap_err().contains("not all listed"));
     }
 
     #[test]
@@ -557,7 +696,11 @@ mod tests {
         };
         assert!(wall_of(&side(json!({"kind": "left"})), None).is_err());
         assert!(wall_of(&side(json!({"kind": "left"})), Some(2)).is_err());
-        assert!(wall_of(&side(json!({"kind": "left"})), Some(1)).is_ok());
+        let left = wall_of(&side(json!({"kind": "left"})), Some(1)).unwrap();
+        // The design doesn't say which way along the curve left is seen.
+        assert_eq!(left["thickness"]["walk"], "not_stated");
+        let inside = wall_of(&side(json!({"kind": "inside"})), Some(1)).unwrap();
+        assert!(inside["thickness"].get("walk").is_none());
         assert!(wall_of(&side(json!({"kind": "native", "value": "x"})), Some(1)).is_err());
         let mut uneven = side(json!({"kind": "inside"}));
         uneven["start"] = json!({"kind": "symmetric", "value": literal(1.0)});

@@ -268,7 +268,7 @@ instead of filling them. A module that doesn't know walls must not use these ste
 
 | `thickness.kind` | Meaning |
 |---|---|
-| `one_side` | The whole `thickness` lies on one `side` of the profile. `inside` is into the material a closed profile bounds, and `outside` is away from it. `left` and `right` are for one open curve: walk it from its `start` to its `end`, seen with the sketch's normal pointing at you. |
+| `one_side` | The whole `thickness` lies on one `side` of the profile. `inside` is into the material a closed profile bounds, and `outside` is away from it. `left` and `right` are for one open curve and are seen with the profile sketch's normal pointing at you. The design doesn't say which way along the curve you walk, so the side has `"walk": "not_stated"`: don't guess it. |
 | `both_sides` | The `total` thickness is split equally: half on each side of the profile. |
 | `two_sides` | A thickness on each side: `outside` and `inside`, with the same meaning as above. |
 
@@ -284,28 +284,31 @@ and any other set keeps its usual `size`:
               {"at": {"along": "chain", "fraction": 1}, "radius": {"value": 5, "unit": "mm"}}]}
 ```
 
-- Each station has a `radius` and a place, `at`. With `"along": "chain"`, `fraction` is a position
-  on the whole chain of the set's edges, 0 at its start and 1 at its end. With `"along": "edge"`,
-  the station names that one `edge` (as in `edges`), and `fraction` is a position on it, 0 at its
-  start and 1 at its end, in the edge's own direction.
-- `start` says where the chain begins. `first_edge_start` is the start of the first edge of the
-  set, in that edge's own direction. `{"kind": "vertex", "at": [x, y, z]}` is the vertex the source
+- Each station has a `radius` (not a diameter) and a place, `at`. With `"along": "chain"`,
+  `fraction` is a position on the whole chain of the set's edges, 0 at its start and 1 at its end.
+  With `"along": "edge"`, the station names that one `edge` (as in `edges`), and `fraction` is a
+  position on it, 0 at the edge's `start` and 1 at its `end`, as that edge is handed over.
+- `start` says where the chain begins. `first_edge_start` is the `start` of the first edge of the
+  set, as that edge is handed over. When the file's own edge runs the other way, `start` is the
+  vertex instead. `{"kind": "vertex", "at": [x, y, z]}` is the vertex the source
   names, which comes from the stored shape.
 - `between` is how the radius runs from one station to the next: `linear` (a straight blend between
   stations) or `smooth` (one smooth surface through all of them). It is `not_stated` when the
   source doesn't say.
 
-A station at a constructed point, a station outside 0 to 1, and a start vertex that we can't place
-make the step `unread`.
+A station at a constructed point, a station outside 0 to 1, a start vertex that we can't place,
+and a set whose edges the source extends along tangent edges (so the chain isn't listed) make the
+step `unread`.
 
 ### Draft
 
 A `draft` tilts `faces` about a flat neutral face, `neutral`, which stays where it is.
 
 - `pull` is the direction of the draft, a unit vector.
-- `angle` is signed, in radians. A positive angle removes material on the side of the neutral
-  plane that `pull` points to: there the drafted faces lean in, so the body gets narrower the farther
-  along `pull` you go. A negative angle does the opposite.
+- `angle` is signed, in radians, and is the tilt of the faces from `pull`. A positive angle removes
+  material on the side of the neutral plane that `pull` points to: a boss narrows toward `pull`, and
+  a pocket widens toward it. A negative angle adds material there. `pull` is along the neutral
+  face's outward normal, or against it.
 - `neutral.faces` has one face, with its plane and a point on it.
 
 A draft with several sets, two angles or a symmetric one, a varying angle, a pull of its own, a

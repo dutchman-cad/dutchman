@@ -819,7 +819,7 @@
           "type": "object",
           "required": ["kind"],
           "oneOf": [
-            {"properties": {"kind": {"const": "one_side"}, "side": {"enum": ["inside", "outside", "left", "right"]}, "thickness": {"$ref": "#/$defs/dimension"}}, "required": ["side", "thickness"]},
+            {"properties": {"kind": {"const": "one_side"}, "side": {"enum": ["inside", "outside", "left", "right"]}, "thickness": {"$ref": "#/$defs/dimension"}, "walk": {"const": "not_stated"}}, "required": ["side", "thickness"]},
             {"properties": {"kind": {"const": "both_sides"}, "total": {"$ref": "#/$defs/dimension"}}, "required": ["total"]},
             {"properties": {"kind": {"const": "two_sides"}, "outside": {"$ref": "#/$defs/dimension"}, "inside": {"$ref": "#/$defs/dimension"}}, "required": ["outside", "inside"]}
           ]
@@ -827,15 +827,15 @@
         "ends": {
           "oneOf": [
             {"type": "null"},
-            {"properties": {"kind": {"const": "capped"}, "thickness": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "thickness"]},
-            {"properties": {"kind": {"const": "merged"}}, "required": ["kind"]}
+            {"type": "object", "properties": {"kind": {"const": "capped"}, "thickness": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "thickness"]},
+            {"type": "object", "properties": {"kind": {"const": "merged"}}, "required": ["kind"]}
           ]
         },
         "corners": {
           "oneOf": [
             {"type": "null"},
-            {"properties": {"kind": {"const": "sharp"}}, "required": ["kind"]},
-            {"properties": {"kind": {"const": "round"}, "radius": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "radius"]}
+            {"type": "object", "properties": {"kind": {"const": "sharp"}}, "required": ["kind"]},
+            {"type": "object", "properties": {"kind": {"const": "round"}, "radius": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "radius"]}
           ]
         }
       }
