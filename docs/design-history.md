@@ -259,6 +259,12 @@ unequal one needs a straight edge and takes the face for its first distance from
 body. A chamfer whose distances offset the faces needs them to meet square on the rebuilt body,
 on these picks and on every edge a tangent chain carries. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
 
+## Assigned variables
+
+An Onshape assigned variable is a parameter, not a shape, so its row in the tree builds nothing.
+Its parameter is found by the feature that owns it, by the feature's own id for a variable of the
+whole Part Studio, or else by its history position.
+
 ## Full turns
 
 A revolve end stated as through all is a full turn, however the source states the angle

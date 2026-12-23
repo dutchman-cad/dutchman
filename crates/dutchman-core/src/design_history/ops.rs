@@ -408,17 +408,30 @@ fn parameter_step(feature: &str, plan: &Plan) -> Projection {
     let parameters: Vec<_> = super::json::rows(&plan.design, "parameters")
         .filter(|row| text(row, "scope") == Some(scope.definition.as_str()))
         .collect();
-    let assigned: Vec<_> = parameters
+    // A variable of the scope carries the assigning feature's id and no owner. Its position is
+    // then its row in the scope's variable table, which need not be the history position.
+    let scoped = feature.replacen(":feature#", ":parameter#", 1);
+    let unowned = |row: &Value| row.get("owner").is_none_or(Value::is_null);
+    let mut assigned: Vec<_> = parameters
         .iter()
         .copied()
         .filter(|row| {
             row.pointer("/owner/kind").and_then(Value::as_str) == Some("feature")
                 && row.pointer("/owner/value").and_then(Value::as_str) == Some(feature)
-                || row.get("owner").is_none_or(Value::is_null)
-                    && position.is_some()
-                    && row.get("position").and_then(Value::as_u64) == position
+                || scoped != feature && unowned(row) && text(row, "id") == Some(scoped.as_str())
         })
         .collect();
+    if assigned.is_empty() {
+        assigned = parameters
+            .iter()
+            .copied()
+            .filter(|row| {
+                unowned(row)
+                    && position.is_some()
+                    && row.get("position").and_then(Value::as_u64) == position
+            })
+            .collect();
+    }
     if assigned.is_empty() {
         return Err("this variable assignment has no decoded design parameter at its history position; keep the original geometry".into());
     }

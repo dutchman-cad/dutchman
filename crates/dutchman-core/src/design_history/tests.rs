@@ -5969,6 +5969,25 @@ fn source_boundary_prefers_identity_and_declines_ambiguous_display_names() {
     }
 }
 
+/// A scope variable carries its feature's id. Its position is its row in the variable table, so
+/// the history position alone does not find it.
+#[test]
+fn a_scope_variable_is_found_by_the_id_of_its_feature() {
+    let mut parameter = length_parameter(2, "Depth", Some(7.5));
+    parameter["position"] = json!(9);
+    parameter["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
+        "value":{"text":"7.5[mm]","refs":[],"measures":[]}}});
+    let mut ir = design_with_parameters(
+        vec![feature(2, "Assignment", native("onshape:assignVariable"))],
+        vec![],
+        None,
+        vec![parameter],
+    );
+    let projected = project(&mut ir, &mut Report::default()).unwrap();
+    assert_eq!(projected.unprojected, 0);
+    assert_eq!(operation(&rows(&ir)[0])["kind"], "tree_node");
+}
+
 #[test]
 fn onshape_variable_step_keeps_parameter_bound_design_history() {
     for reassign in [false, true] {
