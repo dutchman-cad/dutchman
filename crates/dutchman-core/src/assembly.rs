@@ -5503,7 +5503,7 @@ fn slice(
                 .is_some_and(|by| by.is_none_or(|by| !poses::close(&by, &IDENTITY)));
             if builders.iter().any(|id| {
                 keep.contains_key(id)
-                    && (!elsewhere || rows.get(id).is_some_and(|entry| owned(entry.row)))
+                    && (!elsewhere || rows.get(*id).is_some_and(|entry| owned(entry.row)))
             }) {
                 continue;
             }
