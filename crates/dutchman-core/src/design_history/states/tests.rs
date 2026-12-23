@@ -3732,7 +3732,12 @@ fn a_paste_of_an_input_body_projects_as_a_copying_move_with_the_copy_as_its_outp
         .iter()
         .find(|row| row.pointer("/definition/value/kind") == Some(&json!("move_body")))
         .unwrap_or_else(|| panic!("{rows}{report:?}"));
-    let input = &rows["feature_input_topologies"][0];
+    let input = rows["feature_input_topologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|state| state["input_of"] == json!(feature_id(2)))
+        .unwrap();
     assert_eq!(input["bodies"], json!(["synthetic:earlier:body#0"]));
     assert_eq!(
         paste.pointer("/definition/value/value/bodies"),
