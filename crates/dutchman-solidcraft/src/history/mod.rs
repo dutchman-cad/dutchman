@@ -1287,10 +1287,14 @@ impl History {
             .filter_map(|(id, frame)| Some((id.checked_add(offset)?, frame)))
             .collect();
         let mut renamed = BTreeMap::new();
-        for param in &self.params {
-            let Some(name) = param.get("name").and_then(Value::as_str) else {
-                continue;
-            };
+        // Driven dimensions publish names of their own beside the parameters'.
+        let measured = pattern::measured_names(&self.features);
+        let names = self
+            .params
+            .iter()
+            .filter_map(|param| param.get("name").and_then(Value::as_str))
+            .chain(measured.iter().map(String::as_str));
+        for name in names {
             let mut new = name.to_owned();
             let mut n = 1;
             while taken.contains(&new) {
@@ -1355,6 +1359,13 @@ impl History {
             {
                 fields.insert("rule".to_owned(), Value::String(own.clone()));
             }
+            // A path pattern may take its spacing from a measured name.
+            if let Some(pattern) = fields.get_mut("pattern").and_then(Value::as_object_mut) {
+                if let Some(expr) = pattern.get("spacing").and_then(Value::as_str) {
+                    let expr = params::rename_in(expr, &renamed);
+                    pattern.insert("spacing".to_owned(), Value::String(expr));
+                }
+            }
             if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                 fields.insert("id".to_owned(), Value::from(id.saturating_add(offset)));
             }
@@ -1391,10 +1402,12 @@ impl History {
                     .and_then(Value::as_array_mut)
                 {
                     for constraint in constraints {
-                        let param = constraint.get("param").and_then(Value::as_str);
-                        if let Some(new) = param.and_then(|p| renamed.get(p)).cloned() {
-                            if let Some(fields) = constraint.as_object_mut() {
-                                fields.insert("param".to_owned(), Value::String(new));
+                        for key in ["param", "driven_param"] {
+                            let param = constraint.get(key).and_then(Value::as_str);
+                            if let Some(new) = param.and_then(|p| renamed.get(p)).cloned() {
+                                if let Some(fields) = constraint.as_object_mut() {
+                                    fields.insert(key.to_owned(), Value::String(new));
+                                }
                             }
                         }
                     }
@@ -7970,6 +7983,34 @@ mod tests {
         assert_eq!(history.features[0]["id"], 13);
         assert_eq!(history.features[1]["pattern"]["path_sketch"], 13);
         assert_eq!(history.features[1]["pattern"]["path"], json!(["c1"]));
+    }
+
+    #[test]
+    fn a_path_pattern_keeps_its_sketch_and_measured_spacing_in_an_assembly() {
+        let mut history = History {
+            features: vec![
+                json!({"id":3,"type":"sketch","sketch":{"constraints":[
+                    {"id":"k1","type":"length","l":0,"value":5.0,"driven":true,
+                     "driven_param":"Copies_reach"}]}}),
+                json!({"id":4,"type":"pattern","pattern":{"type":"path","path_sketch":3,
+                    "path":["l1"],"count":"2","spacing":"Copies_reach"}}),
+                json!({"id":5,"type":"pattern","pattern":{"type":"path","path_sketch":3,
+                    "path":["l1"],"count":"2","spacing":"20 mm"}}),
+            ],
+            ..History::default()
+        };
+        assert!(history.folded_sketches().is_empty());
+        let mut taken = ["Copies_reach".to_owned()].into_iter().collect();
+        history.relocate(10, 2, "Part", &mut taken);
+        let measured = &history.features[0]["sketch"]["constraints"][0]["driven_param"];
+        assert_eq!(measured, "Part_Copies_reach");
+        assert_eq!(history.features[1]["pattern"]["path_sketch"], 13);
+        assert_eq!(
+            history.features[1]["pattern"]["spacing"],
+            "Part_Copies_reach"
+        );
+        assert_eq!(history.features[2]["pattern"]["spacing"], "20 mm");
+        assert!(taken.contains("Part_Copies_reach"));
     }
 
     #[test]

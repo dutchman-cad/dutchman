@@ -846,6 +846,10 @@ pub enum VersionGate {
     /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
     /// window.
     HollowCoil,
+    /// Driven sketch dimensions that publish their measured length under a name
+    /// (`driven_param`), which point patterns follow. New work, so it starts at the default target, inside the support
+    /// window; older targets keep the original geometry.
+    MeasuredDimension,
 }
 
 impl VersionGate {
@@ -896,7 +900,8 @@ impl VersionGate {
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
             | Self::DatumPointedHoleEnd
-            | Self::FlangeMaterialOutside => SolidCraftVersion::V0_69_0,
+            | Self::FlangeMaterialOutside
+            | Self::MeasuredDimension => SolidCraftVersion::V0_69_0,
         }
     }
 
