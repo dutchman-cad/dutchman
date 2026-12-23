@@ -1447,7 +1447,7 @@ mod option_tests {
                 vec!["isTappedThrough", "showTappedDepth", "isV2", "useTipDepth"],
             ),
             ("assignVariable", vec![], vec![], vec![]),
-            ("newSketch", vec![], vec!["disableImprinting"], vec![]),
+            ("newSketch", vec![], vec![], vec!["disableImprinting"]),
         ] {
             for key in used.into_iter().chain(inert) {
                 let feature =
