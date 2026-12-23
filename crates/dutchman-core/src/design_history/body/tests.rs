@@ -1955,6 +1955,22 @@ fn delete_and_move_resolve_only_proven_input_bodies() {
     );
     assert!(removed(&plan, vec![unread(7), unread(7)]).is_err());
     assert!(removed(&plan, vec![unread(7), unread(8)]).is_err());
+    // Two bodies went and the step picks one: either could be meant, so the reason stays.
+    plan.removed_bodies = [(
+        "consumer".to_owned(),
+        vec![
+            "test:model:body#1".to_owned(),
+            "test:model:body#2".to_owned(),
+        ],
+    )]
+    .into();
+    assert!(removed(&plan, vec![unread(7)])
+        .unwrap_err()
+        .contains("provide a resolved input body or face/edge witness"));
+    assert_eq!(
+        removed(&plan, vec![unread(7), unread(8)]).unwrap(),
+        json!(["test:model:body#1", "test:model:body#2"])
+    );
     plan.removed_bodies = [("consumer".to_owned(), vec!["test:model:body#9".to_owned()])].into();
     assert!(removed(&plan, vec![unread(7)]).is_err());
     let op = json!({"kind":"delete_bodies","value":{"retain":"keep_selected","native_options":{},"source_settings":{}}});
