@@ -7,7 +7,7 @@ use super::parameters::Binder;
 use super::sketch::Sketches;
 use super::{extent, Plan};
 
-type Projection = Result<(Value, Vec<String>), String>;
+pub(super) type Projection = Result<(Value, Vec<String>), String>;
 
 /// The model-history operation of a design operation, with the ids of the feature rows it
 /// reads. An operation outside the projected kinds, or one stating an operand not projected
@@ -116,6 +116,10 @@ fn project_operation(
     }
     if let Some(result) = plan.imported.get(feature) {
         return result.clone().map(|row| (row, Vec::new()));
+    }
+    if let Some(result) = super::whole_sketches::project(operation, feature, plan, sketches, binder)
+    {
+        return result;
     }
     match kind(operation) {
         Some("curve")
@@ -844,7 +848,7 @@ fn one_body_before(feature: &str, plan: &Plan) -> bool {
         let Some(operation) = row.pointer("/definition/operation") else {
             return false;
         };
-        if matches!(kind(operation), Some("sketch" | "datum")) {
+        if matches!(kind(operation), Some("sketch" | "datum")) || plan.constructions.contains(id) {
             continue;
         }
         match super::suppressed(row) {
@@ -920,6 +924,7 @@ fn other_components_may_build(feature: &str, plan: &Plan) -> bool {
     plan.split_out
         || plan.owners.iter().any(|(id, owner)| {
             Some(owner) != plan.owners.get(feature)
+                && !plan.constructions.contains(id)
                 && !matches!(
                     plan.features
                         .get(id)
@@ -957,10 +962,11 @@ pub(super) const OTHER_COMPONENTS: &str =
 /// of another component builds none, so it does not hide whose the saved bodies are.
 pub(super) fn one_component_builds(plan: &Plan) -> bool {
     let mut builders = plan.owners.iter().filter(|(id, _)| {
-        !matches!(
-            step_operation(id, plan).and_then(kind),
-            Some("sketch" | "datum")
-        )
+        !plan.constructions.contains(*id)
+            && !matches!(
+                step_operation(id, plan).and_then(kind),
+                Some("sketch" | "datum")
+            )
     });
     let first = builders.next().map(|(_, owner)| owner);
     builders.all(|(_, owner)| Some(owner) == first)
@@ -1009,7 +1015,7 @@ pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
 fn later_steps_keep_pieces(position: usize, plan: &Plan) -> bool {
     plan.positions
         .iter()
-        .filter(|(_, at)| **at > position)
+        .filter(|(id, at)| **at > position && !plan.constructions.contains(*id))
         .all(|(id, _)| {
             let Some(operation) = step_operation(id, plan) else {
                 return false;
@@ -1051,7 +1057,7 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
     for (id, _) in steps {
         let operation = step_operation(id, plan)?;
         // Sketches and datums cannot add a body, suppressed or not.
-        if matches!(kind(operation), Some("sketch" | "datum")) {
+        if matches!(kind(operation), Some("sketch" | "datum")) || plan.constructions.contains(id) {
             continue;
         }
         if super::suppressed(plan.features.get(id)?).ok()?? {
@@ -1087,7 +1093,7 @@ fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<&'p str> {
     let position = plan.positions.get(feature)?;
     let mut producer = None;
     for (id, at) in &plan.positions {
-        if id == feature {
+        if id == feature || plan.constructions.contains(id) {
             continue;
         }
         let row = plan.features.get(id)?;
@@ -1897,7 +1903,7 @@ fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     Ok(side)
 }
 
-fn extrude(
+pub(super) fn extrude(
     operation: &Value,
     feature: &str,
     plan: &Plan,
@@ -2034,6 +2040,27 @@ fn extrude(
         }
         Some(direction) => return Err(extrusion_direction_refusal(direction)),
     };
+    // Ends that a stored plane or vertex fixes become lengths before the span is read.
+    let frame = profile(operation.get("profile"), feature, plan, sketches)
+        .ok()
+        .and_then(|(sketch, _)| Some((sketches.origin(sketch)?, sketches.normal(sketch)?)));
+    let fixed = extent::fix_ends(operation, frame, reversed, binder, |selection| {
+        extent::faces(Some(selection), feature, plan)
+    })?;
+    let operation = match &fixed {
+        Some(fixed) => {
+            for (field, lost) in [
+                ("source_vertex_limit", fixed.vertex),
+                ("source_plane_limit", fixed.plane),
+            ] {
+                if lost {
+                    row.insert(field.to_owned(), json!(true));
+                }
+            }
+            &fixed.operation
+        }
+        None => operation,
+    };
     match operation.get("origin") {
         None => {}
         Some(origin) if kind(origin) == Some("profile_plane") => {
@@ -2087,11 +2114,8 @@ fn extrude(
         }
     }
     if let Some(span) = operation.get("span") {
-        let has_vertex = ["start", "end"]
-            .iter()
-            .any(|key| span.get(key).is_some_and(|v| kind(v) == Some("to_point")));
         let projected;
-        let span = if has_vertex {
+        let span = if extent::has_vertex(span) {
             if operation.get("draft").is_some()
                 || operation.get("origin") != Some(&json!({"kind":"profile_plane"}))
             {
@@ -2162,7 +2186,7 @@ fn extrude(
     Ok((json!({"kind": "extrude", "value": row}), dependencies))
 }
 
-fn revolve(
+pub(super) fn revolve(
     operation: &Value,
     feature: &str,
     plan: &Plan,
@@ -3239,7 +3263,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
 
 /// With no stored input state, a picked id names an edge of the final body only, so it cannot
 /// be joined to the body before the blend. Keep each pick's witness carrier, for the writer to
-/// find on the body it rebuilds. `None` unless every pick is a whole edge with a carrier.
+/// find on the body it rebuilds. A pick the source names but gives no geometry for is kept as
+/// unread beside the others, so the writer can count it and never takes the list for complete.
+/// `None` unless a pick has a carrier and every other one is a whole edge or unread.
 fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return None;
@@ -3252,8 +3278,15 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
         })?
         .as_array()
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
+    if picks.iter().all(unread_pick) {
+        return None;
+    }
     let mut edges = Vec::new();
     for pick in picks {
+        if unread_pick(pick) {
+            edges.push(json!({"unread": true}));
+            continue;
+        }
         if ["context", "domain"]
             .iter()
             .any(|key| pick.get(*key).is_some_and(|v| !v.is_null()))
@@ -3272,24 +3305,90 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
             }
             _ => return None,
         };
-        let curves = pick
-            .pointer("/witness/curves")?
-            .as_array()
-            .filter(|curves| !curves.is_empty())?;
-        let curve = match curves.as_slice() {
-            [curve] if matches!(kind(curve), Some("line" | "circle")) => curve,
+        let curves = pick.pointer("/witness/curves")?.as_array()?;
+        let mut edge = match curves.as_slice() {
+            [] => json!({"segment": segment_witness(pick)?}),
+            [curve] if kind(curve) == Some("circle") => {
+                let mut edge = json!({"curve":curve});
+                // An arc's ends tell it from another arc of the same circle.
+                if let (Some(row), Some(ends)) = (edge.as_object_mut(), arc_ends(pick)) {
+                    row.insert("ends".to_owned(), ends);
+                }
+                edge
+            }
+            [curve] if kind(curve) == Some("line") => json!({"curve":curve}),
             _ => return Some(Err(
                 "its edge witness is not a single line or circle carrier, which is not supported yet"
                     .to_owned(),
             )),
         };
-        let mut edge = json!({ "curve": curve });
         if let (Some(row), Some(producer)) = (edge.as_object_mut(), producer) {
             row.insert("feature".to_owned(), json!(producer));
         }
         edges.push(edge);
     }
     Some(Ok(json!({"kind":"carrier_edge","value":{"edges":edges}})))
+}
+
+/// Whether the source names a pick and states nothing else about it: no geometry, no entity it
+/// resolves to, and no part of one.
+fn unread_pick(pick: &Value) -> bool {
+    let stated = |key: &str| pick.get(key).is_some_and(|v| !v.is_null());
+    pick.get("target").and_then(kind) == Some("native")
+        && pick
+            .pointer("/target/value/within")
+            .is_none_or(Value::is_null)
+        && stated("native")
+        && !["context", "domain", "witness", "resolved", "resolution"]
+            .into_iter()
+            .any(stated)
+}
+
+/// The two finite ends an edge pick's witness states.
+fn arc_ends(pick: &Value) -> Option<Value> {
+    let ends = pick.pointer("/witness/endpoints")?;
+    let [start, end] = ends.as_array()?.as_slice() else {
+        return None;
+    };
+    vector(start)?
+        .into_iter()
+        .chain(vector(end)?)
+        .all(f64::is_finite)
+        .then(|| ends.clone())
+}
+
+// An empty curve list can still state a bounded straight edge, but only when
+// the direction independently agrees with its two finite, distinct endpoints.
+fn segment_witness(pick: &Value) -> Option<Value> {
+    let ends = pick.pointer("/witness/endpoints")?.as_array()?;
+    let [start, end] = ends.as_slice() else {
+        return None;
+    };
+    let a = vector(start)?;
+    let b = vector(end)?;
+    let d = vector(pick.pointer("/witness/direction")?)?;
+    if !a.iter().chain(&b).chain(&d).all(|v| v.is_finite()) {
+        return None;
+    }
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    let delta = [bx - ax, by - ay, bz - az];
+    let [dx, dy, dz] = delta;
+    let [ux, uy, uz] = d;
+    let length = dx.hypot(dy).hypot(dz);
+    let norm = ux.hypot(uy).hypot(uz);
+    if !length.is_finite() || !norm.is_finite() || length <= 1e-8 || norm <= 1e-12 {
+        return None;
+    }
+    let dot: f64 = delta
+        .iter()
+        .zip(d)
+        .map(|(a, b)| (a / length) * (b / norm))
+        .sum();
+    if (dot.abs() - 1.0).abs() > 1e-12 {
+        return None;
+    }
+    Some(json!({"start":start,"end":end}))
 }
 
 // Resolve only whole edges in the consumer's stored input state. A native name is
@@ -3615,6 +3714,85 @@ pub(super) fn without_no_effect_options(operation: &Value) -> (Value, Vec<&'stat
 #[cfg(test)]
 mod blend_tests {
     use super::*;
+
+    #[test]
+    fn segment_witnesses_require_finite_ends_and_parallel_direction() {
+        let mut pick = json!({"target":{"kind":"native","value":{}},"witness":{
+            "curves":[],"endpoints":[{"x":0.0,"y":0.0,"z":0.0},{"x":6.0,"y":0.0,"z":0.0}],
+            "direction":{"x":1.0,"y":0.0,"z":0.0}}});
+        let selection =
+            |pick: &Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+        for direction in [1.0, -1.0] {
+            pick["witness"]["direction"]["x"] = json!(direction);
+            let mapped = carrier_edges(&selection(&pick)).unwrap().unwrap();
+            assert_eq!(mapped["value"]["edges"][0]["segment"]["end"]["x"], 6.0);
+        }
+        pick["witness"]["direction"] = json!({"x":0.0,"y":1.0,"z":0.0});
+        assert!(carrier_edges(&selection(&pick)).is_none());
+        pick["witness"]["direction"] = json!({"x":1.0,"y":0.0,"z":0.0});
+        pick["witness"]["endpoints"][1] = pick["witness"]["endpoints"][0].clone();
+        assert!(carrier_edges(&selection(&pick)).is_none());
+        pick["witness"]["endpoints"] = json!([]);
+        assert!(carrier_edges(&selection(&pick)).is_none());
+    }
+
+    #[test]
+    fn an_edge_pick_without_geometry_is_counted_beside_the_ones_that_have_it() {
+        let selection =
+            |picks: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+        let line = json!({"target":{"kind":"native","value":{}},"witness":{
+            "curves":[],"endpoints":[{"x":0.0,"y":0.0,"z":0.0},{"x":6.0,"y":0.0,"z":0.0}],
+            "direction":{"x":1.0,"y":0.0,"z":0.0}}});
+        let stored = json!({"target":{"kind":"native","value":{}},"witness":{"curves":[
+            {"kind":"line","origin":{"x":0.0,"y":1.0,"z":0.0},
+                "direction":{"x":1.0,"y":0.0,"z":0.0}}]}});
+        let unread = json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"synthetic","value":{"kind":"integers","value":[7, 1]}}});
+        let edges = |picks: Value| {
+            let mapped = carrier_edges(&selection(picks)).unwrap().unwrap();
+            assert_eq!(mapped["kind"], "carrier_edge");
+            mapped["value"]["edges"].clone()
+        };
+        let mixed = edges(json!([line, unread]));
+        assert_eq!(mixed[0]["segment"]["end"]["x"], 6.0);
+        assert_eq!(mixed[1], json!({"unread": true}));
+        let beside = edges(json!([line, stored, unread]));
+        assert_eq!(beside[1]["curve"]["kind"], "line");
+        assert_eq!(beside[2], json!({"unread": true}));
+        // Nothing to find on the rebuilt body: the missing input state stays the reason.
+        assert!(carrier_edges(&selection(json!([unread]))).is_none());
+        // Anything else the source says of a pick is not an unread pick.
+        for (key, value) in [
+            ("context", json!({"kind":"synthetic"})),
+            ("resolved", json!([{"kind":"edge","value":"a"}])),
+            ("resolution", json!({"kind":"alias"})),
+        ] {
+            let mut stated = unread.clone();
+            stated[key] = value;
+            assert!(carrier_edges(&selection(json!([line, stated]))).is_none());
+        }
+        let mut unnamed = unread.clone();
+        unnamed.as_object_mut().unwrap().remove("native");
+        assert!(carrier_edges(&selection(json!([line, unnamed]))).is_none());
+        let mut scoped = unread;
+        scoped["target"]["value"]["within"] = json!({"kind":"feature","value":"producer"});
+        assert!(carrier_edges(&selection(json!([line, scoped]))).is_none());
+    }
+
+    #[test]
+    fn an_arc_pick_keeps_the_ends_its_witness_states() {
+        let circle = json!({"kind":"circle","center":{"x":0.0,"y":0.0,"z":0.0},
+            "axis":{"x":0.0,"y":0.0,"z":1.0},"radius":2.0});
+        let ends = json!([{"x":2.0,"y":0.0,"z":0.0},{"x":0.0,"y":2.0,"z":0.0}]);
+        let edge = |witness: Value| {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native","value":{}},"witness":witness}]}});
+            carrier_edges(&selection).unwrap().unwrap()["value"]["edges"][0].clone()
+        };
+        let arc = edge(json!({"curves":[circle],"endpoints":ends}));
+        assert_eq!(arc, json!({"curve":circle,"ends":ends}));
+        assert_eq!(edge(json!({"curves":[circle]})), json!({"curve":circle}));
+    }
 
     #[test]
     fn a_proven_native_edge_list_retains_every_input_member() {

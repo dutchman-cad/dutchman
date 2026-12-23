@@ -1,0 +1,247 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::super::infer::Measure;
+use super::*;
+use crate::verify::StoredBody;
+use dutchman_core::{FeatureOutcome, InferredAgainst};
+
+fn next() -> Value {
+    json!({"termination": {"kind": "through_next"}, "draft": 0.0})
+}
+
+fn one_sided(op: &str) -> Value {
+    json!({"op": op, "extent": {"kind": "one_sided", "side": next()}})
+}
+
+fn through_all(model: &Value, definition: &Value) -> Result<Option<Value>, String> {
+    as_through_all(&json!({"id": "cut"}), definition, &Context::testing(model))
+}
+
+#[test]
+fn only_a_cut_with_no_stored_input_runs_through_all() {
+    let bare = json!({});
+    let all = through_all(&bare, &one_sided("cut")).unwrap().unwrap();
+    assert_eq!(
+        all["extent"]["side"],
+        json!({"termination": {"kind": "through_all"}, "draft": 0.0})
+    );
+
+    let mut blind = one_sided("cut");
+    blind["extent"]["side"]["termination"] = json!({"kind": "blind", "length": 3.0});
+    assert_eq!(through_all(&bare, &blind), Ok(None));
+    let mut sheet = one_sided("cut");
+    sheet["solid"] = json!(false);
+    assert_eq!(through_all(&bare, &sheet), Ok(None));
+    for op in ["new_body", "intersect"] {
+        assert_eq!(through_all(&bare, &one_sided(op)), Ok(None), "{op}");
+    }
+
+    // A stored input proves the first face of a closed profile, not that of an open one.
+    let stated = json!({"feature_input_topologies": [{"id": "input", "input_of": "cut"}]});
+    assert_eq!(through_all(&stated, &one_sided("cut")), Ok(None));
+    let mut open = one_sided("cut");
+    open["open_side"] = json!("left");
+    assert!(through_all(&stated, &open).unwrap().is_some());
+}
+
+#[test]
+fn each_side_that_ends_at_the_next_face_runs_through_all() {
+    let blind = json!({"termination": {"kind": "blind", "length": 3.0}});
+    let all = json!({"termination": {"kind": "through_all"}, "draft": 0.0});
+    for (first, second, want) in [
+        (next(), next(), [all.clone(), all.clone()]),
+        (next(), blind.clone(), [all.clone(), blind.clone()]),
+        (blind.clone(), next(), [blind.clone(), all.clone()]),
+    ] {
+        let definition = json!({"op": "cut",
+            "extent": {"kind": "two_sided", "first": first, "second": second}});
+        let got = through_all(&json!({}), &definition).unwrap().unwrap();
+        assert_eq!(got["extent"]["first"], want[0]);
+        assert_eq!(got["extent"]["second"], want[1]);
+    }
+}
+
+#[test]
+fn a_join_to_the_next_face_names_why_it_never_runs_through_all() {
+    let why = through_all(&json!({}), &one_sided("join")).unwrap_err();
+    assert!(why.contains("a join to the next face"), "{why}");
+    assert!(why.contains("add material past that face"), "{why}");
+}
+
+#[test]
+fn an_older_target_names_the_release_it_needs() {
+    let model = json!({});
+    let mut ctx = Context::testing(&model);
+    ctx.target_version = "0.59.0".parse().unwrap();
+    let feature = json!({"id": "cut"});
+    let why = as_through_all(&feature, &one_sided("cut"), &ctx).unwrap_err();
+    assert!(why.contains("requires SolidCraft 0.60"), "{why}");
+}
+
+fn row(kind: &str) -> FeatureOutcome {
+    FeatureOutcome {
+        source_id: None,
+        selected_face_ids: Vec::new(),
+        fillet_order_evidence: None,
+        blend_diagnostics: Vec::new(),
+        output: Default::default(),
+        name: None,
+        kind: kind.to_owned(),
+        status: FeatureStatus::Mapped,
+        reason: None,
+        ordinal: None,
+        variant: None,
+        profile_unverified: false,
+        body_unchecked: false,
+        reapplied: false,
+        final_body: false,
+        inferred: None,
+    }
+}
+
+/// A base, one cut to the next face for each name in `cuts`, and a fillet when `later`.
+fn mapping(cuts: &[&str], later: bool) -> Mapping {
+    let mut features = vec![json!({"id": 1, "type": "extrude", "name": "Base"})];
+    let mut history = History::default();
+    history.sources.insert(1, 0);
+    for (at, name) in cuts.iter().enumerate() {
+        let id = at as u64 + 2;
+        features.push(json!({"id": id, "type": "extrude", "operation": "cut", "name": name}));
+        history.sources.insert(id, at + 1);
+        history.next_ends.insert(id, format!("feature \"{name}\""));
+    }
+    if later {
+        let id = features.len() as u64 + 1;
+        history.sources.insert(id, features.len());
+        features.push(json!({"id": id, "type": "fillet", "name": "Round"}));
+    }
+    let rows = features
+        .iter()
+        .map(|feature| row(feature["type"].as_str().unwrap()))
+        .collect();
+    history.features = features;
+    Mapping {
+        notes: Default::default(),
+        result: Ok(history),
+        features: rows,
+        references: Default::default(),
+        keep_sketches: true,
+        withdrawn: Vec::new(),
+    }
+}
+
+fn matches() -> Result<Fit, String> {
+    Ok(Fit::Matches(Measure {
+        against: InferredAgainst::OriginalShape,
+        deviation: None,
+    }))
+}
+
+/// Proves `mapping` with `fit` as every comparison, and gives the comparisons asked for.
+fn proven(mapping: &mut Mapping, fit: Result<Fit, String>) -> Vec<(u64, bool)> {
+    let mut asked = Vec::new();
+    prove(mapping, &mut |_, id, finished, check| {
+        assert_eq!(check, ResultCheck::NextCut);
+        asked.push((id, finished));
+        fit.clone()
+    });
+    asked
+}
+
+fn names(mapping: &Mapping) -> Vec<&str> {
+    let features = &mapping.result.as_ref().unwrap().features;
+    features.iter().filter_map(|f| f["name"].as_str()).collect()
+}
+
+#[test]
+fn a_cut_through_one_wall_stays_and_the_report_says_the_link_is_gone() {
+    let mut mapping = mapping(&["Slot"], false);
+    assert_eq!(proven(&mut mapping, matches()), [(2, true)]);
+    assert_eq!(names(&mapping), ["Base", "Slot"]);
+    assert!(mapping.result.as_ref().unwrap().stop.is_none());
+    let note = &mapping.notes.losses()[0];
+    assert_eq!(note.code.as_deref(), Some("history/next-end-as-all"));
+    assert_eq!(note.severity, Severity::Info);
+    assert!(note.detail.contains("runs through everything"));
+    assert!(note.detail.contains("link to the next face is not kept"));
+}
+
+#[test]
+fn a_cut_through_the_first_of_two_walls_stops_the_history() {
+    let differs = Ok(Fit::Differs(
+        "a body's volume is 80 mm³, not 90 mm³".to_owned(),
+    ));
+    let mut mapping = mapping(&["Slot"], false);
+    assert_eq!(proven(&mut mapping, differs), [(2, true)]);
+    assert_eq!(names(&mapping), ["Base"]);
+    assert_eq!(mapping.features[1].status, FeatureStatus::Blocked);
+    let why = mapping.features[1].reason.as_deref().unwrap();
+    assert!(
+        why.contains("other material lies behind the first face: a body's volume"),
+        "{why}"
+    );
+    assert!(mapping.notes.losses().is_empty());
+}
+
+#[test]
+fn all_cuts_share_one_comparison_of_the_finished_body() {
+    let mut kept = mapping(&["Slot", "Notch"], true);
+    // The comparison is of the last step, so it covers every later one.
+    assert_eq!(proven(&mut kept, matches()), [(4, true)]);
+    assert_eq!(names(&kept), ["Base", "Slot", "Notch", "Round"]);
+    assert_eq!(kept.notes.losses().len(), 2);
+
+    let mut stopped = mapping(&["Slot", "Notch"], true);
+    proven(&mut stopped, Ok(Fit::Differs("a body's area".to_owned())));
+    assert_eq!(names(&stopped), ["Base"]);
+    let why = stopped.features[1].reason.as_deref().unwrap();
+    assert!(why.contains("or another step differs"), "{why}");
+}
+
+#[test]
+fn a_cut_that_cannot_be_compared_is_not_kept() {
+    for fit in [Ok(Fit::Unknown), Err("no SolidCraft".to_owned())] {
+        let mut mapping = mapping(&["Slot"], false);
+        proven(&mut mapping, fit);
+        assert_eq!(names(&mapping), ["Base"]);
+        let why = mapping.features[1].reason.as_deref().unwrap();
+        assert!(why.contains("could not be compared"), "{why}");
+    }
+    // A later step that SolidCraft cannot rebuild says nothing about material behind the cut.
+    let failed = Ok(Fit::Differs("feature \"Round\" failed: no edge".to_owned()));
+    let mut mapping = mapping(&["Slot"], true);
+    proven(&mut mapping, failed);
+    let why = mapping.features[1].reason.as_deref().unwrap();
+    assert!(!why.contains("other material"), "{why}");
+}
+
+#[test]
+fn a_stopped_history_needs_the_bodies_stored_after_the_cut() {
+    let body = |volume| StoredBody {
+        lengths: None,
+        center: [0.0; 3],
+        exact: true,
+        volume,
+        faces: None,
+    };
+    let stopped = |volume: Option<Option<f64>>| {
+        let mut mapping = mapping(&["Slot"], false);
+        let history = mapping.result.as_mut().unwrap();
+        history.stop = Some("a later step".to_owned());
+        if let Some(volume) = volume {
+            history.stored_bodies.insert(2, vec![body(volume)]);
+        }
+        mapping
+    };
+    // No stored body, or one with only its place: nothing to compare the material with.
+    for stored in [None, Some(None)] {
+        let mut mapping = stopped(stored);
+        assert!(proven(&mut mapping, matches()).is_empty());
+        assert_eq!(names(&mapping), ["Base"]);
+        let why = mapping.features[1].reason.as_deref().unwrap();
+        assert!(why.contains("stops at a later step"), "{why}");
+    }
+    let mut mapping = stopped(Some(Some(90.0)));
+    assert_eq!(proven(&mut mapping, matches()), [(2, false)]);
+    assert_eq!(names(&mapping), ["Base", "Slot"]);
+}

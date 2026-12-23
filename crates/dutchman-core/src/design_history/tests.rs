@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 
 use super::ops::{refuse_stated, EXTRUDE_KEYS, REVOLVE_KEYS};
 use super::{
-    Projected, CODE_CONSTRUCTION, CODE_DECLINED, CODE_FEATURE, CODE_PROJECTED, CODE_ROLLED_BACK,
+    Projected, CODE_CONSTRUCTION, CODE_DECLINED, CODE_FEATURE, CODE_PLANE_LIMIT_FIXED,
+    CODE_PROJECTED, CODE_ROLLED_BACK,
 };
 use crate::Report;
 
@@ -364,6 +365,41 @@ fn the_extents_the_design_states_become_the_extents_the_mapper_reads() {
         assert_eq!(extrude["direction"]["kind"], direction, "{span}");
         assert_eq!(operation(&rows[1])["kind"], "extrude");
     }
+}
+
+#[test]
+fn a_symmetric_extrusion_to_a_vertex_becomes_a_fixed_length_and_says_so() {
+    let to_vertex = |z: f64| {
+        json!({"kind":"symmetric","limit":{"kind":"to_point","value":{"inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{"kind":"native"},
+                    "witness":{"point":{"x":2.0,"y":3.0,"z":z},"curves":[]}}]}}}
+        }],"after":[],"resolved_in":{}}}})
+    };
+    for z in [6.0, -6.0] {
+        let mut ir = block(Some(to_vertex(z)));
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let value = &operation(&rows(&ir)[1])["value"];
+        assert_eq!(
+            value["extent"],
+            json!({"kind":"symmetric","side":{"termination":{"kind":"blind","length":12.0}}})
+        );
+        assert!(value.get("source_vertex_limit").is_none());
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("ended at a vertex")));
+    }
+    let mut ir = block(Some(to_vertex(0.0)));
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert_eq!(operation(&rows(&ir)[1])["kind"], "native");
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("lies on the sketch plane")));
 }
 
 #[test]
@@ -1210,6 +1246,106 @@ fn creo_datum_provenance_converts_with_an_info_note() {
     assert!(notes[0].detail.contains("creo:parents"));
     assert!(notes[0].detail.contains("creo:parent_feature_ids"));
     assert!(notes[0].detail.contains("creo:schema_class"));
+}
+
+#[test]
+fn an_extrude_to_a_constructed_plane_ends_at_its_stored_position_with_a_note() {
+    let plane = |after: Value| {
+        json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"to_plane","value":{
+            "inputs":[],"after":after,"resolved_in":{},"resolved":{"origin":xyz([0.0, 0.0, 8.0]),
+            "normal":xyz([0.0, 0.0, 1.0]),"x_axis":xyz([1.0, 0.0, 0.0])}}}})
+    };
+    let moved = json!([{"kind":"translate","value":{"axis":"z",
+        "distance":{"kind":"literal","value":2.0}}}]);
+    for (after, noted) in [(moved, true), (json!([]), false)] {
+        let mut ir = design_only(
+            vec![feature(
+                1,
+                "Block",
+                extrude(1, Some(plane(after)), new_body()),
+            )],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let mut report = Report::default();
+        assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+        let rows = rows(&ir);
+        let row = rows
+            .iter()
+            .find(|row| operation(row)["kind"] == "extrude")
+            .unwrap();
+        assert_eq!(
+            operation(row)["value"]["extent"]["side"]["termination"]["plane"]["origin"]["z"],
+            8.0
+        );
+        assert_eq!(
+            codes(&report).contains(&CODE_PLANE_LIMIT_FIXED.to_owned()),
+            noted
+        );
+    }
+}
+
+/// An end at a plane parallel to the sketch, at height `z`.
+fn to_plane(z: f64) -> Value {
+    json!({"kind":"to_plane","value":{"inputs":[],"after":[],"resolved_in":{},
+        "resolved":{"origin":xyz([1.0, 2.0, z]),"normal":xyz([0.0, 0.0, 1.0]),
+            "x_axis":xyz([1.0, 0.0, 0.0])}}})
+}
+
+#[test]
+fn stored_planes_on_one_side_of_the_sketch_become_a_slab_with_a_note() {
+    let length = |v: f64| json!({"termination":{"kind":"blind","length":v}});
+    for (start, end, extent, direction, begin) in [
+        // From 3 to 8 mm ahead: 5 mm of material.
+        (
+            to_plane(3.0),
+            to_plane(8.0),
+            json!({"kind":"two_sided","first":length(8.0),"second":length(-3.0)}),
+            "profile_normal",
+            json!({"kind":"profile_plane"}),
+        ),
+        // From 8 to 3 mm behind: 5 mm of material.
+        (
+            to_plane(-8.0),
+            to_plane(-3.0),
+            json!({"kind":"two_sided","first":length(8.0),"second":length(-3.0)}),
+            "reversed_profile_normal",
+            json!({"kind":"profile_plane"}),
+        ),
+        // From 3 mm ahead through the whole part.
+        (
+            to_plane(3.0),
+            json!({"kind":"through_all"}),
+            json!({"kind":"one_sided","side":{"termination":{"kind":"through_all"}}}),
+            "profile_normal",
+            json!({"kind":"offset_profile_plane","offset":3.0}),
+        ),
+    ] {
+        let mut ir = block(Some(json!({"kind":"between","start":start,"end":end})));
+        let mut report = Report::default();
+        assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+        let rows = rows(&ir);
+        let value = &operation(&rows[1])["value"];
+        assert_eq!(value["extent"], extent);
+        assert_eq!(value["direction"]["kind"], direction);
+        assert_eq!(value["start"], begin);
+        assert!(value.get("source_plane_limit").is_none());
+        let notes = codes(&report);
+        let notes = notes.iter().filter(|code| *code == CODE_PLANE_LIMIT_FIXED);
+        assert_eq!(notes.count(), 1);
+    }
+}
+
+#[test]
+fn a_symmetric_extrude_to_a_plane_becomes_a_fixed_length_with_a_note() {
+    let mut ir = block(Some(json!({"kind":"symmetric","limit":to_plane(-6.0)})));
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+    assert_eq!(
+        operation(&rows(&ir)[1])["value"]["extent"],
+        json!({"kind":"symmetric","side":{"termination":{"kind":"blind","length":12.0}}})
+    );
+    assert!(codes(&report).contains(&CODE_PLANE_LIMIT_FIXED.to_owned()));
 }
 
 #[test]

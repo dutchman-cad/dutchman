@@ -80,6 +80,14 @@ A reference plane keeps its stored position. When the file also names how the pl
 is written as a fixed plane and the Info code `design-history/option-ignored` says that the link
 to what it was made from is not kept. Any other source option on a plane is refused by name.
 
+## Construction surfaces
+
+Solid Edge lists construction surfaces between the solid features. An offset surface that no
+later step uses is left out with an Info note, and the history goes on after it. A step that
+uses the surface stops the history, and its reason names the surface. Other construction steps
+still stop the history until cadmpeg states that they make a construction body only. See
+[Feature history](history.md) for the full rule.
+
 ## Resolved hole history
 
 When cadmpeg supplies holes in shared model history, Dutchman uses the same hole
@@ -103,6 +111,11 @@ and chamfer dimensions into the shared history mapper. Named edges selected at t
 input are bound only to that feature's unique historical input topology. The existing
 SolidCraft replay must still prove the selected edges before a blend is kept editable;
 final-body edges are never substituted for missing input geometry.
+
+A Solid Edge file stores no body for each step, so an input topology never comes for it. Its
+rounds and chamfers use the stored straight edge, circle, or arc of each picked edge instead,
+found on the body SolidCraft rebuilds before the blend. If some picks can't be read, the round
+is kept only when the finished part matches the original; see [History](history.md).
 
 Vertex setbacks are not supported yet and receive a named refusal, keeping the stored
 geometry. Variable rounds require a proven chain direction and are refused without it.
@@ -146,8 +159,27 @@ An extrusion that ends at a vertex becomes a fixed length, measured from the
 profile plane to the stored point, and the report says so. It is not rebuilt
 when the point lies on the profile plane or on the other side of it, when the
 limit names more than one point, or when the limit has an offset or a taper. An
-extrusion can run to the next face on one side or on both.
+extrusion can run to the next face on one side or on both. A cut to the next face with no
+stored body before it becomes a cut through everything when the stored result or the finished
+body proves that both give the same shape, and the report says that the link to the face is
+not kept. A join like that stops the history with a reason.
+
+An extrusion that runs to both sides of its sketch and names one vertex reaches
+that vertex on one side and goes equally far on the other. It becomes a fixed
+length of twice the distance from the profile plane to the point, whichever side
+the point is on, and the report says so.
 
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+An extrude or a revolve over several whole sketches in one plane becomes one sweep for each
+sketch. See [Profiles from several whole sketches](history.md#profiles-from-several-whole-sketches)
+for the operations and ends that this covers. Sketches with open profiles are included.
+
+An extrude that ends at a constructed reference plane uses the stored position of the plane,
+and the report says that the link is not kept.
+
+Two ends on the same side of the sketch, at planes, vertices, or lengths, become the slab
+between their stored positions. See [history](history.md) for the other
+pairs of ends.
