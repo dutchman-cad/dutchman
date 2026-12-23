@@ -1774,12 +1774,14 @@ mod tests {
         let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
         wire["geometry"]["surfaces"][0]["geometry"] = surface;
         let model = Model {
-            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
             fidelity: None,
             name: "Synthetic cover".into(),
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             assembly: None,
