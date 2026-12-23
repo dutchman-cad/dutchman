@@ -2266,7 +2266,8 @@ impl<'a> StateIndex<'a> {
             (None, None) => return None,
         };
         if evaluation.status != EvaluationStatus::Current {
-            return None;
+            // The list of bodies of a state at this very place is still taken.
+            return self.input_bodies(feature);
         }
         let state = self.resolve(evaluation)?;
         let records = state.state.records();

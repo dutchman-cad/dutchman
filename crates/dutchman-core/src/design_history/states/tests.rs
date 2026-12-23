@@ -3706,18 +3706,30 @@ fn a_move_after_an_unstored_change_or_an_unsure_state_is_refused() {
         messages.contains("its input topology is missing"),
         "{messages}"
     );
-    // Two states at one place, and a state that is out of date, prove nothing either.
-    for twice in [true, false] {
-        let (row, _) = moved_after(vec![sketch_feature(2)], &native_cube(), &to, |records| {
-            let mut first = state(1, 1, records);
-            if twice {
-                return vec![first, state(2, 1, records)];
-            }
-            first["status"] = json!("stale");
-            vec![first]
-        });
-        assert_ne!(row["kind"], "move_body", "{row}");
-    }
+    // Two states at one place prove nothing either.
+    let (row, _) = moved_after(vec![sketch_feature(2)], &native_cube(), &to, |records| {
+        vec![state(1, 1, records), state(2, 1, records)]
+    });
+    assert_ne!(row["kind"], "move_body", "{row}");
+    // A state that is out of date at another place is not carried to the Move.
+    let (row, _) = moved_after(vec![sketch_feature(2)], &native_cube(), &to, |records| {
+        let mut first = state(1, 1, records);
+        first["status"] = json!("stale");
+        vec![first]
+    });
+    assert_ne!(row["kind"], "move_body", "{row}");
+}
+
+#[test]
+fn a_move_takes_the_bodies_of_an_out_of_date_state_at_its_own_place() {
+    let to = construction(xyz([3.0, 0.0, 0.0]));
+    // With no step between them, the state after the first step stands right before the Move.
+    let (row, messages) = moved_after(Vec::new(), &native_cube(), &to, |records| {
+        let mut first = state(1, 1, records);
+        first["status"] = json!("stale");
+        vec![first]
+    });
+    assert_eq!(row["kind"], "move_body", "{row} {messages}");
 }
 
 /// The records of `earlier` renamed to `name` and placed `x` along X.
