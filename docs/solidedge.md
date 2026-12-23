@@ -237,3 +237,6 @@ and the report says that the link is not kept.
 Two ends on the same side of the sketch, at planes, vertices, or lengths, become the slab
 between their stored positions. See [history](history.md) for the other
 pairs of ends.
+
+A thin wall rebuilds as a shell when each open face lies on a plane that finds exactly one face
+of the rebuilt body. If the file has an open face that is not read, the step is not mapped.
