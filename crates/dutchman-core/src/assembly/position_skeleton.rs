@@ -83,8 +83,7 @@ impl<'a> Skeleton<'a> {
             &frame_paths,
             &frame_worlds,
             &inserted,
-            // Every occurrence has a path here, whether or not it is written later.
-            &Stated::default(),
+            &Stated::read(&occurrences, worlds.clone()),
         );
         let unchecked = framed
             .iter()

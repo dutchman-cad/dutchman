@@ -304,15 +304,28 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the placed row `id` is a use of the source occurrence `original`: that occurrence, or
-/// it again in another copy of the component that holds it (see `Products::fresh_id`).
-pub(super) fn is_use_of(id: &str, original: &str) -> bool {
-    id == original
-        || id.starts_with('[')
-            && id
-                .rsplit_once("]:")
-                .and_then(|(pair, _)| serde_json::from_str::<Value>(&format!("{pair}]")).ok())
-                .is_some_and(|pair| pair.get(0).and_then(Value::as_str) == Some(original))
+/// The placed rows that are a source occurrence: that occurrence, or it again in another copy of
+/// the component that holds it (see `Products::fresh_id`).
+pub(super) struct Uses<'a> {
+    original: &'a str,
+    /// What the ids of its other uses start with.
+    again: String,
+}
+
+impl<'a> Uses<'a> {
+    pub(super) fn of(original: &'a str) -> Self {
+        Self {
+            original,
+            again: format!("[{},", json!(original)),
+        }
+    }
+
+    pub(super) fn include(&self, id: &str) -> bool {
+        id == self.original
+            || id.starts_with(&self.again)
+                // A joint alias is such an id with a native key after it.
+                && id.rsplit_once("]:").is_some_and(|(_, key)| !key.contains('#'))
+    }
 }
 
 /// Marks a placed row whose occurrence states no transform, its overrides included.
@@ -547,8 +560,10 @@ mod tests {
             };
             let (first, second) = (tree.fresh_id(original), tree.fresh_id(original));
             assert_ne!(first, second);
-            assert!(is_use_of(&first, original) && is_use_of(&second, original));
-            assert!(!is_use_of(&second, "f3d:model:occurrence#b"));
+            let uses = Uses::of(original);
+            assert!(uses.include(&first) && uses.include(&second));
+            assert!(!uses.include(&format!("{second}#GUID")));
+            assert!(!Uses::of("f3d:model:occurrence#b").include(&second));
         }
     }
 
