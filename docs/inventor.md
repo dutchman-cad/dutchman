@@ -341,5 +341,5 @@ stored state after that feature must hold exactly one new body, and the input of
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
 bodies as well, a Boolean on only some of them stays refused. A Boolean or hole that names several
-features whose bodies cannot be told apart still maps when the names account for every input body
-(docs/history.md).
+features whose bodies cannot be told apart still maps when each of them states a new body and the
+stored states show exactly one for each name and no other input body (docs/history.md).

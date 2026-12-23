@@ -775,7 +775,7 @@ impl<'a> StateIndex<'a> {
         let mut members: Vec<&str> = Vec::new();
         let mut previous = "";
         for (_, id, place) in order {
-            if !scope.is_some_and(|scope| std::ptr::eq(scope, place.scope)) {
+            if scope.is_none_or(|scope| !std::ptr::eq(scope, place.scope)) {
                 scope = Some(place.scope);
                 start = None;
                 members.clear();
@@ -820,6 +820,38 @@ impl<'a> StateIndex<'a> {
             previous = id;
         }
         windows
+    }
+
+    /// The features that can change a body between the stored state `feature`'s input is read
+    /// from and `feature` itself. The nearest earlier state stands for the input when none is
+    /// stored right before the feature, so a body these features add is missing from it.
+    pub(super) fn changers_since_input(&self, feature: &str) -> Option<Vec<String>> {
+        let place = self.outputs.places.get(feature)?;
+        let rank = self.outputs.positions.get(&place.before)?;
+        let states = self
+            .scope_evaluations
+            .get(place.scope.definition.as_str())
+            .unwrap_or(&self.input_evaluations);
+        let (stored, _) = states.range(..=*rank).next_back()?;
+        if stored == rank {
+            return Some(Vec::new());
+        }
+        Some(
+            self.outputs
+                .places
+                .iter()
+                .filter(|(id, other)| {
+                    std::ptr::eq(other.scope, place.scope)
+                        && !self.outputs.bodyless.contains(id.as_str())
+                        && self
+                            .outputs
+                            .positions
+                            .get(&other.after)
+                            .is_some_and(|after| after > stored && after <= rank)
+                })
+                .map(|(id, _)| id.clone())
+                .collect(),
+        )
     }
 
     /// Counts of the stored model bodies immediately before and after a feature.

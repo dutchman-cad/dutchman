@@ -506,6 +506,14 @@ fn match_producers(
             held.len()
         ));
     }
+    // An unnamed body made after the stored input state would be combined as well.
+    if !plan
+        .target_gaps
+        .get(feature)
+        .is_some_and(|changers| changers.iter().all(|id| keeps_body_count(id, plan)))
+    {
+        return Err("a feature after the last stored state can have added or removed a body, so its named target bodies are not proven to be all of them".into());
+    }
     let mut bodies: BTreeSet<&str> = BTreeSet::new();
     let mut windows = BTreeSet::new();
     for &producer in producers {

@@ -365,6 +365,7 @@ fn unknown_producers(count: usize, bodies: &[&str], held: &[&str]) -> Plan {
     }
     plan.positions.insert("consumer".into(), count);
     plan.positions.insert("later".into(), count + 1);
+    plan.target_gaps.insert("consumer".into(), Vec::new());
     plan.input_topologies = vec![json!({"id":"input","input_of":"consumer","bodies":held})];
     plan
 }
@@ -470,6 +471,24 @@ fn a_known_producer_counts_beside_one_that_is_not() {
     plan.target_producers
         .insert("known".into(), vec!["gone".into()]);
     assert_refused(&plan, &["known", "p0"], "consumed it");
+}
+
+#[test]
+fn a_body_added_after_the_stored_input_state_stops_the_match() {
+    let two: &[&str] = &["a", "b"];
+    let mut plan = unknown_producers(2, two, two);
+    plan.target_gaps
+        .insert("consumer".into(), vec!["between".into()]);
+    plan.features.insert("between".into(), new_body_feature());
+    assert_refused(&plan, &["p0", "p1"], "after the last stored state");
+    plan.features.insert(
+        "between".into(),
+        json!({"definition":{"operation":{"kind":"fillet","value":{}}}}),
+    );
+    every_body(&plan, &["p0", "p1"]).unwrap();
+    // Without the place of the input state nothing is known about the features before it.
+    plan.target_gaps.clear();
+    assert_refused(&plan, &["p0", "p1"], "after the last stored state");
 }
 
 #[test]

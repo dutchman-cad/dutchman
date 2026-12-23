@@ -1138,6 +1138,8 @@ fn a_body_window_lists_what_appeared_between_two_stored_states() {
         assert_eq!(window.stored_after, second);
     }
 
+    assert_eq!(index.changers_since_input(&feature_id(3)), Some(Vec::new()));
+
     // A stored state between the two features separates them.
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     let one = elsewhere(&ir);
@@ -1157,4 +1159,18 @@ fn a_body_window_lists_what_appeared_between_two_stored_states() {
         .body_windows(&std::collections::BTreeSet::new())
         .is_empty());
     assert_eq!(index.resolve_calls.get(), 0);
+}
+
+#[test]
+fn features_after_the_stored_input_state_are_listed() {
+    let ir = both_named("cut");
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &elsewhere(&ir))]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index.changers_since_input(&feature_id(3)),
+        Some(vec![feature_id(2)])
+    );
+    assert_eq!(index.changers_since_input(&feature_id(1)), None);
 }

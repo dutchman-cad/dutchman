@@ -684,6 +684,9 @@ struct Plan {
     target_producers: BTreeMap<String, Vec<String>>,
     /// The bodies that appeared around each of those features, when its own result does not tell.
     target_windows: BTreeMap<String, std::rc::Rc<states::BodyWindow>>,
+    /// The features that can have changed a body since the stored input state of each feature
+    /// that names its targets by other features.
+    target_gaps: BTreeMap<String, Vec<String>>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
@@ -721,20 +724,25 @@ impl Plan {
 
     /// Reads the stored result of every feature that a Boolean or hole target names.
     fn collect_target_producers(&mut self, index: &states::StateIndex<'_>) {
-        let named: BTreeSet<&str> = self
-            .features
-            .values()
-            .flat_map(|feature| {
-                [
-                    "/definition/operation/value/output/boolean/targets/picks/value",
-                    "/definition/operation/value/targets/picks/value",
-                ]
-                .into_iter()
-                .filter_map(|path| feature.pointer(path)?.as_array())
-            })
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        for (id, feature) in &self.features {
+            let mut producers = [
+                "/definition/operation/value/output/boolean/targets/picks/value",
+                "/definition/operation/value/targets/picks/value",
+            ]
+            .into_iter()
+            .filter_map(|path| feature.pointer(path)?.as_array())
             .flatten()
             .filter_map(body::named_feature)
-            .collect();
+            .peekable();
+            if producers.peek().is_none() {
+                continue;
+            }
+            named.extend(producers);
+            if let Some(changers) = index.changers_since_input(id) {
+                self.target_gaps.insert(id.clone(), changers);
+            }
+        }
         self.target_windows = index.body_windows(&named);
         self.target_producers = named
             .into_iter()
@@ -839,6 +847,7 @@ impl Plan {
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             target_windows: BTreeMap::new(),
+            target_gaps: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             references: BTreeMap::new(),

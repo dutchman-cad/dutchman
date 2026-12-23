@@ -275,7 +275,8 @@ each make a body), the feature still maps if all of this holds:
 - between the stored states around those features, no other feature can add or remove a body
   (sketches, datums, fillets, chamfers, threads and suppressed features cannot);
 - those states show exactly one new body for each named feature;
-- together these bodies are every body the feature has to work on.
+- together these bodies are every body the feature has to work on, and no feature after the last
+  stored state can have added or removed one.
 
 It is then written without a target list. Otherwise the history stops at the feature and the report
 says why. An operation that needs one particular body is not mapped from such a match, because
