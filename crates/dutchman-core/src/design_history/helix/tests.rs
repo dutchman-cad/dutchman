@@ -206,19 +206,27 @@ fn resolved_region_keeps_earlier_sketch_and_suppression_guards() {
         Some("test:model:sketch#s")
     )
     .is_err());
-    let suppressed = json!({"suppressed":true});
-    let earlier = BTreeMap::from([("sketch-owner", &suppressed)]);
-    assert_eq!(
-        normalize(
-            operation,
-            &sketches,
-            &earlier,
-            &binder,
-            Some("test:model:sketch#s")
-        )
-        .unwrap_err(),
-        "its helix profile is suppressed"
-    );
+    for (state, reason) in [
+        (json!({"kind":"literal","value":true}), "its helix profile is suppressed"),
+        (
+            json!({"kind":"parameter","value":"test:design:parameter#1"}),
+            "its helix profile cannot be used: its suppression is bound to a parameter, which is not projected yet",
+        ),
+    ] {
+        let owner = json!({"suppressed":state});
+        let earlier = BTreeMap::from([("sketch-owner", &owner)]);
+        assert_eq!(
+            normalize(
+                operation,
+                &sketches,
+                &earlier,
+                &binder,
+                Some("test:model:sketch#s")
+            )
+            .unwrap_err(),
+            reason
+        );
+    }
 }
 
 #[test]

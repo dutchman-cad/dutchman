@@ -125,9 +125,7 @@ pub(super) fn sweep(
             || plan
                 .features
                 .get(path_id)
-                .and_then(|r| r.get("suppressed"))
-                .and_then(Value::as_bool)
-                == Some(true)
+                .is_some_and(|row| !matches!(super::suppressed(row), Ok(None | Some(false))))
         {
             return Err("its helix path is not available at input".into());
         }
@@ -391,7 +389,10 @@ fn normalize(
     let owner = text(sketch, "owner")
         .and_then(|id| earlier.get(id))
         .ok_or("its helix profile is not an earlier mapped sketch")?;
-    if owner.get("suppressed").is_some_and(|v| v == &json!(true)) {
+    if super::suppressed(owner)
+        .map_err(|reason| format!("its helix profile cannot be used: {reason}"))?
+        == Some(true)
+    {
         return Err("its helix profile is suppressed".into());
     }
     let helix = operation
