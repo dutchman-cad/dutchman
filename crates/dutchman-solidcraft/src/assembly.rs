@@ -3307,6 +3307,8 @@ mod prepare_tests {
             details,
             ["1 left out, because no component's written history keeps them: lost"]
         );
+        // Every part and body is there, so the conversion still counts as complete.
+        assert_eq!(report.incomplete_message(), None);
     }
 
     #[test]
