@@ -1458,15 +1458,10 @@ fn typed_one_side_walls_map_every_stated_side_from_the_design_record() {
 fn thin_outputs_without_profile_curves_are_refused_by_name() {
     let _integration_test = crate::parallel_test();
     // A whole sketch with only construction geometry projects, but cannot supply the
-    // thin writer with any profile curves. An empty pick stops at the projection.
-    for (whole_sketch, projects, expected) in [
-        (
-            true,
-            true,
-            "typed thin extrusion's profile/curves is not supported yet",
-        ),
-        (false, false, "its profile is not a named pick"),
-    ] {
+    // thin writer with any profile curves. An empty pick stops at the projection, and the
+    // thin writer still names the operand it cannot use.
+    let expected = "typed thin extrusion's profile/curves is not supported yet";
+    for (whole_sketch, projects) in [(true, true), (false, false)] {
         let (mut model, mut report) = thin_bundle(false, false, 0.0);
         let mut wire = serde_json::to_value(&model.ir).unwrap();
         let profile =
@@ -1507,6 +1502,13 @@ fn thin_outputs_without_profile_curves_are_refused_by_name() {
             "{expected}: {:?}",
             report.outcome()
         );
+        if !projects {
+            assert!(report.outcome().unwrap().features.iter().any(|f| f
+                .stated
+                .as_ref()
+                .and_then(|stated| stated.reason.as_deref())
+                == Some("its profile is not a named pick")));
+        }
     }
 }
 
