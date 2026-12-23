@@ -14823,6 +14823,302 @@ fn positive_two_sided_extents_keep_their_distance2() {
     );
 }
 
+const FIRST_SIDE: &str = "f3d:model:parameter#7";
+const SECOND_SIDE: &str = "f3d:model:parameter#8";
+
+/// A blind side of `length`, set by the parameter `id` when one is given.
+fn blind_set_by(length: f64, id: Option<&str>) -> Value {
+    let mut termination = json!({"kind": "blind", "length": length});
+    if let Some(id) = id {
+        termination["length_parameter"] = json!({"kind": "parameter", "value": id});
+    }
+    json!({"termination": termination})
+}
+
+/// The 10 x 10 base extruded as `change` says, with the parameters `First` and `Second` (their
+/// values in mm) beside it.
+fn extrude_with_side_parameters(first: f64, second: f64, change: impl FnOnce(&mut Value)) -> Model {
+    let mut wire = cube_wire_with_history(10.0, whole_sketch(), None);
+    let parameters = wire["model"]["parameters"].as_array_mut().unwrap();
+    for (ordinal, (id, name, value)) in [
+        (FIRST_SIDE, "First", first),
+        (SECOND_SIDE, "Second", second),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        parameters.push(
+            json!({"id": id, "name": name, "expression": format!("{value} mm"),
+            "value": {"kind": "length", "value": value}, "ordinal": ordinal, "dependencies": [],
+            "properties": {}}),
+        );
+    }
+    change(&mut wire["model"]["features"][1]["definition"]["value"]["value"]);
+    cube_model(&wire)
+}
+
+fn two_sided(reversed: bool, first: Value, second: Value) -> impl FnOnce(&mut Value) {
+    move |definition| {
+        if reversed {
+            definition["direction"] = json!({"kind": "reversed_profile_normal"});
+        }
+        definition["extent"] = json!({"kind": "two_sided", "first": first, "second": second});
+    }
+}
+
+/// The extent of the design's one extrude.
+fn extrude_extent(model: &Model) -> Value {
+    let (document, report) = convert(
+        model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let line = history_line(&report);
+    assert!(line.starts_with("2 of 2 features rebuilt"), "{line}");
+    document["features"][1]["extent"].clone()
+}
+
+#[test]
+fn each_side_of_a_two_sided_extrude_keeps_its_own_length_and_parameter() {
+    let _integration_test = crate::parallel_test();
+    for reversed in [false, true] {
+        for (first_bound, second_bound) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let model = extrude_with_side_parameters(
+                7.0,
+                2.0,
+                two_sided(
+                    reversed,
+                    blind_set_by(7.0, first_bound.then_some(FIRST_SIDE)),
+                    blind_set_by(2.0, second_bound.then_some(SECOND_SIDE)),
+                ),
+            );
+            let first = if first_bound { "First" } else { "7 mm" };
+            let second = if second_bound { "Second" } else { "2 mm" };
+            // `distance` runs along the sketch normal and `distance2` against it.
+            let (along, against) = if reversed {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            assert_eq!(
+                extrude_extent(&model),
+                json!({"direction": "positive", "distance": along, "distance2": against}),
+                "reversed {reversed}"
+            );
+            let Some(cli) = solidcraft() else { continue };
+            let bytes = written(&model).0;
+            let heights = |bytes: &[u8]| {
+                let bodies = bounds(&cli, bytes);
+                assert_eq!(bodies.len(), 1, "{bodies:?}");
+                let (low, high) = (bodies[0].0[2], bodies[0].1[2]);
+                if reversed {
+                    (-low, -high)
+                } else {
+                    (high, low)
+                }
+            };
+            let check = |bytes: &[u8], first: f64, second: f64| {
+                let (a, b) = heights(bytes);
+                assert!(
+                    (a - first).abs() < 1e-6 && (b + second).abs() < 1e-6,
+                    "reversed {reversed}: {a} {b}"
+                );
+            };
+            check(&bytes, 7.0, 2.0);
+            // Editing a parameter moves only the side it sets.
+            if first_bound {
+                check(&with_param(&bytes, "First", "17 mm"), 17.0, 2.0);
+            }
+            if second_bound {
+                check(&with_param(&bytes, "Second", "5 mm"), 7.0, 5.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn equal_sides_take_only_the_parameter_that_sets_them() {
+    let _integration_test = crate::parallel_test();
+    for (first, second, along, against) in [
+        (Some(FIRST_SIDE), Some(SECOND_SIDE), "First", "Second"),
+        (Some(FIRST_SIDE), None, "First", "5 mm"),
+        (None, Some(SECOND_SIDE), "5 mm", "Second"),
+        // One parameter may set both sides.
+        (Some(FIRST_SIDE), Some(FIRST_SIDE), "First", "First"),
+    ] {
+        for reversed in [false, true] {
+            let model = extrude_with_side_parameters(
+                5.0,
+                5.0,
+                two_sided(
+                    reversed,
+                    blind_set_by(5.0, first),
+                    blind_set_by(5.0, second),
+                ),
+            );
+            let (distance, distance2) = if reversed {
+                (against, along)
+            } else {
+                (along, against)
+            };
+            assert_eq!(
+                extrude_extent(&model),
+                json!({"direction": "positive", "distance": distance, "distance2": distance2})
+            );
+        }
+    }
+}
+
+#[test]
+fn a_negative_side_parameter_is_written_as_a_length() {
+    let _integration_test = crate::parallel_test();
+    for reversed in [false, true] {
+        let mut second = blind_set_by(2.0, Some(SECOND_SIDE));
+        second["termination"]["length_parameter"]["kind"] = json!("negated");
+        let model = extrude_with_side_parameters(
+            7.0,
+            -2.0,
+            two_sided(reversed, blind_set_by(7.0, Some(FIRST_SIDE)), second),
+        );
+        let (distance, distance2) = if reversed {
+            ("abs(Second)", "First")
+        } else {
+            ("First", "abs(Second)")
+        };
+        assert_eq!(
+            extrude_extent(&model),
+            json!({"direction": "positive", "distance": distance, "distance2": distance2})
+        );
+        if let Some(cli) = solidcraft() {
+            let actual = volumes(&cli, &written(&model).0);
+            assert!((actual[0] - 900.0).abs() < 1e-4, "{actual:?}");
+        }
+    }
+}
+
+#[test]
+fn both_ends_on_one_side_of_the_plane_keep_plain_lengths() {
+    let _integration_test = crate::parallel_test();
+    // The one length written is the difference of the two, which no parameter holds.
+    for (reversed, low) in [(false, 3.0), (true, -7.0)] {
+        let model = extrude_with_side_parameters(
+            7.0,
+            -3.0,
+            two_sided(
+                reversed,
+                blind_set_by(7.0, Some(FIRST_SIDE)),
+                blind_set_by(-3.0, Some(SECOND_SIDE)),
+            ),
+        );
+        assert_eq!(
+            extrude_extent(&model),
+            json!({"direction": "positive", "distance": "4 mm",
+                   "start_offset": format!("{low} mm")})
+        );
+    }
+}
+
+#[test]
+fn a_blind_side_keeps_its_parameter_when_the_other_side_is_not_blind() {
+    let _integration_test = crate::parallel_test();
+    let plane = |z: f64| {
+        json!({"termination": {"kind": "to_plane", "native": "synthetic plane", "plane": {
+            "origin": {"x": 37.0, "y": -23.0, "z": z},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}})
+    };
+    let blind = || blind_set_by(2.0, Some(SECOND_SIDE));
+    // (reversed, first side, second side, direction, height of the object)
+    for (reversed, first, second, direction, z) in [
+        (false, plane(10.0), blind(), "positive", 10.0),
+        (true, plane(-10.0), blind(), "negative", -10.0),
+        (false, blind(), plane(-10.0), "negative", -10.0),
+        (true, blind(), plane(10.0), "positive", 10.0),
+    ] {
+        let model = extrude_with_side_parameters(7.0, 2.0, two_sided(reversed, first, second));
+        assert_eq!(
+            extrude_extent(&model),
+            json!({"direction": direction, "distance": "0 mm", "to": [37.0, -23.0, z],
+                   "distance2": "Second"})
+        );
+        if let Some(cli) = solidcraft() {
+            let bytes = written(&model).0;
+            let actual = volumes(&cli, &bytes);
+            assert!((actual[0] - 1200.0).abs() < 1e-4, "{actual:?}");
+            let edited = volumes(&cli, &with_param(&bytes, "Second", "5 mm"));
+            assert!((edited[0] - 1500.0).abs() < 1e-4, "{edited:?}");
+        }
+    }
+    let through = || json!({"termination": {"kind": "through_all"}});
+    let model = extrude_with_side_parameters(7.0, 2.0, two_sided(false, through(), blind()));
+    assert_eq!(
+        extrude_extent(&model),
+        json!({"direction": "positive", "distance": "0 mm", "through_all": true,
+               "distance2": "Second"})
+    );
+    // Through all against the normal is written as two extrudes, one for each side.
+    for reversed in [false, true] {
+        let (first, second) = if reversed {
+            (through(), blind())
+        } else {
+            (blind(), through())
+        };
+        let model = extrude_with_side_parameters(7.0, 2.0, two_sided(reversed, first, second));
+        let (document, _) = convert(&model, &two_sided_split_writer());
+        let sides = [1_usize, 2].map(|at| document["features"][at]["extent"].clone());
+        let blind = json!({"direction": "positive", "distance": "Second"});
+        let through = json!({"direction": "negative", "distance": "0 mm", "through_all": true});
+        assert_eq!(
+            sides,
+            if reversed {
+                [through, blind]
+            } else {
+                [blind, through]
+            }
+        );
+    }
+}
+
+#[test]
+fn one_sided_and_symmetric_extrudes_take_only_the_parameter_that_sets_them() {
+    let _integration_test = crate::parallel_test();
+    for (parameter, distance) in [(Some(FIRST_SIDE), "First"), (None, "7 mm")] {
+        for (kind, extent) in [
+            (
+                "symmetric",
+                json!({"direction": "symmetric", "convention": "total_distance",
+                       "distance": distance}),
+            ),
+            (
+                "one_sided",
+                json!({"direction": "positive", "distance": distance}),
+            ),
+        ] {
+            let model = extrude_with_side_parameters(7.0, 2.0, |definition| {
+                definition["extent"] = json!({"kind": kind, "side": blind_set_by(7.0, parameter)});
+            });
+            assert_eq!(extrude_extent(&model), extent);
+        }
+    }
+    // A distance that measures one side holds half the total, so the total stays a number.
+    let mut model = extrude_with_side_parameters(7.0, 2.0, |_| {});
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let extrude = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == "Block")
+        .unwrap();
+    extrude["definition"]["operation"]["value"]["span"] = json!({"kind": "symmetric",
+        "measure": "per_side", "amount": {"kind": "parameter", "value": FIRST_SIDE}});
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    assert_eq!(
+        extrude_extent(&model),
+        json!({"direction": "symmetric", "convention": "total_distance", "distance": "14 mm"})
+    );
+}
+
 #[test]
 fn canceling_two_sided_extents_are_refused_with_a_reason() {
     let _integration_test = crate::parallel_test();

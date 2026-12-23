@@ -298,39 +298,14 @@ pub(crate) fn map(
     {
         return Err("an extrude of a face to or from an object is not mapped yet".to_owned());
     }
-    // The blind distance of the first side keeps the parameter that sets it, so editing the
-    // parameter lengthens the extrude.
+    // Each blind side keeps the parameter that sets it, in the field that holds its length, so
+    // editing the parameter lengthens that side.
     let same_side = same_side_span(definition.get("extent"), forward)?;
-    if same_side.is_none()
-        && !extent.contains_key("through_all")
-        && !extent.contains_key("to")
-        && !extent.contains_key(PLANE_END)
-    {
-        let first = ["/extent/side", "/extent/first"]
-            .iter()
-            .find_map(|path| number(definition.pointer(path)?.pointer("/termination/length")));
-        // A symmetric extent holds its total distance, so only a parameter the source states
-        // as the total (`TotalDistance`) drives it; a per-side distance would halve it.
-        let symmetric = extent.get("direction").and_then(Value::as_str) == Some("symmetric");
-        let kind = if symmetric {
-            "TotalDistance"
-        } else {
-            "AlongDistance"
-        };
-        let total_parameter = feature
-            .pointer("/source_properties/symmetric_distance_parameter")
-            .and_then(Value::as_str)
-            == Some("total");
-        if let Some(expression) = first.and_then(|length| {
-            ctx.bound_parameter(feature, length)
-                .or_else(|| ctx.owned_parameter(feature, kind, length))
-                .or_else(|| {
-                    (symmetric && total_parameter)
-                        .then(|| ctx.owned_parameter(feature, "AlongDistance", length))
-                        .flatten()
-                })
-        }) {
-            extent.insert("distance".to_owned(), json!(expression));
+    if same_side.is_none() {
+        let expressions =
+            side_parameters(feature, definition, forward, &extent, thin.is_some(), ctx);
+        for (field, expression) in expressions {
+            extent.insert(field.to_owned(), json!(expression));
         }
     }
     if let Some(expression) = thin
@@ -642,6 +617,66 @@ pub(crate) fn map(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(out)
+}
+
+/// The parameter expression of each blind side of `extent` that one parameter sets, with the
+/// field that holds the side's length. A length no single parameter is known to set stays a
+/// number.
+fn side_parameters(
+    feature: &Value,
+    definition: &Value,
+    forward: bool,
+    extent: &Map<String, Value>,
+    thin: bool,
+    ctx: &Context,
+) -> Vec<(&'static str, String)> {
+    let direction = extent.get("direction").and_then(Value::as_str);
+    // The side, its field, and the source's name for the parameter that sets it.
+    let sides = match definition.pointer("/extent/kind").and_then(Value::as_str) {
+        Some("two_sided") => {
+            // `distance` runs in `direction` and `distance2` the other way, so the first side
+            // is in `distance` only when it runs in `direction`.
+            let (first, second) = if (direction == Some("positive")) == forward {
+                ("distance", "distance2")
+            } else {
+                ("distance2", "distance")
+            };
+            vec![
+                ("/extent/first/termination", first, "AlongDistance"),
+                ("/extent/second/termination", second, "AgainstDistance"),
+            ]
+        }
+        // A symmetric extent holds its total distance, so only a parameter the source states
+        // as the total (`TotalDistance`) drives it; a per-side distance would halve it.
+        Some("symmetric") => vec![("/extent/side/termination", "distance", "TotalDistance")],
+        _ => vec![("/extent/side/termination", "distance", "AlongDistance")],
+    };
+    let total = direction == Some("symmetric")
+        && feature
+            .pointer("/source_properties/symmetric_distance_parameter")
+            .and_then(Value::as_str)
+            == Some("total");
+    sides
+        .into_iter()
+        .filter_map(|(side, field, kind)| {
+            let termination = definition.pointer(side)?;
+            if termination.get("kind").and_then(Value::as_str) != Some("blind") {
+                return None;
+            }
+            let length = number(termination.get("length"))?;
+            let expression = ctx
+                .length_parameter(termination)
+                // A thin extrude states its own extent, which names no parameter.
+                .or_else(|| thin.then(|| ctx.bound_parameter(feature, length)).flatten())
+                .or_else(|| ctx.owned_parameter(feature, kind, length))
+                .or_else(|| {
+                    total
+                        .then(|| ctx.owned_parameter(feature, "AlongDistance", length))
+                        .flatten()
+                })?;
+            Some((field, expression))
+        })
+        .collect()
 }
 
 /// Only split cases the single-feature writer previously refused. Keep all existing
