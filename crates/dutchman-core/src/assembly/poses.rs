@@ -133,8 +133,9 @@ pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
 }
 
 /// Takes out the current poses that cadmpeg marks as superseded: a component that moved into or
-/// out of another one keeps the pose it had before, in a record that names its old place. Such a
-/// pose neither places the component nor shows that the file does, so nothing may read it.
+/// out of another one, by itself or inside one that did, keeps the pose it had before, in a
+/// record that names its old place. Such a pose neither places the component nor shows that the
+/// file does, so nothing may read it.
 pub(super) fn drop_superseded(document: &mut Value) {
     for arena in ["design_component_occurrences", "xref_references"] {
         for record in document

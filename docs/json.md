@@ -1130,7 +1130,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `part_positions.fallbacks.bounds` | unsigned integer | bounds fallback count. | When placement accounting runs. |
 | `part_positions.fallbacks.instances` | unsigned integer | instances fallback count. | When placement accounting runs. |
 | `part_positions.fallbacks.joints` | unsigned integer | joints fallback count. | When placement accounting runs. |
-| `part_positions.fallbacks.no_current_pose` | unsigned integer | no current pose fallback count. | When placement accounting runs. |
+| `part_positions.fallbacks.no_current_pose` | unsigned integer | no current pose fallback count, including a pose that the decoder marks as superseded. | When placement accounting runs. |
 | `part_positions.fallbacks.unsupported` | unsigned integer | unsupported fallback count. | When placement accounting runs. |
 | `part_positions.first_placed` | unsigned integer | first placed occurrence count; see placement rules above. | When placement accounting runs. |
 | `part_positions.holder_conflicts` | unsigned integer | holder conflicts occurrence count; see placement rules above. | When placement accounting runs. |
