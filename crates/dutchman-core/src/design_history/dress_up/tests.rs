@@ -169,3 +169,30 @@ fn symmetric_shell_keeps_the_whole_thickness_on_both_sides() {
     assert_eq!(row["value"]["thickness"], 2.0);
     assert!(row["value"].get("outward").is_none());
 }
+
+#[test]
+fn shell_equal_face_thickness_still_requires_proven_faces() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let mut op = operands("shell");
+    op["faces"] = json!([{"faces":pick(),"thickness":{"kind":"literal","value":2.0}}]);
+    let (row, _) = project("shell", &op, "f", &[state()], &binder).unwrap();
+    assert_eq!(row["value"]["thickness"], 2.0);
+    op["faces"][0]["thickness"]["value"] = json!(3.0);
+    assert_eq!(
+        project("shell", &op, "f", &[state()], &binder).unwrap_err(),
+        "variable shell thickness is not supported yet"
+    );
+    op["faces"][0]["thickness"]["value"] = json!(2.0);
+    // A two-sided wall has no default side for the override to lie on.
+    let mut both = op.clone();
+    both["thickness"] = json!({"kind":"symmetric","value":{"kind":"literal","value":2.0}});
+    assert_eq!(
+        project("shell", &both, "f", &[state()], &binder).unwrap_err(),
+        "face thicknesses on a two-sided shell are not supported yet"
+    );
+    both["faces"] = json!([]);
+    assert!(project("shell", &both, "f", &[state()], &binder).is_ok());
+    op["faces"][0]["faces"]["picks"]["value"][0]["target"]["value"] = json!("missing");
+    assert!(project("shell", &op, "f", &[state()], &binder).is_err());
+}

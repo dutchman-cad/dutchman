@@ -61,13 +61,6 @@ pub(super) fn project(
                 ],
                 &[],
             )?;
-            if op
-                .get("faces")
-                .and_then(Value::as_array)
-                .is_some_and(|v| !v.is_empty())
-            {
-                return Err("variable shell thickness is not supported yet".into());
-            }
             if op.get("face_meeting").is_some() {
                 return Err("this shell offset mode is not supported yet".into());
             }
@@ -89,6 +82,31 @@ pub(super) fn project(
                 }
                 _ => return Err("this shell offset mode is not supported yet".into()),
             };
+            // Equal overrides state the same wall as the default. Still prove
+            // their selections; an unresolved face must not disappear here.
+            if let Some(overrides) = op.get("faces") {
+                let overrides = overrides
+                    .as_array()
+                    .filter(|faces| faces.len() <= 10_000)
+                    .ok_or("its shell face thicknesses are not resolved")?;
+                // An override lies on the wall's default side, and a two-sided wall has none.
+                if !overrides.is_empty() && kind(thickness) == Some("symmetric") {
+                    return Err(
+                        "face thicknesses on a two-sided shell are not supported yet".into(),
+                    );
+                }
+                for face in overrides {
+                    refuse_stated(face, &["faces", "thickness"], &[])?;
+                    select(face.get("faces"))?;
+                    let value = binder.number(
+                        face.get("thickness")
+                            .ok_or("its face shell thickness is not resolved")?,
+                    )?;
+                    if row.get("thickness").and_then(Value::as_f64) != Some(value) {
+                        return Err("variable shell thickness is not supported yet".into());
+                    }
+                }
+            }
             if let Some(join) = op.get("join") {
                 if kind(join) != Some("sharp") {
                     return Err("this shell corner continuation is not supported yet".into());

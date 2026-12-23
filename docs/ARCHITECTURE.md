@@ -345,7 +345,7 @@ touch from outside, a real crossing, or a second contact keep the refusal. One-s
 carry draft (positive grows outward), end on such a face with an offset, or end on a resolved
 parallel plane. Before any body-building feature, a plane end uses its origin as a fixed
 To Object point (SolidCraft accepts a free point without a construction plane or body face).
-After earlier geometry, a `to_plane` end whose plane is a face's surface (`source:
+After earlier geometry, a `to_plane` end whose plane is a proven input face's surface (`source:
 face_surface`) uses the same point, since a pick of that face ends at the same plane; other
 `to_plane` ends (a work plane or point) become a blind distance from the extrude's start to
 the plane (`VersionGate::WorkPlaneExtent`, 0.46): a To Object point there could be

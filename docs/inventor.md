@@ -38,8 +38,8 @@ need earlier mapped body names; feature-local body selections remain unsupported
 Resolved `to_plane` extrude ends map before any body-building feature when the terminating
 plane is parallel to the sketch. The plane origin becomes a fixed SolidCraft To Object point;
 a construction plane or body face need not exist there. After earlier geometry, a `to_plane`
-end maps when the plane is a face's surface (its `source` is `face_surface`): a SolidCraft
-pick of that face ends at the same plane. Other plane ends after earlier geometry (a work
+end maps when the plane is the surface of a face proven in the extrude's input (its `source` is
+`face_surface`): a SolidCraft pick of that face ends at the same plane. Other plane ends after earlier geometry (a work
 plane or point) map as a blind distance from the extrude's start to the plane, so the extrude
 keeps its history without picking a face that may not exist then. They need SolidCraft 0.46
 or newer, on either side of a two-sided extrude whose other side is blind; older targets
@@ -341,3 +341,20 @@ stored state after that feature must hold exactly one new body, and the input of
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
 bodies as well, a Boolean on only some of them stays refused.
+
+Shells keep a uniform wall and its stated side. A face thickness equal to the default wall is
+accepted when its faces belong to the shell's input topology; unequal face thicknesses, and any
+face thickness on a two-sided shell, are not supported yet. Face and full-round fillets are not
+supported yet, and the report names the form.
+
+Inventor does not state how inner loops taper. A tapered extrusion therefore maps when it has no
+inner loop: one selected region that states no hole, or one whole sketch loop. See
+[feature history](history.md) for what stays refused.
+
+An extrusion can start or end on a stored work plane, or on the plane the file stores for a
+face's surface. The stored plane gives the position; the file's name for it is only provenance.
+After earlier geometry such an end becomes a blind distance (SolidCraft 0.46 or newer), because
+the file proves no face there that SolidCraft could pick. Planes through a work point, method
+options, further steps or conditions, configured values, and planes not parallel to the sketch
+stop the history, and the report names the reason. A fixed constraint on a 3D sketch is reported
+and left out; its curve stays at its stored position.

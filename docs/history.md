@@ -483,6 +483,10 @@ the hole starts where the source places it on the cylinder. An unsigned axis sti
 radial intersection whose nearer end uniquely identifies the entry. A hole on part of a cylinder, or on any other surface, is not mapped
 yet, and the report says which.
 
+A shell keeps one wall thickness. Faces with a thickness of their own are accepted only when
+it equals the default and every such face belongs to the shell's input topology. Unequal
+thicknesses, and any face thickness on a two-sided shell, are not supported yet. Face fillets
+and full-round fillets are not supported yet either, and the report names the form.
 
 3D sketches (Fusion spatial sketches) become SolidCraft sketches with 3D Sketch on, written at
 their solved positions: lines, exact arcs, full circles (as two half arcs), NURBS splines and
@@ -490,7 +494,8 @@ points. A spline is written as a dense curve through the source curve with fit p
 it, so it keeps its shape but a moved fit point redraws it as a SolidCraft spline. Constraints,
 links to model edges and vertices, construction styling, surfaces, and source-native geometry
 are not carried; each is reported with the sketch, and a curve that cannot be written leaves
-out only that curve. A sweep path or guide rail picked from the sketch's curves resolves to
+out only that curve. A fixed constraint is one of those left out: the curve it holds stays at
+its stored position. When that curve has no stored geometry, the sketch is refused. A sweep path or guide rail picked from the sketch's curves resolves to
 its wires; one given by native selection records is reported and keeps the original geometry.
 
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
@@ -791,6 +796,11 @@ are not supported yet because successive intersections would discard both halves
 Older targets keep the original geometry and report that draft on a symmetric
 or two-sided extrude is not supported yet. Same-side drafted extents and inner
 wires tapering like the outer wire remain unsupported.
+
+A taper whose source does not say how inner loops taper maps only when there is no inner
+loop: one selected region that states no hole, or one whole sketch loop. Several regions or
+loops, a region with holes, a region whose outer boundary is not resolved, and whole-sketch
+or native picks still need a stated rule. The taper must still start at the extrude's origin.
 
 Selected loops containing splines support even-odd nesting, including multiple holes,
 spline outer boundaries, mixed curves, and islands. Dutchman uses nesting-only Bézier

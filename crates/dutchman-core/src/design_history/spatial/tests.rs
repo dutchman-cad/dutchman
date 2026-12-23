@@ -165,3 +165,26 @@ fn mixed_unstated_entities_keep_unused_helpers_and_mark_the_picked_sketch() {
     assert_eq!(sketch["construction_stated"], false);
     assert_eq!(sketch["construction_notes"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn fixed_relations_keep_only_proven_solved_entities() {
+    let mut source = design();
+    source["spatial_sketch_constraints"] = json!([{
+        "id":"c","sketch":"s","relation":{"kind":"fixed","value":{
+            "of":{"kind":"entity","value":"e"}}}
+    }]);
+    let (_, entities, constraints) = project(&source, "s").unwrap();
+    assert_eq!(entities[0]["geometry"]["kind"], "line");
+    assert_eq!(
+        constraints[0]["definition"],
+        json!({"kind":"fixed","entity":"e"})
+    );
+    source["spatial_sketch_entities"][0]["definition"] = json!({
+        "kind":"defined","value":{"form":{"kind":"native","value":"Curve"}}
+    });
+    assert!(project(&source, "s")
+        .unwrap_err()
+        .contains("solved geometry"));
+    source["spatial_sketch_constraints"][0]["relation"]["value"]["of"]["value"] = json!("missing");
+    assert!(project(&source, "s").is_err());
+}
