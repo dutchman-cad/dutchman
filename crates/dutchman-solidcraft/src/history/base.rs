@@ -2583,6 +2583,75 @@ mod tests {
         }
     }
 
+    /// Moves every point, line and plane under `value` along x.
+    fn shift(value: &mut Value, by: f64) {
+        match value {
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    let x = matches!(key.as_str(), "origin" | "position")
+                        .then(|| field.get("x").and_then(Value::as_f64))
+                        .flatten();
+                    match x {
+                        Some(x) => field["x"] = json!(x + by),
+                        None => shift(field, by),
+                    }
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(|row| shift(row, by)),
+            _ => {}
+        }
+    }
+
+    /// The move states no outputs and its selection names no body, so only the states say that it
+    /// moved the faces of the base body.
+    #[test]
+    fn a_silent_move_between_two_states_keeps_the_base_body_where_it_was() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        for moved in [true, false] {
+            let mut source = designed(
+                cube(),
+                vec![
+                    design_feature(1, "Base Feature 1", native_operation()),
+                    design_feature(2, "Move", native_operation()),
+                ],
+                vec![],
+                vec![],
+            );
+            let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+            let scope = wire["design"]["scopes"][0]["definition"].clone();
+            let last = wire["geometry"].clone();
+            let mut first = last.clone();
+            if moved {
+                shift(&mut first, -30.0);
+                assert_ne!(first["surfaces"], last["surfaces"]);
+            }
+            wire["design"]["evaluations"] = json!([(1, first), (2, last)].map(|(n, records)| json!({
+                "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+                "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+            })));
+            *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            let body = source.ir.geometry.bodies[0].id.as_str().to_owned();
+            let definition = json!({"bodies": {"kind": "resolved", "value": {"bodies": [body]}}});
+            let base = json!({"id": "test:design:feature#1", "name": "Base Feature 1",
+                "ordinal": 1, "outputs": [body],
+                "definition": {"kind": "operation", "value": {
+                    "kind": "base_feature", "value": definition}}});
+            let model = json!({"features": [base, {"id": "test:design:feature#2", "name": "Move",
+                "ordinal": 2, "outputs": [], "definition": {"kind": "operation", "value": {
+                    "kind": "move_body", "value": {"bodies": {"kind": "native"}}}}}]});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            assert!(later_changes(&base, &[body.as_str()], &ctx).is_empty());
+            let mapped = map(&base, &definition, &mut ctx).unwrap();
+            assert_eq!(mapped["type"], "import");
+            // Only an Import of the finished body names it as one.
+            let finished: Vec<&str> = finished_bodies(&mapped).collect();
+            let expected = if moved { vec![] } else { vec![body.as_str()] };
+            assert_eq!(finished, expected, "moved {moved}");
+        }
+    }
+
     #[test]
     fn a_move_is_read_from_its_selection_however_it_is_stated() {
         let row = |bodies: Value, copies: u64| {

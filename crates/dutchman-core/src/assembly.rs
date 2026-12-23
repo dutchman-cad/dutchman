@@ -10136,6 +10136,36 @@ mod tests {
     fn check_changed_bodies(rest: &[(u32, &Value)], unread: &[u32], owner: Option<u32>) {
         use crate::design_history::tests as design;
         let case = format!("{rest:?}, unread {unread:?}");
+        let losses: Vec<(&str, String)> = unread
+            .iter()
+            .map(|n| {
+                let step = design::feature_id(*n);
+                ("f3d/history.state-unread", format!("the states after features {step} are not stated: they store no history state, and the members and poses after them are not read."))
+            })
+            .collect();
+        let (index, body) = states_around(rest, false, &losses);
+        let changed = |n: u32| index.feature_bodies.get(&design::feature_id(n)).cloned();
+        assert_eq!(changed(1), Some(BTreeSet::from([body.clone()])));
+        assert_eq!(
+            changed(2),
+            Some(BTreeSet::from(["synthetic:copy:body#copy".to_owned()]))
+        );
+        for (n, _) in rest {
+            let expected = (owner == Some(*n)).then(|| BTreeSet::from([body.clone()]));
+            assert_eq!(changed(*n), expected, "{case}: step {n}");
+        }
+    }
+
+    /// The states of a timeline that ends with the steps `rest`, and the first body: one state
+    /// before those steps and one after the last of them, which hold that body with different
+    /// faces. The one before holds it as the design ends when `ends_before`, the one after
+    /// otherwise. The reader states `losses`, each a code and its text after the scope.
+    fn states_around(
+        rest: &[(u32, &Value)],
+        ends_before: bool,
+        losses: &[(&str, String)],
+    ) -> (stored_states::Index, String) {
+        use crate::design_history::tests as design;
         let mut steps = vec![
             design::feature(1, "First", design::native("test:Shape")),
             design::feature(
@@ -10173,12 +10203,17 @@ mod tests {
             .unwrap()]);
         // The first body has another face until the last step.
         let face = last["faces"][0]["id"].as_str().unwrap().to_owned();
-        let first: Value = serde_json::from_str(
+        let mut first: Value = serde_json::from_str(
             &last
                 .to_string()
                 .replace(&format!("\"{face}\""), &format!("\"{face}-earlier\"")),
         )
         .unwrap();
+        let mut removed = format!("{face}-earlier");
+        if ends_before {
+            std::mem::swap(&mut first, &mut last);
+            removed = face;
+        }
         let state = |n: u32, base: Option<u32>, records: Value, removed: Value| {
             let base = base.map_or_else(
                 || json!({"kind": "empty"}),
@@ -10198,29 +10233,50 @@ mod tests {
                 rest.last().unwrap().0,
                 Some(2),
                 last,
-                json!([{"kind": "face", "value": format!("{face}-earlier")}])
+                json!([{"kind": "face", "value": removed}])
             ),
         ]);
         *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
-        for n in unread {
-            let step = design::feature_id(*n);
+        for (code, text) in losses {
             report.push_coded(
                 Severity::Degraded,
                 "history",
-                "f3d/history.state-unread",
-                format!("scope {}: the states after features {step} are not stated: they store no history state, and the members and poses after them are not read.", scope.as_str().unwrap()),
+                code,
+                format!("scope {}: {text}", scope.as_str().unwrap()),
             );
         }
         model.ir.read_doubts(report.losses());
         // The state before step 2 follows a sketch, which stores none of its own.
         let index = stored_states::Index::doubting(&model.ir, model.ir.doubts()).unwrap();
-        let changed = |n: u32| index.feature_bodies.get(&design::feature_id(n)).cloned();
-        assert_eq!(changed(1), Some(BTreeSet::from([body.clone()])));
-        assert_eq!(changed(2), Some(BTreeSet::from([copy.to_owned()])));
-        for (n, _) in rest {
-            let expected = (owner == Some(*n)).then(|| BTreeSet::from([body.clone()]));
-            assert_eq!(changed(*n), expected, "{case}: step {n}");
+        (index, body)
+    }
+
+    /// The states that show a step's change can stand beyond a joint. A body the reader only
+    /// assumed in the one there shows nothing of the step, though the step's own side is sound.
+    #[test]
+    fn a_body_assumed_beyond_a_joint_isolates_no_step() {
+        use crate::design_history::tests as design;
+        let joint = json!({"kind": "unresolved",
+            "value": {"family": "joint", "native_options": {}, "source_settings": {}}});
+        let shape = design::native("test:Shape");
+        let step = design::feature_id(4);
+        // The assumed body is the one held as the design ends, always on the joint's far side.
+        for (rest, ends_before) in [
+            ([(5, &joint), (4, &shape)], true),
+            ([(4, &shape), (5, &joint)], false),
+        ] {
+            let read = |given: &str| {
+                let text = format!("the states after its timeline items hold the current bodies {given} as the current geometry does, also before the item that makes them.");
+                let losses = [("f3d/history.state-body-inherited", text)];
+                states_around(&rest, ends_before, &losses)
+            };
+            let (index, body) = read("synthetic:other:body#0");
+            assert!(index.isolated.contains(&step), "{rest:?}");
+            assert!(index.settled.contains(&step), "{rest:?}");
+            let (index, _) = read(&body);
+            assert!(!index.isolated.contains(&step), "{rest:?}");
+            assert!(!index.settled.contains(&step), "{rest:?}");
         }
     }
 
