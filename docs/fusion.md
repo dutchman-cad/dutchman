@@ -103,7 +103,9 @@ stays unsupported, and the reason names that step. A later Combine that takes al
 no such answer and maps: a join of all of them, or a cut, join, or intersection that uses all of
 them as tools, in each case without keeping tools, and as the first Combine to select any of
 them. When the history does not reach that Combine, those bodies keep no source names or colors,
-and a `history/shared-body-names-left-out` loss says so if the source states any. Selecting the same body twice, or a native body reference that resolves to no body, is
+and a `history/shared-body-names-left-out` loss says so if the source states any. When their
+colors differ, the colors of the bodies the Combine consumes are not written, with a
+`history/shared-body-colors-left-out` loss. Selecting the same body twice, or a native body reference that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.
