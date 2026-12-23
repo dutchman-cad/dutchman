@@ -1274,8 +1274,10 @@ whether the history can be retained; a mismatch keeps the imported final shape.
 Sketch-region fragment picks that resolve to equivalent bounded carriers share one
 selection when their resolved spans agree. Duplicate lines may run in either direction;
 round curves must state the same geometry and parameter bounds. Duplicate carriers do
-not create intersection cuts. Collinear carriers with different extents, inconsistent
-fragment counts, and boundaries that do not close uniquely remain named refusals.
+not create intersection cuts. Pieces of lines or circles with different extents share one
+selection too when the pieces themselves cover exactly the same stretch. Pieces that only
+overlap, inconsistent fragment counts, and boundaries that do not close uniquely remain
+named refusals.
 
 For design-layer picks, the implicit input is the nearest evaluated state before
 the feature in the design's global timeline order, including evaluations stored

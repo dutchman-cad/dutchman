@@ -2152,6 +2152,51 @@ mod selection_tests {
     }
 
     #[test]
+    fn an_outline_picked_twice_along_one_stretch_keeps_its_holes() {
+        let row = |id: &str, kind: &str, value: Value| {
+            json!({"id":id,"sketch":"s","construction":false,
+                "definition":{"kind":"free","value":{"kind":kind,"value":value}}})
+        };
+        let line = |id: &str, a: (f64, f64), b: (f64, f64)| {
+            row(
+                id,
+                "line",
+                json!({"start":{"u":a.0,"v":a.1},"end":{"u":b.0,"v":b.1}}),
+            )
+        };
+        let circle =
+            |id: &str, u: f64| row(id, "circle", json!({"center":{"u":u,"v":5.},"radius":1.}));
+        let design = json!({"sketch_entities":[
+            line("bottom", (0., 0.), (10., 0.)),
+            line("extra", (4., 0.), (14., 0.)),
+            line("right", (10., 0.), (10., 10.)),
+            line("top", (10., 10.), (0., 10.)),
+            line("left", (0., 10.), (0., 0.)),
+            circle("hole_a", 3.),
+            circle("hole_b", 7.),
+        ]});
+        let piece =
+            |id: &str, k: u64, n: u64| json!({"entity":id,"fragment":{"index":k,"count":n}});
+        let mut outer = vec![
+            piece("bottom", 0, 2),
+            piece("bottom", 1, 2),
+            piece("right", 0, 1),
+            piece("top", 0, 1),
+            piece("left", 0, 1),
+        ];
+        let sketches = Sketches::new(&design);
+        let resolve = |outer: &[Value]| {
+            let holes = json!([[{"entity":"hole_a"}],[{"entity":"hole_b"}]]);
+            sketches.resolve_region("s", &json!({"outer":outer,"holes":holes}))
+        };
+        let once = resolve(&outer).unwrap();
+        assert_eq!(once["outer"].as_array().unwrap().len(), 5);
+        assert_eq!(once["holes"].as_array().unwrap().len(), 2);
+        outer.insert(2, piece("extra", 0, 2));
+        assert_eq!(resolve(&outer).unwrap(), once);
+    }
+
+    #[test]
     fn construction_curves_do_not_split_profile_fragments() {
         let circle = |id: &str, x: f64, construction: bool| {
             json!({

@@ -706,6 +706,13 @@ hidden **Editable history (unverified)** component beside the visible original, 
 `mode: partial_history` and verification `unverified`. In an assembly each part with a mapped
 history is written that way, inside the part's own component.
 
+Two picked pieces of different sketch lines, or of different arcs or circles on one circle, count
+as one edge of a profile when they cover exactly the same stretch: both ends and the way between
+them agree within the sketch tolerance. They may run in opposite directions. Pieces that only
+overlap, or that share one end and run together part of the way, are refused with that reason, and
+so are two picks that state opposite directions along one edge. Two arcs with the same ends on
+different sides of a circle stay two edges.
+
 A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
 region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
 side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
