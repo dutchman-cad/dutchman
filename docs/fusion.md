@@ -1493,8 +1493,9 @@ frame or establish that every offset reported in issue #924 is resolved.
 
 Component history keeps the design parameters its features own or reference, including their
 parameter dependencies, even when the complete parameter table cannot be projected. A
-parameter that several components use is written once. The report names each design
-parameter that no written component history keeps.
+parameter that several components use is written once. A parameter that nothing names is kept
+only where the component's parameters can still be read with it. The report counts the design
+parameters that no written component history keeps, and names the first 20.
 Bindings use the full parameter identity, including member-document qualifiers and source
 paths; similarly named parameters in other components are not substitutes. A binding still
 needs a resolved numeric value.

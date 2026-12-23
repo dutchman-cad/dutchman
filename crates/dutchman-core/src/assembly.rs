@@ -9509,6 +9509,10 @@ mod tests {
         ]);
         for feature in wire["design"]["features"].as_array_mut().unwrap() {
             feature["component"] = json!(block);
+            if feature["id"] == extrude {
+                feature["definition"]["operation"]["value"]["span"]["end"]["value"] =
+                    json!({"kind": "parameter", "value": "f3d:model:parameter#length"});
+            }
         }
         wire["design"]["features"]
             .as_array_mut()
@@ -9547,7 +9551,10 @@ mod tests {
         taper["position"] = json!(1);
         let mut follows = parameter("follows", Some(extrude), Some("depth"));
         follows["position"] = json!(2);
+        // At the place of `length`: with both, no parameter of the component would be read.
+        let repeated = parameter("zz_repeated", Some(extrude), None);
         wire["design"]["parameters"] = json!([
+            repeated,
             parameter("width", None, None),
             parameter("length", Some(extrude), Some("width")),
             taper,

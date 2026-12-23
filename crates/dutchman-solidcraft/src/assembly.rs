@@ -2781,15 +2781,18 @@ fn relocate_once(
     }
     let mut shared = BTreeMap::new();
     let mut fresh = BTreeMap::new();
+    // The names written before that a feature of this part owns.
+    let mut owned = BTreeSet::new();
+    let rows: BTreeMap<&str, &Value> = history
+        .params
+        .iter()
+        .filter_map(|param| Some((name(param)?, param)))
+        .collect();
     for (id, local) in &history.param_names {
         if !id.starts_with("f3d:") {
             continue;
         }
-        let Some(param) = history
-            .params
-            .iter()
-            .find(|p| name(p) == Some(local.as_str()))
-        else {
+        let Some(param) = rows.get(local.as_str()) else {
             continue;
         };
         let key = (file.to_owned(), id.clone());
@@ -2799,13 +2802,18 @@ fn relocate_once(
         };
         // The part whose feature owns it can come after one that only names it.
         if param.get("model") == Some(&Value::Bool(true)) {
-            if let Some(Value::Object(fields)) =
-                params.iter_mut().find(|p| name(p) == Some(first.as_str()))
-            {
-                fields.insert("model".to_owned(), Value::Bool(true));
-            }
+            owned.insert(first.as_str());
         }
         shared.insert(local.clone(), first.clone());
+    }
+    if !owned.is_empty() {
+        for param in params.iter_mut() {
+            if name(param).is_some_and(|name| owned.contains(name)) {
+                if let Value::Object(fields) = param {
+                    fields.insert("model".to_owned(), Value::Bool(true));
+                }
+            }
+        }
     }
     let locals: Vec<String> = history
         .params
@@ -2827,6 +2835,12 @@ fn relocate_once(
 fn note_unwritten_parameters(model: &Model, written: &WrittenParams, report: &mut Report) {
     const NAMED: usize = 20;
     let written: BTreeSet<&str> = written.keys().map(|(_, id)| id.as_str()).collect();
+    let noted: BTreeSet<&str> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.severity == Severity::Dropped)
+        .map(|loss| loss.subject.as_str())
+        .collect();
     let lost: Vec<&str> = model
         .ir
         .design
@@ -2842,13 +2856,7 @@ fn note_unwritten_parameters(model: &Model, written: &WrittenParams, report: &mu
                 .as_ref()
                 .map_or_else(|| parameter.id.as_str(), |name| name.as_str())
         })
-        .filter(|name| {
-            let subject = format!("parameter {name}");
-            !report
-                .losses()
-                .iter()
-                .any(|loss| loss.severity == Severity::Dropped && loss.subject == subject)
-        })
+        .filter(|name| !noted.contains(format!("parameter {name}").as_str()))
         .collect();
     if lost.is_empty() {
         return;
