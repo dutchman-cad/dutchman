@@ -120,7 +120,7 @@ fn point(
             .ok_or_else(|| "its extrude's profile curves are not all known".to_owned())
     };
     let kind = |value: &Value| value.get("kind").and_then(Value::as_str).map(str::to_owned);
-    let found: Vec<V3> = match kind(surface).as_deref() {
+    let found: Vec<(V3, f64)> = match kind(surface).as_deref() {
         Some("plane") => {
             let normal = v3(surface.get("normal")).and_then(unit).ok_or(MALFORMED)?;
             let facing = dot(normal, end.normal).abs();

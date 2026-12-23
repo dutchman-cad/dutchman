@@ -842,18 +842,6 @@ fn decode_onshape(
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<Model, Error> {
-    // cadmpeg states an assembly's instances, but the model holds its placed Part Studios as
-    // separate parts, which only the in-tree reader builds.
-    if crate::onshape::is_assembly(bytes) {
-        report.push_coded_at(
-            Stage::Decode,
-            Severity::Info,
-            "history",
-            crate::report::ONSHAPE_IN_TREE_READER,
-            "the Part Studios of an Onshape assembly are read by Dutchman's own Onshape reader",
-        );
-        return onshape_in_tree(path, bytes, &policy, planning, report, progress);
-    }
     let original_report = report.clone();
     let mut refusal = None;
     let routed = decode_native(
@@ -871,16 +859,30 @@ fn decode_onshape(
     );
     let reason = match routed {
         Ok(model) => {
-            // Some options are left out of cadmpeg's history without refusing their step.
-            let dropped = {
+            // cadmpeg keeps an assembly's subassemblies nested. The in-tree reader does not, so
+            // an assembly goes there only when its rollback evidence is incomplete.
+            let reason = if crate::onshape::is_assembly(bytes) {
+                report
+                    .losses()
+                    .iter()
+                    .any(|loss| {
+                        matches!(
+                            loss.code.as_deref(),
+                            Some("onshape/history.evaluation-boundary-partial")
+                                | Some("onshape/history.not-supported")
+                        )
+                    })
+                    .then(|| "does not state complete rollback evidence".to_owned())
+            } else {
+                // Some options are left out of cadmpeg's history without refusing their step.
                 let arena = DecodeArena::new();
                 let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy)
                     .map_err(onshape_failure)?;
                 let dropped = crate::onshape::option_dropped_by_codec(&ctx, bytes);
                 ctx.finish_session().map_err(onshape_failure)?;
-                dropped?
+                dropped?.map(|option| format!("leaves out the option {option}"))
             };
-            let Some(option) = dropped else {
+            let Some(reason) = reason else {
                 return Ok(model);
             };
             // The file states no rollback position: that holds whichever reader is used. The
@@ -896,7 +898,7 @@ fn decode_onshape(
                 Stage::Decode,
                 Severity::Info,
                 "history",
-                format!("cadmpeg's history leaves out the option {option}; the Part Studio history is read by Dutchman's own Onshape reader instead"),
+                format!("cadmpeg's history {reason}; the Part Studio history is read by Dutchman's own Onshape reader instead"),
             );
             let mut fallback = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
             for loss in history_losses {
@@ -4441,7 +4443,7 @@ mod tests {
                 }},
                 "unit": [{"symbol":"mm", "power":1}],
                 "definition": {"kind":"expression", "value": {"kind":"neutral", "value": {
-                    "text":"5 mm", "refs":[], "measures":[]
+                    "text":"5[mm]", "refs":[], "measures":[]
                 }}},
                 "value": {"kind":"number", "value":5.0},
                 "native_options": {}, "source_settings": {}

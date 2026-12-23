@@ -590,7 +590,7 @@ fn shell_absent_side_can_be_proven_but_directional_rules_cannot() {
         "shell",
         &op,
         "f",
-        &[state.clone()],
+        std::slice::from_ref(&state),
         false,
         None,
         &Binder::new(&json!({}))
@@ -602,7 +602,7 @@ fn shell_absent_side_can_be_proven_but_directional_rules_cannot() {
             "shell",
             &op,
             "f",
-            &[state.clone()],
+            std::slice::from_ref(&state),
             false,
             None,
             &Binder::new(&json!({}))
@@ -778,7 +778,7 @@ fn only_solidworks_carries_an_unstated_shell_direction() {
     assert!(row["value"]["outward"].is_null());
     assert_eq!(
         project("shell", &op, "f", &[state()], false, None, &binder).unwrap_err(),
-        "its shell direction is not resolved"
+        "its shell input surfaces are incomplete"
     );
 }
 

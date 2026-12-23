@@ -7,11 +7,14 @@ The legacy reader also reads a studio whose history states an option that the co
 a step that changes its shape: a flat-pattern extrude, smooth fillet corners, or a revolve end
 that isn’t blind. The codec’s typed source history remains available for diagnosis and inspection
 while the legacy history drives conversion.
-Incomplete rollback evidence and unsupported history operands keep the codec's history.
+In a Part Studio bundle, incomplete rollback evidence and unsupported history operands keep the
+codec's history.
 A feature with a named missing-evidence diagnostic stops editable replay at that feature;
 earlier features remain editable. An unscoped diagnostic alone does not stop history.
 Malformed containers and resource limits do not trigger the legacy reader.
-The Part Studios of an **Assembly** bundle are read by the legacy reader, which places them.
+An **Assembly** bundle keeps its subassemblies. When its rollback evidence is incomplete, the
+legacy reader reads its Part Studios instead and places every part at its position in the whole
+assembly, without subassemblies.
 Unsupported individual features remain named native operations.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an

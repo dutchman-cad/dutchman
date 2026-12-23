@@ -478,7 +478,8 @@ fn cylinder(seam_off: f64) -> CadIr {
     ir.geometry.coedges.clear();
     ir.geometry.loops.clear();
     // Each use: its place in its loop, its edge, its direction, and the edge's other use.
-    let rings: [(&str, &[(&str, Sense, &str)]); 3] = [
+    type Uses = &'static [(&'static str, Sense, &'static str)];
+    let rings: [(&str, Uses); 3] = [
         ("bottom", &[("0", Sense::Reversed, "side:0")]),
         ("top", &[("1", Sense::Forward, "side:2")]),
         (

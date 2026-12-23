@@ -4314,11 +4314,12 @@ fn split_box_native_options_do_not_prove_the_kept_side() {
 
 #[test]
 fn a_body_split_with_unread_options_names_them_for_the_writer() {
-    let picks = |target: Value| {
+    let picks = |pick: Value| {
         json!({"at":{"kind":"input"},
-            "picks":{"kind":"named","value":[{"target":target}]}})
+            "picks":{"kind":"named","value":[pick]}})
     };
-    let body = json!({"kind":"body","value":"synthetic:cube:body#0"});
+    let body = json!({"target":{"kind":"feature_result","value":feature_id(1)},
+        "resolved":[{"kind":"body","value":"synthetic:cube:body#0"}]});
     let plane = datum(
         1,
         "Split plane",
@@ -4331,7 +4332,7 @@ fn a_body_split_with_unread_options_names_them_for_the_writer() {
         let split = json!({"kind":"split","value":{"native_options":options,
             "source_settings":settings,"mode":{"kind":"by_tools","targets":picks(target),
                 "tools":{"kind":"geometry",
-                    "tools":picks(json!({"kind":"feature_result","value":feature_id(1)})),
+                    "tools":picks(json!({"target":{"kind":"feature_result","value":feature_id(1)}})),
                     "extend":{"kind":"off"}},"method":{"kind":"intersect"}}}});
         let mut ir = design_only(
             vec![plane.clone(), feature(2, "Split", split)],
@@ -5708,13 +5709,7 @@ fn open_join_sides_reach_the_projected_row() {
 
 #[test]
 fn solidworks_imported_uses_ordinal_state_or_safe_final_body() {
-    let imported = || {
-        feature(
-            1,
-            "Imported",
-            json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
-        )
-    };
+    let imported = || feature(1, "Imported", native("sldprt:Imported"));
     for ir in [
         design_only(vec![imported()], vec![], None),
         with_final_cube(design_only(vec![imported()], vec![], None)),
@@ -5733,11 +5728,7 @@ fn solidworks_imported_uses_ordinal_state_or_safe_final_body() {
 fn solidworks_imported_refuses_a_changed_final_body() {
     let ir = design_only(
         vec![
-            feature(
-                1,
-                "Imported",
-                json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
-            ),
+            feature(1, "Imported", native("sldprt:Imported")),
             feature(2, "Cut", extrude(1, Some(blind(2.0)), cut())),
         ],
         vec![],
@@ -5776,11 +5767,7 @@ fn solidworks_imported_final_body_survives_later_independent_body() {
     use cadmpeg_ir::design::refs::EntityRef;
     let mut ir = design_only(
         vec![
-            feature(
-                1,
-                "Imported",
-                json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
-            ),
+            feature(1, "Imported", native("sldprt:Imported")),
             feature(2, "Separate", extrude(1, Some(blind(2.0)), new_body())),
         ],
         vec![],
