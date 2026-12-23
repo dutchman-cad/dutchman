@@ -223,6 +223,8 @@ pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
+/// A sketch was converted without its text.
+pub const CODE_TEXT_LEFT_OUT: &str = "design-history/text-left-out";
 /// What the report says of a joint or rigid group that the design reader could not decode.
 pub const UNREAD_JOINT: &str = "this joint can't be read yet. It changes no body, but parts may not sit where the joint puts them.";
 
@@ -2261,7 +2263,16 @@ fn report_without_geometry(
     subject: &str,
     report: &mut Report,
 ) {
-    let unsolved = sketch::unsolved_entities(sketches, sketch);
+    let mut unsolved = sketch::unsolved_entities(sketches, sketch);
+    if sketches.leaves_out_text(sketch) {
+        unsolved.retain(|entity| !entity.ends_with(" (text)"));
+        report.push_coded(
+            Severity::Degraded,
+            subject.to_owned(),
+            CODE_TEXT_LEFT_OUT,
+            "the sketch's text isn't converted yet, so it is left out; its other curves are kept",
+        );
+    }
     if unsolved.is_empty() {
         return;
     }

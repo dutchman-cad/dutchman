@@ -733,6 +733,11 @@ anchoring (which can sit differently in SolidCraft's font box) are reported as d
 A text with no stored placement, such as one laid out along a curve, is left out of its sketch
 with a degraded note, and the rest of the sketch maps.
 
+The place of a text in a design's own history isn't read yet. When no step uses the sketch as a
+whole, a region of it, or the text, the text is left out with a degraded note and the other curves
+stay. When a step does, the history stops at the sketch, because the letters can be part of what
+the step uses.
+
 ## Sketches without a timeline row
 
 Fusion keeps some sketches with no Sketch step in the timeline; cadmpeg then lists the sketch

@@ -2409,6 +2409,50 @@ fn defined_entity(n: u32, form: Value, solved: Option<Value>) -> Value {
 }
 
 #[test]
+fn a_sketch_without_its_text_is_kept_only_when_no_step_can_use_the_letters() {
+    let read = |picks: Option<Value>| {
+        let (sketch, mut entities) = square_sketch(1, 1);
+        entities.push(sketch_text(9, 1));
+        let mut features = vec![feature(
+            1,
+            "Label",
+            json!({"kind": "sketch", "value": sketch_id(1)}),
+        )];
+        if let Some(target) = picks {
+            let mut cut = extrude(1, Some(blind(5.0)), new_body());
+            cut["value"]["profile"]["picks"]["value"] = json!([{"target": target}]);
+            features.push(feature(2, "Extrude", cut));
+        }
+        let mut ir = design_only(features, vec![(sketch, entities)], None);
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        (operation(&rows(&ir)[0]).clone(), ir, report)
+    };
+    // Nothing uses the sketch: its four lines stay, and the report names the missing text.
+    let (label, ir, report) = read(None);
+    assert_eq!(label["kind"], "sketch");
+    let wire = crate::ir_wire::to_value(&ir).unwrap();
+    assert_eq!(
+        wire["model"]["sketch_entities"].as_array().unwrap().len(),
+        4
+    );
+    assert!(codes(&report).contains(&super::CODE_TEXT_LEFT_OUT.to_owned()));
+    assert!(!codes(&report).contains(&super::CODE_NO_GEOMETRY.to_owned()));
+
+    // A step that takes the whole sketch, or the text itself, can take the letters too.
+    for target in [
+        json!({"kind": "sketch", "value": sketch_id(1)}),
+        json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#text9"}),
+    ] {
+        let (label, _, report) = read(Some(target));
+        assert_eq!(label["kind"], "native", "{label}");
+        let reason = label["value"]["projection_reason"].as_str().unwrap();
+        assert!(reason.contains("defined by a text"), "{reason}");
+        assert!(!codes(&report).contains(&super::CODE_TEXT_LEFT_OUT.to_owned()));
+    }
+}
+
+#[test]
 fn a_defined_entity_with_no_curve_carries_no_geometry_and_is_reported() {
     let saved = defined_entity(
         90,
