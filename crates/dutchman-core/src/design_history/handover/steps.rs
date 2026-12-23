@@ -6,7 +6,9 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::geometry::{self, field3, number, P3};
-use super::{bodies, coil, dress, faces, loft, loops, picks, sheet, spatial, Source, Values};
+use super::{
+    bodies, coil, dress, faces, loft, loops, picks, sheet, spatial, threads, Source, Values,
+};
 
 /// Every step of the timeline. A step the projection writes no row for is still listed.
 pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
@@ -172,6 +174,7 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         }
         // The projection refuses every hem, but the design states its form and sizes.
         _ if sheet::is_hem(raw) => sheet::hem(source, id, raw),
+        _ if kind(raw) == Some("thread") => threads::step(source, id, raw),
         Some("split_face") => faces::split(source, id, value, raw),
         Some("combine") => bodies::combine(source, id, value, raw),
         Some("split_body") => bodies::split_body(source, id, value, raw),
@@ -922,6 +925,9 @@ fn hole(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value
     if raw.get("thread").is_some_and(|thread| !thread.is_null()) {
         // The bore is complete without it, so the step is described and says what is missing.
         out.insert("thread".into(), json!("not_described"));
+    }
+    if let Some(spec) = threads::of_hole(source, id, raw) {
+        out.insert("thread_spec".into(), spec);
     }
     out.insert(
         "effect".into(),

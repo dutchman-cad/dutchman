@@ -68,6 +68,7 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | `sketch` | Names an entry in `sketches`. |
 | `sketch_3d` | Names an entry in `sketches_3d`. See [3D sketches](#3d-sketches). |
 | `extrude`, `revolve`, `fillet`, `chamfer`, `hole`, `shell` | See below. |
+| `thread` | A thread on a face that no hole step makes. See [Threads](#threads). |
 | `pattern`, `mirror` | See [Pattern and mirror](#pattern-and-mirror). |
 | `sheet_base`, `sheet_edge_flange`, `sheet_contour_flange`, `sheet_attached_plate`, `sheet_bend`, `sheet_corner`, `sheet_hem` | See [Sheet metal](#sheet-metal). |
 | `combine`, `split_body`, `move_bodies`, `delete_bodies` | See [Steps on whole bodies](#steps-on-whole-bodies). |
@@ -186,6 +187,33 @@ A tapered bore is `unread`. The design states its angle, and that a positive ang
 the bottom, but not at which end the stated diameter is measured, and the bore can't be rebuilt without it.
 A design that states the end will be handed over as its own kind, `tapered_hole`, and never as an extra
 field of `hole`: a reader of this draft takes an unknown kind as `unread` instead of drilling a straight hole.
+
+### Threads
+
+A `hole` with a thread has `thread: "not_described"`, as before, and `thread_spec`, which describes it. A reader that only
+knows `thread` still learns that there is one. The hole's own sizes don't change: `diameter` is the bore as the
+source states it.
+
+A **`thread`** step threads `faces`, the shaft or the bore, and has the same `thread_spec`. A source can keep the thread
+of a hole as a step of its own after the hole, and then `faces` has the wall of that hole.
+
+| `thread_spec` field | Meaning |
+|---|---|
+| `standard`, `designation`, `class` | The standard, the size as the source writes it (such as `M10x1.5`), and the tolerance class or fit. |
+| `fastener` | The kind of fastener the size is for, when the source names one. |
+| `major_diameter`, `minor_diameter`, `pitch_diameter`, `pitch` | The sizes the source states. They are sizes of the thread and not of the face it's on. |
+| `hand` | `right` or `left`. |
+| `modeled` | `true` when the body has the real grooves, and `false` when the thread is only a note on a smooth face. |
+| `internal` | `true` in a hole, `false` on a shaft. For a `thread` step we read it from the stored face. |
+| `length` | `full` (the whole face, or the whole depth of the hole), a `distance`, `to_faces` with an `offset`, or `standard_rule` (the source takes the length from the standard and doesn't state the number). |
+| `starts_at` | Where a `distance` counts from: `hole_start` is where the depth of the hole counts from too, and `picks` are the edges or faces the source names. |
+
+`null` and `not_stated` mean that the source states nothing. We don't look sizes up in a table of the standard, so an
+M10 thread can have a `designation` and no `pitch`. When the source states something that we can't read, the
+field is `null`, or `not_described` for the `length`, and `not_read` names it.
+
+A thread step is `unread` when nothing is known about its faces. `source_options` lists the names of the source's own
+options and settings that we keep without reading them.
 
 ### Pattern and mirror
 
@@ -705,7 +733,7 @@ These stay in the list as `unread`:
 - scales of bodies, and the face steps named under [Steps on faces](#steps-on-faces)
 - the patterns named under [Pattern and mirror](#pattern-and-mirror)
 
-A thread on a hole says `not_described`. An assembly's joints say `not_described` too. [What a
+An assembly's joints say `not_described`. [What a
 module gets for an assembly](module-assembly.md) is on its own page.
 
 ## Questions for module authors

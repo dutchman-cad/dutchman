@@ -19,6 +19,7 @@ mod repeat;
 mod sheet;
 mod spatial;
 mod steps;
+mod threads;
 
 use std::collections::BTreeMap;
 

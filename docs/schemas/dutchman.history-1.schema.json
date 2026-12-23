@@ -386,10 +386,20 @@
               {"properties": {"kind": {"const": "flat"}}, "required": ["kind"]},
               {"properties": {"kind": {"const": "cone"}, "angle": {"$ref": "#/$defs/dimension"}, "depth_includes_cone": {"type": "boolean"}}, "required": ["kind"]}
             ]},
-            "thread": {"const": "not_described"},
+            "thread": {"const": "not_described", "description": "There is a thread. `thread_spec` describes it. This text stays for readers from before that field."},
+            "thread_spec": {"$ref": "#/$defs/thread_spec"},
             "effect": {"$ref": "#/$defs/effect"}
           },
           "required": ["places", "end", "effect"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "thread"},
+            "faces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "thread_spec": {"$ref": "#/$defs/thread_spec"},
+            "source_options": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["faces", "thread_spec"]
         },
         {
           "properties": {
@@ -792,6 +802,34 @@
         {"properties": {"kind": {"const": "no_shape"}, "source_kind": {"type": "string"}}, "required": ["source_kind"]},
         {"properties": {"kind": {"const": "unread"}, "source_kind": {"type": "string"}, "reason": {"type": "string"}}, "required": ["source_kind", "reason"]}
       ]
+    },
+    "thread_spec": {
+      "description": "What the source states about a thread. `null` is not stated, and `not_read` names what is stated but can't be read.",
+      "type": "object",
+      "required": ["standard", "fastener", "designation", "class", "major_diameter", "minor_diameter", "pitch_diameter", "pitch", "hand", "modeled", "internal", "length", "starts_at"],
+      "properties": {
+        "standard": {"type": ["string", "null"]},
+        "fastener": {"type": ["string", "null"]},
+        "designation": {"type": ["string", "null"]},
+        "class": {"type": ["string", "null"]},
+        "major_diameter": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "minor_diameter": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "pitch_diameter": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "pitch": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "hand": {"enum": ["right", "left", null]},
+        "modeled": {"type": ["boolean", "null"]},
+        "internal": {"type": ["boolean", "null"]},
+        "length": {"oneOf": [
+          {"properties": {"kind": {"enum": ["full", "standard_rule", "not_described", "not_stated"]}}, "required": ["kind"]},
+          {"properties": {"kind": {"const": "distance"}, "distance": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "distance"]},
+          {"properties": {"kind": {"const": "to_faces"}, "faces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}}, "offset": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]}}, "required": ["kind", "faces", "offset"]}
+        ]},
+        "starts_at": {"oneOf": [
+          {"properties": {"kind": {"enum": ["hole_start", "not_stated"]}}, "required": ["kind"]},
+          {"properties": {"kind": {"const": "picks"}, "picks": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}}}, "required": ["kind", "picks"]}
+        ]},
+        "not_read": {"type": "array", "minItems": 1, "items": {"enum": ["designation", "major_diameter", "minor_diameter", "pitch_diameter", "pitch", "hand", "modeled", "length"]}}
+      }
     },
     "sheet_rule": {
       "description": "Sizes that several sheet-metal steps share. A step's own size wins over its rule's.",
