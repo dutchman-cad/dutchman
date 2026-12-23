@@ -2552,7 +2552,8 @@ fn a_ruled_loft_through_three_sections_is_a_loft_per_pair_and_mirrors_whole() {
         &json!({"seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}],
             "pattern": {"kind": "mirror", "plane_origin": {"x": 10.0, "y": 0.0, "z": 0.0},
                 "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}),
-    );
+    )
+    .into();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -2638,7 +2639,7 @@ fn unstated_loops(circles: &[(f64, f64, f64)], revolve: bool) -> Model {
     // No body of this step to measure the profile's area against.
     wire["model"]["features"][1]["outputs"] = json!([]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -2724,7 +2725,7 @@ fn a_hole_the_stated_loops_leave_out_is_still_a_hole() {
     // The square and one of the two circles.
     wire["model"]["sketches"][0]["profiles"] = json!([[id(1), id(2), id(3), id(4)], [id(11)]]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let (document, _) = convert(
@@ -2745,7 +2746,7 @@ fn a_base_flange_keeps_the_hole_its_sketch_does_not_state() {
         .push(circle(11, [5.0, 5.0], 2.0));
     wire["model"]["sketches"][0]["profiles"] = json!([]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let (document, _) = convert(
@@ -4689,7 +4690,7 @@ fn unequal_two_sided_revolves_turn_each_side_as_the_source_does() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][1]["definition"]["value"]["value"]["construction"]["value"]
             ["axis"]["direction"] = json!({"x": 0.0, "y": 0.0, "z": axis});
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new()
@@ -14702,7 +14703,7 @@ fn pad_wall(edges: &[usize], edit: impl FnOnce(&mut Value)) -> Model {
         .push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Wall", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_edge_flange", "value": {"edges": {"kind": "historical", "value": {
                     "state": state, "edges": picked, "native": "synthetic edge",
                 }}, "height": {"kind": "distance", "value": 20.0}, "angle": std::f64::consts::FRAC_PI_2, "height_datum": "outer_faces", "bend_position": "inside", "width": {"kind": "full_edge"}, "bend_radius": 0.5}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let sheet = wire["design"]["features"]
         .as_array_mut()
@@ -14717,7 +14718,7 @@ fn pad_wall(edges: &[usize], edit: impl FnOnce(&mut Value)) -> Model {
     });
     sheet["native_options"] = json!({"fcstd:kfactor": {"kind": "real", "value": literal(0.4)}});
     edit(sheet);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     model
 }
 
@@ -27740,7 +27741,7 @@ fn from_format(mut model: Model, format: &str) -> Model {
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     wire["source"] = json!({"identity": {"kind": "unclassified", "format": format},
         "attributes": {}});
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     model
 }
 
@@ -27803,7 +27804,7 @@ fn a_distance_name_written_before_stays_for_another_features_dimension() {
     );
     bound["owner"]["value"] = json!("f3d:model:feature#1");
     bound.as_object_mut().unwrap().remove("position");
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     let (document, report) = convert(&model, &CubeHost::writer(&[]));
     assert_eq!(
         document["features"][1]["extent"]["distance"], "d1",
@@ -45647,7 +45648,7 @@ fn creo_shell(diagonals_are_construction: bool, top: f64) -> Model {
         "attributes": {}});
     let wire = wire.to_string().replace("se:design:", "creo:model:");
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire).unwrap().into(),
         source_file: Some("cube.prt".to_owned()),
         ..model
     }
