@@ -278,7 +278,12 @@ fn witness_agrees(
     })
 }
 
-fn member_row<'a>(state: &'a Value, arena: &str, key: &str, id: &Value) -> Option<&'a Value> {
+pub(super) fn member_row<'a>(
+    state: &'a Value,
+    arena: &str,
+    key: &str,
+    id: &Value,
+) -> Option<&'a Value> {
     let mut rows = state
         .get(arena)?
         .as_array()
@@ -368,7 +373,7 @@ fn placed_on(witness: &Value, surface: &Value) -> Option<bool> {
     (off <= 1e-7 && dot(direction, axis).abs() >= 1.0 - 1e-9).then_some(true)
 }
 
-fn plane(surface: &Value) -> Option<([f64; 3], [f64; 3])> {
+pub(super) fn plane(surface: &Value) -> Option<([f64; 3], [f64; 3])> {
     let fields = surface.get("value").unwrap_or(surface);
     Some((vector(fields, "origin")?, unit(vector(fields, "normal")?)?))
 }
