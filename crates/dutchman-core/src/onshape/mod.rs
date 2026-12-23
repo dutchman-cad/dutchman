@@ -2,7 +2,7 @@
 //! to the native-codec rule: STEP decoding remains in cadmpeg, all writer policy is shared.
 
 mod archive;
-mod assembly;
+pub(crate) mod assembly;
 mod derived;
 mod expression;
 mod extent;
@@ -10,6 +10,7 @@ mod features;
 mod intersection;
 mod query;
 mod regions;
+pub(crate) mod shared;
 mod sketch;
 mod solved;
 mod topology;

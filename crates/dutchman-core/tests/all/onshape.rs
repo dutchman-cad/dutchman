@@ -2153,20 +2153,25 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
     }
 }
 
-/// The public route sends an assembly to the reader that places its Part Studios. The assembly
-/// must come out the same either way.
+/// The public route nests an assembly as cadmpeg places it and reads each Part Studio as that
+/// studio alone; its instances stand where the legacy reader puts them.
 #[test]
 fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instance() {
+    let public = |bytes: &[u8]| {
+        let mut report = Report::default();
+        let model = read_bytes(
+            Format::OnshapeBundle,
+            Path::new("test.onshape-bundle"),
+            bytes,
+            &mut report,
+        )
+        .unwrap();
+        (model, report)
+    };
+    let (single, _) = public(&fixture("plate-fillet"));
     let bytes = assembly_bundle(false);
     let (direct, _) = read(&bytes).unwrap();
-    let mut report = Report::default();
-    let model = read_bytes(
-        Format::OnshapeBundle,
-        Path::new("test.onshape-bundle"),
-        &bytes,
-        &mut report,
-    )
-    .unwrap();
+    let (model, report) = public(&bytes);
     assert!(model.ir.geometry.bodies.is_empty());
     assert!(model.ir.design.features.is_empty());
     assert!(model.ir.design.sketches.is_empty());
@@ -2174,14 +2179,16 @@ fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instan
     let assembly = model.assembly.as_ref().unwrap();
     let expected = direct.assembly.as_ref().unwrap();
     assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
-    assert_eq!(assembly.placements, expected.placements);
-    assert_eq!(assembly.stored_placements, expected.stored_placements);
+    for (placement, expected) in assembly.placements.iter().zip(&expected.placements) {
+        assert_eq!(placement.transform, expected.transform);
+        assert_eq!(placement.name, expected.name);
+    }
     assert!(assembly.left_out.is_empty());
-    assert_eq!(assembly.parts.len(), expected.parts.len());
-    for (part, expected) in assembly.parts.iter().zip(&expected.parts) {
-        assert_eq!(part.ir.geometry, expected.ir.geometry);
-        assert_eq!(kinds(part), ["sketch", "extrude", "fillet"]);
-        assert_eq!(arena(part, "features"), arena(expected, "features"));
+    assert_eq!(assembly.parts.len(), 2);
+    for part in assembly.parts.iter() {
+        assert_eq!(part.ir.geometry, single.ir.geometry);
+        assert_eq!(kinds(part), kinds(&single));
+        assert_eq!(arena(part, "features"), arena(&single, "features"));
     }
 }
 

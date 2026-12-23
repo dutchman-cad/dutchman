@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use super::*;
+use crate::assembly::Placement;
 
 const A: &str = "onshape:model:occurrence#a";
 const B: &str = "onshape:model:occurrence#b";
@@ -96,8 +97,19 @@ fn placed(ir: &CadIr, b: Placement3x4) -> (Mates, [Placement; 2]) {
         transform,
         hidden: false,
     });
-    let sites = BTreeMap::from([(A.to_owned(), Some(0)), (B.to_owned(), Some(1))]);
-    let mates = read(ir, &[ROOT], &sites, &placements);
+    let sites: Sites = [(A, 0, IDENTITY), (B, 1, b)]
+        .into_iter()
+        .map(|(id, index, world)| {
+            (
+                id.to_owned(),
+                Some(Site {
+                    path: vec![index],
+                    world,
+                }),
+            )
+        })
+        .collect();
+    let mates = read(ir, &[ROOT], &sites);
     for joint in &mates.joints {
         // Every joint closes at the saved positions, so opening the design moves nothing.
         let at = |path: &[usize]| path.first().map_or(IDENTITY, |i| placements[*i].transform);

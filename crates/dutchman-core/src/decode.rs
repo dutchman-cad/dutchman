@@ -858,33 +858,35 @@ fn decode_onshape(
         &mut refusal,
     );
     let reason = match routed {
+        Ok(model) if crate::onshape::is_assembly(bytes) => {
+            // Below design depth nothing is built from the model.
+            if depth != DecodeDepth::Design {
+                return Ok(model);
+            }
+            return onshape_assembly(
+                format,
+                codec_id,
+                path,
+                bytes,
+                policy,
+                planning,
+                model,
+                &original_report,
+                report,
+                progress,
+            );
+        }
         Ok(model) => {
-            // cadmpeg keeps an assembly's subassemblies nested. The in-tree reader does not, so
-            // an assembly goes there only when its rollback evidence is incomplete.
-            let reason = if crate::onshape::is_assembly(bytes) {
-                report
-                    .losses()
-                    .iter()
-                    .any(|loss| {
-                        matches!(
-                            loss.code.as_deref(),
-                            Some("onshape/history.evaluation-boundary-partial")
-                                | Some("onshape/history.not-supported")
-                        )
-                    })
-                    .then(|| "does not state complete rollback evidence".to_owned())
-            } else {
-                // Some options are left out of cadmpeg's history without refusing their step.
-                let arena = DecodeArena::new();
-                let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy)
-                    .map_err(onshape_failure)?;
-                let dropped = crate::onshape::option_dropped_by_codec(&ctx, bytes);
-                ctx.finish_session().map_err(onshape_failure)?;
-                dropped?.map(|option| format!("leaves out the option {option}"))
-            };
-            let Some(reason) = reason else {
+            // Some options are left out of cadmpeg's history without refusing their step.
+            let arena = DecodeArena::new();
+            let (ctx, _) =
+                DecodeContext::from_root_bytes(bytes, &arena, &policy).map_err(onshape_failure)?;
+            let dropped = crate::onshape::option_dropped_by_codec(&ctx, bytes);
+            ctx.finish_session().map_err(onshape_failure)?;
+            let Some(option) = dropped? else {
                 return Ok(model);
             };
+            let reason = format!("leaves out the option {option}");
             // The file states no rollback position: that holds whichever reader is used. The
             // codec's other history findings are about its own reading, which is not used here.
             let history_losses: Vec<_> = report
@@ -918,11 +920,7 @@ fn decode_onshape(
             }
             // Keep typed source history for inspection and diagnosis. The native
             // Onshape namespace remains authoritative for conversion's history view.
-            // An assembly's model only holds its placed Part Studios, each with its own
-            // history: the whole bundle's design would name bodies the holder doesn't have.
-            if fallback.assembly.is_none() {
-                fallback.ir.design = model.ir.design;
-            }
+            fallback.ir.design = model.ir.design;
             return Ok(fallback);
         }
         Err(error) => match refusal {
@@ -940,6 +938,171 @@ fn decode_onshape(
         ),
     );
     onshape_in_tree(path, bytes, &policy, planning, report, progress)
+}
+
+/// A decoded Onshape assembly as its placed parts, sub-assemblies nested as cadmpeg places
+/// them. Each Part Studio is read again on its own, so that each part has the history, geometry
+/// and looks that studio alone converts with. `before` is the report as it was before the
+/// assembly was read.
+#[cfg(feature = "onshape")]
+#[allow(clippy::too_many_arguments)]
+fn onshape_assembly(
+    format: Format,
+    codec_id: &str,
+    path: &Path,
+    bytes: &[u8],
+    policy: DecodePolicy,
+    planning: Option<&PlanningLimits>,
+    mut model: Model,
+    before: &Report,
+    report: &mut Report,
+    progress: Option<&crate::Progress<'_>>,
+) -> Result<Model, Error> {
+    use crate::onshape::assembly::{placed_parts, studio_not_converted, Studios};
+    use crate::onshape::shared;
+
+    let elements = shared::studio_elements(bytes)?;
+    if elements.len() > crate::assembly::MAX_PARTS {
+        return Err(Error::Decode(
+            "Onshape assembly exceeds the supported Part Studio limit; fetch a smaller assembly"
+                .into(),
+        ));
+    }
+    let mut studios = Studios::default();
+    let mut read = Vec::new();
+    let mut not_read = Report::default();
+    for (eid, element) in elements {
+        let bundle = shared::studio_bundle(bytes, &eid, &element)?;
+        let mut own = Report::default();
+        let decoded = decode_native(
+            format,
+            codec_id,
+            path,
+            &bundle,
+            DecodeDepth::Design,
+            policy,
+            planning,
+            false,
+            &mut own,
+            progress,
+            &mut None,
+        );
+        let mut studio = match decoded {
+            Ok(studio) => studio,
+            Err(error @ Error::MemoryBudget(_)) => return Err(error),
+            Err(error) => {
+                studio_not_converted(&mut not_read, &eid, &error);
+                continue;
+            }
+        };
+        let left_out = shared::options_left_out(bytes, &eid)?;
+        refuse_left_out_options(&mut studio.ir, &left_out)?;
+        for step in &left_out {
+            own.push_coded_at(
+                Stage::Decode,
+                Severity::Degraded,
+                format!("step \"{}\"", step.step),
+                "onshape/history.option-not-supported",
+                format!(
+                    "cadmpeg's history leaves out the option {} of step \"{}\", so the step is not converted",
+                    step.option, step.step
+                ),
+            );
+        }
+        studios.add(&element, &eid, studio)?;
+        let name = element
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(&eid)
+            .to_owned();
+        read.push((eid, name, own));
+    }
+    if let Some(planning) = planning {
+        planning.check_time()?;
+    }
+    // The parts convert from their studios, so of the read of the whole assembly only what no
+    // studio says stays: its structure, and the Part Studios of referenced documents.
+    let said: std::collections::BTreeSet<(Option<String>, String)> = read
+        .iter()
+        .flat_map(|(_, _, own)| own.losses())
+        .map(|loss| (loss.code.clone(), loss.detail.clone()))
+        .collect();
+    report.retain_since(before, |loss| {
+        loss.code.as_deref().is_some_and(|code| {
+            code.starts_with("onshape/assembly.")
+                || code.starts_with("onshape/external.")
+                || (code.starts_with("onshape/")
+                    && !said.contains(&(loss.code.clone(), loss.detail.clone())))
+        })
+    });
+    // A note names its step by name, which another studio may use too: say whose step it is,
+    // so that it is not taken for that of a part it isn't about.
+    report.qualify_step_subjects(before.losses().len(), "referenced Part Studio");
+    report.append_prefixed(not_read, "Onshape assembly");
+    for (eid, name, mut own) in read {
+        own.qualify_step_subjects(0, &name);
+        if let Some(why) = own.history_left_out(None).map(str::to_owned) {
+            report.push_coded_at(
+                Stage::Project,
+                Severity::Degraded,
+                format!("{eid}.onshape-bundle: history"),
+                crate::report::HISTORY_LEFT_OUT,
+                why,
+            );
+        }
+        report.append_prefixed(own, &name);
+    }
+
+    let mut template = model.clone();
+    template.assembly = None;
+    template.source_step = None;
+    let parts = placed_parts(&model.ir, &studios, &template, report)?;
+    let assembly = crate::assembly::onshape(&model, &parts, report)?;
+    // The holder must not write cadmpeg's geometry or history a second time.
+    model.ir = cadmpeg_ir::CadIr::empty();
+    model.fidelity = None;
+    model.source_step = None;
+    model.assembly = Some(assembly);
+    Ok(model)
+}
+
+/// Refuses each step of `ir` whose option cadmpeg's history leaves out, so that the history
+/// stops there instead of building the step without it.
+#[cfg(feature = "onshape")]
+fn refuse_left_out_options(
+    ir: &mut cadmpeg_ir::CadIr,
+    steps: &[crate::onshape::shared::LeftOutOption],
+) -> Result<(), Error> {
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let mut features = serde_json::to_value(&ir.design.features)
+        .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
+    for row in features.as_array_mut().into_iter().flatten() {
+        let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
+        let Some(step) = steps.iter().find(|step| {
+            text("native_ref") == Some(step.feature.as_str())
+                || text("name") == Some(step.step.as_str())
+        }) else {
+            continue;
+        };
+        let reason = format!(
+            "cadmpeg's history leaves out its option {}, which is not supported yet",
+            step.option
+        );
+        if let Some(settings) = row
+            .pointer_mut("/definition/operation/value/source_settings")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            settings.insert(
+                "dutchman:projection_refusal".into(),
+                serde_json::json!({"kind":"text","value":{"kind":"literal","value":reason}}),
+            );
+        }
+    }
+    ir.design.features = serde_json::from_value(features)
+        .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
+    Ok(())
 }
 
 /// Reads an Onshape bundle with Dutchman's own REST reader alone, bypassing cadmpeg's codec. For
@@ -3808,10 +3971,13 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
             else {
                 continue;
             };
-            for row in rows
-                .iter_mut()
-                .filter(|row| row.get("name").and_then(serde_json::Value::as_str) == Some(subject))
-            {
+            // A step's note names it by name, or by its identity in the file.
+            let by_identity = loss.code.as_deref() == Some("onshape/history.not-supported");
+            for row in rows.iter_mut().filter(|row| {
+                let is =
+                    |key: &str| row.get(key).and_then(serde_json::Value::as_str) == Some(subject);
+                is("name") || (by_identity && (is("id") || is("native_ref")))
+            }) {
                 if crate::design_history::restates_note(&loss.detail, row) {
                     continue;
                 }
