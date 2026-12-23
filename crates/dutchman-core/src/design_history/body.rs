@@ -975,10 +975,16 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             .get(key)
             .and_then(Value::as_object)
             .ok_or_else(|| format!("split {key} is not supported yet"))?;
-        // The source's other settings have no design effect, so whatever they hold is ignored.
+        // A split takes a setting only when its meaning is known. A Boolean's other source
+        // settings have no design effect, so whatever they hold is ignored.
         if let Some((name, _)) = options.iter().find(|(name, option)| {
-            (key == "native_options" || name.as_str() == EXTEND_TOOL)
-                && !(by_plane && key == "source_settings" && extends_plane(name, option))
+            if key == "native_options" {
+                return true;
+            }
+            if name.as_str() == EXTEND_TOOL {
+                return !(by_plane && extends_plane(name, option));
+            }
+            kind(operation) == Some("split") && !dependency_identities(name, option)
         }) {
             if key == "source_settings" && name == EXTEND_TOOL {
                 return Err(if by_plane {
@@ -1106,14 +1112,20 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         _ if label == "split_face" => json!({"kind":"unsupported"}),
         _ => return Err("its splitting tool is not supported yet".into()),
     };
-    let extend = match tools.get("extend") {
-        Some(v) if v == &json!({"kind":"extended"}) => true,
-        Some(v) if v == &json!({"kind":"off"}) => false,
-        _ => return Err("its splitting tool extension is not supported yet".into()),
-    };
+    // A projected split states no extension, so its method is what stops it.
     if !crosses {
         return Err("its split method is not supported yet".into());
     }
+    let extend = match tools.get("extend") {
+        Some(v) if v == &json!({"kind":"extended"}) => true,
+        Some(v) if v == &json!({"kind":"off"}) => false,
+        _ => {
+            return Err(
+                "its \"Extend Splitting Tool\" setting is not supported yet: it is not read as on or off"
+                    .into(),
+            )
+        }
+    };
     let mut mapped = json!({"targets":targets,"tool":tool});
     if let Some(fields) = mapped.as_object_mut().filter(|_| pieces.is_some()) {
         fields.insert("pieces".into(), json!("all"));
@@ -1161,6 +1173,19 @@ fn extends_plane(name: &str, option: &Value) -> bool {
     name == EXTEND_TOOL
         && kind(option) == Some("bool")
         && super::json::literal(payload(option)).is_some_and(Value::is_boolean)
+}
+
+/// Whether the source setting `name` only lists the identities of the features the split
+/// depends on, as cadmpeg states them for Onshape. They say where the operands come from; the
+/// stated targets and tool alone decide what is cut.
+fn dependency_identities(name: &str, option: &Value) -> bool {
+    matches!(
+        name,
+        "onshape:dependency_feature_ids" | "onshape:dependency_operation_ids"
+    ) && kind(option) == Some("list")
+        && payload(option)
+            .as_array()
+            .is_some_and(|items| items.iter().all(|item| kind(item) == Some("text")))
 }
 
 /// The tool of a split by one whole plane: a datum feature by its id, or an origin plane of

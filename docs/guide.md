@@ -665,6 +665,8 @@ The new Split history body imports and input-face tools need SolidCraft 0.40 or 
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
 
+A Split that states a setting with an unknown meaning stops with a reason that names the setting.
+
 A hole on a planar face can retain its history even when that face has a rounded corner or
 an earlier circular hole. Dutchman checks the source boundary and asks SolidCraft to prove
 that face exists before drilling. A placement inside an existing hole, outside the face,
