@@ -38717,7 +38717,9 @@ fn a_counterbore_from_a_datum_needs_the_datum_on_its_entry_face() {
         hole["shape"]["construction"]["value"]["kind"] =
             json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0});
     };
-    let (bytes, report) = written(&solidworks_datum_model(false, 10.0, counterbore));
+    // Only a replay finds the face the counterbore is cut from.
+    let writer = replaying(&cli);
+    let (bytes, report) = written_with(&solidworks_datum_model(false, 10.0, counterbore), &writer);
     assert!(
         history_line(&report).starts_with("4 of 4 features rebuilt"),
         "{}",
@@ -38728,7 +38730,7 @@ fn a_counterbore_from_a_datum_needs_the_datum_on_its_entry_face() {
     assert_eq!(got.len(), 1);
     assert!((got[0] - expected).abs() / expected < 1e-3, "{got:?}");
 
-    let (_, report) = written(&solidworks_datum_model(false, 13.0, counterbore));
+    let (_, report) = written_with(&solidworks_datum_model(false, 13.0, counterbore), &writer);
     assert!(
         hole_reason(&report)
             .is_some_and(|reason| reason.contains("not proven to lie on the face it enters")),
