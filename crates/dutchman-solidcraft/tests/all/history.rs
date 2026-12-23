@@ -1252,6 +1252,64 @@ fn a_circular_section_of_a_closed_path_is_drawn_in_the_middle_of_a_line() {
     );
 }
 
+/// A square profile following a path of two lines, the first along Z when `slant` is 0 and the
+/// second turned a further `turn`, both in degrees.
+fn cornered_sweep(slant: f64, turn: f64) -> Model {
+    let base = sweep_history(|definition| {
+        definition["orientation"] = json!({"kind": "follow_path"});
+        definition["path"]["value"]["curves"] =
+            json!(["f3d:model:sketch-entity#21", "f3d:model:sketch-entity#22"]);
+    });
+    let mut wire = unshared_value(&base.ir).unwrap();
+    let on = |[u, v]: [f64; 2], degrees: f64| {
+        let angle = degrees.to_radians();
+        [u + 30.0 * angle.sin(), v + 30.0 * angle.cos()]
+    };
+    let corner = on([0.0, 0.0], slant);
+    let entities = wire["model"]["sketch_entities"].as_array_mut().unwrap();
+    entities.retain(|entity| entity["id"] != "f3d:model:sketch-entity#21");
+    for mut path in [
+        line(21, [0.0, 0.0], corner),
+        line(22, corner, on(corner, slant + turn)),
+    ] {
+        path["sketch"] = json!(PATH);
+        entities.push(path);
+    }
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..base
+    }
+}
+
+#[test]
+fn a_profile_at_a_slant_to_a_path_with_a_corner_stops_the_history() {
+    let _integration_test = crate::parallel_test();
+    for (slant, turn, mapped) in [
+        (0.0, 0.0, true),
+        (0.0, 30.0, true),
+        (10.0, 0.0, true),
+        (10.0, 30.0, false),
+        (10.0, -30.0, false),
+    ] {
+        let (document, report) = convert(
+            &cornered_sweep(slant, turn),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let swept = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "sweep");
+        assert_eq!(swept, mapped, "{slant} {turn}: {}", history_line(&report));
+        assert_eq!(
+            history_line(&report).contains("when the path has a sharp corner"),
+            !mapped,
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
 #[test]
 fn solidcraft_sweeps_a_circular_section_along_its_path() {
     let _integration_test = crate::parallel_test();
