@@ -844,6 +844,14 @@ plane, axis, or point that is when either component is placed more than once, is
 scaled or mirrored, or when a later joint or captured position can have moved the components
 since. For a sketch, see [the rules for each component's history](#components).
 
+## Sketch dimensions
+
+Fusion can state a dimension rounded to six or more decimals beside the unrounded length the
+sketch was solved to. SolidCraft solves the sketch again from the parameter, which would move the
+stored points, so the parameter takes the solved length when the stated number is that length
+rounded. A parameter another expression names, or one whose dimensions measure different
+lengths, keeps the stated number.
+
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,

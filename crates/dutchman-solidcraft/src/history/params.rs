@@ -293,6 +293,63 @@ fn display_unit(parameter: &DesignParameter) -> Option<&str> {
     }
 }
 
+/// A source can state a dimension rounded to six or more decimals beside the unrounded
+/// length its sketch was solved to. SolidCraft solves again from the parameter and would move
+/// the stored points, so such a dimension's own parameter takes the solved length. A parameter
+/// that other expressions name, or whose dimensions measure different lengths, is left alone.
+fn rounded_dimensions(history: &mut super::History) {
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(1.0);
+    let mut solved: BTreeMap<&str, Option<f64>> = BTreeMap::new();
+    let constraints = history
+        .features
+        .iter()
+        .filter_map(|feature| feature.pointer("/sketch/constraints")?.as_array())
+        .flatten()
+        .filter(|row| row.get("driven").and_then(Value::as_bool) != Some(true));
+    for row in constraints {
+        let (Some(name), Some(value)) = (
+            row.get("param").and_then(Value::as_str),
+            row.get("value").and_then(Value::as_f64),
+        ) else {
+            continue;
+        };
+        let kept = solved.entry(name).or_insert(Some(value));
+        *kept = kept.filter(|other| same(*other, value));
+    }
+    let named: BTreeSet<&str> = history
+        .params
+        .iter()
+        .filter_map(|row| row.get("expr").and_then(Value::as_str))
+        .flat_map(|expr| words(expr).into_iter().map(|(_, _, word)| word))
+        .collect();
+    let exact: BTreeMap<String, String> = history
+        .params
+        .iter()
+        .filter(|row| row.get("model").and_then(Value::as_bool) == Some(true))
+        .filter_map(|row| {
+            let name = row.get("name")?.as_str()?;
+            let value = (*solved.get(name)?)?;
+            let stated = row.get("expr")?.as_str()?.strip_suffix(" mm")?;
+            let decimals = stated.split_once('.')?.1.len();
+            let number: f64 = stated.parse().ok()?;
+            (decimals >= 6
+                && !named.contains(name)
+                && !same(number, value)
+                && format!("{value:.decimals$}") == stated)
+                .then(|| (name.to_owned(), format!("{value} mm")))
+        })
+        .collect();
+    for row in &mut history.params {
+        let expr = row
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(|name| exact.get(name));
+        if let (Some(expr), Some(fields)) = (expr, row.as_object_mut()) {
+            fields.insert("expr".to_owned(), json!(expr));
+        }
+    }
+}
+
 /// Axis dimensions in SolidCraft measure magnitudes. Keep a signed source parameter
 /// unchanged for its other uses, and drive the magnitude with its negation on the
 /// negative branch. The solved points retain which side of the axis they occupy.
@@ -382,6 +439,7 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
             }
         }
     }
+    rounded_dimensions(history);
 }
 
 /// Remove cycles and propagate unavailable formula-only parameters through their users.
@@ -1882,6 +1940,54 @@ mod map_tests {
         assert_eq!(params[1]["name"], "width_2");
         assert_eq!(params[1]["expr"], "width * 2");
         assert!(report.losses().iter().all(|l| l.severity == Severity::Info));
+    }
+
+    #[test]
+    fn a_rounded_dimension_takes_the_solved_length() {
+        let ctx_wire = json!({"parameters": []});
+        let ctx = super::super::Context::testing(&ctx_wire);
+        let param = |name: &str, expr: &str| json!({"name": name, "expr": expr, "unit": "mm", "model": true});
+        let dimension = |name: &str, value: f64| json!({"type": "radius", "c": 0, "value": value, "param": name});
+        let mut history = super::super::History {
+            params: vec![
+                param("rounded", "7.123457 mm"),
+                param("typed", "10 mm"),
+                param("short", "2.12345 mm"),
+                param("apart", "4.123457 mm"),
+                param("used", "5.123457 mm"),
+                param("double", "used * 2"),
+                param("other", "3.123457 mm"),
+            ],
+            features: vec![json!({"sketch": {"constraints": [
+                dimension("rounded", 7.123_456_789_012),
+                dimension("rounded", 7.123_456_789_012),
+                dimension("typed", 9.999_999_9),
+                dimension("short", 2.123_451),
+                dimension("apart", 4.123_456_789),
+                dimension("apart", 4.123_457),
+                dimension("used", 5.123_456_789),
+                dimension("other", 3.2),
+            ]}})],
+            ..Default::default()
+        };
+        unsigned_dimensions(&mut history, &ctx);
+        let exprs: Vec<_> = history
+            .params
+            .iter()
+            .map(|row| row["expr"].clone())
+            .collect();
+        assert_eq!(
+            exprs,
+            [
+                "7.123456789012 mm",
+                "10 mm",
+                "2.12345 mm",
+                "4.123457 mm",
+                "5.123457 mm",
+                "used * 2",
+                "3.123457 mm",
+            ]
+        );
     }
 
     #[test]
