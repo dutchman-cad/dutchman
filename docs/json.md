@@ -338,6 +338,9 @@ a root that is not one timeline), so conversion keeps the final geometry.
 producer binding; timeline rows remain, but part identities and colors are unbound.
 `design-history/rolled-back` (Degraded) says the source rolled its history back and the
 rolled-back features are written as active features.
+`design-history/sketch-block-expanded` (Info, subject the sketch's name) says the blocks the
+sketch places were written as ordinary sketch entities, without a reusable block. The block's
+definition is a history row of kind `sketch_block_definition`, which draws nothing.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
 not state which entities of that sketch are construction geometry and they were read as
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema
