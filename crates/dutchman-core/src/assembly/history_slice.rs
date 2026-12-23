@@ -94,6 +94,7 @@ pub(super) fn retain(
     carried: &BTreeMap<String, Placement3x4>,
     carried_features: &BTreeSet<String>,
     definition: Option<&str>,
+    outside: &BTreeSet<String>,
 ) -> Result<(), String> {
     let design = &source.design;
     let bodies = &slice.geometry;
@@ -203,6 +204,7 @@ pub(super) fn retain(
         source,
         slices.states(source)?,
         &super::stored_states::Timeline {
+            outside,
             scope: &scope,
             configuration: configuration.as_ref(),
             members: &primary.members,

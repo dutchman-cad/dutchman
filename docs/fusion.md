@@ -1701,11 +1701,30 @@ such a part.
 When a step of that timeline changes a part's body but can't be given to the part, the part's
 history stops at that step and the report names it with the reason. The steps before it stay.
 
+One step of the source can change bodies of several components, such as an extrude that cuts
+two of them or a fillet over edges of both. Each of those parts then gets its own copy of the
+step, which names that part's bodies and edges only, when all of this holds:
+
+- The step is a cut or an intersection of an extrude, revolve, sweep, or loft, a fillet or
+  chamfer of edges, or a move of bodies.
+- The stored states show every body the step changes, each is in exactly one part, and the
+  step's picks account for all of them and for no pick that reaches two parts.
+- The part has another step of its own in the same timeline, and no own step in another.
+- Its sketch is copied into the part's coordinates, moved by where the two components were at
+  that step. A step that states a point or direction of its own needs both at the same place.
+- It does not stop at the next or last face, and reads nothing else of another part.
+
+The step counts once in each part that holds it, and an Info note names the step and the other
+part: the source has one step, so an edit has to be made in each copy. A join, and a step that
+uses a body of another part as a tool, are not divided. Otherwise the report names what is
+missing.
+
 Every other step gets a row in the report with its reason: no stored state shows what it
 changes, it changes bodies of several parts, or its part sits elsewhere. Where the step belongs
 to a component that holds no body in the finished design, the reason says that too: its bodies
 may have been removed or moved, and nothing stored shows which. Rebuilt and named
-rows add up to the source's steps; placements and joints are stated with the assembly.
+rows add up to the source's steps, but for a step divided between parts, which has a row in each;
+placements and joints are stated with the assembly.
 
 Open circular blend edges can match a complete measured partition on one rebuilt
 body. Gaps, overlaps, missing measurements, and ambiguous picks still stop the

@@ -20,6 +20,7 @@ mod position_smart;
 mod primitive_frame;
 pub(crate) mod products;
 mod profile_frame;
+mod shared_steps;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
@@ -5221,7 +5222,51 @@ fn slice(
         }
         None => BTreeSet::new(),
     };
+    // The steps that change this part's bodies and another part's, divided where that is proven.
+    let mut shared: BTreeMap<String, shared_steps::Shared> = BTreeMap::new();
+    let mut undivided: BTreeMap<String, shared_steps::Declined> = BTreeMap::new();
+    if let (Some(definition), HistoryOwner::Definition(frame), Some(states)) =
+        (definition, frame_of, state_index)
+    {
+        let found = shared_steps::find(&shared_steps::Part {
+            ir: &model.ir,
+            features: wire
+                .get("features")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice),
+            rows,
+            bodies: bodies.iter().copied().collect(),
+            definition,
+            frame,
+            here: here_world,
+            occurrences,
+            body_owners: &body_owners,
+            scopes: &scopes,
+            histories: &histories,
+            states,
+            lookup: slices.lookup(&model.ir)?,
+            feature_owner: &feature_owner,
+            world: &world,
+        });
+        for (id, share) in found {
+            match share {
+                Ok(share) => {
+                    shared.insert(id, share);
+                }
+                Err(declined) => {
+                    undivided.insert(id, declined);
+                }
+            }
+        }
+    }
     let adopted = |row: &Value| {
+        if row
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| shared.contains_key(id))
+        {
+            return true;
+        }
         if row
             .get("id")
             .and_then(Value::as_str)
@@ -5250,10 +5295,29 @@ fn slice(
                         })
                 })
     };
+    let borrowed: BTreeSet<&str> = shared
+        .values()
+        .flat_map(|share| share.borrowed.iter().map(String::as_str))
+        .collect();
+    // Whether `id` is of another part's bodies only, as far as a shared step is concerned.
+    let theirs = |id: &str| {
+        state_index.is_some_and(|index| {
+            let holders = index.holders(id);
+            !holders.is_empty() && !holders.iter().any(|body| bodies.contains(&body.as_str()))
+        })
+    };
     // Explicit ownership takes precedence over output links from older files.
     let foreign = |row: &Value| {
         if adopted(row) {
             return false;
+        }
+        // A sketch of another component is carried in, at its place, not kept as it is.
+        if row
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| borrowed.contains(id))
+        {
+            return true;
         }
         if let Some(owner) = product_definition(row, &root_definitions) {
             return Some(owner) != definition;
@@ -5365,7 +5429,11 @@ fn slice(
         if history && arena == "sketches" {
             refs.extend(binders.get(id).into_iter().flatten().copied());
         }
+        let divided = shared.contains_key(id);
         for reference in refs {
+            if divided && theirs(reference) {
+                continue;
+            }
             if let Some((id, entry)) = rows.get_key_value(reference) {
                 let follow = !NOT_GEOMETRY.contains(&entry.arena)
                     || (history
@@ -5386,7 +5454,12 @@ fn slice(
             .nests
             .iter()
             .filter(|(feature, _)| keep.contains_key(feature.as_str()))
-            .flat_map(|(_, ids)| ids.iter().map(String::as_str))
+            .flat_map(|(feature, ids)| {
+                let divided = shared.contains_key(feature.as_str());
+                ids.iter()
+                    .map(String::as_str)
+                    .filter(move |id| !(divided && theirs(id)))
+            })
             .collect();
         for id in nests {
             keep.insert(id, ());
@@ -5718,6 +5791,40 @@ fn slice(
             }
         }
     }
+    for (id, share) in &shared {
+        if !keep.contains_key(id.as_str()) {
+            continue;
+        }
+        let label = |definition: &str| {
+            wire.get("product_definitions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(definition))
+                .and_then(|row| row.get("label").and_then(Value::as_str))
+                .unwrap_or("another component")
+        };
+        let others: BTreeSet<&str> = share
+            .others
+            .iter()
+            .filter_map(|body| body_owners.get(body.as_str()))
+            .flatten()
+            .map(|owner| label(owner))
+            .collect();
+        let others: Vec<&str> = others.into_iter().collect();
+        let step = share
+            .restated
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("a step");
+        if let (Some(definition), Ok(mut notes)) = (definition, slices.notes.lock()) {
+            notes.insert(format!(
+                "{}: the step {step:?} is one step in the source that also shaped {}; each part has its own copy of it for its own bodies, so make an edit in each",
+                label(definition),
+                others.join(", ")
+            ));
+        }
+    }
     // A step of the timeline this part's steps come from that changes its body but isn't among
     // them: without it, every later step would work on another shape. It stays as a refused
     // step, so that the history stops there and the report names it.
@@ -5764,6 +5871,8 @@ fn slice(
             }
             let reason = if changed.iter().all(|body| ours.contains(body.as_str())) {
                 "it changes this part's body, but its place in the part is not proven"
+            } else if let Some(declined) = undivided.get(id) {
+                declined.why
             } else {
                 "it changes this part's body and a body outside the part; a step shared by several parts is not supported yet"
             };
@@ -5778,6 +5887,12 @@ fn slice(
             }
         }
     }
+    // A join of bodies of two parts is not left to the part that holds it either.
+    for (id, declined) in &undivided {
+        if declined.merges && keep.contains_key(id.as_str()) {
+            refused.insert(id.clone(), declined.why);
+        }
+    }
     // The steps this part takes over, and the sketches they use, become its own.
     for id in keep.keys() {
         let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
@@ -5788,6 +5903,14 @@ fn slice(
             carried_features.insert((*id).to_owned());
         }
     }
+    let outside: BTreeSet<String> = shared
+        .values()
+        .flat_map(|share| share.others.iter().cloned())
+        .collect();
+    taken.restated = shared
+        .into_iter()
+        .map(|(id, share)| (id, share.restated))
+        .collect();
     // Bindings point to topology, rather than topology pointing to its bindings.
     // Keep that reverse edge and the appearance asset in each definition's slice.
     let bindings: Vec<_> = keep
@@ -5843,6 +5966,10 @@ struct Taken {
     dimensioned: BTreeSet<String>,
     /// Why a datum or sketch a step needs is not in the part, by id.
     left_out: BTreeMap<String, String>,
+    /// The steps shared with other parts, by id, as this part states them.
+    restated: BTreeMap<String, Value>,
+    /// The other parts' bodies those steps changed.
+    outside: BTreeSet<String>,
 }
 
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
@@ -5870,7 +5997,8 @@ fn typed_part(
     ir.design = crate::ir_retain::design(&source.design, &kept);
     history_slice::refuse(&mut ir.design, refused)?;
     for feature in &mut ir.design.features {
-        if let Some(row) = taken.datums.get(feature.id.as_str()) {
+        let id = feature.id.as_str();
+        if let Some(row) = taken.datums.get(id).or_else(|| taken.restated.get(id)) {
             *feature = serde_json::from_value(row.clone()).map_err(|err| err.to_string())?;
         }
     }
@@ -5904,6 +6032,7 @@ fn typed_part(
         carried,
         carried_features,
         definition,
+        &taken.outside,
     )?;
     ir.set_scope(source.scope());
     Ok(ir)
@@ -8803,7 +8932,7 @@ mod tests {
         let part = root_timeline_part(false, true, true, false);
         assert_eq!(
             refusal(&part, &design::feature_id(1)).as_deref(),
-            Some("it changes this part's body and a body outside the part; a step shared by several parts is not supported yet")
+            Some("it changes this part's body and a body outside the part; only a cut, an intersection, a fillet, a chamfer, or a move can be split between parts")
         );
         assert_eq!(refusal(&part, &design::feature_id(2)), None);
         assert!(feature_ids(&part).contains(&design::feature_id(2)));
@@ -8831,6 +8960,244 @@ mod tests {
         // steps are.
         let apart = root_timeline_part_placed(false, false, true, false, Some(8.0));
         assert!(!feature_ids(&apart).contains(&design::feature_id(1)));
+    }
+
+    const COPY: &str = "synthetic:copy:body#copy";
+
+    /// The slices of `Block` and `Other`, each with one step of its own, after which the
+    /// design's top component runs step 3 with `op` on the bodies of both. `Block` stands at
+    /// `place` and `Other` 30 mm along x. With `open`, no stored state shows step 3 apart from
+    /// step 2. Returns the slices and what the report would say of them.
+    fn with_a_shared_step(op: &str, place: Placement3x4, open: bool) -> ([Model; 2], Vec<String>) {
+        use crate::design_history::tests as design;
+        let block_id = "f3d:model:component#block";
+        let other_id = "f3d:model:component#other";
+        let top = "synthetic:fixture:definition#top";
+        let body = with_components(true).ir.geometry.bodies[0]
+            .id
+            .as_str()
+            .to_owned();
+        let pick = |body: &str| body_pick(body)["picks"]["value"][0].clone();
+        let boolean = json!({"kind": "apply", "op": {"kind": op},
+            "targets": {"kind": "selected", "at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [pick(&body), pick(COPY)]}}});
+        let mut model = component_histories(
+            design::scopes(
+                vec![
+                    design::feature(
+                        1,
+                        "Plate",
+                        design::extrude(1, Some(design::blind(3.0)), design::new_body()),
+                    ),
+                    design::feature(
+                        2,
+                        "Other plate",
+                        design::extrude(2, Some(design::blind(3.0)), design::new_body()),
+                    ),
+                    design::feature(
+                        4,
+                        "Profile",
+                        json!({"kind": "sketch", "value": design::sketch_id(3)}),
+                    ),
+                    design::feature(
+                        3,
+                        "Through both",
+                        design::extrude(3, Some(design::blind(1.0)), boolean),
+                    ),
+                ],
+                vec![
+                    design::square_sketch(1, 1),
+                    design::square_sketch(2, 2),
+                    design::square_sketch(3, 4),
+                ],
+                &[],
+            ),
+            "other",
+            true,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let topology = |bodies: Vec<Value>| {
+            let mut records =
+                serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+            records["bodies"] = json!(bodies);
+            records
+        };
+        let held = |id: &str, name: &str| {
+            let mut row = wire["geometry"]["bodies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap()
+                .clone();
+            row["name"] = json!(name);
+            row
+        };
+        let mut first = wire["geometry"].clone();
+        first["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["id"] == body.as_str());
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let state = |n: u32, base: Value, records: Value| {
+            json!({"id": format!("test:design:evaluation#{n}"), "scope": scope,
+                "status": "current",
+                "of": {"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": design::feature_id(n)}}},
+                "content": {"base": base, "delta": {"records": records, "removed": [],
+                    "names": [], "owners": {}, "members": {}, "instance_bodies": [],
+                    "poses": []}}})
+        };
+        let on =
+            |n: u32| json!({"kind": "evaluation", "value": format!("test:design:evaluation#{n}")});
+        let states = json!([
+            state(1, json!({"kind": "empty"}), first),
+            state(2, on(1), topology(vec![held(COPY, "Other plate")])),
+            state(
+                3,
+                on(if open { 1 } else { 2 }),
+                topology(vec![held(&body, "Cut"), held(COPY, "Cut too")])
+            ),
+        ]);
+        wire["design"]["evaluations"] = states;
+        *model.ir = crate::test_products::read(&wire);
+        let mut document = placed_document(&model);
+        document["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": top, "bodies": [], "storage": {"kind": "file"}}));
+        for row in document["model"]["features"].as_array_mut().unwrap() {
+            let id = row["id"].as_str().unwrap().to_owned();
+            let of = |n: u32| {
+                id == design::feature_id(n)
+                    || id
+                        == crate::design_history::synthetic(
+                            &design::feature_id(n),
+                            &design::sketch_id(n),
+                        )
+            };
+            row["product_definition"] = json!(if of(1) {
+                block_id
+            } else if of(2) {
+                other_id
+            } else {
+                top
+            });
+        }
+        for row in document["model"]["occurrences"].as_array_mut().unwrap() {
+            if definition_key(row) == Some(block_id) {
+                row["transform"] = json!(place);
+            }
+        }
+        let slices = slicing::Index::value(&document).unwrap();
+        let part = |definition: &str, body: &str| {
+            slice(
+                &model,
+                &slices,
+                &[body],
+                HistoryOwner::Definition(definition),
+                String::new(),
+                true,
+            )
+            .unwrap()
+        };
+        let parts = [part(block_id, &body), part(other_id, COPY)];
+        let notes = slices.notes.lock().unwrap().iter().cloned().collect();
+        (parts, notes)
+    }
+
+    /// Whether the slice holds `step` once, as a step to rebuild.
+    fn rebuilds_once(part: &Model, step: u32) -> bool {
+        let id = crate::design_history::tests::feature_id(step);
+        feature_ids(part).iter().filter(|held| **held == id).count() == 1
+            && refusal(part, &id).is_none()
+    }
+
+    fn targets_of_step(part: &Model, step: u32) -> Vec<String> {
+        let id = crate::design_history::tests::feature_id(step);
+        let feature = part
+            .ir
+            .design
+            .features
+            .iter()
+            .find(|feature| feature.id.as_str() == id)
+            .unwrap();
+        let row = serde_json::to_value(feature).unwrap();
+        row.pointer("/definition/operation/value/output/boolean/targets/picks/value")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .map(|pick| pick["resolved"][0]["value"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn plane_origin(part: &Model, sketch: u32) -> [f64; 2] {
+        let id = crate::design_history::tests::sketch_id(sketch);
+        let row = crate::ir_wire::to_value(&part.ir).unwrap();
+        let sketch = row["design"]["sketches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id.as_str())
+            .unwrap();
+        let origin = &sketch["plane"]["resolved"]["origin"];
+        [origin["x"].as_f64().unwrap(), origin["y"].as_f64().unwrap()]
+    }
+
+    #[test]
+    fn a_cut_through_two_components_is_in_each_part_for_its_own_body() {
+        let body = with_components(true).ir.geometry.bodies[0]
+            .id
+            .as_str()
+            .to_owned();
+        let ([block, other], notes) = with_a_shared_step("cut", IDENTITY, false);
+        for (part, own, step) in [(&block, body.as_str(), 1), (&other, COPY, 2)] {
+            assert!(rebuilds_once(part, step), "{:?}", feature_ids(part));
+            assert!(rebuilds_once(part, 3), "{:?}", feature_ids(part));
+            assert!(
+                !feature_ids(part).contains(&crate::design_history::tests::feature_id(3 - step))
+            );
+            assert_eq!(targets_of_step(part, 3), [own]);
+        }
+        // The other part stands 30 mm along x from the sketch.
+        assert!((plane_origin(&other, 3)[0] + 30.0).abs() < 1e-9);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes
+            .iter()
+            .all(|note| note.contains("make an edit in each")));
+    }
+
+    #[test]
+    fn a_shared_cut_is_placed_for_a_part_that_was_moved_and_turned() {
+        let turned = [
+            [0.0, -1.0, 0.0, 8.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let ([block, _], _) = with_a_shared_step("cut", turned, false);
+        assert!(rebuilds_once(&block, 3), "{:?}", feature_ids(&block));
+        let [x, y] = plane_origin(&block, 3);
+        assert!(x.abs() < 1e-9 && (y - 8.0).abs() < 1e-9, "{x} {y}");
+    }
+
+    #[test]
+    fn a_join_across_two_components_is_refused_in_both_parts() {
+        let ([block, other], notes) = with_a_shared_step("join", IDENTITY, false);
+        for part in [&block, &other] {
+            let why = refusal(part, &crate::design_history::tests::feature_id(3));
+            assert!(why.is_some_and(|why| why.contains("joins")));
+        }
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn a_shared_cut_whose_states_leave_its_bodies_open_is_not_divided() {
+        let (parts, notes) = with_a_shared_step("cut", IDENTITY, true);
+        for part in &parts {
+            assert!(!rebuilds_once(part, 3), "{:?}", feature_ids(part));
+        }
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     /// Why the slice `part` holds `step` as a refused step, when it does.

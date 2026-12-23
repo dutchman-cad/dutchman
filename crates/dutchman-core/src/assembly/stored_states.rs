@@ -29,6 +29,8 @@ pub(super) struct Index {
     /// Changed bodies followed to final identities. Unresolved historical identities remain
     /// in the set, so that a known output cannot hide an unproven one during adoption.
     pub feature_bodies: BTreeMap<String, BTreeSet<String>>,
+    /// The final bodies, or the unresolved identity, each body followed to.
+    descendants: BTreeMap<usize, BTreeSet<String>>,
     /// The primitives whose stated frame is proven to be in the coordinates of the one body
     /// they made.
     pub framed: BTreeSet<String>,
@@ -157,6 +159,7 @@ impl Index {
         let mut index = Self {
             ids: HashMap::new(),
             feature_bodies: BTreeMap::new(),
+            descendants: BTreeMap::new(),
             framed: BTreeSet::new(),
             evidence: BTreeMap::new(),
             settled: BTreeSet::new(),
@@ -602,6 +605,7 @@ impl Index {
             }
         }
         self.evidence = evidence;
+        self.descendants = descendants;
     }
 
     /// Follows each body down through its regions, shells, faces, loops and coedges, and from
@@ -707,6 +711,15 @@ impl Index {
         }
     }
 
+    /// The final bodies, or unresolved identities, of the bodies that reach the record `id`.
+    pub fn holders(&self, id: &str) -> BTreeSet<String> {
+        self.bodies(id)
+            .filter_map(|body| self.descendants.get(&body))
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
     fn bodies(&self, id: &str) -> impl Iterator<Item = usize> + '_ {
         self.ids
             .get(id)
@@ -764,6 +777,8 @@ impl Difference {
 
 /// The timeline a slice restates its states on.
 pub(super) struct Timeline<'a> {
+    /// Bodies of other parts that steps shared with them changed.
+    pub outside: &'a BTreeSet<String>,
     /// The scope the slice keeps, as the slice states it.
     pub scope: &'a DesignScope,
     /// The scope's configuration in the source.
@@ -875,6 +890,12 @@ pub(super) fn retain(
             bodies.extend(index.bodies(removed_id(record)));
         }
     }
+    // A step shared with another part also changed that part's bodies: they are not restated.
+    bodies.retain(|body| {
+        !index.descendants.get(body).is_some_and(|targets| {
+            !targets.is_empty() && targets.iter().all(|id| timeline.outside.contains(id))
+        })
+    });
     candidates.sort_unstable();
     let ids: BTreeSet<usize> = bodies
         .iter()
