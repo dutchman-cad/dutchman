@@ -465,3 +465,36 @@ fn a_split_body_is_named_by_the_step_where_it_first_appears() {
     })
     .is_err());
 }
+
+/// The wall as the source states it when the stored shape holds no sheet: the tool pick names
+/// the step that made it.
+fn omitted_wall(id: &str) -> Value {
+    json!({"kind": "geometry", "tools": picks(
+        json!({"kind": "native", "value": {"within": {"kind": "feature", "value": WALL}}}), id),
+        "extend": {"kind": "off"}})
+}
+
+#[test]
+fn a_sheet_the_stored_shape_leaves_out_is_swept_from_the_step_the_pick_names() {
+    let (row, dependencies) = run(&split(omitted_wall("SHEET"), all())).unwrap();
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind": "sketch", "value": {
+            "sketch": "wall-sketch", "curves": ["wall-line"], "extend": false}})
+    );
+    assert_eq!(dependencies, ["onshape:model:feature#1", BLOCK, WALL]);
+    // Which side of the sheet stays is not stated by a shape that does not hold it.
+    assert!(run(&split(omitted_wall("SHEET"), side(false))).is_err());
+    // Without a named step, or with an id the shape gives to something else, nothing is proven.
+    let unnamed = json!({"kind": "geometry", "tools": picks(open(), "SHEET"),
+        "extend": {"kind": "off"}});
+    for tool in [unnamed, omitted_wall("TOP2")] {
+        let result = run_with(&split(tool, all()), &design(), |plan| {
+            plan.input_topologies[0]["entity_names"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"entity": {"kind": "edge", "value": "e"}, "native": native("TOP2")}));
+        });
+        assert!(result.is_err(), "an unproven sheet was swept");
+    }
+}

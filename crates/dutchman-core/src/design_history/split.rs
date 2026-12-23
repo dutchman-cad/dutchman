@@ -536,9 +536,10 @@ fn surface(
         state.ok_or("the shape before it is not stored, so its splitting tool is unknown")?;
     let picked_body = held(pick, state, "body");
     let picked_face = held(pick, state, "face");
-    let body = picked_body
-        .or_else(|| picked_face.and_then(|face| owner(state, face)))
-        .ok_or("its splitting tool is not in the stored shape before it")?;
+    let Some(body) = picked_body.or_else(|| picked_face.and_then(|face| owner(state, face))) else {
+        return omitted_sheet(pick, extend, feature, plan, sketches, state)?
+            .ok_or_else(|| "its splitting tool is not in the stored shape before it".into());
+    };
     let faces = faces_of(state, body);
     let sole_face = match faces.as_slice() {
         [face] => Some(*face),
@@ -552,7 +553,11 @@ fn surface(
         .as_ref()
         .ok()
         .and_then(|(_, makers)| makers.first())
-        .filter(|maker| whole && untouched(maker, body, feature, plan, state));
+        .filter(|maker| {
+            let native = source_id(state, body);
+            let names = [Some(maker.as_str()), Some(body), native];
+            whole && untouched(maker, &names, feature, plan)
+        });
     let swept = match maker.and_then(|maker| Some((maker, sheet_extrude(maker, plan)?))) {
         Some((maker, extrude)) => Some(swept_sketch(extrude, extend, maker, plan, sketches)?),
         None => None,
@@ -576,6 +581,64 @@ fn surface(
     Ok(tool)
 }
 
+/// The sheet of a surface extrude that the stored shape leaves out. The source's pick names
+/// the extrude that made it, so the sheet is what that extrude sweeps from its one curve.
+/// `None` when the pick proves no such sheet.
+fn omitted_sheet(
+    pick: &Value,
+    extend: bool,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    state: &Value,
+) -> Result<Option<Tool>, String> {
+    let target = pick.get("target").unwrap_or(&Value::Null);
+    let maker = payload(target)
+        .get("within")
+        .filter(|within| kind(within) == Some("feature"))
+        .and_then(|within| payload(within).as_str());
+    let native = pick.pointer("/native/value/value").and_then(Value::as_str);
+    let (Some("native"), Some(maker), Some(native)) = (kind(target), maker, native) else {
+        return Ok(None);
+    };
+    // A shape that names this id holds it as something else than a sheet of this step.
+    let named = state
+        .get("entity_names")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.get("native") == pick.get("native"))
+        });
+    let earlier = plan
+        .positions
+        .get(maker)
+        .zip(plan.positions.get(feature))
+        .is_some_and(|(before, current)| before < current);
+    let Some(extrude) = sheet_extrude(maker, plan) else {
+        return Ok(None);
+    };
+    // Several curves can sweep several sheets, and the pick names only one of them.
+    let one_curve = picked_curves(extrude.get("profile")).is_some_and(|curves| curves.len() == 1);
+    let names = [Some(maker), Some(native)];
+    if named || !earlier || !one_curve || !untouched(maker, &names, feature, plan) {
+        return Ok(None);
+    }
+    let mut tool = swept_sketch(extrude, extend, maker, plan, sketches)?;
+    tool.dependencies.push(maker.to_owned());
+    Ok(Some(tool))
+}
+
+/// The source's own id of a body of the stored state.
+fn source_id<'a>(state: &'a Value, body: &str) -> Option<&'a str> {
+    state
+        .get("entity_names")?
+        .as_array()?
+        .iter()
+        .find(|row| row.pointer("/entity/value").and_then(Value::as_str) == Some(body))?
+        .pointer("/native/value/value")?
+        .as_str()
+}
+
 /// The operands of an undrafted surface extrude along its sketch's normal.
 fn sheet_extrude<'a>(maker: &str, plan: &'a Plan) -> Option<&'a Value> {
     let operation = plan.features.get(maker)?.pointer("/definition/operation")?;
@@ -587,20 +650,12 @@ fn sheet_extrude<'a>(maker: &str, plan: &'a Plan) -> Option<&'a Value> {
     .then_some(value)
 }
 
-/// Whether no step between `maker` and the split names the surface, so it still is what its
-/// sketch sweeps.
-fn untouched(maker: &str, body: &str, feature: &str, plan: &Plan, state: &Value) -> bool {
+/// Whether no step between `maker` and the split names the surface by any of `names`, so it
+/// still is what its sketch sweeps.
+fn untouched(maker: &str, names: &[Option<&str>], feature: &str, plan: &Plan) -> bool {
     let (Some(made), Some(used)) = (plan.positions.get(maker), plan.positions.get(feature)) else {
         return false;
     };
-    let native = state
-        .get("entity_names")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|row| row.pointer("/entity/value").and_then(Value::as_str) == Some(body))
-        .and_then(|row| row.pointer("/native/value/value"))
-        .and_then(Value::as_str);
     !plan.features.iter().any(|(id, row)| {
         let between = plan
             .positions
@@ -610,11 +665,9 @@ fn untouched(maker: &str, body: &str, feature: &str, plan: &Plan, state: &Value)
         if !between || matches!(kind(operation), Some("sketch" | "datum")) {
             return false;
         }
-        let mut names = Vec::new();
-        crate::assembly::strings(operation, &mut names);
-        names
-            .iter()
-            .any(|name| *name == maker || *name == body || Some(*name) == native)
+        let mut stated = Vec::new();
+        crate::assembly::strings(operation, &mut stated);
+        stated.iter().any(|name| names.contains(&Some(*name)))
     })
 }
 
