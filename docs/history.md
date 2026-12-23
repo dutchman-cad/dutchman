@@ -807,6 +807,19 @@ All of these must hold, and otherwise the history stops at the step as described
 Only one step per part is frozen. The part counts as partly converted: the frozen step is not
 counted as rebuilt.
 
+A custom Onshape feature follows wider rules, because the file never says how one is built:
+
+- Every custom feature of a part can be frozen, not only one, and the finished part may have
+  several bodies.
+- A later step that can't be rebuilt stops the history at that step; the custom feature's fixed
+  body and the steps up to there are kept.
+- When the replay could not run, or differs from the original, the original shape stays the
+  visible model and the history is not reported as verified.
+- Each earlier step whose body the fixed body replaces is named in a Degraded
+  `history/cut-off-by-custom-feature` loss.
+- Without a complete stored body right after it, the history stops there and the reason says
+  whether that state is missing or incomplete. See [Onshape](onshape.md).
+
 ## Partial history
 
 Roll the timeline marker back before **Remove** to see and edit the body the converted features build.
