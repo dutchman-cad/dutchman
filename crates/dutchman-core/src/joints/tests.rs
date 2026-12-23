@@ -101,6 +101,21 @@ fn grounding_uses_the_same_row_as_the_existing_ground_mapper() {
     );
 }
 #[test]
+fn a_fusion_component_grounded_to_its_parent_is_not_joined_to_the_design() {
+    let base = "f3d:model:occurrence#1";
+    let mut wire = document(vec![feature("fixed", joint(json!({"kind":"rigid"})))]);
+    let occurrences = wire["model"]["occurrences"].as_array_mut().unwrap();
+    occurrences.push(json!({"id":base}));
+    wire["design"]["scopes"][0]["occurrences"] =
+        json!({base:{"grounded":true},"a":{"grounded":true}});
+    let ids = |rows: &[Value]| -> Vec<Value> { rows.iter().map(|row| row["id"].clone()).collect() };
+    let result = read_for_export(&ReadView::from_test_document(wire.clone()), "assembly");
+    assert_eq!(ids(&result.rows), [json!("fixed"), json!("a:ground")]);
+    // Nor is it reported as a lost joint when the design's joints can't be read.
+    let lost = unread(&wire, "assembly", "a reason");
+    assert_eq!(ids(&lost), [json!("a:ground"), json!("fixed:unread:0")]);
+}
+#[test]
 fn place_constraints_use_feature_order_and_suppression() {
     let mut wire = document(vec![feature("place", joint(json!({"kind":"rigid"})))]);
     wire["design"]["features"][0]["definition"]["operation"] = json!({"kind":"place","value":{
@@ -912,4 +927,23 @@ fn a_rest_position_never_leaves_a_joint_out_and_is_reported() {
         json!({"kind":"rigid"}),
     );
     assert_eq!(notes, "null");
+}
+
+#[test]
+fn a_joint_with_no_facing_stated_says_that_one_is_assumed() {
+    let row = |alignment: Option<&str>| {
+        let mut source = joint(json!({"kind":"rigid"}));
+        match alignment {
+            Some(kind) => source["alignment"] = json!({"kind":kind}),
+            None => {
+                source.as_object_mut().unwrap().remove("alignment");
+            }
+        }
+        let view = ReadView::from_test_document(document(vec![feature("joint", source)]));
+        read_for_export(&view, "assembly").rows[0].clone()
+    };
+    assert_eq!(row(None)["facing_assumed"], true);
+    for stated in ["aligned", "opposed", "nearest"] {
+        assert!(row(Some(stated)).get("facing_assumed").is_none());
+    }
 }
