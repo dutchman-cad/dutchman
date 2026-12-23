@@ -179,7 +179,7 @@ fn governing_sheet(
         );
     }
     if let Some(candidate) = candidates.first() {
-        let operands = applied_rule(candidate, plan, binder)?;
+        let operands = applied_rule(candidate, feature, plan, binder)?;
         if let Some(data) = sheet
             .pointer_mut("/kind/value")
             .and_then(Value::as_object_mut)
@@ -209,7 +209,12 @@ fn governing_sheet(
     Ok(sheet)
 }
 
-fn applied_rule(sheet: &Value, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
+fn applied_rule(
+    sheet: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
     let data = sheet
         .pointer("/kind/value")
         .ok_or("its sheet-metal rule operands are missing")?;
@@ -222,7 +227,7 @@ fn applied_rule(sheet: &Value, plan: &Plan, binder: &Binder<'_>) -> Result<Value
         return Err("its sheet-metal rule is missing".into());
     }
     let mut operands = json!({});
-    rule(data, &mut operands, plan, binder)?;
+    rule(data, feature, &mut operands, plan, binder)?;
     for name in ["thickness", "bend_radius", "neutral_factor"] {
         if operands.get(name).is_none() {
             return Err(format!("its sheet-metal rule {name} is missing"));
@@ -438,7 +443,7 @@ fn operation(
     let data = payload(operation);
     match kind(operation) {
         Some("apply_rule") => {
-            let operands = applied_rule(sheet, plan, binder)?;
+            let operands = applied_rule(sheet, feature, plan, binder)?;
             Ok(json!({"kind":"sheet_metal_rule", "value":operands}))
         }
         Some("hem") => {
@@ -643,7 +648,7 @@ fn operation(
                 ],
                 &[],
             )?;
-            rule(data, &mut json!({}), plan, binder)?;
+            rule(data, feature, &mut json!({}), plan, binder)?;
             let plate =
                 text(data, "plate").ok_or("its attached bend plate reference is missing")?;
             let attachment = attachment(data, feature, plan, binder)?;
