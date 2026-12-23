@@ -217,6 +217,17 @@ pub(crate) fn map(
             to = Some(add(position, direction, length));
         }
     }
+    // A kept open side removes nothing. That is the source's hole only where the source
+    // states the direction.
+    if definition.get("direction_assumed").and_then(Value::as_bool) == Some(true)
+        && points
+            .as_ref()
+            .and_then(|p| p.get("flip"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return Err("its drilling direction is not confirmed by the file, and as read it points away from the body and would remove nothing".to_owned());
+    }
     if definition.get("taper_angle").is_some_and(|t| !t.is_null()) {
         return Err("a tapered hole is not mapped yet".to_owned());
     }
@@ -2110,6 +2121,39 @@ mod tests {
                 assert_eq!(out["points"]["flip"], true);
             } else {
                 assert!(out.get("points").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn an_assumed_direction_never_keeps_the_open_side() {
+        for (z, outward) in [(1.0, true), (-1.0, false)] {
+            let directed = hole(json!({"direction_assumed": true,
+                "placements": [{"kind": "directed",
+                    "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+                    "direction": {"x": 0.0, "y": 0.0, "z": z}}]}));
+            let model = json!({"features": [
+                {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                    "kind": "block", "value": {"op": "new_body",
+                        "dimensions": [10.0, 10.0, 10.0],
+                        "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                      [0.0, 0.0, 1.0, 0.0]]}}}},
+            ]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.60.0".parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            ctx.sketches.insert("s".to_owned(), sketch());
+            let out = map(
+                &json!({"name": "Hole", "ordinal": 2}),
+                &directed,
+                &mut ctx,
+                &mut Report::default(),
+            );
+            if outward {
+                assert!(out.unwrap_err().contains("would remove nothing"));
+            } else {
+                assert!(out.unwrap().get("points").is_none());
             }
         }
     }

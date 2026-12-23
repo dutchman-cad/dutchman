@@ -841,3 +841,68 @@ fn an_unread_join_takes_the_only_body_and_says_so() {
     assert_eq!(row["value"]["op"], "join");
     assert!(inferred(&report));
 }
+
+/// A Creo entry pick: a generated face with the plane it lies on.
+fn entry_start(normal: [f64; 3]) -> Value {
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+        "target": {"kind": "entity", "value": {"kind": "generated",
+            "value": {"kind": "face", "feature": feature_id(1)}}},
+        "native": {"codec": "creo", "value": {"kind": "integers", "value": [1]}},
+        "witness": {"curves": [], "surface": {"kind": "plane",
+            "origin": xyz([0.0, 0.0, 10.0]), "normal": xyz(normal),
+            "u_axis": xyz([1.0, 0.0, 0.0])}}}]},
+        "native": ["synthetic:surface#1"]})
+}
+
+#[test]
+fn a_creo_entry_face_that_restates_its_placements_is_not_bound() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let plan = super::Plan::new(&design).unwrap();
+    let project = |feature: &str, start: Value, at: [f64; 3]| {
+        let mut operation = hole(bore(4.0), |v| {
+            v["positions"] = json!({"kind": "placed", "value": [{"inputs": [], "after": [],
+                "resolved_in": {}, "resolved": xyz(at)}]});
+            v["extent"] = json!({"kind": "amount", "value": lit(json!(10.0))});
+        });
+        if !start.is_null() {
+            operation["value"]["start"] = start;
+        }
+        super::project(
+            &operation["value"],
+            feature,
+            &plan,
+            &super::Sketches::new(&design),
+            &super::Binder::new(&design),
+        )
+        .map(|(row, _)| row["value"].clone())
+    };
+    let creo = "creo:model:feature#2";
+    let on_top = [3.0, 4.0, 10.0];
+    let up = [0.0, 0.0, 1.0];
+    let row = project(creo, entry_start(up), on_top).unwrap();
+    assert!(row.get("face").is_none());
+    // The dropped face leaves the direction to the writer's check.
+    assert_eq!(row["direction_assumed"], true);
+    let row = project(creo, Value::Null, on_top).unwrap();
+    assert_eq!(row["direction_assumed"], true);
+    // Another source, a position off the plane, or a face the hole does not enter.
+    for (feature, start, at) in [
+        (feature_id(2).as_str(), entry_start(up), on_top),
+        (creo, entry_start(up), [3.0, 4.0, 9.0]),
+        (creo, entry_start([0.0, 0.0, -1.0]), on_top),
+        (creo, entry_start([1.0, 0.0, 0.0]), on_top),
+    ] {
+        assert!(project(feature, start, at)
+            .unwrap_err()
+            .contains("native selection"));
+    }
+}

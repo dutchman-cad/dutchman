@@ -3058,6 +3058,14 @@ When a through-all hole's target is unread but one rebuilt entry face contains
 all resolved positions with the required inward direction, an `info` loss entry
 says "its target face is not stated in the file; Dutchman used the one face at the hole positions".
 No match or several matches remain feature refusals.
+
+A Creo hole's placed position and direction fix its cut. Where its entry face is named only by
+the feature that made it and the plane it lies on, and every position is on that plane with the
+direction into it, the hole is rebuilt from the positions without binding the face. The Creo
+reader takes the direction of a hole with no entry face from the sign of its stored axis, which
+the file does not confirm. If that sense points away from the only body and would remove
+nothing, the feature reports `blocked`. A hole whose file states its direction is kept as
+stated.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
 
