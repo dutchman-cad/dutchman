@@ -85,6 +85,13 @@ keeps `onshape/history.not-supported` and the final STEP geometry. Fetch the bun
 again to capture the missing placement. Legacy explicit feature planes and built-in
 plane behavior remain supported.
 
+`features.json` states each sketch as it was at its last manual edit. When a variable or
+an earlier feature changes afterwards, Onshape solves the sketch again and states the
+result only in `sketches.json`. When Dutchman's own Onshape reader reads the history, it
+takes points, lines, circles, and arcs from that solved sketch, and the report names every
+entity whose solved geometry is missing with `onshape/sketch.solution-unread`. A bundle
+without solved sketch entities keeps the geometry of the feature list.
+
 ## Editable history
 
 Design-layer history follows the timeline even when final parts cannot be matched to
@@ -132,11 +139,13 @@ before construction, including when several midpoints share a sketch.
 | Fillet | Circular, constant radius, explicit input edges and resolvable tangent chains (Onshape's default) | Variable, partial, conic, curvature, and overflow forms are not supported yet. Tangent propagation needs complete shared vertex IDs and endpoint tangents; the chain is resolved from the feature's own rollback `bodydetails`. The written fillet blends exactly the listed edges (SolidCraft's tangent chain off), so it needs a SolidCraft 0.40 or newer target. The writer must prove every edge on replay. |
 | Chamfer | Equal offsets, two offsets, distance, and angle in CADIR, with explicit input edges and resolvable tangent chains | The writer maps equal setbacks (including two equal offsets and a 45° distance-and-angle chamfer on perpendicular input faces). Asymmetric chamfers report missing input reference-face ordering; neither face nor direction is guessed. Tangent propagation has the same completeness requirement as fillets, and the chamfer likewise blends exactly the listed edges on SolidCraft 0.40 or newer. Replay proof still applies. |
 | Hole | Explicit sketch point `locations`; simple, counterbore, and countersink entries; through or blind with a unique explicit drill-point angle and an explicit depth reference for an angled bottom, or an explicit flat 180° bottom; tapped holes from the hole table's thread standard, drilled at the tap-drill diameter | A standard must state its hand and modeled/cosmetic facts. A supported tapped hole keeps its ISO metric thread label, with its thread length in a blind hole (SolidCraft 0.40 and newer); otherwise the thread length is reported, and other thread standards keep the bore only. Reversed drilling, other hole tables, and standard types, mate connectors, and other ends are not supported yet. |
-| Assigned variables | SolidCraft parameters retaining units, with the same names and expressions (`#len / 2` becomes `len / 2`) | Earlier variables, literal units, parentheses, and `+`, `-`, `*`, `/` with compatible units; measured variables, reassignment, forward references, and FeatureScript functions are not supported yet. A refused replacement blocks each later consumer of that name; earlier parameters remain historical records. Sketch dimensions, blind and symmetric extrude depths and one-direction revolve angles that use variables stay driven by them, so editing the parameter in SolidCraft rebuilds the part. Other values that use variables (fillet and chamfer sizes, hole sizes) are written as their evaluated values with an `onshape/history.variable-evaluated` loss naming each one. Suppressed features, including parent-suppressed features, do not produce these losses. |
+| Assigned variables | SolidCraft parameters retaining units, with the same names and expressions (`#len / 2` becomes `len / 2`) | Earlier variables, literal units, parentheses, and `+`, `-`, `*`, `/` with compatible units; measured variables, reassignment, forward references, and FeatureScript functions are not supported yet. A length written without a unit takes the value the bundle stores; without one it is left out, with the reason. A refused replacement blocks each later consumer of that name; earlier parameters remain historical records. Sketch dimensions, blind and symmetric extrude depths and one-direction revolve angles that use variables stay driven by them, so editing the parameter in SolidCraft rebuilds the part. Other values that use variables (fillet and chamfer sizes, hole sizes) are written as their evaluated values with an `onshape/history.variable-evaluated` loss naming each one. Suppressed features, including parent-suppressed features, do not produce these losses. |
 | Derived / Part Studio insert | A linked SolidCraft Insert Design of the captured studio, followed by resolved body booleans | Whole default-configuration studios at a pinned document/version/element reference, with unique body names and unchanged placement. SolidCraft 0.44 or newer keeps the link; earlier targets keep frozen derived bodies with `design/reference.frozen`. Part subsets, transformed inserts, configuration changes, and unresolved references stop history with a named reason. |
 | Body Boolean after a Derived insert | Join, cut or intersect with one target, disjoint tools, and an explicit keep-tools choice | Every deterministic body identity must exist at the Boolean's own rollback index and resolve uniquely to an earlier captured feature result. |
 | Custom FeatureScript | Named `onshape/history.not-supported` loss explaining the missing per-feature body geometry | Bundle v1 cannot prove a frozen step; history stops here, with the final STEP shape visible and the editable prefix retained where possible. |
 | Other features | Named `onshape/history.not-supported` loss | The shared partial-history path keeps the final STEP shape visible and retains the editable prefix where possible. |
+
+A construction line with no length (both ends at one point, as in a sketch chamfer's helper lines) or a construction arc with no sweep is left out with a loss that names it, and a constraint on one of its ends moves to the point where it sits; a profile line with no length is still refused.
 
 Custom features from a Feature Studio are identified by their non-empty `namespace`,
 even when their feature type has the same name as a built-in feature. An active custom
@@ -329,6 +338,7 @@ their stages and subjects:
 |---|---|
 | `onshape/history.not-supported` | Read the feature's reason. Unsupported features, selections, or missing placement evidence can stop history; inspect the final shape and retained prefix. |
 | `onshape/sketch.constraint-not-supported` | A relation was dropped; solved sketch curves remain. Review the named constraint before editing. |
+| `onshape/sketch.solution-unread` | The solved sketch does not state the named entities in a usable form, so they keep their size and position from the last manual edit. Compare them with the sketch in Onshape. |
 | `onshape/history.part-not-matched` | Some part names and colors could not be paired with source features. Older bundles may need fetching again. |
 | `onshape/history.variable-evaluated` | The named value was written as its evaluated number; it no longer follows edits to the source variable. |
 | `onshape/extrude.thin-not-supported` | Thin-wall controls or body scope could not be proved. Keep the final STEP geometry and read the specific reason. |
@@ -903,3 +913,9 @@ If a derived Part Studio is missing or a Part Studio response is truncated,
 Dutchman names the missing or unreadable data in the conversion report. Parts
 available in the final STEP export still convert; unavailable history is reported
 as a loss. Download the bundle again with CAD Lifeboat to recover the missing data.
+
+Linked source histories stay in their referenced companion design rather than
+running again in the host timeline. Boolean replay still requires captured result
+evidence; a final STEP export alone does not establish that evidence. Sketch
+dimensions retain a unique parameter binding when its numeric cache is absent.
+A stated cache must still be a finite number.

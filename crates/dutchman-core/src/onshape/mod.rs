@@ -11,6 +11,7 @@ mod intersection;
 mod query;
 mod regions;
 mod sketch;
+mod solved;
 mod topology;
 
 use serde_json::{json, Value};
@@ -471,6 +472,7 @@ pub(super) fn read(
     bundle.admit_topology(ctx)?;
     bundle.admit_records();
     bundle.report_losses(report);
+    bundle.apply_solved_sketches(report);
     let manifest = bundle.json("manifest.json")?;
     if rows(manifest, "elements")
         .map_err(Error::Decode)?
@@ -815,7 +817,7 @@ fn read_studio(
                 definition("stored_geometry", json!({}))
             })
         } else if has_derived
-            && feature.get("featureType").and_then(Value::as_str) == Some("boolean")
+            && feature.get("featureType").and_then(Value::as_str) == Some("booleanBodies")
         {
             derived::boolean(feature, ordinal, &inputs, &history)
         } else {

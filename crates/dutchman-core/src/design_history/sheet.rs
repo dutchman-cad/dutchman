@@ -159,6 +159,10 @@ fn rule(data: &Value, row: &mut Value, plan: &Plan, binder: &Binder<'_>) -> Resu
         ("bend_radius", "bend_radius"),
         ("k_factor", "neutral_factor"),
     ] {
+        // An operation can state a bend radius of its own in place of its rule's.
+        if source == "bend_radius" && row.get(target).is_some() {
+            continue;
+        }
         if let Some(value) = rule.get(source).filter(|v| !v.is_null()) {
             let value = binder
                 .number(value)
@@ -242,7 +246,7 @@ fn operation(
             rule(data, &mut rule_operands, plan, binder)?;
             super::ops::profile(data.get("profile"), feature, plan, sketches)?;
             let (profile, _) =
-                super::ops::swept_profile(data.get("profile"), feature, plan, sketches)?;
+                super::ops::swept_profile(data.get("profile"), feature, plan, sketches, false)?;
             let mut row = json!({"profile":profile});
             if let Some(v) = data.get("thickness") {
                 if let Some(fields) = row.as_object_mut() {
@@ -517,6 +521,15 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             return Err(format!("sheet-metal {key} ({names}) are not supported yet; their construction has no established SolidCraft equivalent"));
         }
     }
+    if sheet
+        .pointer("/native_options/f3d:flange_flipped")
+        .is_some()
+    {
+        return Err(
+            "its flange is flipped to the other side of the sheet; this is not supported yet"
+                .into(),
+        );
+    }
     let data = sheet
         .pointer("/kind/value")
         .ok_or("its flange operands are missing")?;
@@ -673,6 +686,9 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             return Err("its flange inside radius is not stated".into());
         }
         row.insert("bend_radius".into(), json!(binder.number(radius)?));
+    } else if sheet.pointer("/native_options/f3d:bend_radius").is_some() {
+        // cadmpeg names a radius of the flange's own here when it is 0. The rule's isn't used.
+        return Err("its flange has a sharp bend (radius 0); this is not supported yet".into());
     }
     let mut row = Value::Object(row);
     rule(data, &mut row, plan, binder)?;
