@@ -442,6 +442,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .collect();
     plan.collect_join_proofs(&outputs_index);
     plan.collect_target_producers(&outputs_index);
+    plan.collect_seed_solids(&outputs_index);
     // Count consumers before resolving or cloning any stored input topology.
     plan.input_topology_limit_exceeded = plan
         .order
@@ -903,6 +904,8 @@ struct Plan<'a> {
     target_producers: BTreeMap<String, Vec<String>>,
     /// What each of those features can have made when its own result does not tell.
     target_windows: BTreeMap<String, states::BodyWindow>,
+    /// The solids around each pattern that names a seed body by its feature's result.
+    seed_solids: BTreeMap<String, states::Solids>,
     datum_inputs: BTreeSet<String>,
     unevaluated: BTreeSet<String>,
     /// The number of solid bodies the finished design or part holds.
@@ -982,7 +985,23 @@ impl<'a> Plan<'a> {
             .collect();
     }
 
-    /// Reads the stored result of every feature that a Boolean or hole target names.
+    /// Reads the solids around every pattern that names a seed body by a feature's result.
+    fn collect_seed_solids(&mut self, index: &states::StateIndex<'_>) {
+        self.seed_solids = self
+            .features
+            .iter()
+            .filter(|(_, feature)| {
+                feature
+                    .pointer("/definition/operation/value/seeds/bodies/picks/value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|picks| picks.iter().any(|p| body::named_feature(p).is_some()))
+            })
+            .filter_map(|(id, _)| Some((id.clone(), index.solids_around(id)?)))
+            .collect();
+    }
+
+    /// Reads the stored result of every feature that a Boolean target, hole target or pattern
+    /// seed names.
     fn collect_target_producers(&mut self, index: &states::StateIndex<'_>) {
         let named: BTreeSet<&str> = self
             .features
@@ -991,6 +1010,7 @@ impl<'a> Plan<'a> {
                 [
                     "/definition/operation/value/output/boolean/targets/picks/value",
                     "/definition/operation/value/targets/picks/value",
+                    "/definition/operation/value/seeds/bodies/picks/value",
                 ]
                 .into_iter()
                 .filter_map(|path| feature.pointer(path)?.as_array())
@@ -1226,6 +1246,7 @@ impl<'a> Plan<'a> {
             hole_targets: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             target_windows: BTreeMap::new(),
+            seed_solids: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated: BTreeSet::new(),
             final_solids: 0,

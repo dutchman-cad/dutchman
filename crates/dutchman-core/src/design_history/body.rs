@@ -727,7 +727,7 @@ fn comes_earlier(producer: &str, feature: &str, plan: &Plan) -> bool {
 }
 
 /// The one body an earlier feature made, while the consumer's input still holds it.
-fn feature_body<'a>(
+pub(super) fn feature_body<'a>(
     producer: &str,
     feature: &str,
     held: &[Value],
