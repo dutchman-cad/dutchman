@@ -303,7 +303,7 @@ older releases show mixed shown/hidden parts whole), with an Info
 note. See [Fusion visibility](fusion.md#parts-and-history).
 
 Sheet-metal history follows the same mapping limits in [Feature history](history.md#sheet-metal) as the CLI:
-base flanges and full-edge flanges on unchanged rectangular base sheets map when their own
+base flanges and full-edge flanges on rectangular base sheets, one step after another, map when their own
 input-edge geometry proves each pick. An attached rectangular plate and its paired bend also
 map on an unchanged simple polygonal base, including L-shaped and notched sheets, by picking
 the actual straight profile edge. Curved, open, crossing, disconnected, or collinear base edges
