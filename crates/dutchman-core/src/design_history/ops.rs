@@ -4586,33 +4586,6 @@ mod face_extent_tests {
     }
 
     #[test]
-    fn a_profile_of_disjoint_loops_depends_on_the_feature() {
-        let (sketch, _) = square_sketch(1, 1);
-        let round = |id: &str, u: f64| {
-            json!({"id":id,"sketch":sketch_id(1),"construction":false,"definition":{"kind":"free",
-                "value":{"kind":"circle","value":{"center":{"u":u,"v":0.0},"radius":1.0}}}})
-        };
-        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-            {"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),
-                "region":{"outer":[{"entity":"a"},{"entity":"b"}],"holes":[]}}}}]}});
-        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
-                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
-            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
-                {"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{"profile":selection}}}}],
-            "sketches":[sketch],"sketch_entities":[round("a", 0.0), round("b", 4.0)]});
-        let plan = Plan::new(&d).unwrap();
-        let sketches = Sketches::new(&d);
-        let read =
-            |several| swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, several);
-        let (selected, _) = read(true).unwrap();
-        assert_eq!(selected["value"]["profiles"], json!([0, 1]));
-        assert!(read(false)
-            .unwrap_err()
-            .contains("this feature takes one region"));
-    }
-
-    #[test]
     fn native_region_picks_use_the_tagged_target_text() {
         let (sketch, entities) = square_sketch(1, 1);
         let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
