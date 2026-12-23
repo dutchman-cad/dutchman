@@ -1251,7 +1251,9 @@ fn a_split_body_with_the_sources_record_beside_it_binds_in_the_input_state() {
     let mut plan = Plan::new(&design).unwrap();
     plan.features.insert(
         plane.into(),
-        json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{}}}}),
+        Box::leak(Box::new(
+            json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{}}}}),
+        )),
     );
     let sketches = Sketches::new(&design);
     let binder = Binder::new(&design);
