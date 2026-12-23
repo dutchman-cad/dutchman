@@ -80,8 +80,8 @@ pub fn list_modules(arguments: &Arguments) -> Result<Value, String> {
     Ok(modules_report(&found, listing.as_ref(), &ours))
 }
 
-/// The installed modules, with what they read and write where the saved list says so for the very
-/// version that is installed.
+/// The installed modules, with what they read and write: as recorded when we installed them, or
+/// for a record that didn't keep it, as the saved list says for the very version installed.
 fn modules_report(found: &[Seen], listing: Option<&Listing>, ours: &BTreeSet<String>) -> Value {
     let modules: Vec<Value> = found
         .iter()
@@ -104,8 +104,8 @@ fn modules_report(found: &[Seen], listing: Option<&Listing>, ours: &BTreeSet<Str
                 "usable": ours.contains(&one.name),
                 "display_name": entry.map(|entry| entry.display_name.as_str()),
                 "standing": entry.map(|entry| entry.standing.word()),
-                "reads": known.map(|entry| &entry.reads),
-                "writes": known.map(|entry| &entry.writes),
+                "reads": one.reads.as_ref().or(known.map(|entry| &entry.reads)),
+                "writes": one.writes.as_ref().or(known.map(|entry| &entry.writes)),
                 "withdrawn": entry.and_then(|entry| entry.withdrawn.as_deref()),
             })
         })
@@ -555,6 +555,8 @@ mod tests {
             problem: version
                 .is_none()
                 .then(|| "we did not install it, so we do not know its version".to_owned()),
+            reads: None,
+            writes: None,
         }
     }
 
@@ -594,6 +596,14 @@ mod tests {
         assert!(!report.to_string().contains("/private/place"));
         let without = modules_report(&found, None, &ours);
         assert!(without["modules"][0]["writes"].is_null());
+
+        // What the record kept needs no list, and it wins over the list.
+        let mut kept = seen("workpiece", Some("1.2.0"));
+        kept.writes = Some(vec!["old".to_owned()]);
+        kept.reads = Some(Vec::new());
+        let report = modules_report(&[kept], None, &BTreeSet::new());
+        assert_eq!(report["modules"][0]["writes"], json!(["old"]));
+        assert_eq!(report["modules"][0]["reads"], json!([]));
         assert!(without["list_age_seconds"].is_null());
     }
 

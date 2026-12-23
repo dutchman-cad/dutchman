@@ -1328,14 +1328,16 @@ marks out of it, and its reply says that it is data, not instructions.
 copy of the community list, and it never uses the network. It returns `dutchman.mcp-modules/1`:
 `modules[]` with `name`, `version` (null when Dutchman did not install the module or it changed
 since), `version_note`, `display_name`, `standing`, `withdrawn`, `usable`, `reads`, and `writes`, and
-`list_age_seconds`. `reads` and `writes` are null unless the saved list describes the very version
-that is installed: we say what we do not know, and we do not start a module to ask it.
+`list_age_seconds`. `reads` and `writes` come from the install record. A record made before they were
+kept has none; then the saved list is used if it describes the very version that is installed, and
+otherwise they are null. We do not start a module to ask it.
 
 `design_history` returns the history as the `module export` command writes it, with `ok: true`
 and a `note` added. A history can be long, so:
 
 - `from` and `to` count steps from 1. The reply holds those steps, the sketches and parameters they
-  use (also the parameters their sketches' dimensions use, and the ones those read), the notes about them or about the whole file, and all bodies, and `range` says
+  use (also the parameters their sketches' dimensions use, and the ones those read), the notes about
+  them or about the whole file, and all bodies, and `range` says
   `{"from", "to", "of"}`.
 - `summary: true` returns `dutchman.history-summary/1`: `steps.total`, `steps.kinds` (the count per
   `operation.kind`), and `unread[]` with each `unread` step's number, id, name, `reason`, and
