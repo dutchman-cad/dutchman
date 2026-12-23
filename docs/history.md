@@ -101,7 +101,9 @@ subset is imported.
     when that face contains the hole's boundary and placements;
     a hole that names only some of the bodies, on SolidCraft 0.69 or newer;
   - sweeps, lofts, and coils; a coil of hollow round section that makes a new body becomes two
-    features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer;
+    features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer; a flat
+    spiral of a sketched section becomes a sweep along an equation curve, on SolidCraft 0.69 or
+    newer;
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
     booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
@@ -1693,8 +1695,10 @@ later changes to that taper parameter do not carry over. Non-zero taper, unread
 angles and growth taper remain unsupported.
 
 Flat spirals that state pitch and turns map to an editable equation-curve sweep on
-SolidCraft 0.69 and newer. Pitch and turns retain their feature parameter bindings. The
-section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
+SolidCraft 0.69 and newer. Pitch and turns keep their feature parameters. One without a
+readable parameter, or whose parameter is named `t` like the curve's own variable, is written
+as its value, and the report says so. The section must lie in a plane through the axis and be drawn
+with lines, arcs, and circles.
 Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
 axis, and one that needs more than 40 splines to stay within 0.01 mm. A SolidCraft spline takes
 at most 500 points, so a long spiral becomes a chain of splines in one sketch, driven by the same

@@ -152,7 +152,7 @@ SolidWorks set:
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
 | Sweeps | A circular profile stated by its diameter is drawn in a sketch of its own at an end of the open path; "a circular section along a closed path is not mapped yet". Other sweeps stop at "it has no path", or "its swept shape is not resolved" (an unstated form is read as a solid only when every saved body is a solid). | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
 | Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
-| Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
+| Helices and spirals | A constant helix maps to a coil, and a flat spiral that states pitch and turns to a sweep on SolidCraft 0.69 or newer; "conical helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
 | Sheet metal | Sheet-Metal, Corner Relief, and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
 | Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
 

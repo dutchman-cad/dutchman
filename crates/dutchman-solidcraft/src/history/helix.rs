@@ -448,7 +448,7 @@ fn spiral(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+    if !crate::VersionGate::SpiralSweep.supported(ctx.target_version) {
         return Err("spiral sweeps need SolidCraft 0.69 or newer; choose a newer target".into());
     }
     let c = definition
@@ -521,8 +521,16 @@ fn spiral(
     }
     let (points, splines) = spiral_points(radius, pitch, turns, width, left)?;
     let operation = operation(definition.get("op"))?;
-    let p = dimension(feature, ctx, "Pitch", pitch, "length", " mm");
-    let t = dimension(feature, ctx, "Turns", turns, "real", "");
+    // `t` is the curve's own variable, so a parameter of that name can't be used in it.
+    let free = |expr: String, value: String| if expr == "t" { value } else { expr };
+    let p = free(
+        dimension(feature, ctx, "Pitch", pitch, "length", " mm"),
+        format!("{pitch} mm"),
+    );
+    let t = free(
+        dimension(feature, ctx, "Turns", turns, "real", ""),
+        turns.to_string(),
+    );
     if [&p, &t]
         .iter()
         .any(|expr| !ctx.params.values().any(|name| name == *expr))
@@ -948,6 +956,76 @@ mod spiral_tests {
             .unwrap();
             assert_eq!(report.losses().is_empty(), bound);
         }
+    }
+    #[test]
+    fn a_dimension_named_like_the_curve_variable_keeps_its_value() {
+        let model = model();
+        for id in ["pitch", "turns"] {
+            let mut ctx = context(&model);
+            ctx.params.insert(id.into(), "t".into());
+            let mut report = Report::default();
+            spiral(
+                &json!({"id":"spiral"}),
+                &definition(),
+                &mut ctx,
+                &mut report,
+            )
+            .unwrap();
+            let equation = &ctx.extra.last().unwrap()["sketch"]["equations"][0]["degrees"];
+            let (pitch, turns) = if id == "pitch" {
+                ("3 mm", "turns")
+            } else {
+                ("pitch", "2.75")
+            };
+            assert_eq!(
+                equation["x"],
+                format!("(24 mm + ({pitch}) * t / (2 * pi)) * cos(t rad)")
+            );
+            assert_eq!(equation["end"], format!("2 * pi * ({turns})"));
+            assert_eq!(report.losses().len(), 1);
+        }
+    }
+    #[test]
+    fn a_left_handed_spiral_and_a_section_on_the_far_side_keep_their_place() {
+        let mut model = model();
+        model["sketch_entities"][0]["geometry"]["center"]["u"] = json!(-24.0);
+        let mut ctx = context(&model);
+        let mut d = definition();
+        d["construction"]["left_handed"] = json!(true);
+        mapped(&d, &mut ctx).unwrap();
+        let path = ctx.extra.last().unwrap();
+        // The path starts at the section, on the -x side, and turns clockwise about +z.
+        assert_eq!(path["plane"]["plane"]["x_dir"][0], -1.0);
+        assert_eq!(path["plane"]["plane"]["y_dir"][1], -1.0);
+        assert_eq!(path["sketch"]["points"][1]["pos"][0], 24.0);
+        assert!(path["sketch"]["points"][2]["pos"][1].as_f64().unwrap() < 0.0);
+        let y = path["sketch"]["equations"][0]["degrees"]["y"]
+            .as_str()
+            .unwrap();
+        assert!(y.starts_with("-("), "{y}");
+    }
+    #[test]
+    fn spiral_refuses_other_laws_an_unread_hand_other_curves_and_too_many_points() {
+        let round = model();
+        let mut ctx = context(&round);
+        let mut d = definition();
+        d["construction"]["law"] = json!("pitch_height_angle");
+        assert!(mapped(&d, &mut ctx).unwrap_err().contains("parameter law"));
+        d = definition();
+        d["construction"]["left_handed"] = Value::Null;
+        assert!(mapped(&d, &mut ctx).unwrap_err().contains("hand"));
+        d = definition();
+        d["construction"]["turns"] = json!(1e20);
+        assert!(mapped(&d, &mut ctx)
+            .unwrap_err()
+            .contains("more than 40 splines of 500 points"));
+        assert!(ctx.extra.is_empty(), "a refusal leaves no path sketch");
+        let mut oval = model();
+        oval["sketch_entities"][0]["geometry"]["kind"] = json!("ellipse");
+        let mut ctx = context(&oval);
+        assert!(mapped(&definition(), &mut ctx)
+            .unwrap_err()
+            .contains("lines, arcs, or circles"));
     }
     #[test]
     fn section_bounds_follow_arcs_points_and_turned_sketch_axes() {

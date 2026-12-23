@@ -846,6 +846,9 @@ pub enum VersionGate {
     /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
     /// window.
     HollowCoil,
+    /// A flat spiral coil, written as a sweep along equation curves. New work, so it starts at
+    /// the default target, inside the support window.
+    SpiralSweep,
 }
 
 impl VersionGate {
@@ -896,6 +899,7 @@ impl VersionGate {
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
             | Self::DatumPointedHoleEnd
+            | Self::SpiralSweep
             | Self::FlangeMaterialOutside => SolidCraftVersion::V0_69_0,
         }
     }
@@ -7531,6 +7535,7 @@ mod version_tests {
             VersionGate::SlantedPlaneExtent,
             VersionGate::FlangeMaterialOutside,
             VersionGate::DatumPointedHoleEnd,
+            VersionGate::SpiralSweep,
         ] {
             assert!(!gate.supported(older));
             assert!(gate.supported(SolidCraftVersion::V0_69_0));

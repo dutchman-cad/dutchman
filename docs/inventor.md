@@ -432,8 +432,10 @@ later changes to that taper parameter do not carry over. Non-zero taper, unread
 angles and growth taper remain unsupported.
 
 Flat spirals that state pitch and turns map to an editable equation-curve sweep on
-SolidCraft 0.69 and newer. Pitch and turns retain their feature parameter bindings. The
-section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
+SolidCraft 0.69 and newer. Pitch and turns keep their feature parameters. One without a
+readable parameter, or whose parameter is named `t` like the curve's own variable, is written
+as its value, and the report says so. The section must lie in a plane through the axis and be drawn
+with lines, arcs, and circles.
 Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
 axis, and one that needs more than 40 splines to stay within 0.01 mm. A SolidCraft spline takes
 at most 500 points, so a long spiral becomes a chain of splines in one sketch, driven by the same
