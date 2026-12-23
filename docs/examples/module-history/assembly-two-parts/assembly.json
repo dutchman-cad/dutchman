@@ -1,4 +1,5 @@
 {
+  "grounded": [],
   "held": [
     [
       "instance-1"
@@ -103,8 +104,82 @@
       "state": "unread"
     }
   ],
-  "joints": "not_described",
-  "joints_in_source": 0,
+  "joint_list": [
+    {
+      "first": {
+        "frame": {
+          "axis": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "origin": [
+            30.0,
+            0.0,
+            0.0
+          ],
+          "second_direction": [
+            1.0,
+            0.0,
+            0.0
+          ]
+        },
+        "instance": [
+          "instance-1"
+        ]
+      },
+      "id": "joint-1",
+      "limits": {
+        "turn": {
+          "max": 1.5,
+          "min": -0.5
+        }
+      },
+      "locked": null,
+      "name": "Hinge",
+      "position": {
+        "turn": 0.0
+      },
+      "second": {
+        "frame": {
+          "axis": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "origin": [
+            30.0,
+            0.0,
+            0.0
+          ],
+          "second_direction": [
+            1.0,
+            0.0,
+            0.0
+          ]
+        },
+        "instance": [
+          "instance-2"
+        ]
+      },
+      "source_id": "example:joint#1",
+      "state": "described",
+      "suppressed": false,
+      "type": "revolute"
+    },
+    {
+      "id": "joint-2",
+      "locked": null,
+      "name": "Gears",
+      "reason": "joints of its kind aren't described yet",
+      "source_id": "example:joint#2",
+      "state": "unread",
+      "suppressed": null,
+      "type": null
+    }
+  ],
+  "joints": "in_joint_list",
+  "joints_in_source": 2,
   "name": "frame",
   "own_part": null,
   "parts": [

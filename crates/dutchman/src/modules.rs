@@ -12,6 +12,7 @@ use dutchman_core::{Error, Format, Model, Report, Severity};
 use serde_json::{json, Value};
 
 mod assembly;
+mod joints;
 
 /// The schema name of the folder's manifest.
 pub const HANDOVER: &str = "dutchman.handover/1";
@@ -641,6 +642,7 @@ fn hand_over(
     let mut history = handover::history(&model.ir, format_id, &model.name, report);
     if !share.owned {
         assembly::withhold(&mut history);
+        share.add_materials(&mut history);
     }
     let steps = history.get("steps").and_then(Value::as_array);
     let unread = steps

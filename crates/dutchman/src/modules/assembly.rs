@@ -56,6 +56,9 @@ pub(super) struct Share {
     parts: usize,
     /// The placements still allowed, over all levels.
     placements: usize,
+    /// The materials of the file the model is cut out of, by body id: a cut-out part's own model
+    /// doesn't hold them.
+    materials: BTreeMap<String, Value>,
 }
 
 impl Share {
@@ -65,6 +68,22 @@ impl Share {
             depth: 0,
             parts: MAX_PARTS,
             placements: MAX_PLACEMENTS,
+            materials: BTreeMap::new(),
+        }
+    }
+
+    /// Gives the bodies of a cut-out part the material its file states for them.
+    pub(super) fn add_materials(&self, history: &mut Value) {
+        let bodies = history.get_mut("bodies").and_then(Value::as_array_mut);
+        for body in bodies.into_iter().flatten() {
+            let material = body
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| self.materials.get(id))
+                .cloned();
+            if let (Some(material), Some(body)) = (material, body.as_object_mut()) {
+                body.entry("material").or_insert(material);
+            }
         }
     }
 }
@@ -85,6 +104,7 @@ pub(super) fn export(
     // This level's placements are counted before its parts are, so a part cannot starve them.
     let placed = assembly.placements.len().min(share.placements);
     share.placements = share.placements.saturating_sub(placed);
+    share.materials.extend(handover::materials(&model.ir));
     let owners = owners(assembly);
     let mut parts = Vec::new();
     for (index, part) in assembly.parts.iter().enumerate() {
@@ -141,6 +161,13 @@ pub(super) fn export(
         .own_part
         .and_then(|index| owners.get(index))
         .map(|owner| part_id(*owner));
+    let (joint_list, grounded) = super::joints::describe(assembly);
+    // A reader of the first documents knows only `not_described` here.
+    let joints = if joint_list.is_empty() {
+        "not_described"
+    } else {
+        "in_joint_list"
+    };
     let document = json!({
         "schema": SCHEMA,
         "name": model.name,
@@ -151,8 +178,10 @@ pub(super) fn export(
         "instances": instances,
         "held": held,
         "held_in_source": assembly.held.len(),
-        "joints": "not_described",
-        "joints_in_source": assembly.joints.len(),
+        "joints": joints,
+        "joints_in_source": joint_list.len(),
+        "joint_list": joint_list,
+        "grounded": grounded,
     });
     write_json(&out.join(ASSEMBLY), &document)?;
     write_json(&out.join(HISTORY), &history)?;
@@ -198,7 +227,7 @@ fn owners(assembly: &Assembly) -> Vec<usize> {
 /// The ids of a held path, from this assembly down, when each one names one instance. An index
 /// the assembly has no placement for, a step into something that is not a sub-assembly, or one
 /// into a part that shares its folder with a part of another layout, is not named.
-fn held_path(assembly: &Assembly, path: &[usize]) -> Option<Vec<String>> {
+pub(super) fn held_path(assembly: &Assembly, path: &[usize]) -> Option<Vec<String>> {
     let mut level = assembly;
     let mut ids = Vec::new();
     for (step, index) in path.iter().enumerate() {
@@ -270,9 +299,16 @@ fn hand_part(
         share.parts = share.parts.saturating_sub(1);
         let kept = (share.owned, share.depth);
         (share.owned, share.depth) = (owned, share.depth.saturating_add(1));
+        // A part from a file of its own has its own materials, and its ids mean something else.
+        let above = if owned {
+            std::mem::take(&mut share.materials)
+        } else {
+            share.materials.clone()
+        };
         let done = prepare(&dir)
             .and_then(|()| hand_over(part, format, &mut Report::default(), &dir, share));
         (share.owned, share.depth) = kept;
+        share.materials = above;
         done
     };
     let mut row = Map::new();
@@ -439,6 +475,7 @@ mod tests {
                 }],
                 held: vec![vec![0]],
                 joint_notes: Vec::new(),
+                recorded_joints: Vec::new(),
                 stored_placements: Vec::new(),
             }),
             ..cube()
@@ -527,11 +564,54 @@ mod tests {
     }
 
     #[test]
-    fn joints_are_said_to_be_not_described() {
-        let (dir, _) = exported(&assembly());
+    fn the_joints_are_in_a_list_of_their_own() {
+        let mut model = assembly();
+        let (dir, _) = exported(&model);
         let document = read(&dir.path().join("out/assembly.json"));
         assert_eq!(document["joints"], "not_described");
         assert_eq!(document["joints_in_source"], 0);
+        assert_eq!(document["joint_list"], json!([]));
+        assert_eq!(document["grounded"], json!([]));
+        model.assembly.as_mut().unwrap().recorded_joints = vec![dutchman_core::RecordedJoint {
+            id: None,
+            name: Some("Mate 1".to_owned()),
+            kind: None,
+            suppressed: None,
+            stated: Err("we can't read it yet".to_owned()),
+        }];
+        let (dir, _) = exported(&model);
+        let document = read(&dir.path().join("out/assembly.json"));
+        // Still text, so a reader that knows only the text is not misled.
+        assert_eq!(document["joints"], "in_joint_list");
+        assert_eq!(document["joints_in_source"], 1);
+        assert_eq!(document["joint_list"][0]["state"], "unread");
+        assert_eq!(document["joint_list"][0]["reason"], "we can't read it yet");
+    }
+
+    #[test]
+    fn a_cut_out_part_has_the_material_its_file_states() {
+        let mut model = assembly();
+        let body = cube().ir.geometry.bodies[0].id.as_str().to_owned();
+        model.ir.model.physical_materials = serde_json::from_value(json!([
+            {"id": "synthetic:test:physical-material#steel", "name": "Steel", "density": 7.85e-6}
+        ]))
+        .unwrap();
+        model.ir.model.mass_properties = serde_json::from_value(json!([
+            {"id": "synthetic:test:mass#1", "target": {"entity": {"kind": "body", "body": body}},
+             "material": "synthetic:test:physical-material#steel"}
+        ]))
+        .unwrap();
+        let material = |model: &Model| {
+            let (dir, _) = exported(model);
+            let history = read(&dir.path().join("out/parts/part-1/history.json"));
+            history["bodies"][0]["material"].clone()
+        };
+        // A part from a file of its own can use the same id for another body.
+        assert_eq!(material(&model), Value::Null);
+        for part in &mut model.assembly.as_mut().unwrap().parts {
+            part.ir.fragment = true;
+        }
+        assert_eq!(material(&model)["name"], "Steel");
     }
 
     #[test]

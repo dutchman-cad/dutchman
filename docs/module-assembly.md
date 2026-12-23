@@ -62,8 +62,10 @@ above.
 | `own_part` | The part that holds the assembly's own loose bodies, or `null`. |
 | `held` | Instances the source holds where they are (a Fusion design's own root component, for example). Each entry is a path of instance ids: the first is in this `assembly.json`, and each next one is in the `assembly.json` of the part folder the one before uses. A path whose ids don't each name one instance is left out. |
 | `held_in_source` | How many held paths the file records, so you can tell when `held` has fewer. |
-| `joints` | Always `not_described`. Joints aren't handed over yet. |
-| `joints_in_source` | How many joints the file records, so you can tell that some exist. |
+| `joints` | `in_joint_list` when `joint_list` has joints. `not_described` when we found none. That doesn't prove the file has none: we don't find the constraints of every format. |
+| `joints_in_source` | How many joints we found, which is the length of `joint_list`. |
+| `joint_list` | Every joint we found, also the ones we can't describe. See [A joint](#a-joint). |
+| `grounded` | Instances that a joint fixes to the ground, as paths like those in `held`. The ones in `held` are fixed too. |
 
 ### A part
 
@@ -99,9 +101,63 @@ A placement is where the part is now. When the source has joints that move parts
 the joints put them. The placements of a sub-assembly's instances are in the sub-assembly's own
 folder, and are relative to it. To find a part in the world, multiply the placements down the tree.
 
+### A joint
+
+```json
+{"id": "joint-1", "source_id": "…", "name": "Hinge", "type": "revolute",
+ "suppressed": false, "locked": null, "state": "described",
+ "first": {"instance": ["instance-1"],
+           "frame": {"origin": [30, 0, 0], "axis": [0, 0, 1], "second_direction": [1, 0, 0]}},
+ "second": {"instance": ["instance-2"],
+            "frame": {"origin": [30, 0, 0], "axis": [0, 0, -1], "second_direction": [1, 0, 0]}},
+ "position": {"turn": 0.0}, "limits": {"turn": {"min": -0.5, "max": 1.5}}}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | `joint-N`, in the order of the list. |
+| `source_id`, `name` | The joint's id and name in the source, or `null`. A joint inside a component that is placed more than once is listed for each copy, with the same `source_id`. |
+| `type` | `rigid`, `revolute`, `slider`, `cylindrical`, `pin_slot`, `planar`, `ball`, or `ground`. `null` when we have no word for it. |
+| `suppressed` | `true` or `false`, or `null` when the file doesn't say. |
+| `locked` | Always `null` today: we don't read whether a joint is locked. |
+| `state` | `described`, or `unread` with a `reason`. An `unread` joint has none of the fields below. |
+| `first`, `second` | The two sides. `instance` is a path like those in `held`, and an empty path is the assembly itself. `frame` is the joint's frame on that side, in the space of this assembly and where the part is now. |
+| `slide_direction` | Only on a `pin_slot`: the way its slot runs. |
+| `position` | Where each free motion is now (see below). `null` for `rigid` and `ball`, and for a suppressed joint that doesn't hold its parts. |
+| `limits` | `turn` and `slide`, each with the `min` and `max` the file states. A bound that is missing isn't stated. |
+| `rest_position` | `not_described`, only when the file states one. |
+
+What may move, and how `position` measures it from the two frames:
+
+| `type` | Free motion | `position` |
+|---|---|---|
+| `rigid` | None. Keep the two parts as they are placed. | `null` |
+| `revolute` | Turns about `axis`. | `turn` |
+| `slider` | Slides along `axis`. | `slide` |
+| `cylindrical` | Turns about `axis` and slides along it. | `turn`, `slide` |
+| `pin_slot` | Turns about `axis` and slides along `slide_direction`. | `turn`, `slide` |
+| `planar` | Slides in the plane across `axis` and turns about it. | `turn`, `shift` |
+| `ball` | Turns every way about `origin`. | `null` |
+| `ground` | None. `second` is fixed to the assembly. It has no frames. | Not there. |
+
+- `turn` is the angle from the first `second_direction` to the second one, right-handed about the
+  first `axis`. `slide` is how far the second `origin` is from the first, along the first `axis`
+  (or along `slide_direction`). `shift` is the same along the first `second_direction` and along
+  `axis` × `second_direction`. Limits count the same way.
+- The two axes are parallel, and they point the same way or opposite ways.
+- The two frames can be apart in a way the joint doesn't let them move, such as along the axis of a
+  `revolute`. That distance stays as it is.
+- The joints of a sub-assembly that comes from the same file are in the list of the assembly that
+  file describes, with longer paths. A sub-assembly from a file of its own has its own list.
+
+A joint is `unread` when it can't be stated exactly: for example, a gear or a tangent mate, limits
+together with an offset on the same motion, a part that is mirrored or whose place we don't know,
+or parts that are not placed where the joint holds them. For Inventor, SolidWorks, Solid Edge, and
+Onshape assemblies we don't read joints yet, so the ones we find are all `unread`.
+
 ## What it doesn't do
 
-- Joints and motion. `joints` is `not_described`.
+- Joints with a motion that drives them, contacts, and links between joints. Such joints are `unread`.
 - Which step belongs to which part, when the source keeps one history for the whole design. Such
   parts have no history here, and the whole history stays in the root `history.json`.
 - `module write` counts the steps of the root `history.json` only, and says so in a note. A module

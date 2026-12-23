@@ -13,6 +13,7 @@ mod dress;
 mod faces;
 mod geometry;
 mod loft;
+mod look;
 mod loops;
 mod picks;
 mod repeat;
@@ -29,6 +30,8 @@ use serde_json::{json, Map, Value};
 use super::json::{kind, payload, rows, text};
 use super::{parameters, states, Plan};
 use crate::{Report, Severity};
+
+pub use look::materials;
 
 /// The schema name of the history document.
 pub const SCHEMA: &str = "dutchman.history/1";
@@ -138,8 +141,10 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
             );
             out.insert("steps".into(), json!([]));
             insert_3d(&mut out, &[], &design, &values, &rows);
+            let mut bodies = body_rows(ir, &BTreeMap::new());
+            look::add(ir, &mut bodies, &mut report);
             out.insert("notes".into(), notes(&[], &[read, &report]));
-            out.insert("bodies".into(), body_rows(ir, &BTreeMap::new()));
+            out.insert("bodies".into(), bodies);
             return Value::Object(out);
         }
     };
@@ -181,9 +186,11 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
         sketch_rows(&plan.sketch_features, &design, &values, &rows),
     );
     insert_3d(&mut out, &steps, &design, &values, &rows);
+    let mut bodies = body_rows(ir, &makers);
+    look::add(ir, &mut bodies, &mut report);
     out.insert("notes".into(), notes(&steps, &[read, &report]));
     out.insert("steps".into(), json!(steps));
-    out.insert("bodies".into(), body_rows(ir, &makers));
+    out.insert("bodies".into(), bodies);
     Value::Object(out)
 }
 

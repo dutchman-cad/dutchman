@@ -295,6 +295,7 @@ fn unmapped_history_two_bodies_and_assemblies_are_refused() {
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
+            recorded_joints: Vec::new(),
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),

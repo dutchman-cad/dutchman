@@ -999,6 +999,7 @@ mod tests {
             left_out: vec![],
             held: vec![],
             joint_notes: vec![],
+            recorded_joints: Vec::new(),
             stored_placements: placements
                 .iter()
                 .map(|placement| placement.transform)
