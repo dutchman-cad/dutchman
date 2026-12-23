@@ -950,3 +950,9 @@ changing geometry. Position-scoped reassignment of the same variable name is not
 Feature dimensions without stored numbers can use neutral CADIR expressions evaluated by
 cadmpeg's evaluator. The history report names evaluated parameters; stored numbers and editable
 parameter bindings are retained. Source-language expressions still require a stored value.
+
+Linked source histories stay in their referenced companion design rather than
+running again in the host timeline. Boolean replay still requires captured result
+evidence; a final STEP export alone does not establish that evidence. Sketch
+dimensions retain a unique parameter binding when its numeric cache is absent.
+A stated cache must still be a finite number.

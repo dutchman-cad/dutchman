@@ -1691,6 +1691,35 @@ mod curve_tests {
     }
 
     #[test]
+    fn onshape_port_dimension_binding_requires_unique_parameter_and_finite_cache() {
+        let mut design = json!({"parameters":[{"id":"d"}],
+            "sketch_constraints":[{"id":"c","sketch":"s","relation":{
+                "kind":"length","value":{"of":["line"],"value":{"kind":"parameter","value":"d"}}}}]});
+        let sketches = [json!({"id":"s"})];
+        for cache in [
+            json!({"kind":"number","value":2.0}),
+            json!({"kind":"text","value":"2"}),
+            json!(null),
+        ] {
+            design["parameters"][0]["value"] = cache.clone();
+            let expected = if cache["kind"] == "number" {
+                "distance"
+            } else {
+                "native"
+            };
+            assert_eq!(
+                constraints(&design, &sketches)[0]["definition"]["kind"],
+                expected
+            );
+        }
+        design["parameters"] = json!([{"id":"d"},{"id":"d"}]);
+        assert_eq!(
+            constraints(&design, &sketches)[0]["definition"]["kind"],
+            "native"
+        );
+    }
+
+    #[test]
     fn point_coincidences_use_the_writers_locus_list() {
         let design = json!({"sketch_constraints":[{"id":"c","sketch":"s",
             "relation":{"kind":"coincident","value":{
