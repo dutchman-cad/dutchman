@@ -3024,7 +3024,7 @@ pub(crate) struct Opened {
     pub area: Option<f64>,
     /// SolidCraft says that it left out or couldn't import some of the geometry.
     pub omitted: bool,
-    /// The bodies SolidCraft may show nothing of: no bounding box, and no faces or no measure.
+    /// The bodies SolidCraft may show nothing of ([`crate::empty_bodies::is_suspect`]).
     pub empty: u64,
     /// The bodies with a finite, positive volume, one by one.
     pub solids: Vec<Solid>,
@@ -3075,7 +3075,10 @@ impl Opened {
         };
         for body in &eval.bodies {
             opened.bodies = opened.bodies.saturating_add(1);
-            if crate::empty_bodies::is_suspect(body.faces, body.bounds.is_some(), body.unmeasured) {
+            let extent = body
+                .bounds
+                .map(|(low, high)| crate::empty_bodies::has_extent(&low, &high));
+            if crate::empty_bodies::is_suspect(body.faces, extent, body.unmeasured) {
                 opened.empty = opened.empty.saturating_add(1);
             }
             if body.volume.is_finite() && body.volume > NO_VOLUME {
