@@ -4,11 +4,12 @@
 //! with no degree limit, through two to fifty sections (several may be profiles of one
 //! sketch), guided by at most two rails of sketch curves or one-curve whole sketches (not by
 //! a centerline). A ruled loft maps through two sections without rails, where SolidCraft's loft
-//! is ruled too. A surface loft becomes a SolidCraft surface loft (walls only, a new surface
-//! body). A first or last section of a solid loft that is a point (a position or a vertex)
-//! becomes a sketch holding that point, written just before the loft, since SolidCraft takes a
-//! loft's point end as a sketch point. Edge and face simplification after the loft changes no
-//! shape and is left to SolidCraft.
+//! is ruled too; a FreeCAD ruled cut through more becomes one loft per span. A surface loft
+//! becomes a SolidCraft surface loft (walls only, a new surface body). A first or last section
+//! of a solid loft that is a point (a position or a vertex) becomes a sketch holding that
+//! point, written just before the loft, since SolidCraft takes a loft's point end as a sketch
+//! point. Edge and face simplification after the loft changes no shape and is left to
+//! SolidCraft.
 
 use serde_json::{json, Value};
 
@@ -140,6 +141,14 @@ pub(crate) fn map(
     // SolidCraft rules a loft between two sections and runs one smooth surface through
     // three or more, so a ruled loft is the same shape only through two, without rails.
     if ruled && sources.len() > 2 {
+        // Cutting each span in turn removes what the whole loft would.
+        if super::is_freecad(feature)
+            && rails.is_empty()
+            && !surface
+            && definition.get("op").and_then(Value::as_str) == Some("cut")
+        {
+            return super::drawn::ruled_cut(feature, definition, ctx, preceding);
+        }
         return Err("ruled lofts through more than two sections are not mapped yet".to_owned());
     }
     if ruled && !rails.is_empty() {

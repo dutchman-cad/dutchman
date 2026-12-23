@@ -53,6 +53,7 @@ fn bodies(
     match selection.get("kind").and_then(Value::as_str) {
         Some("generated") => return generated_names(source, selection, ctx),
         Some("historical") => return input_state_body(source, selection, ctx),
+        Some("containers") => return super::used_bodies::names(selection, ctx),
         _ => {}
     }
     let mut names = Vec::new();

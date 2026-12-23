@@ -1357,7 +1357,7 @@ jobs:
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
-          for module in history assembly topological_edges drawing drawing_rotation; do
+          for module in history assembly topological_edges drawing drawing_rotation freecad_partdesign; do
             cargo test --locked -p dutchman-solidcraft --test all "${module}::"
           done
       - name: Test written-design comparison in SolidCraft

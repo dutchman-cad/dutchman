@@ -62,6 +62,8 @@ history, with no flattened-history warning.
     SolidCraft's chord fillet. A two-offset (asymmetric) fillet on square faces maps as SolidCraft's
     two-distance fillet on SolidCraft 0.68 or newer.
 
+  FreeCAD PartDesign has its own list, in [Other PartDesign steps](freecad.md#other-partdesign-steps).
+
   The sections below have the detail, and what stops a history.
 - A blocker keeps the editable prefix and resolved sketches live in the part's timeline, then
   a Remove of the bodies they make and one Import of the rest of the design. Without a body-building prefix, the design keeps imported geometry and

@@ -12,6 +12,8 @@ enum End {
     Amount(f64),
     ThroughAll,
     Next,
+    /// The farthest face, which only the FreeCAD reader states.
+    Last,
 }
 
 fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
@@ -20,6 +22,7 @@ fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
         Some("amount") => Ok(End::Amount(binder.number(payload(limit))?)),
         Some("through_all") => Ok(End::ThroughAll),
         Some("next") => Ok(End::Next),
+        Some(super::freecad::LAST) => Ok(End::Last),
         Some(other) => Err(format!("a {other} limit is not projected yet")),
         None => Err("a limit is malformed".to_owned()),
     }
@@ -72,6 +75,8 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
         (End::Amount(length), End::AtOrigin) if length < 0.0 => one(blind(-length), false),
         (End::AtOrigin, End::Next) => one(json!({"termination":{"kind":"through_next"}}), false),
         (End::Next, End::AtOrigin) => one(json!({"termination":{"kind":"through_next"}}), true),
+        (End::AtOrigin, End::Last) => one(json!({"termination":{"kind":"through_last"}}), false),
+        (End::Last, End::AtOrigin) => one(json!({"termination":{"kind":"through_last"}}), true),
         (End::AtOrigin, End::ThroughAll) => one(through_all(), false),
         (End::ThroughAll, End::AtOrigin) => one(through_all(), true),
         // The first side runs along the direction and the second against it.

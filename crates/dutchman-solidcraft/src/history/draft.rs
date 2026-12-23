@@ -66,38 +66,24 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let plane = anchor
         .get("plane")
         .ok_or("its neutral plane is not given")?;
-    if plane.get("kind").and_then(Value::as_str) != Some("historical") {
-        return Err(
-            "a neutral plane that is not a face of its own input is not supported yet".to_owned(),
-        );
-    }
-    let value = plane.get("value").unwrap_or(&Value::Null);
-    let face = match value
-        .get("faces")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-    {
-        Some([face]) => face.as_str().ok_or("its neutral face is malformed")?,
-        Some([_, _, ..]) => {
+    let (origin, outside) = match plane.get("kind").and_then(Value::as_str) {
+        Some("historical") => {
+            neutral_face(feature, plane.get("value").unwrap_or(&Value::Null), ctx)?
+        }
+        // A datum plane the reader resolved: the draft pulls along its normal.
+        Some("frame") => (
+            v3(plane.pointer("/value/origin")).ok_or("its neutral plane is not resolved")?,
+            v3(plane.pointer("/value/normal"))
+                .and_then(unit)
+                .ok_or("its neutral plane is not resolved")?,
+        ),
+        _ => {
             return Err(
-                "a neutral plane named by more than one face is not supported yet".to_owned(),
+                "a neutral plane that is not a face of its own input is not supported yet"
+                    .to_owned(),
             )
         }
-        _ => return Err("its neutral face is not given".to_owned()),
     };
-    // Keep the face resolution's own reason, but say which face is not flat.
-    let (origin, normal) = face_profile::planar_face(feature, value, ctx).map_err(|reason| {
-        if reason.contains("not planar") {
-            "a neutral face that is not planar is not supported yet".to_owned()
-        } else {
-            reason
-        }
-    })?;
-    let outside = outward_normal(feature, value, face, ctx)
-        .ok_or("its neutral face's side is not stated by its input topology")?;
-    if (dot(outside, normal).abs() - 1.0).abs() > PARALLEL {
-        return Err("its neutral face's stated plane disagrees with its boundary".to_owned());
-    }
     let pull = if flipped {
         [-outside[0], -outside[1], -outside[2]]
     } else {
@@ -177,6 +163,37 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         "angle": format!("{} deg", angle.to_degrees()),
         "neutral": {"type": "custom", "plane": {"origin": origin, "x_dir": x, "y_dir": y}},
         "pull": pull}))
+}
+
+/// The point and outward unit normal of the one flat face a neutral plane is.
+fn neutral_face(feature: &Value, value: &Value, ctx: &Context) -> Result<(V3, V3), String> {
+    let face = match value
+        .get("faces")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    {
+        Some([face]) => face.as_str().ok_or("its neutral face is malformed")?,
+        Some([_, _, ..]) => {
+            return Err(
+                "a neutral plane named by more than one face is not supported yet".to_owned(),
+            )
+        }
+        _ => return Err("its neutral face is not given".to_owned()),
+    };
+    // Keep the face resolution's own reason, but say which face is not flat.
+    let (origin, normal) = face_profile::planar_face(feature, value, ctx).map_err(|reason| {
+        if reason.contains("not planar") {
+            "a neutral face that is not planar is not supported yet".to_owned()
+        } else {
+            reason
+        }
+    })?;
+    let outside = outward_normal(feature, value, face, ctx)
+        .ok_or("its neutral face's side is not stated by its input topology")?;
+    if (dot(outside, normal).abs() - 1.0).abs() > PARALLEL {
+        return Err("its neutral face's stated plane disagrees with its boundary".to_owned());
+    }
+    Ok((origin, outside))
 }
 
 /// The outward unit normal of one planar face of the feature's own input topology: its stated

@@ -174,27 +174,40 @@ pub(crate) fn map(
     }
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
-    let through_next = definition
+    let termination = definition
         .pointer("/extent/side/termination/kind")
-        .and_then(Value::as_str)
-        == Some("through_next");
+        .and_then(Value::as_str);
+    // Up to the last face runs the same proof as up to the first, from the other end.
+    let through_last = termination == Some("through_last");
+    let through_next = through_last || termination == Some("through_next");
+    let limit_named = |why: String| {
+        if through_last {
+            why.replace("through-next", "up-to-last")
+        } else {
+            why
+        }
+    };
     if through_next {
         if ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
-            return Err("through-next extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
+            return Err(limit_named("through-next extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned()));
         }
         // A final body cannot identify the first face in the feature's input. Use only
         // the uniquely owned historical input state, then run the same face and
         // source-result proofs as a reduced to-shape sweep below.
         let states = ctx.arena("feature_input_topologies");
         if states.len() > 10_000 {
-            return Err("through-next input topology exceeds the resolution limit".to_owned());
+            return Err(limit_named(
+                "through-next input topology exceeds the resolution limit".to_owned(),
+            ));
         }
         let mut states = states
             .iter()
             .filter(|state| state.get("input_of") == feature.get("id"));
-        let state = states.next().ok_or("through-next extrude is not supported yet without stored input face geometry; cadmpeg must supply the feature's input topology")?;
+        let state = states.next().ok_or("through-next extrude is not supported yet without stored input face geometry; cadmpeg must supply the feature's input topology").map_err(|why| limit_named(why.to_owned()))?;
         if states.next().is_some() {
-            return Err("through-next extrude input topology is not uniquely resolved".to_owned());
+            return Err(limit_named(
+                "through-next extrude input topology is not uniquely resolved".to_owned(),
+            ));
         }
         let faces = state
             .get("faces")
@@ -202,7 +215,8 @@ pub(crate) fn map(
             .filter(|faces| faces.len() > 1 && faces.len() <= 64)
             .ok_or(
                 "through-next extrude is not supported yet without an input set of 2 to 64 faces",
-            )?;
+            )
+            .map_err(|why| limit_named(why.to_owned()))?;
         if let Some(termination) = reduced_definition.pointer_mut("/extent/side/termination") {
             *termination = json!({"kind":"to_shape", "target":{"kind":"historical", "value":{
                 "state":state.get("id"), "faces":faces, "native":"through-next input faces"
@@ -241,7 +255,7 @@ pub(crate) fn map(
                 );
             }
             let samples = if through_next {
-                super::profile::sweep_enclosure(reference, ctx).ok_or("through-next extrude is not supported yet without a finite enclosure of its stored primitive sketch curves")?
+                super::profile::sweep_enclosure(reference, ctx).ok_or("through-next extrude is not supported yet without a finite enclosure of its stored primitive sketch curves").map_err(|why| limit_named(why.to_owned()))?
             } else {
                 super::profile::sweep_samples(reference, ctx)
                     .ok_or("a to-shape sweep needs resolved profile boundary samples")?
@@ -268,7 +282,9 @@ pub(crate) fn map(
                 &origins,
                 travel,
                 through_next,
-            )?;
+                through_last,
+            )
+            .map_err(limit_named)?;
             if let Some(fields) = reduced_definition
                 .pointer_mut("/extent/side/termination")
                 .and_then(Value::as_object_mut)
@@ -623,7 +639,10 @@ pub(crate) fn map(
             chain: false,
         });
     }
-    if reduced {
+    // FreeCAD's stored states carry no result to compare this step with alone. Its end face is
+    // still proven on the replayed body and its profile's whole reach by `next_coverage`, and
+    // the finished design is compared with the source like any other.
+    if reduced && !(through_next && super::is_freecad(feature)) {
         if let Some(fields) = out.as_object_mut() {
             fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
         }

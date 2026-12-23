@@ -38,6 +38,7 @@ pub(crate) mod configuration;
 mod datum;
 mod dress_up;
 mod extent;
+mod freecad;
 mod helix;
 pub mod hidden;
 mod hole;
@@ -313,6 +314,11 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     if ir.design.features.is_empty() {
         return None;
     }
+    let nested = freecad::nest_used_bodies(design);
+    let (design, bodies, moved) = match &nested {
+        Some((nested, bodies, moved)) => (nested, bodies.clone(), moved.clone()),
+        None => (design, BTreeMap::new(), BTreeSet::new()),
+    };
     let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -327,6 +333,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             return None;
         }
     };
+    plan.bodies = bodies;
+    plan.moved = moved;
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
@@ -428,6 +436,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    let records = freecad::records(ir, design, !plan.bodies.is_empty());
+    freecad::settle(&mut plan, &records);
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
         .order
@@ -699,6 +709,12 @@ struct Plan {
     /// scopes. A feature of a design of one scope that states no component has none, as the
     /// root's history has none.
     owners: BTreeMap<String, Option<String>>,
+    /// The Body each feature belongs to, in a FreeCAD design where one Body uses another.
+    bodies: BTreeMap<String, String>,
+    /// The Bodies that were moved before the step using them.
+    moved: BTreeSet<String>,
+    /// The features in a Body whose geometry the read left out.
+    left_out: BTreeSet<String>,
 }
 
 impl Plan {
@@ -845,6 +861,9 @@ impl Plan {
             sketch_features,
             owned,
             owners,
+            bodies: BTreeMap::new(),
+            moved: BTreeSet::new(),
+            left_out: BTreeSet::new(),
         })
     }
 
@@ -1134,7 +1153,8 @@ impl Plan {
                         .map(|_| (json!({"kind":"stored_geometry","value":{}}), Vec::new()))
                         .map_err(Clone::clone)
                 }),
-            None => ops::project(&normalized, id, self, sketches, binder),
+            None => freecad::project(&normalized, id, self, sketches, binder)
+                .unwrap_or_else(|| ops::project(&normalized, id, self, sketches, binder)),
         };
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
@@ -1176,6 +1196,9 @@ impl Plan {
             .and_then(|row| row.get_mut("source_properties"))
             .and_then(Value::as_object_mut)
         {
+            if let Some(body) = self.bodies.get(id) {
+                properties.insert("body_container".to_owned(), json!(body));
+            }
             for key in [
                 "historical_face_sketch",
                 "historical_face_profiles",

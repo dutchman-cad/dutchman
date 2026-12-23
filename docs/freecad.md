@@ -80,6 +80,45 @@ container.
   and newer. Thicknesses (shells), bounded entry recesses with drill points on older
   targets, and unproven revolution sweep sides stop the history; the original geometry
   stays visible, and the report names the first blocker.
+  [Other PartDesign steps](#other-partdesign-steps) says what else maps.
+
+### Other PartDesign steps
+
+A slanted pad or pocket, a Boolean, and a primitive SolidCraft has no feature for need a target
+of SolidCraft 0.60 or newer. When a target is too old for a step, the original geometry stays
+and the report says which version to choose. A pad or pocket that ends at a face also needs
+`solidcraft-cli`, which proves that face.
+
+| Step | Stays editable | Stops the history |
+|---|---|---|
+| Pad and pocket | One length, two sides, symmetric, through all, up to the first or last face, up to a face with or without an offset, and a direction of its own | A slanted direction with two sides, a taper, or a limit other than a length; an offset from the first face, the last face, or a shape |
+| Draft | From a flat face or a datum plane, either way round, on one or several faces | A pull direction of its own |
+| Groove | An angle, symmetric, a full turn, and through all | |
+| Subtractive loft | Smooth, or ruled through any number of sketches | |
+| Helix | Additive and subtractive | |
+| Box, cylinder, cone, sphere, torus, ellipsoid, prism, and wedge | Additive and subtractive, in any position, and with their partial angles | See below |
+| Boolean | Fuse, Cut, and Common with another Body | See below |
+
+- **A face named only by its number.** FreeCAD saves a picked face as, for example, `Face4`.
+  When the reader cannot match that name to a face of the model before the step, the report says
+  the face `is named in the file, but not matched to a face of the model before it`, and the
+  history stops there. A pocket up to a face of another step is a common case.
+- **Primitives SolidCraft has no feature for** become a sketch and one extrude, revolve, or loft
+  that keeps the step's name: a box at an angle, part of a cylinder, cone, sphere, or torus, an
+  ellipsoid, a prism, and a wedge. A slanted pad becomes a sweep along a straight line. A ruled
+  subtractive loft through several sketches becomes one loft for each pair of neighbors.
+- **Primitives that stop the history:** an ellipsoid with three different radii, a cylinder or
+  prism that leans by its first or second angle, a wedge that narrows to an edge or a point,
+  and a torus whose tube reaches its own axis.
+- **An offset from the first face, the last face, or a shape** is in the document, but the reader
+  does not state it, so such a step stops the history instead of ending in the wrong place.
+- **A Boolean** puts the steps of the Body it uses just before it, and each step changes only the
+  body of its own Body. A used Body that the document hides, as FreeCAD's Boolean command does,
+  is consumed by the Boolean, also along a chain of Bodies. One that the document shows, or any
+  used Body when hidden bodies are included, stays in the design beside the result. A Body used
+  by two Booleans, a Common with several Bodies, several used Bodies of which only some are
+  hidden, and a pattern or mirror beside a used Body stop the history. On a target
+  older than SolidCraft 0.60, the history stops at the first step that could reach both Bodies.
 
 Hidden container visibility takes precedence over a child's own shown flag, including
 nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.

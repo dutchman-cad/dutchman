@@ -1,0 +1,221 @@
+{
+  "rebuilt": [
+    {
+      "document": "pad_up_to_face.FCStd",
+      "step": "Bar",
+      "volume": 18644.026494
+    },
+    {
+      "document": "pad_up_to_face_offset.FCStd",
+      "step": "Bar",
+      "volume": 18262.322987
+    },
+    {
+      "document": "pad_up_to_first.FCStd",
+      "step": "Bar",
+      "volume": 18644.026494
+    },
+    {
+      "document": "pad_up_to_last.FCStd",
+      "step": "Bar",
+      "volume": 18644.026494
+    },
+    {
+      "document": "pad_custom_slanted.FCStd",
+      "step": "Boss",
+      "volume": 12565.486678
+    },
+    {
+      "document": "pocket_up_to_first.FCStd",
+      "step": "Cut",
+      "volume": 11623.008882
+    },
+    {
+      "document": "groove_through_all.FCStd",
+      "step": "Groove",
+      "volume": 11333.982357
+    },
+    {
+      "document": "subtractive_loft_ruled.FCStd",
+      "step": "Funnel",
+      "volume": 11350.50148
+    },
+    {
+      "document": "draft_face.FCStd",
+      "step": "Taper",
+      "volume": 11805.935152
+    },
+    {
+      "document": "draft_two_faces_reversed.FCStd",
+      "step": "Taper",
+      "volume": 12199.634138
+    },
+    {
+      "document": "draft_from_top.FCStd",
+      "step": "Taper",
+      "volume": 12068.401142
+    },
+    {
+      "document": "draft_from_side.FCStd",
+      "step": "Taper",
+      "volume": 11543.469161
+    },
+    {
+      "document": "draft_from_far_side.FCStd",
+      "step": "Taper",
+      "volume": 11543.469161
+    },
+    {
+      "document": "draft_from_ledge.FCStd",
+      "step": "Taper",
+      "volume": 10710.921548
+    },
+    {
+      "document": "draft_datum.FCStd",
+      "step": "Taper",
+      "volume": 11910.921548
+    },
+    {
+      "document": "boolean_fuse.FCStd",
+      "step": "Combine",
+      "volume": 15537.168147
+    },
+    {
+      "document": "boolean_cut.FCStd",
+      "step": "Combine",
+      "volume": 8337.168147
+    },
+    {
+      "document": "boolean_cut_hidden.FCStd",
+      "step": "Combine",
+      "volume": 8337.168147
+    },
+    {
+      "document": "boolean_chain_hidden.FCStd",
+      "step": "Combine",
+      "volume": 8817.168147
+    },
+    {
+      "document": "boolean_common.FCStd",
+      "step": "Combine",
+      "volume": 4437.168147
+    },
+    {
+      "document": "additive_box.FCStd",
+      "step": "Solid",
+      "volume": 12033.168147
+    },
+    {
+      "document": "additive_cylinder_part.FCStd",
+      "step": "Solid",
+      "volume": 11970.678469
+    },
+    {
+      "document": "additive_cone_part.FCStd",
+      "step": "Solid",
+      "volume": 11950.432649
+    },
+    {
+      "document": "additive_sphere.FCStd",
+      "step": "Solid",
+      "volume": 11979.056049
+    },
+    {
+      "document": "additive_sphere_part.FCStd",
+      "step": "Solid",
+      "volume": 11949.981537
+    },
+    {
+      "document": "additive_torus.FCStd",
+      "step": "Solid",
+      "volume": 12174.038653
+    },
+    {
+      "document": "additive_torus_part.FCStd",
+      "step": "Solid",
+      "volume": 12016.124982
+    },
+    {
+      "document": "additive_torus_open.FCStd",
+      "step": "Solid",
+      "volume": 12030.635377
+    },
+    {
+      "document": "additive_ellipsoid_round.FCStd",
+      "step": "Solid",
+      "volume": 11960.277926
+    },
+    {
+      "document": "additive_ellipsoid_part.FCStd",
+      "step": "Solid",
+      "volume": 11943.578396
+    },
+    {
+      "document": "additive_prism.FCStd",
+      "step": "Solid",
+      "volume": 12020.306586
+    },
+    {
+      "document": "additive_wedge.FCStd",
+      "step": "Solid",
+      "volume": 12059.834814
+    },
+    {
+      "document": "subtractive_box.FCStd",
+      "step": "Solid",
+      "volume": 11793.168147
+    },
+    {
+      "document": "subtractive_sphere_part.FCStd",
+      "step": "Solid",
+      "volume": 11865.609648
+    },
+    {
+      "document": "subtractive_torus_part.FCStd",
+      "step": "Solid",
+      "volume": 11858.211312
+    },
+    {
+      "document": "subtractive_prism.FCStd",
+      "step": "Solid",
+      "volume": 11812.460489
+    },
+    {
+      "document": "subtractive_wedge.FCStd",
+      "step": "Solid",
+      "volume": 11886.50148
+    }
+  ],
+  "refused": [
+    {
+      "document": "pad_up_to_first_offset.FCStd",
+      "step": "Bar",
+      "reason": "offset by -2 mm"
+    },
+    {
+      "document": "pad_up_to_last_offset.FCStd",
+      "step": "Bar",
+      "reason": "offset by 2 mm"
+    },
+    {
+      "document": "pad_up_to_shape_offset.FCStd",
+      "step": "Bar",
+      "reason": "offset by -2 mm"
+    },
+    {
+      "document": "pocket_up_to_face.FCStd",
+      "step": "Cut",
+      "reason": "not matched to a face"
+    },
+    {
+      "document": "additive_ellipsoid.FCStd",
+      "step": "Solid",
+      "reason": "three different radii"
+    },
+    {
+      "document": "additive_cylinder_skewed.FCStd",
+      "step": "Solid",
+      "reason": "leans by its first or second angle"
+    }
+  ]
+}
