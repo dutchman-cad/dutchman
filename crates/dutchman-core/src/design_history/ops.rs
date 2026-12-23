@@ -602,7 +602,19 @@ pub(super) fn profile<'a>(
         }
         None => return Err("its profile target does not state its kind".into()),
     }
-    .ok_or("reading this profile sketch reference is not supported yet")?;
+    .ok_or_else(|| {
+        let id = match kind(target) {
+            Some("sketch") => payload(target).as_str(),
+            Some("sketch_region" | "sketch_loop_region") => text(payload(target), "sketch"),
+            _ => None,
+        };
+        if id.is_some_and(|id| !sketches.stated(id)) {
+            "its profile sketch is not part of the history (the sketch was not read from the \
+             source design)"
+        } else {
+            "reading this profile sketch reference is not supported yet"
+        }
+    })?;
     let entity_profile = named
         .iter()
         .any(|pick| pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
