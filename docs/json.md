@@ -95,12 +95,14 @@ contradictory choices retain `onshape/history.not-supported`; later records stil
 Captured studio responses are checked against their own manifest microversion, independently
 of the root studio. Fetch a new bundle when the reported reference evidence is missing.
 
-An active custom FeatureScript feature uses that same Degraded loss code, with the
-feature name as `subject` and a message naming the lack of complete per-feature body
-geometry in bundle format 1 to prove a frozen step. Its `history` row remains blocked,
-as do later body-building rows; the final STEP shape is preserved. No frozen-step loss
-is emitted, because v1 cannot prove a frozen shape. Suppressed custom features are left
-out without this loss. No report schema or field changes.
+An active custom FeatureScript feature uses that same Degraded loss code, with a message
+naming the feature. When the bundle stores the complete body right after it, its `history` row
+has status `frozen`, a Degraded `history/frozen-step` loss names it as well, and later features
+can be `mapped`. A Degraded `history/cut-off-by-custom-feature` loss then names, in `subject`,
+each earlier feature whose body the fixed body replaces. Otherwise the row is `blocked`, its
+`reason` says whether the stored state is missing or incomplete, later body-building rows are
+blocked too, and the final STEP shape is preserved. Suppressed custom features are left out
+without this loss. No report schema or field changes.
 `onshape/extrude.thin-not-supported` is a Degraded loss at stage `map` for
 thin construction with missing or contradictory domain, input-body scope, thickness,
 side or direction values. Proven controls emit a typed design feature.
@@ -3436,6 +3438,8 @@ A loss may have a null code when only a human-readable explanation is available.
 | `camtools/tool.not-represented` | The tool cannot be represented and is omitted from the library. |
 | `camtools/tool.note` | Additional information about a converted tool. |
 | `camtools/tool.renamed` | A duplicate tool name receives a unique name. |
+| `history/cut-off-by-custom-feature` | An earlier feature stays editable, but a custom feature's fixed body replaces what it built, so editing it no longer changes the shape after that. |
+| `history/frozen-step` | A feature that can't be rebuilt is kept as the body the file stores right after it; later features build on that body. |
 | `history/omitted-solid` | A feature that makes a solid left out of the design (for example, one whose void can't be written as a closed shell) is left out of editable history. |
 | `history/split-face-left-out` | The split-face feature is left out of editable history. |
 | `history/split-options-unread` | A body split's native options were not read; exactly one rebuilt result matched the bodies recorded after it. |
