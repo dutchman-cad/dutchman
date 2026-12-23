@@ -348,8 +348,17 @@ fn all_hidden(part: &Model) -> bool {
 /// counted in the assembly, so it is left out with everything it holds. cadmpeg states the
 /// suppressed instance with its placement; placing it hidden would put its part's volume and
 /// faces in the written design (SolidCraft counts hidden bodies), which the file does not have.
+/// A component that cadmpeg states as suppressed in a Fusion design is not in the design either:
+/// a mirror stores a copy of a component that was removed before it.
 /// Inventor and Solid Edge hold a suppressed component in the product, so those are placed hidden.
-fn leave_out_solidworks_suppressed(occurrences: &mut Vec<&Value>, report: &mut Report) {
+///
+/// Returns the definitions of the Fusion components left out, whose bodies are not missing.
+fn leave_out_suppressed(occurrences: &mut Vec<&Value>, report: &mut Report) -> BTreeSet<String> {
+    let fusion = |row: &Value| {
+        row.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("f3d:"))
+    };
     let solidworks = |row: &Value| {
         row.pointer("/prototype/document/path")
             .and_then(Value::as_str)
@@ -360,13 +369,13 @@ fn leave_out_solidworks_suppressed(occurrences: &mut Vec<&Value>, report: &mut R
     };
     let mut dropped: BTreeSet<String> = occurrences
         .iter()
-        .filter(|row| suppresses(row) && solidworks(row))
+        .filter(|row| suppresses(row) && (solidworks(row) || fusion(row)))
         .filter_map(|row| row.get("id").and_then(Value::as_str).map(str::to_owned))
         .collect();
     if dropped.is_empty() {
-        return;
+        return BTreeSet::new();
     }
-    let top: Vec<String> = occurrences
+    let top: Vec<(String, bool)> = occurrences
         .iter()
         .filter(|row| {
             row.get("id")
@@ -374,11 +383,13 @@ fn leave_out_solidworks_suppressed(occurrences: &mut Vec<&Value>, report: &mut R
                 .is_some_and(|id| dropped.contains(id))
         })
         .map(|row| {
-            row.get("name")
+            let name = row
+                .get("name")
                 .and_then(Value::as_str)
                 .or_else(|| row.get("id").and_then(Value::as_str))
                 .unwrap_or("unnamed")
-                .to_owned()
+                .to_owned();
+            (name, solidworks(row))
         })
         .collect();
     // What a suppressed component holds goes with it.
@@ -398,28 +409,46 @@ fn leave_out_solidworks_suppressed(occurrences: &mut Vec<&Value>, report: &mut R
             break;
         }
     }
+    let mut definitions = BTreeSet::new();
     occurrences.retain(|row| {
-        !row.get("id")
+        let left_out = row
+            .get("id")
             .and_then(Value::as_str)
-            .is_some_and(|id| dropped.contains(id))
+            .is_some_and(|id| dropped.contains(id));
+        if left_out && fusion(row) {
+            definitions.extend(definition_key(row).map(str::to_owned));
+        }
+        !left_out
     });
-    for name in top {
+    for (name, solidworks) in top {
+        let (severity, reason) = if solidworks {
+            (
+                Severity::Dropped,
+                "suppressed in the SolidWorks file, which does not load a suppressed component; left out",
+            )
+        } else {
+            // Nothing the user sees in Fusion is lost.
+            (
+                Severity::Info,
+                "stored in the Fusion file but not part of the design; left out",
+            )
+        };
         report.push_at(
             Stage::Map,
-            Severity::Dropped,
+            severity,
             format!("occurrence \"{name}\""),
-            "suppressed in the SolidWorks file, which does not load a suppressed component; left out"
-                .to_owned(),
+            reason.to_owned(),
         );
     }
+    definitions
 }
 
 /// Whether the source suppresses an occurrence. cadmpeg states `suppressed` on the occurrence
 /// itself where the source holds the instance out of the product: Inventor's and Solid Edge's
 /// suppressed components. There the component is neither shown nor counted, so it is placed
 /// hidden. Suppression an override states (Fusion's selection of a stored layout) never
-/// reaches here: the placed tree leaves that occurrence out. (SolidWorks' suppressed components are
-/// left out before this, see `leave_out_solidworks_suppressed`; STEP, FreeCAD and Onshape state
+/// reaches here: the placed tree leaves that occurrence out. (Suppressed components of SolidWorks
+/// and Fusion are left out before this, see `leave_out_suppressed`; STEP, FreeCAD and Onshape state
 /// none.)
 fn suppresses(occurrence: &Value) -> bool {
     occurrence.get("suppressed").and_then(Value::as_bool) == Some(true)
@@ -1306,7 +1335,7 @@ fn local_components_in_document(
             }
         })
         .collect();
-    leave_out_solidworks_suppressed(&mut occurrences, report);
+    let not_in_product = leave_out_suppressed(&mut occurrences, report);
     if occurrences.is_empty() {
         if let Some(first) = unstated.first() {
             return Err(first.reason.clone());
@@ -1323,6 +1352,12 @@ fn local_components_in_document(
     let definitions: BTreeMap<&str, &Value> = arena("product_definitions")
         .iter()
         .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
+    let bodies_not_in_product: BTreeSet<&str> = not_in_product
+        .iter()
+        .filter_map(|id| definitions.get(id.as_str())?.get("bodies")?.as_array())
+        .flatten()
+        .filter_map(Value::as_str)
         .collect();
     let owned: Vec<&str> = definitions
         .values()
@@ -1585,7 +1620,10 @@ fn local_components_in_document(
         .bodies
         .iter()
         .filter(|body| {
-            !kept_bodies.contains(body.id.as_str()) && !refused_bodies.contains(body.id.as_str())
+            let id = body.id.as_str();
+            !kept_bodies.contains(id)
+                && !refused_bodies.contains(id)
+                && !bodies_not_in_product.contains(id)
         })
         .count();
     if missing != 0 {
@@ -10675,10 +10713,11 @@ mod tests {
         suppressed["name"] = json!("Gone");
         let mut off = placed(2, "block", inside(0), 30.0);
         off["suppressed"] = json!(false);
-        let model = nested(
-            false,
-            Some(json!([placed(0, "frame", root(), 100.0), suppressed, off])),
-        );
+        // As in an Inventor or Solid Edge assembly: a Fusion one is left out instead.
+        let rows = json!([placed(0, "frame", root(), 100.0), suppressed, off])
+            .to_string()
+            .replace("f3d:model:occurrence", "inventor:model:occurrence");
+        let model = nested(false, Some(serde_json::from_str(&rows).unwrap()));
         let mut report = Report::default();
         let (assembly, _) = local_components_with_threads(
             &model,
@@ -10706,6 +10745,72 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].severity, Severity::Info);
         assert!(notes[0].detail.contains("Gone"));
+    }
+
+    #[test]
+    fn a_suppressed_fusion_component_is_left_out_and_its_bodies_are_not_missing() {
+        for suppressed in [false, true] {
+            let mut extra = placed(2, "extra", inside(0), 30.0);
+            extra["name"] = json!("Mirrored");
+            if suppressed {
+                extra["suppressed"] = json!(true);
+            }
+            let (part, mut wire) = nested_wire(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 100.0),
+                    placed(1, "block", inside(0), 0.0),
+                    extra
+                ])),
+            );
+            let mut body = wire["geometry"]["bodies"][0].clone();
+            body["id"] = json!("synthetic:test:body#extra");
+            wire["geometry"]["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .push(body);
+            wire["model"]["product_definitions"]
+                .as_array_mut()
+                .unwrap()
+                .push(
+                    json!({"id": "f3d:model:component#extra", "kind": "part", "label": "Extra",
+                    "bodies": ["synthetic:test:body#extra"], "bom_properties": {}}),
+                );
+            let model = Model {
+                ir: crate::test_products::read(&wire),
+                ..part
+            };
+            let mut report = Report::default();
+            let (assembly, _) = local_components_with_threads(
+                &model,
+                &BTreeMap::new(),
+                1,
+                crate::PartPositions::Smart,
+                &mut report,
+            )
+            .unwrap()
+            .unwrap();
+            let frame = assembly.parts[assembly.placements[0].part]
+                .assembly
+                .as_ref()
+                .unwrap();
+            assert_eq!(frame.placements.len(), if suppressed { 1 } else { 2 });
+            assert!(frame.placements.iter().all(|p| !p.hidden));
+            assert!(assembly.left_out.is_empty());
+            let has = |code: &str| {
+                report
+                    .losses()
+                    .iter()
+                    .any(|l| l.code.as_deref() == Some(code))
+            };
+            assert!(!has("dutchman/assembly.bodies-without-occurrences"));
+            let named = report
+                .losses()
+                .iter()
+                .find(|loss| loss.subject == "occurrence \"Mirrored\"");
+            assert_eq!(named.is_some(), suppressed);
+            assert!(named.is_none_or(|loss| loss.severity == Severity::Info));
+        }
     }
 
     #[test]
