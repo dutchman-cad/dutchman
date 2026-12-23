@@ -1873,7 +1873,7 @@ impl SolidCraftWriter {
                         history.rest_from = rest;
                     }
                     if let Ok(history) = &mapping.result {
-                        *compared = Compared::of(history, walked.as_ref(), measured);
+                        *compared = Compared::of(history, walked.as_ref(), whole);
                     }
                     if whole {
                         compared
@@ -3081,9 +3081,10 @@ struct Compared {
 }
 
 impl Compared {
-    /// What `walk` says about the steps `history` keeps. `end`: every body they make matches the
-    /// ones the source stores where the history stops, which confirms all of them but those that
-    /// differ from their own state.
+    /// What `walk` says about the steps `history` keeps. `end`: every body they make has the
+    /// shape of the ones the source stores where the history stops, which confirms all of them
+    /// but those that differ from their own state. Equal centers are not enough: a filled hole
+    /// can keep them.
     fn of(history: &history::History, walk: Option<&StateWalk>, end: bool) -> Self {
         // `sources` still lists the features that were cut off.
         let kept: history::Confirmed = history

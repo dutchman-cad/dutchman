@@ -2697,6 +2697,9 @@ pub(crate) fn whole_shape_matches(
             && stored
                 .iter()
                 .all(|body| body.volume.is_some() && body.faces.is_some())
+            && replayed
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
     }) && bodies_match(stored, replayed)
         && recorded_shape_matches(stored, replayed)
 }
