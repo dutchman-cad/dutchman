@@ -100,7 +100,10 @@ and an archive whose design metadata joins an asset identity to its version now 
 
 Shell, Draft, Offset Face, Move Face, Replace Face, and Delete Face steps accept a picked face that
 the design states together with its source record. The face must be resolved in the step's input state, or be the only face there on
-the stated surface; otherwise the step stops with that reason.
+the stated surface; otherwise the step stops with that reason. When a Split Body, Split Face, Move
+Face, Replace Face, or Delete Face pick states its surface and the picked point, and several input
+faces lie on that surface, the one face whose boundary holds the point is taken. A point in no face
+or in two, or a face whose boundary is not read, stops the step with the same reason.
 
 The reader also retains more box, Pipe, unequal-wall Shell, and UnStitch definitions in
 neutral history. These still need the operands and feature forms Dutchman supports;

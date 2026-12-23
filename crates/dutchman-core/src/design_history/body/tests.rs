@@ -2103,3 +2103,47 @@ fn only_recorded_dependencies_are_no_boolean_option() {
     assert!(op("source_settings").is_ok());
     assert!(op("native_options").is_err());
 }
+
+#[test]
+fn a_split_by_a_face_takes_the_one_face_on_the_surface_that_holds_the_picked_point() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let at = |x: f64, y: f64| json!({"x":x,"y":y,"z":7.0});
+    let plane = json!({"kind":"plane","origin":at(-50.0, 0.0),"normal":{"x":0.0,"y":0.0,"z":1.0},
+        "u_axis":{"x":1.0,"y":0.0,"z":0.0}});
+    let mut edges = Vec::new();
+    for (face, low) in [("left", 0.0), ("right", 20.0)] {
+        let corners = [
+            (low, 0.0),
+            (low + 9.0, 0.0),
+            (low + 9.0, 9.0),
+            (low, 9.0),
+            (low, 0.0),
+        ];
+        for (side, ends) in corners.windows(2).enumerate() {
+            edges.push(
+                json!({"edge":format!("{face}{side}"),"curve_kind":"line","faces":[face],
+                "start":at(ends[0].0, ends[0].1),"end":at(ends[1].0, ends[1].1)}),
+            );
+        }
+    }
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "bodies":["body"],"faces":["left","right"],"edge_geometry":edges,"face_geometry":[
+            {"face":"left","surface":plane,"reversed":false},
+            {"face":"right","surface":plane,"reversed":false}]})];
+    let faces = |witness: Value| {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}},"witness":witness}]}});
+        historical(Some(&selection), "consumer", &plan).map(|row| row["value"]["faces"].clone())
+    };
+    let picked = |x: f64| faces(json!({"curves":[],"surface":plane,"point":at(x, 4.0)}));
+    assert_eq!(picked(3.0).unwrap(), json!(["left"]));
+    assert_eq!(picked(24.0).unwrap(), json!(["right"]));
+    // Between the faces, or with the shared surface alone, no face is proven.
+    for refused in [picked(15.0), faces(json!({"curves":[],"surface":plane}))] {
+        assert!(refused
+            .unwrap_err()
+            .contains("neither a resolved input face"));
+    }
+}

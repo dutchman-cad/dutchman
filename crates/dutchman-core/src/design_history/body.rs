@@ -492,6 +492,11 @@ pub(super) fn historical(
             .is_some_and(|picks| picks.iter().any(recorded))
     }) {
         let row = super::extent::input_faces(selection, feature, std::slice::from_ref(state))
+            .or_else(|reason| {
+                // Several faces on the picked surface: the picked point tells which one.
+                let settled = super::picked_face::settle(selection, state).ok_or(reason)?;
+                super::extent::input_faces(&settled, feature, std::slice::from_ref(state))
+            })
             .map_err(|_| {
                 "one of its face picks has neither a resolved input face nor a surface that only one input face has"
                     .to_owned()
