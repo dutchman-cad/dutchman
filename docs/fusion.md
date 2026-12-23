@@ -1534,6 +1534,16 @@ which can hold no bodies of its own. Dutchman gives such a step to the part whos
 its stored states change, when they change bodies of that part only and the part sits where
 the timeline's design does. Historical bodies are followed to the finished ones through the
 topology their stored states share. Neither a name, nor timeline order, nor a similar shape proves anything.
+A step after a sketch is compared with the last stored state before that sketch, so it isn't
+credited with bodies that were already there.
+
+A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
+several times. Every face of the one body it made must then lie exactly where the step's own
+position puts it. A cone that ends in a point states no direction this way and isn't given to
+such a part.
+
+When a step of that timeline changes a part's body but can't be given to the part, the part's
+history stops at that step and the report names it with the reason. The steps before it stay.
 
 Every other step gets a row in the report with its reason: no stored state shows what it
 changes, it changes bodies of several parts, or its part sits elsewhere. Rebuilt and named
