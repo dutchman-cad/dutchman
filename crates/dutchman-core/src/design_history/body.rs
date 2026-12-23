@@ -20,6 +20,12 @@ pub(super) fn project(
     let value = payload(operation);
     let mut dependencies = Vec::new();
     let row = match label {
+        "split" if feature.starts_with("onshape:") => {
+            return super::split::project(operation, feature, plan, sketches);
+        }
+        "split" if feature.starts_with("onshape:") => {
+            return super::split::project(operation, feature, plan, sketches);
+        }
         "combine" | "split" => {
             let normalized = normalize_unread(operation)?;
             let label = kind(&normalized).ok_or("its split kind is missing")?;
@@ -2021,7 +2027,7 @@ mod tests;
 /// a guessed single output. The downstream mapper proves the producer replayed. `resolve`
 /// reads the operand from the input state: [`input_bodies`] for the one target,
 /// [`input_body_list`] for the tools.
-fn combine_selection(
+pub(super) fn combine_selection(
     value: Option<&Value>,
     feature: &str,
     plan: &Plan,
@@ -2078,6 +2084,16 @@ fn combine_selection(
                 "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned()
             }
         })?;
+    earlier_results(bodies, feature, plan)
+}
+
+/// Each body as the result of the one earlier feature that made it, and those features.
+pub(super) fn earlier_results(
+    bodies: Vec<String>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<(Value, Vec<String>), String> {
+    let refusal = "a named combine body has no unique earlier stored result";
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();

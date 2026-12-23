@@ -70,15 +70,22 @@ pub(super) fn project(
 }
 
 /// Whether an Onshape diagnostic only says that the reader's replay of stored geometry has no
-/// pattern or mirror, about a feature whose design operation reads it completely.
+/// pattern, mirror or split, about a feature whose design operation reads it completely.
 pub(crate) fn restates_note(detail: &str, feature: &Value) -> bool {
-    ["linearPattern", "circularPattern", "mirror"]
-        .iter()
-        .any(|kind| {
+    let unread_replay = |names: &[&str]| {
+        names.iter().any(|name| {
             detail
-                .strip_prefix(kind)
+                .strip_prefix(name)
                 .is_some_and(|rest| rest.starts_with(" features are not supported yet; kept "))
         })
+    };
+    if unread_replay(&["splitPart", "split"]) {
+        return feature.get("unstated").is_none()
+            && feature
+                .pointer("/definition/operation")
+                .is_some_and(super::split::states_completely);
+    }
+    unread_replay(&["linearPattern", "circularPattern", "mirror"])
         && feature
             .pointer("/definition/operation/kind")
             .and_then(Value::as_str)

@@ -67,6 +67,7 @@ mod sheet_boundary;
 mod sketch;
 mod spatial;
 mod spatial_profiles;
+mod split;
 pub mod states;
 mod sweep;
 pub(crate) mod timeline;
@@ -86,6 +87,9 @@ use crate::{Report, Severity};
 use json::{kind, payload, text};
 
 pub use parameters::Parameter;
+pub(crate) use split::{
+    CONSUMED as SPLIT_TOOLS_CONSUMED, CONSUMED_CODE as SPLIT_TOOLS_CONSUMED_CODE,
+};
 
 /// The design parameters of every scope the design layer states completely, scope by scope.
 pub fn parameters(ir: &CadIr) -> Vec<Parameter> {

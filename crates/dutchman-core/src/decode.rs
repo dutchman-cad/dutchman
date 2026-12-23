@@ -3708,9 +3708,86 @@ fn refuse_steps(
     Ok(candidate)
 }
 
+/// Take back the reader's replay note about a split whose design operation is read completely:
+/// the history keeps or refuses that split on its own.
+fn withdraw_read_split_notes(rows: &[serde_json::Value], report: &mut Report) {
+    let read: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            if loss.code.as_deref() != Some("onshape/history.not-supported") {
+                return false;
+            }
+            let Some((_, subject)) = loss.detail.rsplit_once("; subject: ") else {
+                return false;
+            };
+            let mut named = rows
+                .iter()
+                .filter(|row| row.get("name").and_then(serde_json::Value::as_str) == Some(subject))
+                .peekable();
+            named.peek().is_some()
+                && named.all(|row| {
+                    row.pointer("/definition/operation/kind")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("split")
+                        && crate::design_history::restates_note(&loss.detail, row)
+                })
+        })
+        .map(|loss| (loss.subject.clone(), loss.detail.clone()))
+        .collect();
+    for (subject, detail) in read {
+        report.withdraw(&subject, &detail);
+    }
+}
+
+/// Record on each split that its source uses up its surface tool. The design layer states the
+/// tool as unchanged; the reader's loss, which names the split, is the only record of it.
+fn mark_consumed_split_tools(rows: &mut [serde_json::Value], report: &Report) {
+    use crate::design_history::{SPLIT_TOOLS_CONSUMED, SPLIT_TOOLS_CONSUMED_CODE};
+    for loss in report.losses() {
+        if loss.code.as_deref() != Some(SPLIT_TOOLS_CONSUMED_CODE) {
+            continue;
+        }
+        let Some((_, subject)) = loss.detail.rsplit_once("; subject: ") else {
+            continue;
+        };
+        let mut splits: Vec<_> = rows
+            .iter_mut()
+            .filter(|row| {
+                row.get("name").and_then(serde_json::Value::as_str) == Some(subject)
+                    && row
+                        .pointer("/definition/operation/kind")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("split")
+            })
+            .collect();
+        // Two splits of one name leave open which of them uses its surface up.
+        let (key, value) = if splits.len() == 1 {
+            (
+                SPLIT_TOOLS_CONSUMED,
+                serde_json::json!({"kind":"bool","value":{"kind":"literal","value":true}}),
+            )
+        } else {
+            (
+                "dutchman:projection_refusal",
+                serde_json::json!({"kind":"text","value":{"kind":"literal","value":
+                    "several splits have this name, so which one uses up its surface is not known"}}),
+            )
+        };
+        for row in &mut splits {
+            if let Some(settings) = row
+                .pointer_mut("/definition/operation/value/source_settings")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                settings.insert(key.into(), value.clone());
+            }
+        }
+    }
+}
+
 /// Preserve codec admission evidence when model-history views are rebuilt later
 /// without the original decode report. The operation and decoded values stay intact.
-fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Result<(), Error> {
+fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) -> Result<(), Error> {
     let mut features = serde_json::to_value(&ir.design.features)
         .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
     if let Some(rows) = features.as_array_mut() {
@@ -3754,6 +3831,8 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Res
                 }
             }
         }
+        mark_consumed_split_tools(rows, report);
+        withdraw_read_split_notes(rows, report);
     }
     ir.design.features = serde_json::from_value(features)
         .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
@@ -6172,6 +6251,37 @@ mod tests {
         assert_eq!(archive_retained_budget(Some(2 * GIB), 2, GIB), Some(0));
         assert_eq!(archive_member_peak(1), ARCHIVE_MEMBER_PEAK_FLOOR);
         assert_eq!(archive_member_peak(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn the_replay_note_of_a_read_split_leaves_the_report() {
+        let split = |name: &str, kept: bool| {
+            let mut mode = serde_json::json!({"kind":"by_tools","targets":{"at":{"kind":"input"}},
+                "tools":{"kind":"plane"},"method":{"kind":"intersect"}});
+            if kept {
+                mode["kept"] = serde_json::json!({"kind":"all","value":{}});
+            }
+            serde_json::json!({"name":name,
+                "definition":{"operation":{"kind":"split","value":{"mode":mode}}}})
+        };
+        let rows = [split("Read", true), split("Partial", false)];
+        let mut report = crate::Report::default();
+        for name in ["Read", "Partial", "Other"] {
+            report.push_coded(
+                crate::Severity::Degraded,
+                "history",
+                "onshape/history.not-supported",
+                format!("splitPart features are not supported yet; kept it; subject: {name}"),
+            );
+        }
+        super::withdraw_read_split_notes(&rows, &mut report);
+        let left: Vec<&str> = report
+            .losses()
+            .iter()
+            .filter_map(|loss| loss.detail.rsplit_once("; subject: "))
+            .map(|(_, subject)| subject)
+            .collect();
+        assert_eq!(left, ["Partial", "Other"]);
     }
 }
 
