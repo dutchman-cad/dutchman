@@ -3269,8 +3269,8 @@ mod stacked_tests {
     fn a_side_that_has_a_flange_takes_no_second_one() {
         let below = ([0.0, 0.0, 0.0], [40.0, 0.0, 0.0]);
         let why = build(&[
-            flange(&[FRONT], 20.0, "outside"),
-            flange(&[below], 20.0, "outside"),
+            flange(&[FRONT], 20.0, "at_edge"),
+            flange(&[below], 20.0, "at_edge"),
         ])
         .unwrap_err();
         assert!(why.contains("already has a flange"), "{why}");
@@ -3285,7 +3285,7 @@ mod stacked_tests {
     fn a_flange_grows_from_either_edge_of_an_earlier_ones_free_end() {
         // The wall ends 20 mm above the sheet's lower face. Flush with the front side it runs
         // from y = 0 to 2; starting its bend there, from y = -5 to -3.
-        for (position, wall) in [("inside", [0.0, 2.0]), ("outside", [-5.0, -3.0])] {
+        for (position, wall) in [("inside", [0.0, 2.0]), ("at_edge", [-5.0, -3.0])] {
             for y in wall {
                 let built = build(&[
                     flange(&[FRONT], 20.0, position),
