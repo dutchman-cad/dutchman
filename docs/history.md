@@ -1441,6 +1441,11 @@ keeps the original geometry and the report names the release.
 
 Through-next profile bounds can use stored spline control points when the knot domain is resolved and every rational weight is positive. Projected curves and text without resolved bounded geometry remain unsupported. Existing profile enclosures and next-face proofs are preserved.
 
+The faces before an up-to-next extrude can include plain round walls: whole cylinders, and parts
+of one between two arcs and two straight edges, as on bores and rounded corners. A wall along
+the extrude never stops it. SolidCraft's check must find every stored face in the rebuilt body.
+Other curved faces stop the step, and the reason names the kind of face when the source states it.
+
 An extrusion along the axis of its selected terminal cylinder can retain an exact
 length when a unique body captured immediately after the step proves one new cap
 plane perpendicular to travel. That plane must also agree with a stored input
@@ -1496,6 +1501,12 @@ Dutchman replays the step a second time as SolidCraft's To Next. To Next refuses
 the next face covers only in part. It removes a part of what through all removes, so equal
 volumes are equal bodies. The cut is then written as To Next and keeps its link to the next face.
 This applies to a cut on one side only, over one sketch or several.
+
+A cut that removes what lies outside its profile can also end where the source's stored faces
+before it show. When one flat face comes first across the whole region and more of the body lies
+behind it, through all would cut too much. The cut then gets the distance to that face, and
+SolidCraft's check must find every stored face before the cut. The profile must be separate
+closed loops of lines, arcs, and circles.
 
 The history stops at the cut, with the reason, when nothing proves it: other material lies behind
 the first face, To Next can't be built there, or nothing can be compared. A join to the next face without a stored body before it is never written

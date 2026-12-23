@@ -27,6 +27,7 @@ mod edge_path;
 mod extrude;
 mod face_profile;
 pub(crate) mod faces;
+mod first_face;
 mod helix;
 mod helpers;
 mod hole;

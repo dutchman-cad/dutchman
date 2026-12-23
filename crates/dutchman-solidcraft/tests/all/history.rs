@@ -36688,6 +36688,69 @@ fn through_next_extrudes_require_input_geometry_and_result_replay() {
     assert!(history_line(&report).contains("require SolidCraft 0.52"));
 }
 
+/// The through-next design with the outline of its first input face, at height 8, replaced.
+fn next_ended_on(outline: &[[f64; 2]]) -> Model {
+    let mut model = next_ended_extrude(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let input = &mut wire["model"]["feature_input_topologies"][0];
+    let face = input["faces"][0].clone();
+    let mut geometry = input["edge_geometry"].as_array().unwrap().clone();
+    geometry.retain(|edge| edge["faces"] != json!([face]));
+    for (i, a) in outline.iter().enumerate() {
+        let b = outline[(i + 1) % outline.len()];
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+        geometry.push(json!({
+            "edge": format!("test:body:historical-outline#{i}"),
+            "start": {"x": a[0], "y": a[1], "z": 8.0},
+            "end": {"x": b[0], "y": b[1], "z": 8.0},
+            "interior": {"x": (a[0] + b[0]) / 2.0, "y": (a[1] + b[1]) / 2.0, "z": 8.0},
+            "tangent": {"x": (b[0] - a[0]) / length, "y": (b[1] - a[1]) / length, "z": 0.0},
+            "supports": [],
+            "faces": [face],
+        }));
+    }
+    input["edges"] = geometry.iter().map(|edge| edge["edge"].clone()).collect();
+    input["edge_geometry"] = json!(geometry);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_through_next_extrude_ends_on_a_concave_face_that_covers_its_profile() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .target_version(Some("0.52.0".parse().unwrap()))
+        .verification(Verification::Off);
+    let line = |model: &Model| history_line(&convert(model, &writer).1);
+    const UNCOVERED: &str = "without complete profile coverage";
+    // The face goes on past the 10 mm square profile and steps in beside it. Without a
+    // replay it stops only where the plain square face does.
+    let step = [
+        [-5.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [4.0, 10.0],
+        [4.0, 15.0],
+        [-5.0, 15.0],
+    ];
+    let square = line(&next_ended_extrude(false));
+    assert!(!square.contains(UNCOVERED), "{square}");
+    assert_eq!(line(&next_ended_on(&step)), square);
+    // A slot that enters the profile leaves every corner of it covered, not its middle.
+    let slot = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [6.0, 10.0],
+        [6.0, 7.0],
+        [4.0, 7.0],
+        [4.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let slot = line(&next_ended_on(&slot));
+    assert!(slot.contains(UNCOVERED), "{slot}");
+}
+
 #[test]
 fn through_next_extrudes_replay_the_first_input_face() {
     let _integration_test = crate::parallel_test();
@@ -37148,7 +37211,7 @@ fn assert_next_refused(wire: &Value, reason: &str) {
 }
 
 const NEXT_MANY_FACES: &str = "a to-shape sweep ending on multiple faces, or without a unique first target face, is not supported yet";
-const NEXT_NOT_COVERED: &str = "through-next extrude is not supported yet without complete profile coverage by one convex planar end and no earlier input face";
+const NEXT_NOT_COVERED: &str = "through-next extrude is not supported yet without complete profile coverage by one planar end and no earlier input face";
 
 #[test]
 fn next_body_covering_the_profile_ends_the_extrude_in_both_directions() {
