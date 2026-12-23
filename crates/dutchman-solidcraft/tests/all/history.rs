@@ -18010,10 +18010,10 @@ fn a_two_sided_parameter_stays_on_the_side_it_sets() {
             10.0,
             first_profile(),
             Some(json!({"kind": "two_sided",
-                "first": {"termination": {"kind": "blind", "length": 10.0}},
+                "first": {"termination": {"kind": "blind", "length": 10.0,
+                    "length_parameter": {"kind": "parameter", "value": "f3d:model:parameter#1"}}},
                 "second": {"termination": {"kind": "blind", "length": 4.0}}})),
         );
-        wire["model"]["parameters"][0]["properties"] = json!({"source_kind": "AlongDistance"});
         if reversed {
             wire["model"]["features"][1]["definition"]["value"]["value"]["direction"] =
                 json!({"kind": "reversed_profile_normal"});
@@ -38940,7 +38940,9 @@ fn a_counterbore_from_a_datum_needs_the_datum_on_its_entry_face() {
         hole["shape"]["construction"]["value"]["kind"] =
             json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0});
     };
-    let (bytes, report) = written(&solidworks_datum_model(false, 10.0, counterbore));
+    // Only a replay finds the face the counterbore is cut from.
+    let writer = replaying(&cli);
+    let (bytes, report) = written_with(&solidworks_datum_model(false, 10.0, counterbore), &writer);
     assert!(
         history_line(&report).starts_with("4 of 4 features rebuilt"),
         "{}",
@@ -38951,7 +38953,7 @@ fn a_counterbore_from_a_datum_needs_the_datum_on_its_entry_face() {
     assert_eq!(got.len(), 1);
     assert!((got[0] - expected).abs() / expected < 1e-3, "{got:?}");
 
-    let (_, report) = written(&solidworks_datum_model(false, 13.0, counterbore));
+    let (_, report) = written_with(&solidworks_datum_model(false, 13.0, counterbore), &writer);
     assert!(
         hole_reason(&report)
             .is_some_and(|reason| reason.contains("not proven to lie on the face it enters")),
@@ -41075,9 +41077,37 @@ fn first_join_sweeps_and_lofts_preserve_other_target_refusals() {
             feature["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":op},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
             // A topology cache is proof of emptiness only when it contains no bodies.
             *model.ir = dutchman_core::ir_wire::from_value(source).unwrap();
-            let mut wire = unshared_value(&model.ir).unwrap();
-            wire["model"]["feature_input_topologies"] = json!([{"id":"synthetic:state#1","input_of":id,"bodies":bodies,"faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_geometry":[],"face_owners":[],"body_writers":[]}]);
-            *model.ir = common::legacy::from_value(wire).unwrap();
+            if bodies == json!([]) {
+                // The legacy adapter fills a state that names no body with the final ones,
+                // so state the empty one as the design stores it.
+                let mut wire = serde_json::to_value(&model.ir).unwrap();
+                let (root, before) = wire["design"]["containers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find_map(|container| {
+                        let members = container["value"]["members"].as_array()?;
+                        let at = members.iter().position(|member| member["value"] == id)?;
+                        let before = at.checked_sub(1).map(|at| members[at].clone());
+                        Some((container["value"]["id"].clone(), before))
+                    })
+                    .unwrap();
+                let position = match before {
+                    Some(member) => json!({"kind":"after","value":member}),
+                    None => json!({"kind":"start","value":root}),
+                };
+                let scope = wire["design"]["scopes"][0]["definition"].clone();
+                wire["design"]["evaluations"] = json!([{
+                    "id":"synthetic:history:evaluation#empty", "scope":scope,
+                    "of":{"kind":"state","value":position}, "status":"current",
+                    "content":{"base":{"kind":"empty"},
+                        "delta":cadmpeg_ir::design::evaluation::StateDelta::default()}}]);
+                *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            } else {
+                let mut wire = unshared_value(&model.ir).unwrap();
+                wire["model"]["feature_input_topologies"] = json!([{"id":"synthetic:state#1","input_of":id,"bodies":bodies,"faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_geometry":[],"face_owners":[],"body_writers":[]}]);
+                *model.ir = common::legacy::from_value(wire).unwrap();
+            }
             let (document, report) = convert(
                 &model,
                 &SolidCraftWriter::new().verification(Verification::Off),
@@ -41337,7 +41367,7 @@ fn push_move(wire: &mut Value, bodies: &[Value]) {
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "id":"synthetic:feature#move", "ordinal": 2, "name":"Move",
+            "id":"synthetic:history:feature#move", "ordinal": 2, "name":"Move",
             "suppressed":false, "definition":{"kind":"operation","value":motion},
             "dependencies":[], "outputs":bodies, "source_properties":{}, "source_content":[]
         }));
@@ -41375,7 +41405,7 @@ fn bodies_of_one_stored_state_keep_the_order_the_base_feature_selects_them_in() 
     // One state before the move holds both bodies.
     for nest in wire["model"]["history_bodies"].as_array_mut().unwrap() {
         nest.as_object_mut().unwrap().remove("produced_by");
-        nest["consumed_by"] = json!("synthetic:feature#move");
+        nest["consumed_by"] = json!("synthetic:history:feature#move");
     }
     push_move(&mut wire, &bodies);
     let (document, report) = assert_base_names_its_cubes(model, &wire, &[1, 0]);
@@ -41401,7 +41431,7 @@ fn a_move_without_outputs_works_on_the_base_bodies_stored_before_it() {
         let (model, mut wire) = several_stored_base_bodies(2);
         for nest in wire["model"]["history_bodies"].as_array_mut().unwrap() {
             nest.as_object_mut().unwrap().remove("produced_by");
-            nest["consumed_by"] = json!("synthetic:feature#move");
+            nest["consumed_by"] = json!("synthetic:history:feature#move");
         }
         let bodies: Vec<Value> = moved
             .iter()
@@ -41568,7 +41598,7 @@ fn native_sketch_loft_sections_match_stated_regions_and_verify() {
             assert!(sketch.is_string(), "{section}");
             section["form"]["picks"]["value"] = json!([{
                 "target":{"kind":"native","value":{"within":{"kind":"sketch","value":sketch}}},
-                "native":{"codec":"test","value":{"kind":"integer","value":7}}}]);
+                "native":{"codec":"test","value":{"kind":"integers","value":[7]}}}]);
         }
     }
     native.ir.design = serde_json::from_value(design).unwrap();
@@ -43094,7 +43124,7 @@ fn extrude_checkpoint(model: &Model) -> Value {
         serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
     delta["records"] = records;
     json!({
-        "id": "synthetic:evaluation#extrude",
+        "id": "synthetic:history:evaluation#extrude",
         "scope": wire["design"]["scopes"][0]["definition"],
         "of": {"kind": "state", "value": {"kind": "after", "value": {
             "kind": "feature", "value": wire["design"]["features"][1]["id"]}}},
@@ -43144,7 +43174,7 @@ fn measured_regions_use_the_state_right_after_their_own_step() {
             }
             "ambiguous" => {
                 let mut second = state.clone();
-                second["id"] = json!("synthetic:evaluation#second");
+                second["id"] = json!("synthetic:history:evaluation#second");
                 json!([state, second])
             }
             _ => json!([state]),
@@ -43232,7 +43262,7 @@ fn an_inferred_partial_profile_requires_a_unique_center_match() {
             *model.ir = common::legacy::from_value(wire).unwrap();
             let mut wire = unshared_value(&model.ir).unwrap();
             wire["design"]["evaluations"] = json!([{
-                "id": "synthetic:output",
+                "id": "synthetic:history:evaluation#output",
                 "scope": wire["design"]["scopes"][0]["definition"],
                 "of": {"kind": "state", "value": {"kind": "after", "value": {
                     "kind": "feature", "value": wire["design"]["features"][1]["id"]}}},
@@ -43410,10 +43440,11 @@ fn object_offset_face_start_and_blind_end_follow_the_face_from_either_side() {
         let (extent, _, case) = face_extrude_from_bottom(outward, |definition| {
             definition["start"]["offset"] = json!(2.0);
         });
-        let from: [f64; 3] = serde_json::from_value(extent["from"].clone()).unwrap();
-        assert!(from[2].abs() < 1e-9, "{case}: {extent}");
-        // Along the written sketch normal, which is `outward`: 2 mm to the start, 5 mm on.
-        assert_eq!(extent["start_offset"], "2 mm", "{case}");
+        // A parallel object start is written entirely along the written sketch normal, which
+        // is `outward`: from the face in z = 10 to the plane 2 mm past z = 0, then 5 mm on.
+        assert!(extent.get("from").is_none(), "{case}: {extent}");
+        let start = if outward > 0.0 { "-8 mm" } else { "12 mm" };
+        assert_eq!(extent["start_offset"], start, "{case}");
         assert_eq!(extent["direction"], "positive", "{case}");
         assert_eq!(extent["distance"], "5 mm", "{case}");
     }
@@ -43732,13 +43763,13 @@ fn blocked_between_two_extrudes(stored: Option<usize>, later: Value) -> Model {
     let mut wire = unshared_value(&model.ir).unwrap();
     let features = wire["model"]["features"].as_array_mut().unwrap();
     let mut join = features[1].clone();
-    join["id"] = json!("synthetic:join");
+    join["id"] = json!("synthetic:history:feature#join");
     join["ordinal"] = json!(3);
     join["name"] = json!("Join");
     join["definition"]["value"]["value"]["op"] = json!("join");
     join["definition"]["value"]["value"]["profile"]["value"] = later;
     features.push(json!({
-        "id": "synthetic:unsupported", "ordinal": 2, "name": "Unsupported step",
+        "id": "synthetic:history:feature#unsupported", "ordinal": 2, "name": "Unsupported step",
         "suppressed": false, "definition": {"kind": "operation", "value": {
             "kind": "native", "value": {"kind": "Synthetic edit", "parameters": {}}
         }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
@@ -43759,7 +43790,7 @@ fn blocked_between_two_extrudes(stored: Option<usize>, later: Value) -> Model {
         serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
     delta["records"] = records;
     wire["design"]["evaluations"] = json!([{
-        "id": "synthetic:evaluation#stored",
+        "id": "synthetic:history:evaluation#stored",
         "scope": wire["design"]["scopes"][0]["definition"],
         "of": {"kind": "state", "value": {"kind": "after", "value": {
             "kind": "feature", "value": wire["design"]["features"][stored]["id"]}}},
