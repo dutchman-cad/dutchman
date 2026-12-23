@@ -614,8 +614,6 @@ fn full_revolve(feature: &Value) -> Mapping<bool> {
     Ok(enabled(feature, "fullRevolve")? || value(feature, "revolveType") == Some("FULL"))
 }
 
-// Every true option must have a feature-specific interpretation. Inactive
-// children are retained UI state, not instructions to change the solid.
 /// `feature` as its current definition states it. A versioned hole keeps the rows of its old
 /// definition beside the ones in use, which carry a `V2` suffix: each of those takes the
 /// place of its old row.
@@ -673,6 +671,8 @@ fn current_definition(feature: &Value) -> Mapping<std::borrow::Cow<'_, Value>> {
     Ok(Cow::Owned(feature))
 }
 
+// Every true option must have a feature-specific interpretation. Inactive
+// children are retained UI state, not instructions to change the solid.
 fn check_options(feature: &Value) -> Mapping<()> {
     let kind = text(feature, "featureType")?;
     if !matches!(
