@@ -147,6 +147,9 @@ pub(crate) const HISTORY_ARENAS: [&str; 7] = [
 /// The joint rows the assembly mappers read, from each scope of the design layer. A joint that
 /// can't be read is a row that says why, so the report names every joint that isn't written.
 fn design_joints(document: &Value) -> Vec<Value> {
+    if crate::joints::freecad::reads(document) {
+        return crate::joints::freecad::read(document);
+    }
     let scopes: Vec<String> = document
         .pointer("/design/scopes")
         .and_then(Value::as_array)

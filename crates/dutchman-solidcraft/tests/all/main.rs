@@ -7,6 +7,7 @@ mod drawing;
 mod drawing_rotation;
 mod end_to_end;
 mod freecad_external_geometry;
+mod freecad_joints;
 mod freecad_part;
 mod freecad_partdesign;
 mod freecad_sketch_copies;

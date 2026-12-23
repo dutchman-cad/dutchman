@@ -258,7 +258,6 @@ pub(crate) fn legacy_joints_to_design(wire: &mut Value, scope: &str, timeline: &
     let mut features = Vec::new();
     let mut grounded = serde_json::Map::new();
     for (index, row) in rows.iter().enumerate() {
-        let id = row["id"].as_str().unwrap().to_owned();
         if row["operands"]["kind"] == "grounded" {
             let connector = &row["operands"]["value"]["connector"];
             let occurrence = connector
@@ -273,9 +272,14 @@ pub(crate) fn legacy_joints_to_design(wire: &mut Value, scope: &str, timeline: &
             );
             continue;
         }
-        features.push(json!({"id": format!("synthetic:design:feature#joint{index}"), "name": id,
+        let mut feature = json!({"id": format!("synthetic:design:feature#joint{index}"),
             "suppressed": {"kind": "literal", "value": row["suppressed"].as_bool().unwrap_or(false)},
-            "definition": {"operation": {"kind": "joint", "value": design_joint(row)}}}));
+            "definition": {"operation": {"kind": "joint", "value": design_joint(row)}}});
+        // A row is named only when the fixture names it, as a source's joint may not be.
+        if let Some(name) = row.get("name").filter(|name| !name.is_null()) {
+            feature["name"] = name.clone();
+        }
+        features.push(feature);
     }
     let members: Vec<Value> = features
         .iter()

@@ -186,6 +186,7 @@ fn root_features_get_a_unique_folder_and_joints_stay_out() {
         suppressed: false,
         motion: dutchman_core::Motion::Rigid,
         flip: true,
+        label: None,
     });
     let (bytes, _) = written(&model);
     let doc = document(&bytes);
@@ -437,6 +438,7 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
             suppressed: false,
             motion: dutchman_core::Motion::Rigid,
             flip: true,
+            label: None,
         });
     }
     let (bytes, report) = written(&model);
@@ -2120,6 +2122,53 @@ fn freecad_external_body_links_replay_at_the_recipe_volumes_and_bounds() {
 }
 
 #[test]
+fn a_joint_the_writer_leaves_out_is_reported_by_its_name() {
+    let _integration_test = crate::parallel_test();
+    // A placement of a part the assembly does not have is left out of the design; a scaled
+    // one is left out before the joints are written.
+    for (scaled, note) in [
+        (
+            false,
+            "joint \"Hinge\": it is left out, as a part it joins was left out",
+        ),
+        (
+            true,
+            "joint \"Hinge\": it is left out, as it touches a mirrored component; \
+             its stored placement is retained",
+        ),
+    ] {
+        let mut model = placed_twice();
+        let assembly = model.assembly.as_mut().unwrap();
+        if scaled {
+            assembly.placements[1].transform[0][0] *= 2.0;
+        } else {
+            assembly.placements[1].part = usize::MAX;
+        }
+        assembly.joints.push(dutchman_core::Joint {
+            conflicting: false,
+            as_built_group: false,
+            a: vec![0],
+            b: vec![1],
+            frame_a: dutchman_core::placement::IDENTITY,
+            frame_b: dutchman_core::placement::IDENTITY,
+            suppressed: false,
+            motion: dutchman_core::Motion::Rigid,
+            flip: true,
+            label: Some("joint \"Hinge\"".to_owned()),
+        });
+        let (_, report) = written(&model);
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.subject == "joints" && loss.detail == note),
+            "{:?}",
+            report.losses()
+        );
+    }
+}
+
+#[test]
 fn sketch_and_joint_choices_leave_only_geometry_at_stored_placements() {
     let _integration_test = crate::parallel_test();
     let mut model = with_sketches();
@@ -2137,6 +2186,7 @@ fn sketch_and_joint_choices_leave_only_geometry_at_stored_placements() {
         suppressed: false,
         motion: dutchman_core::Motion::Rigid,
         flip: true,
+        label: None,
     });
     for history in [false, true] {
         let mut bytes = Vec::new();
@@ -3349,6 +3399,7 @@ fn a_sub_assembly_a_joint_reaches_inside_keeps_its_own_occurrences() {
             suppressed: false,
             motion: dutchman_core::Motion::Rigid,
             flip: false,
+            label: None,
         });
     let (bytes, _) = written(&model);
     let doc = document(&bytes);

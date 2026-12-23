@@ -18,6 +18,9 @@ class JointCounts(unittest.TestCase):
         {"subject": "joints", "message": "joint 6: cylindrical joints are not converted yet"},
         {"subject": "joints", "message": "joint 2: its parts are placed by other joints; it is kept suppressed, so they stay"},
         {"subject": "joints", "message": "joint 3: it is written, but its limits are not carried over, so it can move further than in the original"},
+        {"subject": "joints", "message": 'joint "Assemble1": it joins a component of another design'},
+        {"subject": "joints", "message": 'joint "Rigid1" (number 7): it joins a component to itself'},
+        {"subject": "joints", "message": 'joint "Hinge": it is written, but its limits are not carried over'},
         {"subject": "joints", "message": "a joint is mentioned here"},
     ]}
 
@@ -30,12 +33,12 @@ class JointCounts(unittest.TestCase):
                 return joint_counts.main([path, "--written", str(written), "--accounted", str(accounted)])
 
     def test_counts_written_joints_and_the_ones_the_report_names(self):
-        self.assertEqual(joint_counts.counts(self.REPORT), (4, 2))
+        self.assertEqual(joint_counts.counts(self.REPORT), (4, 4))
 
     def test_passes_only_when_every_joint_is_accounted_for(self):
-        self.assertEqual(self.run_check(4, 6), 0)
-        self.assertEqual(self.run_check(5, 6), 1)
-        self.assertEqual(self.run_check(4, 7), 1)
+        self.assertEqual(self.run_check(4, 8), 0)
+        self.assertEqual(self.run_check(5, 8), 1)
+        self.assertEqual(self.run_check(4, 9), 1)
 
     def test_a_report_without_joints_fails(self):
         self.assertEqual(self.run_check(1, 1, {"losses": []}), 1)

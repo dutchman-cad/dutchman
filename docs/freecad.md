@@ -64,12 +64,10 @@ container.
   feature of a Body cannot be told from another Body's (a Boolean or a sketch used by two
   Bodies), the report names it as a warning and that Body stays as stored, without its
   history. Sketches and datums no feature uses are named in the report too.
-- **Grounded joints** hold their part fixed to the design where it is stored, as a rigid
-  joint to the design; the assembly's revolute and slider joints keep their motion.
-  Grounding recorded on an occurrence's CADIR v11 design state uses that same mapping.
-  Assembly-workbench joints use the same mapping as Fusion joints when cadmpeg resolves
-  their operands and frames. Joints that cannot be carried are reported; the parts keep
-  their stored placements.
+- **Assembly joints and grounding** of FreeCAD's own Assembly workbench. A grounded part is
+  held fixed to the design where it is stored, as a rigid joint to the design. Every joint is
+  written where the file places its parts, so converting moves nothing. See
+  [Assembly workbench joints](#assembly-workbench-joints).
 - **Feature history**, when every feature maps: sketches, pads, simple, counterbored and
   countersunk holes, constant-radius fillets, equal-distance chamfers, and revolutions,
   replayed and checked in SolidCraft like a Fusion history. One-sided partial solid
@@ -125,6 +123,41 @@ and the report says which version to choose. A pad or pocket that ends at a face
   them: boxes, cylinders, cones, spheres, and tori; `Cut`, `Fuse`, `Common`, and `MultiFuse`;
   `Extrusion` and `Revolution` of a sketch; and `Compound`. Each keeps its sizes on its own
   step. See [Part workbench trees](#part-workbench-trees).
+
+### Assembly workbench joints
+
+| FreeCAD joint | In SolidCraft |
+|---|---|
+| Fixed, Revolute, Slider, Cylindrical, Ball | Rigid, revolute, slider, cylindrical, ball |
+| Parallel, Perpendicular, Angle | Parallel, perpendicular, angle |
+| Distance between two flat faces | Planar, at that distance |
+| Distance between a flat face and a corner, or a straight edge | Point on plane, or line on plane, at that distance |
+| Distance of 0 between two corners, a corner and an axis, or two axes | Ball, point on line, or cylindrical |
+| Gears, Belt, Screw, and Rack and Pinion | A motion link between the joints its two parts move on |
+
+- Revolute, slider, and cylindrical joints keep their current position and their limits, when
+  both ends of the limit are on. A limit with only one end on is left out and named, as is one
+  the current position lies outside. An angle limit can reach past half a turn, such as 0 to
+  270 degrees.
+- A joint keeps its connectors' offsets, whether they are attached or detached, and its
+  direction when it is reversed. A suppressed joint stays suppressed.
+- A joint inside a sub-assembly moves its parts inside it. A part the sub-assembly grounds is
+  held to the sub-assembly by a rigid joint, so the two move together. A joint to a part inside
+  a rigid sub-assembly moves the whole sub-assembly, as it does in FreeCAD.
+- A joint to a part inside a flexible sub-assembly (**Rigid** off) moves that part inside it,
+  not the whole sub-assembly, as it does in FreeCAD.
+- A part placed more than once through links gets the joints of each place.
+- A coupling becomes a motion link when each of its parts has one hinge or slider on the
+  coupling's axis, and both move against the same part. Otherwise it is left out and named, and
+  the parts move on their own.
+- These are not supported yet: Distance joints that hold two axes or two points apart, hold a
+  point away from an axis, or measure between other shapes; a joint straight to a part of
+  another file; and a suppressed coupling. A joint whose parts are not where it holds them in the
+  file, such as a hinge whose two axes are apart, is left out as well: solve the assembly in
+  FreeCAD, save it, and convert it again.
+
+The report names each joint it leaves out or changes by its name in FreeCAD, such as
+`joint "Lid hinge"`. The parts stay where the file places them.
 
 Hidden container visibility takes precedence over a child's own shown flag, including
 nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.
@@ -623,7 +656,9 @@ FreeCAD 1.1's STEP reader crashes on it.
 Assembly workbench joints are experimental and exercised with FreeCAD 1.1.4. The fixed,
 revolute, and slider joints the SolidCraft output writes are written to FreeCAD too, with the
 same resolved parts, connector frames, frame sense, angles, and limits, through
-sub-assemblies as well. Between parts placed directly in the assembly, cylindrical, ball,
+sub-assemblies as well; so are the cylindrical, ball, planar, parallel, perpendicular, and
+angle joints of a FreeCAD document. The limits of a slider joint are not written yet, and the
+report says so. From other formats, between parts placed directly in the assembly, cylindrical, ball,
 distance, parallel, perpendicular, and angle joints are also written; axis coincidence uses
 a cylindrical joint, and an insert uses a revolute joint with its plane offset. Joint lookup
 between directly placed parts follows the file definition's child order and prototype storage in CADIR,

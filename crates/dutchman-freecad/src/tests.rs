@@ -708,6 +708,7 @@ fn joint_model() -> Model {
                     limits: None,
                 },
                 flip: false,
+                label: None,
             }],
             held: Vec::new(),
             joint_notes: Vec::new(),
@@ -794,7 +795,10 @@ fn raw_joint_model(definition: Value) -> Model {
             angle: 0.0,
             limits: None,
         }),
-        "slider" => Some(dutchman_core::Motion::Slider { distance: 0.0 }),
+        "slider" => Some(dutchman_core::Motion::Slider {
+            distance: 0.0,
+            limits: None,
+        }),
         _ => None,
     };
     let assembly = model.assembly.as_mut().unwrap();
@@ -861,7 +865,13 @@ fn converted_joint_families_flip_limits_ground_and_suppression_are_kept() {
     use dutchman_core::{placement::IDENTITY, Motion};
     for (motion, kind) in [
         (Motion::Rigid, "Fixed"),
-        (Motion::Slider { distance: 3.0 }, "Slider"),
+        (
+            Motion::Slider {
+                distance: 3.0,
+                limits: None,
+            },
+            "Slider",
+        ),
         (
             Motion::Revolute {
                 angle: 0.3,
@@ -899,6 +909,82 @@ fn converted_joint_families_flip_limits_ground_and_suppression_are_kept() {
     }
     let (script, _) = written(&joint_model(), FreeCadWriter::new().import_only(true));
     assert_eq!(assembly_data(&script), json!({"joints": [], "held": []}));
+}
+
+#[test]
+fn joints_of_a_freecad_document_are_written_from_the_converted_joints() {
+    use dutchman_core::{Coupling, Motion, Relation};
+    let made = |motion: Motion| {
+        let mut model = joint_model();
+        model.assembly.as_mut().unwrap().joints[0].motion = motion;
+        let (script, report) = written(&model, FreeCadWriter::new());
+        let said: Vec<String> = report
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.clone())
+            .collect();
+        (assembly_data(&script), said)
+    };
+    for (relation, kind) in [
+        (Relation::Ball, "Ball"),
+        (Relation::Planar, "Distance"),
+        (Relation::Parallel, "Parallel"),
+        (Relation::Perpendicular, "Perpendicular"),
+        (Relation::Angle(0.5), "Angle"),
+    ] {
+        let (data, _) = made(Motion::Relation(relation));
+        assert_eq!(data["joints"][0]["kind"], kind);
+        if kind == "Angle" {
+            assert_eq!(data["joints"][0]["angle"], 0.5_f64.to_degrees());
+        }
+    }
+    let (data, _) = made(Motion::Cylindrical {
+        angle: 0.0,
+        distance: 2.0,
+        angle_limits: Some((-0.5, 1.0)),
+        distance_limits: Some((-10.0, 25.0)),
+    });
+    let row = &data["joints"][0];
+    assert_eq!(row["kind"], "Cylindrical");
+    assert_eq!(row["linear"], json!({"minimum": -10.0, "maximum": 25.0}));
+    assert_eq!(row["angular"]["minimum"], (-0.5_f64).to_degrees());
+    // What the macro can't write is named.
+    for (motion, reason) in [
+        (
+            Motion::Slider {
+                distance: 0.0,
+                limits: Some((-10.0, 25.0)),
+            },
+            "a slider's limits are not written yet",
+        ),
+        (
+            Motion::Relation(Relation::PointOnPlane),
+            "held on a plane or a line is not supported yet",
+        ),
+        (
+            Motion::Coupled(Coupling::Rack { radius: 8.0 }),
+            "racks, and screws are not supported yet",
+        ),
+    ] {
+        let (_, said) = made(motion);
+        assert!(
+            said.iter().any(|text| text.contains(reason)),
+            "{reason}: {said:?}"
+        );
+    }
+    // A slider that is not written has no limits to speak of.
+    let mut model = joint_model();
+    let joint = &mut model.assembly.as_mut().unwrap().joints[0];
+    joint.a = Vec::new();
+    joint.motion = Motion::Slider {
+        distance: 0.0,
+        limits: Some((-10.0, 25.0)),
+    };
+    let (_, report) = written(&model, FreeCadWriter::new());
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("slider's limits")));
 }
 
 #[test]
@@ -1323,6 +1409,7 @@ fn nested_model() -> Model {
         suppressed: false,
         motion,
         flip: false,
+        label: None,
     };
     let sub = Model {
         name: "Arm".to_owned(),
@@ -1373,6 +1460,34 @@ fn nested_model() -> Model {
         }),
         ..part
     }
+}
+
+#[test]
+fn macro_notes_name_a_joint_as_the_source_does() {
+    let mut model = nested_model();
+    let assembly = model.assembly.as_mut().unwrap();
+    let mut inside = assembly.joints[0].clone();
+    inside.a = vec![1];
+    inside.b = vec![1, 0];
+    inside.label = Some("joint \"Hinge\"".to_owned());
+    let mut loose = inside.clone();
+    loose.a = Vec::new();
+    loose.b = vec![0];
+    loose.label = Some("joint \"Swing\"".to_owned());
+    assembly.joints = vec![inside, loose];
+    let (script, report) = written(&model, FreeCadWriter::new());
+    let details: Vec<_> = report.losses().iter().map(|loss| &loss.detail).collect();
+    for start in [
+        "FreeCAD joint \"Hinge\": a joint between a sub-assembly and a part inside it",
+        "FreeCAD joint \"Swing\": moving or suppressed joints to the assembly itself",
+    ] {
+        assert!(
+            details.iter().any(|detail| detail.starts_with(start)),
+            "{details:?}"
+        );
+    }
+    // Only the notes use the source's names.
+    assert!(!script.contains("Hinge") && !script.contains("Swing"));
 }
 
 #[test]

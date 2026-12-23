@@ -182,12 +182,19 @@ impl Copies<'_> {
             }
         }
         let mut joints = Vec::new();
-        for joint in &source.joints {
+        for (index, joint) in source.joints.iter().enumerate() {
             if reflected
                 || changed_path(source, &joint.a, self.joints)
                 || changed_path(source, &joint.b, self.joints)
             {
-                self.report.push(Severity::Dropped, "joints", "A joint touching a mirrored component is left out; its stored placement is retained");
+                self.report.push(
+                    Severity::Dropped,
+                    "joints",
+                    format!(
+                        "{}: it is left out, as it touches a mirrored component; its stored placement is retained",
+                        joint.note_label(index)
+                    ),
+                );
             } else {
                 joints.push(joint.clone());
             }

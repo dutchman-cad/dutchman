@@ -133,6 +133,19 @@ CADIR in Rust on cadmpeg's example cube, adding generic circle/arc/line trims an
 rigid placements. Their engine replay cases construct disc and half-disc sketches.
 Dimensions and placements are synthetic and chosen in the test helpers.
 
+### FreeCAD Assembly workbench joints
+
+The 37 documents in `freecad-assembly-joints/` (265 KB together) were made by running FreeCAD
+26.3 as an external program on `make.py` beside them, which uses only its public Python
+scripting API. Each is one Assembly of synthetic 20 × 10 × 5 mm boxes and small cylinders, with
+the joints its file name says and every placement written in the script. Every part starts where
+its joints hold it, away from their zero, and the script stops when FreeCAD's solver fails or
+moves a part. In the `unsolved` documents a part is then moved off its joint before saving. No installed template or third-party CAD file was copied. They are authored for
+this project and dedicated CC0-1.0.
+
+Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
+--env=QT_QPA_PLATFORM=offscreen --command=FreeCADCmd org.freecad.FreeCAD make.py`.
+
 ### FreeCAD TechDraw pages
 
 `techdraw.FCStd` (4.9 KB) and `techdraw-pages.FCStd` (2.8 KB) were made by running FreeCAD

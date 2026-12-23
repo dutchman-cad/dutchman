@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dutchman_core::placement::{column, compose, IDENTITY};
-use dutchman_core::{Assembly, Error, Model, Motion, Report, Severity, MAX_PLACEMENTS};
+use dutchman_core::{Assembly, Error, Model, Motion, Relation, Report, Severity, MAX_PLACEMENTS};
 use serde_json::{json, Value};
 
 use crate::generate;
@@ -14,14 +14,11 @@ const FACING: [[f64; 4]; 3] = [
     [0.0, 0.0, -1.0, 0.0],
 ];
 
-fn note(report: &mut Report, index: usize, reason: &str) {
+fn note(report: &mut Report, joint: &str, reason: &str) {
     report.push(
         Severity::Degraded,
         "joints",
-        format!(
-            "FreeCAD joint {}: {reason}; stored part placements are retained",
-            index + 1
-        ),
+        format!("FreeCAD {joint}: {reason}; stored part placements are retained"),
     );
 }
 
@@ -71,13 +68,29 @@ pub(crate) fn finish(
         // SolidCraft output, through sub-assemblies too.
         for (index, joint) in assembly.joints.iter().enumerate() {
             match converted(joint, index) {
-                Ok(Converted::Pair(row)) => rows.push(row),
+                Ok(Converted::Pair(row)) => {
+                    if let Motion::Slider {
+                        limits: Some(_), ..
+                    } = joint.motion
+                    {
+                        report.push(
+                            Severity::Degraded,
+                            "joints",
+                            format!(
+                                "FreeCAD {}: a slider's limits are not written yet, so it can \
+                                 move further than in the original",
+                                joint.note_label(index)
+                            ),
+                        );
+                    }
+                    rows.push((joint.note_label(index), row));
+                }
                 Ok(Converted::Ground(path)) => held.push(path),
-                Err(reason) => note(report, index, &reason),
+                Err(reason) => note(report, &joint.note_label(index), &reason),
             }
         }
-        // The converted core type has only three motion families. Read the neutral wire for
-        // the other workbench families; never decode a native file here. A direct
+        // Most readers' converted joints have only three motion families. Read the neutral wire
+        // for the other workbench families; never decode a native file here. A direct
         // occurrence correspondence is required, not guessed.
         let wire = dutchman_core::ir_wire::to_value(&model.ir)
             .map_err(|error| Error::Encode(error.to_string()))?;
@@ -86,14 +99,17 @@ pub(crate) fn finish(
             .and_then(Value::as_array);
         let raw = raw.map_or(&[][..], Vec::as_slice);
         let paths = direct_paths(&wire, assembly);
-        for (index, row) in raw.iter().enumerate() {
+        let labels = dutchman_core::source_joint_labels(model, &wire);
+        for (row, label) in raw.iter().zip(labels) {
             let definition = row.pointer("/operands/value/kind");
             let family = definition
                 .and_then(|kind| kind.get("kind"))
                 .and_then(Value::as_str);
             let grounded =
                 row.pointer("/operands/kind").and_then(Value::as_str) == Some("grounded");
-            if grounded || matches!(family, Some("fixed" | "revolute" | "slider")) {
+            // Every joint core writes where its parts are is a converted joint, whatever its kind.
+            let as_placed = row.get("as_placed").and_then(Value::as_bool) == Some(true);
+            if grounded || as_placed || matches!(family, Some("fixed" | "revolute" | "slider")) {
                 // Written from the converted joint above.
                 if family == Some("fixed")
                     && definition.is_some_and(|kind| {
@@ -102,20 +118,20 @@ pub(crate) fn finish(
                 {
                     note(
                         report,
-                        index,
+                        &label,
                         "limits on a fixed joint have no FreeCAD degree of freedom to constrain",
                     );
                 }
             } else {
                 match raw_joint(row, &paths, &assembly.joints) {
-                    Ok((Some(mapped), None)) => rows.push(mapped),
+                    Ok((Some(mapped), None)) => rows.push((label.clone(), mapped)),
                     Ok((None, Some(path))) => held.push(path),
                     Ok(_) => {}
-                    Err(reason) => note(report, index, &reason),
+                    Err(reason) => note(report, &label, &reason),
                 }
             }
             if row.get("driving_parameter").is_some() {
-                report.push(Severity::Degraded, "joints", format!("FreeCAD joint {}: driving parameter expressions are not supported yet; only evaluated values can be kept", index + 1));
+                report.push(Severity::Degraded, "joints", format!("FreeCAD {label}: driving parameter expressions are not supported yet; only evaluated values can be kept"));
             }
         }
     }
@@ -161,18 +177,61 @@ fn converted(joint: &dutchman_core::Joint, index: usize) -> Result<Converted, St
             "moving or suppressed joints to the assembly itself are not supported yet".to_owned(),
         );
     }
+    let mut linear = None;
+    let mut between = None;
     let (kind, angular) = match &joint.motion {
         Motion::Rigid => ("Fixed", None),
         Motion::Revolute { limits, .. } => ("Revolute", *limits),
         Motion::Slider { .. } => ("Slider", None),
+        Motion::Cylindrical {
+            angle_limits,
+            distance_limits,
+            ..
+        } => {
+            linear = *distance_limits;
+            ("Cylindrical", *angle_limits)
+        }
+        Motion::Relation(Relation::Ball) => ("Ball", None),
+        // With no element picked, the workbench holds a distance between two planes.
+        Motion::Relation(Relation::Planar) => ("Distance", None),
+        Motion::Relation(Relation::Parallel) => ("Parallel", None),
+        Motion::Relation(Relation::Perpendicular) => ("Perpendicular", None),
+        Motion::Relation(Relation::Angle(angle)) => {
+            between = Some(*angle);
+            ("Angle", None)
+        }
+        Motion::Relation(
+            Relation::PointOnPlane | Relation::PointOnLine | Relation::LineOnPlane,
+        ) => return Err(
+            "a point or a line held on a plane or a line is not supported yet in FreeCAD output"
+                .to_owned(),
+        ),
+        Motion::Coupled(_) => {
+            return Err(
+                "gears, belts, racks, and screws are not supported yet in FreeCAD output"
+                    .to_owned(),
+            )
+        }
     };
-    Ok(Converted::Pair(json!({
+    let mut row = json!({
         "name": format!("Joint {}", index + 1), "kind": kind,
         "a": joint.a, "b": joint.b, "frame_a": joint.frame_a,
         "frame_b": if joint.flip { joint.frame_b } else { compose(&joint.frame_b, &FACING) },
         "suppressed": joint.suppressed,
         "angular": angular.map(|(minimum, maximum)| json!({"minimum": minimum.to_degrees(), "maximum": maximum.to_degrees()})),
-    })))
+    });
+    if let Some(fields) = row.as_object_mut() {
+        if let Some((minimum, maximum)) = linear {
+            fields.insert(
+                "linear".to_owned(),
+                json!({"minimum": minimum, "maximum": maximum}),
+            );
+        }
+        if let Some(angle) = between {
+            fields.insert("angle".to_owned(), json!(angle.to_degrees()));
+        }
+    }
+    Ok(Converted::Pair(row))
 }
 
 /// Match direct local occurrences in the file definition's source order.
@@ -502,17 +561,17 @@ type Scope = (Vec<Value>, Vec<Vec<usize>>);
 
 /// Group joints and grounds by the deepest sub-assembly holding both sides: FreeCAD solves
 /// each sub-assembly's own joints, and moves a sub-assembly as one body in its parent.
-/// Paths inside a scope are relative to it, deepest scopes first.
-fn scopes(rows: Vec<Value>, mut held: Vec<Vec<usize>>, report: &mut Report) -> Vec<Value> {
+/// Paths inside a scope are relative to it, deepest scopes first. Each row comes with how notes
+/// name it, which the macro does not carry.
+fn scopes(
+    rows: Vec<(String, Value)>,
+    mut held: Vec<Vec<usize>>,
+    report: &mut Report,
+) -> Vec<Value> {
     let mut grouped: BTreeMap<Vec<usize>, Scope> = BTreeMap::new();
-    for mut row in rows {
+    for (label, mut row) in rows {
         let (a, b) = (path_of(&row, "a"), path_of(&row, "b"));
         let shared = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
-        let name = row
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("a joint")
-            .to_owned();
         if shared == a.len() || shared == b.len() {
             // One side is a sub-assembly holding the other.
             let (outer, inner) = if a.len() < b.len() {
@@ -525,7 +584,7 @@ fn scopes(rows: Vec<Value>, mut held: Vec<Vec<usize>>, report: &mut Report) -> V
             if fixed && inner.len() == outer.len() + 1 {
                 held.push(inner.clone());
             } else {
-                report.push(Severity::Degraded, "joints", format!("FreeCAD {name}: a joint between a sub-assembly and a part inside it is not supported yet; stored part placements are retained"));
+                report.push(Severity::Degraded, "joints", format!("FreeCAD {label}: a joint between a sub-assembly and a part inside it is not supported yet; stored part placements are retained"));
             }
             continue;
         }
@@ -539,7 +598,7 @@ fn scopes(rows: Vec<Value>, mut held: Vec<Vec<usize>>, report: &mut Report) -> V
         if (local_a.len() > 1 || local_b.len() > 1)
             && row.get("kind").and_then(Value::as_str) != Some("Fixed")
         {
-            report.push(Severity::Info, "joints", format!("FreeCAD {name} moves a whole sub-assembly: FreeCAD sub-assemblies are rigid in the assembly that holds them"));
+            report.push(Severity::Info, "joints", format!("FreeCAD {label} moves a whole sub-assembly: FreeCAD sub-assemblies are rigid in the assembly that holds them"));
         }
         if let Some(fields) = row.as_object_mut() {
             fields.insert("a".to_owned(), json!(local_a));

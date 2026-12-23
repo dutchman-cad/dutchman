@@ -316,6 +316,16 @@ fn place_at_identity_if_unstated(fields: &mut serde_json::Map<String, Value>) {
     }
 }
 
+/// The source id of a row [`Products::fresh_id`] renamed, a placement the walk reached before.
+pub(super) fn original_id(id: &str) -> Option<String> {
+    if !id.starts_with('[') {
+        return None;
+    }
+    let pair = id.get(..=id.rfind("]:")?)?;
+    let (original, _): (String, usize) = serde_json::from_str(pair).ok()?;
+    Some(original)
+}
+
 struct Products<'a> {
     definitions: &'a BTreeMap<&'a str, &'a Value>,
     rows: &'a BTreeMap<&'a str, &'a Value>,

@@ -962,6 +962,9 @@ transform, and each component as a product definition.
   Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
   another design, names its parts by way of the assembly they are in (not supported yet), or
   grounds a part inside a component placed more than once (grounding it would ground every copy).
+  A note names a joint as the design does (`joint "Assemble1"`); joints that share a name also show
+  their place among the design's joints (`joint "Rigid1" (number 3)`), and a joint without a name
+  is named by that number alone (`joint 3`).
 
 ### Upstream gaps
 
