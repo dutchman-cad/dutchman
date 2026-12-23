@@ -3318,6 +3318,29 @@ fn opaque_fusion_without_result_leaves_later_extrude_projectable() {
 }
 
 #[test]
+fn several_unidentified_fusion_operations_leave_independent_features_projectable() {
+    let mut ir = design_only(
+        vec![
+            feature(1, "", native("f3d:opaque")),
+            feature(2, "", native("f3d:opaque")),
+            feature(
+                3,
+                "Independent solid",
+                extrude(1, Some(blind(7.0)), new_body()),
+            ),
+        ],
+        vec![square_sketch(1, 3)],
+        None,
+    );
+    project(&mut ir, &mut Report::default()).unwrap();
+    let rows = rows(&ir);
+    for row in rows.iter().take(2) {
+        assert_eq!(row["source_properties"]["skipped_opaque_fusion"], "true");
+    }
+    assert_eq!(operation(rows.last().unwrap())["kind"], "extrude");
+}
+
+#[test]
 fn opaque_fusion_with_after_evaluation_stays_a_blocker() {
     let mut ir = with_final_cube(design_only(
         vec![feature(1, "", native("f3d:opaque"))],

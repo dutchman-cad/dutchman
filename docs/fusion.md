@@ -623,6 +623,11 @@ two sides with an end that is not a set distance, an extrude of a face to or fro
 neutral face from a stored state. A design that stores states keeps using them: a pick they do not
 resolve is still refused. The finished shape is compared with the source as for any other history.
 
+### Cylinder and cone history
+
+A Fusion cylinder or cone without a sweep angle is a full one and stays an editable feature.
+When some of its values could not be read, the angle is unknown, so the step stops with that reason.
+
 ### Draft history
 
 A Fusion fixed-plane Draft keeps editable history when its drafted faces and its one neutral
