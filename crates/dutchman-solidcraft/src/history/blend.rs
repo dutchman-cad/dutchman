@@ -2254,6 +2254,7 @@ fn sweep<'a>(
         .and_then(Value::as_str)
     {
         Some("profile_normal") => Some(mapped.normal),
+        Some("reversed_profile_normal") => Some(scale(mapped.normal, -1.0)),
         Some("explicit") => definition
             .pointer("/direction/vector")
             .and_then(|vector| v3(Some(vector))),
@@ -7534,6 +7535,20 @@ mod tests {
         assert!(super::named_face(&indexed, &ctx)
             .unwrap_err()
             .contains("source generator or index"));
+    }
+
+    #[test]
+    fn an_edge_of_an_extrusion_against_its_sketch_normal_is_found() {
+        let reversed = model(json!({"kind":"reversed_profile_normal"}));
+        let side = json!([edge("extrude", "corner", 18)]);
+        // Half of the 10 mm below the sketch, which lies 2 mm up.
+        assert_eq!(select(&reversed, side), Ok(vec![[10.0, 15.0, -3.0]]));
+        let far = json!([edge("extrude", "side", 10)]);
+        assert_eq!(select(&reversed, far), Ok(vec![[0.0, 15.0, -8.0]]));
+        let unread = model(json!({"kind":"unresolved"}));
+        assert!(select(&unread, json!([edge("extrude", "corner", 18)]))
+            .unwrap_err()
+            .contains("direction is not resolved"));
     }
 
     #[test]
