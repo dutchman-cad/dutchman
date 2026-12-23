@@ -741,7 +741,9 @@ pub(super) fn extrude_selected(
         let face = resolve(body.get("target").ok_or("its limit target is missing")?)?;
         let offset = match body.get("offset") {
             None => 0.0,
-            Some(offset) if kind(offset) == Some("translated") => binder.number(payload(offset))?,
+            Some(offset) if matches!(kind(offset), Some("translated" | "distance")) => {
+                binder.number(payload(offset))?
+            }
             Some(_) => return Err("its object offset is not supported yet".into()),
         };
         if kind(&face) == Some(PINNED_PLANE) {
@@ -756,7 +758,13 @@ pub(super) fn extrude_selected(
         if body.get("offset").is_none() {
             Ok(json!({"termination":{"kind":"to_shape","target":face}}))
         } else {
-            Ok(json!({"termination":{"kind":"to_face","face":face,"offset":offset}}))
+            let mut termination = json!({"kind":"to_face","face":face,"offset":offset});
+            if body.get("offset").and_then(kind) == Some("distance") {
+                if let Some(fields) = termination.as_object_mut() {
+                    fields.insert("offset_kind".into(), json!("distance"));
+                }
+            }
+            Ok(json!({"termination":termination}))
         }
     };
     if kind(start) == Some("at_origin") {
@@ -1621,6 +1629,45 @@ mod vertex_tests {
                 let (extent, _) =
                     extrude(&json!({"kind":"between","start":start,"end":end}), &binder).unwrap();
                 assert_eq!(extent["kind"], "two_sided");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod normal_object_offset_tests {
+    use super::*;
+
+    #[test]
+    fn object_offset_kinds_keep_their_meaning_on_both_sides() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for offset_kind in ["distance", "translated", "angle", "unknown"] {
+            for reversed in [false, true] {
+                let object = json!({"kind":"to_geometry","value":{"target":{},
+                    "offset":{"kind":offset_kind,"value":{"kind":"literal","value":-2.5}}}});
+                let origin = json!({"kind":"at_origin"});
+                let span = if reversed {
+                    json!({"kind":"between","start":object,"end":origin})
+                } else {
+                    json!({"kind":"between","start":origin,"end":object})
+                };
+                let result = extrude_selected(&span, &binder, |_| Ok(json!({"kind":"historical"})));
+                if matches!(offset_kind, "angle" | "unknown") {
+                    assert!(result.unwrap_err().contains("object offset"));
+                } else {
+                    let (row, against) = result.unwrap();
+                    assert_eq!(against, reversed);
+                    assert_eq!(row["side"]["termination"]["offset"], -2.5);
+                    assert_eq!(
+                        row["side"]["termination"]["offset_kind"],
+                        if offset_kind == "distance" {
+                            json!("distance")
+                        } else {
+                            Value::Null
+                        }
+                    );
+                }
             }
         }
     }

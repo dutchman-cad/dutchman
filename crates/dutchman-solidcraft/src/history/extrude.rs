@@ -3,7 +3,7 @@
 use serde_json::{json, Map, Value};
 
 use super::profile::profile;
-use super::sketch::{dot, number, unit, v3};
+use super::sketch::{dot, number, unit, v3, V3};
 use super::{name, Context};
 
 mod open_join;
@@ -163,6 +163,20 @@ pub(crate) fn map(
             return Err(
                 "a two-sided extrude of a face the source states only by its plane, with an end \
                  that is not a set distance, is not mapped yet"
+                    .to_owned(),
+            );
+        }
+        // The two halves share one face sketch, whose side the replay proves once.
+        let object_end = ["/extent/first", "/extent/second"].iter().any(|side| {
+            definition
+                .pointer(side)
+                .and_then(|side| side.pointer("/termination/kind"))
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "to_face" | "to_shape" | "to_plane"))
+        });
+        if face_profile && object_end {
+            return Err(
+                "an extrude of a face to or from an object on two sides is not supported yet"
                     .to_owned(),
             );
         }
@@ -405,6 +419,24 @@ pub(crate) fn map(
         }
     }
     let definition = &reduced_definition;
+    if face_profile {
+        for path in [
+            "/extent/side/termination/face",
+            "/extent/side/termination/target",
+        ] {
+            if let Some(value) = definition
+                .pointer(path)
+                .filter(|selection| {
+                    selection.get("kind").and_then(Value::as_str) == Some("historical")
+                })
+                .and_then(|selection| selection.get("value"))
+            {
+                if super::face_profile::is_cylinder_end(feature, value, ctx) {
+                    return Err("a face-profile extrude to a cylinder is not supported yet: its terminal side needs a travel proof independent of the assumed profile normal".to_owned());
+                }
+            }
+        }
+    }
     let mut extent = extent(
         feature,
         definition.get("extent"),
@@ -412,13 +444,30 @@ pub(crate) fn map(
         ctx,
         sketch.normal,
     )?;
-    if face_profile
+    let object_frame = face_profile
         && (extent.contains_key("to")
             || extent.contains_key(PLANE_END)
             || extent.contains_key("from")
-            || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face"))
-    {
-        return Err("an extrude of a face to or from an object is not mapped yet".to_owned());
+            || matches!(
+                definition.pointer("/start/kind").and_then(Value::as_str),
+                Some("from_face" | "from_plane")
+            ));
+    // A start plane alone is a start offset, which every target takes.
+    let object_ends = extent.contains_key("to")
+        || extent.contains_key(PLANE_END)
+        || extent.contains_key("from")
+        || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face");
+    // A face found by its plane is written again on its outward side whether or not that side
+    // is the assumed one, so its travel toward a fixed end cannot be restated.
+    if carried && object_ends {
+        return Err(
+            "an extrude of a face the source states only by its plane, to or from an object, is \
+             not mapped yet"
+                .to_owned(),
+        );
+    }
+    if object_ends && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
+        return Err("an extrude of a face to or from an object is not mapped yet on this target; choose SolidCraft 0.52 or newer".to_owned());
     }
     // The blind distance of the first side keeps the parameter that sets it, so editing the
     // parameter lengthens the extrude.
@@ -506,10 +555,23 @@ pub(crate) fn map(
             .zip(sketch.normal)
             .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
             .sum();
+        // The plane's distance turns with the sketch normal, the base does not: it is part of
+        // the span, which follows the face's outward side.
+        let mirrored = base - offset;
         let offset = offset + base;
         if offset.abs() > 1e-9 || same_side.is_some() {
             start_height = offset;
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
+            // A face's sketch is written on a side the replay has yet to confirm.
+            if let Some(face) = ctx
+                .blends
+                .iter_mut()
+                .rev()
+                .filter_map(|pending| pending.face.as_mut())
+                .find(|face| face_profile && face.sketch == sketch_feature)
+            {
+                face.mirrored_start = Some(mirrored);
+            }
         }
     }
     let mut slanted_start = false;
@@ -563,8 +625,61 @@ pub(crate) fn map(
             }
         }
     }
+    if object_frame {
+        if let Some(point) = extent.get("to").or_else(|| extent.get(PLANE_END)) {
+            // The start offset follows the true travel, which only the replay settles.
+            if definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face")
+                && number(definition.pointer("/start/offset")).is_some_and(|offset| offset != 0.0)
+            {
+                return Err(
+                    "an extrude of a face to or from an object with an offset starting face is not supported yet"
+                        .to_owned(),
+                );
+            }
+            let point = v3(Some(point))
+                .or_else(|| serde_json::from_value::<[f64; 3]>(point.clone()).ok())
+                .ok_or("its terminating object point is malformed")?;
+            let height: f64 = point
+                .iter()
+                .zip(sketch.origin)
+                .zip(sketch.normal)
+                .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
+                .sum();
+            let travel = height - start_height;
+            if !travel.is_finite() || travel.abs() <= 1e-9 {
+                return Err(
+                    "its terminating object has no uniquely resolved travel from the starting face"
+                        .to_owned(),
+                );
+            }
+            extent.insert(
+                "direction".to_owned(),
+                json!(if travel > 0.0 { "positive" } else { "negative" }),
+            );
+            // The end stays where it is when the replay mirrors the face's sketch.
+            if let Some(face) = ctx
+                .blends
+                .iter_mut()
+                .rev()
+                .filter_map(|pending| pending.face.as_mut())
+                .find(|face| face.sketch == sketch_feature)
+            {
+                face.world_side = true;
+            }
+        }
+    }
     let shifted_draft = taper_start(&extent, start_height, slanted_start)?;
+    // A helper sketch would leave the face's own sketch, which the replay proves, unused.
+    if shifted_draft
+        && face_profile
+        && definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face")
+    {
+        return Err(
+            "a drafted extrude of a face starting from a face is not supported yet".to_owned(),
+        );
+    }
     let reverse_face_start = !forward
+        && !face_profile
         && !slanted_start
         && start_height.abs() > 1e-9
         && definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face")
@@ -1646,6 +1761,26 @@ fn side(
                     );
                 }
             }
+            if termination.get("offset_kind").and_then(Value::as_str) == Some("distance") {
+                let historical = selection.and_then(|s| s.get("value"));
+                let surface = super::faces::historical_surface(ctx, feature, historical)
+                    .unwrap_or("unresolved");
+                normal_offset_surface(surface)?;
+                let (origin, face_normal) = super::faces::start_plane(ctx, feature, selection)?;
+                if dot(face_normal, normal).abs() < ALONG_NORMAL {
+                    return Err("a normal offset of a slanted plane extent face is not supported yet".into());
+                }
+                let amount = number(termination.get("offset"))
+                    .ok_or("its normal object offset is malformed")?;
+                let point = normal_offset_point(origin, face_normal, amount)?;
+                if ctx.builds {
+                    if !crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version) {
+                        return Err("a normal-offset plane extent requires SolidCraft 0.46 or newer; choose a newer target".into());
+                    }
+                    return Ok(Side::ToPlane(point));
+                }
+                return Ok(Side::ToObject(point, None));
+            }
             let point = match super::faces::end_pick(
                 ctx,
                 feature,
@@ -1767,6 +1902,29 @@ fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
                 json!({"x": point[0], "y": point[1], "z": point[2]}),
             );
         }
+    }
+}
+
+fn normal_offset_surface(surface: &str) -> Result<(), String> {
+    if surface == "plane" {
+        Ok(())
+    } else {
+        Err(format!(
+            "a normal offset of {} {surface} extent face is not supported yet",
+            if surface == "unresolved" { "an" } else { "a" }
+        ))
+    }
+}
+
+/// CADIR Distance moves the target along its own normals, independently of travel.
+fn normal_offset_point(origin: V3, normal: V3, amount: f64) -> Result<V3, String> {
+    let [x, y, z] = origin;
+    let [nx, ny, nz] = normal;
+    let point = [x + nx * amount, y + ny * amount, z + nz * amount];
+    if point.iter().all(|v| v.is_finite()) {
+        Ok(point)
+    } else {
+        Err("its normal object offset is too large; not supported yet".into())
     }
 }
 
@@ -1943,6 +2101,31 @@ pub(super) fn look(color: &Value) -> Option<Value> {
         "color": rgb,
         "opacity": opacity,
     }))
+}
+
+/// Turns the travel of an extrude whose sketch the replay has mirrored but whose end is a
+/// fixed point or plane in the model.
+pub(super) fn turn_travel(feature: &mut Value) {
+    let Some(direction) = feature.pointer_mut("/extent/direction") else {
+        return;
+    };
+    match direction.as_str() {
+        Some("positive") => *direction = json!("negative"),
+        Some("negative") => *direction = json!("positive"),
+        _ => {}
+    }
+}
+
+/// Restates the start offset of every extrude of the sketch `sketch`, which the replay has
+/// mirrored (the two sides of a split extrude share one sketch).
+pub(super) fn restate_start(features: &mut [Value], sketch: u64, offset: f64) {
+    for extent in features
+        .iter_mut()
+        .filter(|feature| feature.get("sketch").and_then(Value::as_u64) == Some(sketch))
+        .filter_map(|feature| feature.get_mut("extent")?.as_object_mut())
+    {
+        extent.insert("start_offset".to_owned(), json!(mm(offset)));
+    }
 }
 
 /// A length as a SolidCraft expression.
@@ -3245,5 +3428,44 @@ mod open_cut_tests {
         assert!(bounds["low"][0].as_f64().unwrap() < -30.0, "{bounds}");
         assert!(bounds["high"][0].as_f64().unwrap() > 30.0, "{bounds}");
         assert!(bounds["high"][1].as_f64().unwrap() > 50.0, "{bounds}");
+    }
+}
+
+#[cfg(test)]
+mod normal_object_offset_tests {
+    use super::*;
+
+    #[test]
+    fn object_offset_surface_refusals_name_the_carrier() {
+        assert!(normal_offset_surface("plane").is_ok());
+        for kind in ["cylinder", "cone", "sphere", "torus", "nurbs", "unresolved"] {
+            assert!(normal_offset_surface(kind).unwrap_err().contains(kind));
+        }
+    }
+
+    #[test]
+    fn object_offset_plane_sign_and_overflow() {
+        for sign in [-1.0, 1.0] {
+            for amount in [-2.5, 2.5] {
+                assert_eq!(
+                    normal_offset_point([3.0, 4.0, 9.0], [0.0, 0.0, sign], amount).unwrap(),
+                    [3.0, 4.0, 9.0 + sign * amount]
+                );
+            }
+        }
+        let origin = [0.0, 0.0, f64::MAX];
+        assert!(normal_offset_point(origin, [0.0, 0.0, 1.0], f64::MAX).is_err());
+    }
+
+    #[test]
+    fn object_offset_mirror_turns_only_the_travel() {
+        let mut feature = json!({"extent":{"direction":"positive","start_offset":"3 mm",
+            "to":[0.0,0.0,12.0]}});
+        turn_travel(&mut feature);
+        assert_eq!(feature["extent"]["direction"], "negative");
+        assert_eq!(feature["extent"]["start_offset"], "3 mm");
+        assert_eq!(feature["extent"]["to"], json!([0.0, 0.0, 12.0]));
+        turn_travel(&mut feature);
+        assert_eq!(feature["extent"]["direction"], "positive");
     }
 }

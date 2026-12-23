@@ -3880,6 +3880,13 @@ fn prove_blend_inputs(
                             fields.insert(key.to_owned(), value.clone());
                         }
                     }
+                    if let Some(feature) = history
+                        .features
+                        .get_mut(pending.feature.saturating_add(inserted))
+                        .filter(|_| pending.face.as_ref().is_some_and(|face| face.world_side))
+                    {
+                        extrude::turn_travel(feature);
+                    }
                     // A one-sided partial revolve was signed for the assumed side.
                     if let Some(fields) = history
                         .features
@@ -3891,6 +3898,10 @@ fn prove_blend_inputs(
                             let flipped = revolve::negated(angle);
                             fields.insert("angle".to_owned(), json!(flipped));
                         }
+                    }
+                    let start = pending.face.as_ref().and_then(|face| face.mirrored_start);
+                    if let (Some(start), Some(id)) = (start, id) {
+                        extrude::restate_start(&mut history.features, id, start);
                     }
                     if index.saturating_add(1) < blends.len() {
                         // The extrude now runs the other way, so later proofs need a replay

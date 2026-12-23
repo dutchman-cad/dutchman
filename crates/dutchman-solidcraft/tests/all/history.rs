@@ -16690,6 +16690,82 @@ fn resolved_face_ends_and_starts_use_solidcraft_picks() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn face_extrudes_from_a_plane_start_on_the_plane_from_either_side_of_the_face() {
+    let _integration_test = crate::parallel_test();
+    let mut edges = prism_edges(&SQUARE, 0.0, 10.0);
+    for edge in &mut edges {
+        if edge["start"][2] == 10.0 && edge["end"][2] == 10.0 {
+            edge["name"] = json!("top");
+        }
+    }
+    // The face lies in z = 10. The replayed body says which side of it is outward, and the
+    // plane lies above or below. A `slab` sweeps from 3 to 7 mm out of the start plane.
+    for (outward, plane, slab) in [
+        (1.0, 13.0, false),
+        (1.0, 7.0, false),
+        (-1.0, 13.0, false),
+        (-1.0, 7.0, false),
+        (1.0, 13.0, true),
+        (-1.0, 13.0, true),
+    ] {
+        let cli = fake_cli_with_faces(
+            &[("unit cube", edges.clone())],
+            &[vec![json!({"name": "top", "area": 100.0,
+                "plane_normal": [0.0, 0.0, outward], "point": [5.0, 5.0, 10.0]})]],
+            0,
+        );
+        let model = face_extrude(true, |definition| {
+            definition["start"] = json!({"kind": "from_plane", "plane": {
+                "origin": {"x": 0.0, "y": 0.0, "z": plane},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}});
+            if slab {
+                definition["extent"] = json!({"kind": "two_sided",
+                    "first": {"termination": {"kind": "blind", "length": 7.0}},
+                    "second": {"termination": {"kind": "blind", "length": -3.0}}});
+            }
+        });
+        let (document, report) = convert(&model, &replaying(&cli.path));
+        let case = format!(
+            "outward {outward}, plane {plane}, slab {slab}: {}",
+            history_line(&report)
+        );
+        let features = document["features"].as_array().unwrap();
+        let extrude = features
+            .iter()
+            .find(|feature| feature["name"] == "Face extrude")
+            .unwrap_or_else(|| panic!("{case}"));
+        let sketch = features
+            .iter()
+            .find(|feature| feature["id"] == extrude["sketch"])
+            .unwrap_or_else(|| panic!("{case}"));
+        let vector = |key: &str| -> [f64; 3] {
+            serde_json::from_value(sketch["plane"]["plane"][key].clone()).unwrap()
+        };
+        let (origin, x, y) = (vector("origin"), vector("x_dir"), vector("y_dir"));
+        let normal = x[0] * y[1] - x[1] * y[0];
+        assert!((normal - outward).abs() < 1e-9, "{case}: {sketch}");
+        let offset: f64 = extrude["extent"]["start_offset"]
+            .as_str()
+            .and_then(|text| text.strip_suffix(" mm"))
+            .and_then(|text| text.parse().ok())
+            .unwrap_or_else(|| panic!("{case}: {extrude}"));
+        let (start, length) = if slab {
+            (plane + 3.0 * outward, "4 mm")
+        } else {
+            (plane, "5 mm")
+        };
+        assert!(
+            (origin[2] + normal * offset - start).abs() < 1e-9,
+            "{case}: {extrude}"
+        );
+        assert_eq!(extrude["extent"]["direction"], "positive", "{case}");
+        assert_eq!(extrude["extent"]["distance"], length, "{case}");
+    }
+}
+
 #[test]
 fn solidcraft_rebuilds_face_ended_and_face_started_extrudes() {
     let _integration_test = crate::parallel_test();
@@ -23929,7 +24005,7 @@ fn face_extrudes_start_on_their_own_proven_profile_face() {
     );
     for (offset, target, mapped) in [
         (0.0, "0.52.0", true),
-        (1.0, "0.52.0", false),
+        (1.0, "0.51.2", false),
         (0.0, "0.51.2", false),
     ] {
         let model = face_extrude(true, |definition| {
@@ -38261,6 +38337,233 @@ fn an_inferred_partial_profile_requires_a_unique_center_match() {
         } else {
             let why = extrude.reason.as_deref().unwrap();
             assert!(why.contains("2 candidates remain"), "{why}");
+        }
+    }
+}
+
+#[test]
+fn object_offset_face_extrude_to_work_plane_preserves_world_travel() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    for up in [true, false] {
+        for cut in [true, false] {
+            let z = match (up, cut) {
+                (true, false) => 14.0,
+                (false, false) => -4.0,
+                (true, true) => 6.0,
+                (false, true) => 4.0,
+            };
+            let model = face_extrude(up, |definition| {
+                definition["op"] = json!(if cut { "cut" } else { "join" });
+                definition["extent"]["side"]["termination"] = json!({"kind":"to_plane", "native":"synthetic plane", "plane":{"origin":{"x":0.0,"y":0.0,"z":z},"normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}}});
+            });
+            let (bytes, report) = written_with(&model, &replaying(&cli));
+            assert!(
+                history_line(&report).starts_with("3 of 3 features rebuilt"),
+                "{}",
+                history_line(&report)
+            );
+            let volume = volumes(&cli, &bytes);
+            assert_eq!(volume.len(), 1);
+            let expected = if cut { 600.0 } else { 1400.0 };
+            assert!(
+                (volume[0] - expected).abs() < 1e-3,
+                "{up} {cut}: {volume:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn object_offset_face_start_with_offset_refuses_an_object_end() {
+    let _integration_test = crate::parallel_test();
+    let model = face_extrude(true, |definition| {
+        definition["start"] = json!({"kind":"from_face", "offset":1.0,
+            "face":{"kind":"historical", "value":{
+                "state":"test:face:feature-input#3",
+                "faces":["test:face:historical-face#target"],
+                "native":"synthetic start face"}}});
+        definition["extent"]["side"]["termination"] = json!({"kind":"to_plane", "native":"synthetic plane", "plane":{"origin":{"x":0.0,"y":0.0,"z":14.0},"normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}}});
+    });
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.52.0".parse().unwrap()));
+    let (_, report) = convert(&model, &writer);
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("history/face-extrude-object")));
+    let model = face_extrude(true, |definition| {
+        let plane = |z: f64| json!({"termination":{"kind":"to_plane", "native":"synthetic plane", "plane":{"origin":{"x":0.0,"y":0.0,"z":z},"normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}}}});
+        definition["extent"] =
+            json!({"kind":"two_sided", "first":plane(14.0), "second":plane(6.0)});
+    });
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("history/face-extrude-object")));
+}
+
+/// `face_extrude`'s top face, extruded from the cube's bottom face in z = 0, whose boundary
+/// joins the input topology. `outward` is the side of the top face the replay reports.
+#[cfg(unix)]
+fn face_extrude_from_bottom(
+    outward: f64,
+    change: impl FnOnce(&mut Value),
+) -> (Value, Value, String) {
+    let mut edges = prism_edges(&SQUARE, 0.0, 10.0);
+    for edge in &mut edges {
+        if edge["start"][2] == 10.0 && edge["end"][2] == 10.0 {
+            edge["name"] = json!("top");
+        }
+    }
+    let cli = fake_cli_with_faces(
+        &[("unit cube", edges)],
+        &[vec![json!({"name": "top", "area": 100.0,
+            "plane_normal": [0.0, 0.0, outward], "point": [5.0, 5.0, 10.0]})]],
+        0,
+    );
+    let mut wire = face_wire_with_history(true, |definition| {
+        definition["start"] = json!({"kind":"from_face", "face":{"kind":"historical", "value":{
+            "state":"test:face:feature-input#3",
+            "faces":["test:face:historical-face#bottom"],
+            "native":"synthetic start face"}}});
+        change(definition);
+    });
+    let state = &mut wire["model"]["feature_input_topologies"][0];
+    let bottom = "test:face:historical-face#bottom";
+    state["faces"].as_array_mut().unwrap().push(json!(bottom));
+    let lower: Vec<Value> = state["edge_geometry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(k, edge)| {
+            let mut edge = edge.clone();
+            edge["edge"] = json!(format!("test:face:historical-edge#bottom{k}"));
+            for key in ["interior", "start", "end"] {
+                edge[key]["z"] = json!(0.0);
+            }
+            edge["faces"][0] = json!(bottom);
+            edge
+        })
+        .collect();
+    for edge in lower {
+        state["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(edge["edge"].clone());
+        state["edge_geometry"].as_array_mut().unwrap().push(edge);
+    }
+    let (document, report) = convert(&cube_model(&wire), &replaying(&cli.path));
+    let case = format!("outward {outward}: {}", history_line(&report));
+    let features = document["features"].as_array().unwrap();
+    let extrude = features
+        .iter()
+        .find(|feature| feature["name"] == "Face extrude")
+        .unwrap_or_else(|| panic!("{case}"));
+    let sketch = features
+        .iter()
+        .find(|feature| feature["id"] == extrude["sketch"])
+        .unwrap_or_else(|| panic!("{case}"));
+    let axis = |key: &str| -> [f64; 3] {
+        serde_json::from_value(sketch["plane"]["plane"][key].clone()).unwrap()
+    };
+    let (x, y) = (axis("x_dir"), axis("y_dir"));
+    let normal = x[0] * y[1] - x[1] * y[0];
+    assert!((normal - outward).abs() < 1e-9, "{case}: {sketch}");
+    (extrude["extent"].clone(), sketch.clone(), case)
+}
+
+#[cfg(unix)]
+#[test]
+fn object_offset_face_start_and_blind_end_follow_the_face_from_either_side() {
+    let _integration_test = crate::parallel_test();
+    // The offset and the sweep both run out of the top face, from the bottom face in z = 0.
+    for outward in [1.0, -1.0] {
+        let (extent, _, case) = face_extrude_from_bottom(outward, |definition| {
+            definition["start"]["offset"] = json!(2.0);
+        });
+        let from: [f64; 3] = serde_json::from_value(extent["from"].clone()).unwrap();
+        assert!(from[2].abs() < 1e-9, "{case}: {extent}");
+        // Along the written sketch normal, which is `outward`: 2 mm to the start, 5 mm on.
+        assert_eq!(extent["start_offset"], "2 mm", "{case}");
+        assert_eq!(extent["direction"], "positive", "{case}");
+        assert_eq!(extent["distance"], "5 mm", "{case}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn object_offset_face_start_to_a_work_plane_ends_on_it_from_either_side() {
+    let _integration_test = crate::parallel_test();
+    for outward in [1.0, -1.0] {
+        for end in [4.0, -3.0] {
+            let (extent, _, case) = face_extrude_from_bottom(outward, |definition| {
+                definition["extent"]["side"]["termination"] = json!({"kind":"to_plane", "native":"synthetic plane", "plane":{"origin":{"x":0.0,"y":0.0,"z":end},"normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}}});
+            });
+            let from: [f64; 3] = serde_json::from_value(extent["from"].clone()).unwrap();
+            assert!(from[2].abs() < 1e-9, "{case}: {extent}");
+            let sign = match extent["direction"].as_str() {
+                Some("positive") => 1.0,
+                Some("negative") => -1.0,
+                _ => panic!("{case}: {extent}"),
+            };
+            let distance: f64 = extent["distance"]
+                .as_str()
+                .and_then(|text| text.strip_suffix(" mm"))
+                .and_then(|text| text.parse().ok())
+                .unwrap_or_else(|| panic!("{case}: {extent}"));
+            // From z = 0, along or against the written normal, onto the plane.
+            assert!(
+                (outward * sign * distance - end).abs() < 1e-9,
+                "{case}: {extent}"
+            );
+        }
+    }
+}
+
+#[test]
+fn object_offset_normal_planes_and_curved_refusals() {
+    let _integration_test = crate::parallel_test();
+    for (kind, expected) in [
+        ("plane", None),
+        ("torus", Some("torus")),
+        ("slanted", Some("slanted plane")),
+    ] {
+        let surface = if matches!(kind, "plane" | "slanted") {
+            json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":12.0},
+                "normal":{"x":0.0,"y":if kind == "slanted" { 0.6 } else { 0.0 },"z":0.8},"u_axis":{"x":1.0,"y":0.0,"z":0.0}})
+        } else {
+            torus_ring()
+        };
+        let model = historical_curved_end("join", surface);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let termination = &mut wire["model"]["features"][2]["definition"]["value"]["value"]
+            ["extent"]["side"]["termination"];
+        termination["offset_kind"] = json!("distance");
+        termination["offset"] = json!(2.0);
+        let model = cube_model(&wire);
+        let (document, report) = convert(&model, &trim_extent_writer());
+        if let Some(surface) = expected {
+            assert!(
+                history_line(&report).contains(&format!("normal offset of a {surface}")),
+                "{}",
+                history_line(&report)
+            );
+        } else {
+            let row = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == "Face extent")
+                .unwrap();
+            assert!(row["extent"].get("distance").is_some(), "{row}");
+            assert!(row["extent"].get("to_offset").is_none());
         }
     }
 }

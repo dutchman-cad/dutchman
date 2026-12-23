@@ -522,12 +522,20 @@ rebuilt faces (same plane, same area, every boundary edge on it and named for it
 a curved edge from its mesh, so an arc counts as found when the pieces it reports, a single chord
 for a small rounded corner, span the arc's whole turn about its center) and mirrors the
 sketch if it was written on the inner side; fillets and chamfers after a mirrored sketch are then
-proven on a fresh replay that has the extrude on its outward side. A face it cannot find exactly once, an edge that is
+proven on a fresh replay that has the extrude on its outward side. An extrude that starts at a
+plane parallel to the face starts on that plane whichever side the sketch was first written on:
+its start offset is restated along the outward normal. A face it cannot find exactly once, an edge that is
 not a line or circular arc, a boundary that does not close or is not flat, an input topology
-without edge geometry for the face, a direction of its own, ends to or from an object, and
+without edge geometry for the face, a direction of its own, unresolved object ends or starts, and
 an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the
 face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
 SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
+
+On SolidCraft 0.52 and newer, face profiles can end at a resolved face or parallel work plane
+and start from a resolved face. A start at a parallel plane is a start offset, on every target.
+Object travel and plane start offsets stay in world space when replay mirrors the profile
+sketch. An object end after a starting face with an offset, object ends that need the two sides
+written as two features, and body targets with multiple candidate faces remain unsupported.
 
 ### Faces stated only by their planes
 
@@ -555,7 +563,7 @@ the step takes that face. The comparison of the finished shape with the source i
 
 Not supported yet for these designs: picks that state only a curved surface, a Shell that also
 names its bodies, an extrude of several faces, an extrude of a face that starts at a plane or has
-two sides with an end that is not a set distance, and a Draft, which needs the outward side of its
+two sides with an end that is not a set distance, an extrude of a face to or from an object, and a Draft, which needs the outward side of its
 neutral face from a stored state. A design that stores states keeps using them: a pick they do not
 resolve is still refused. The finished shape is compared with the source as for any other history.
 
@@ -1518,3 +1526,8 @@ either the body that reference resolves to, or one face or edge that belongs to 
 in the stored shape before the step. A pick of a body inside a component instance, a pick
 that fits no body or several, and a body missing from that stored shape are not supported
 yet. Dutchman never chooses a body by its name, order or position.
+
+Normal offsets of object extent planes follow the selected face's oriented normal,
+independently of extrusion travel. Parallel input planes are supported, on SolidCraft 0.46
+and newer after earlier geometry; curved, unresolved and slanted plane normal offsets remain
+unsupported with a stated reason.
