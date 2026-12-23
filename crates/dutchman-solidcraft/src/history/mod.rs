@@ -1396,6 +1396,8 @@ pub(crate) struct Context<'a> {
     native_loft_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
+    /// Ids of bodies an earlier step removed.
+    removed_bodies: std::collections::BTreeSet<String>,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
     /// captured history body registered beside the final body it becomes. An alias shares
     /// its body's name without making that name ambiguous.
@@ -1509,6 +1511,7 @@ impl<'a> Context<'a> {
             topological_replay_required: false,
             native_loft_replay_required: false,
             named_bodies: Vec::new(),
+            removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
             split_names: Vec::new(),
@@ -6379,6 +6382,46 @@ mod tests {
         json!({"id": id, "ordinal": ordinal, "name": name, "suppressed": false,
             "definition": {"kind": "operation", "value": {"kind": kind, "value": value}},
             "dependencies": [], "source_properties": {}, "source_content": [], "outputs": outputs})
+    }
+
+    #[test]
+    fn delete_one_body_keeps_the_other_available() {
+        let model = json!({"features":[],"bodies":[
+            {"id":"body","name":"First"},{"id":"other","name":"Other"}],
+            "feature_input_topologies":[{"id":"input","input_of":"remove","bodies":["body","other"]}]});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies = vec![
+            ("body".into(), "First".into()),
+            ("other".into(), "Other".into()),
+        ];
+        let remove = op_row(
+            "remove",
+            1,
+            "Remove",
+            "delete_body",
+            json!({"mode":"delete_selected","bodies":{"kind":"historical","value":{"state":"input","bodies":["body"]}}}),
+            json!([]),
+        );
+        let mut features = Vec::new();
+        let mapped = map_feature(&remove, &mut ctx, &mut Report::default(), &mut features).unwrap();
+        let Mapped::Feature(mapped) = mapped else {
+            panic!("the removal maps");
+        };
+        assert_eq!(mapped["type"], "remove");
+        assert_eq!(mapped["bodies"], json!(["First"]));
+        assert_eq!(
+            modify::body_names(
+                &json!({}),
+                &json!({"kind":"bodies","value":["other"]}),
+                &ctx
+            )
+            .unwrap(),
+            ["Other"]
+        );
+        assert_eq!(
+            modify::body_names(&json!({}), &json!({"kind":"bodies","value":["body"]}), &ctx),
+            Err("it selects a body that an earlier step removed".to_owned())
+        );
     }
 
     #[test]

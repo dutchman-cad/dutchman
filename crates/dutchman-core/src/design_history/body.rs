@@ -213,6 +213,33 @@ pub(super) fn project(
             }
             json!({"kind":label,"value":row})
         }
+        "delete_bodies" => {
+            super::ops::refuse_stated(
+                value,
+                &["bodies", "retain", "native_options", "source_settings"],
+                &[],
+            )?;
+            match text(value, "retain") {
+                Some("delete_selected") => {}
+                Some(mode) => return Err(format!("body removal mode {mode} is not supported yet")),
+                None => return Err("its body removal retain mode is missing".into()),
+            }
+            let bodies = input_bodies(
+                value
+                    .get("bodies")
+                    .ok_or("its removed bodies are not given")?,
+                feature,
+                plan,
+            )?;
+            let state = plan
+                .input_topologies
+                .iter()
+                .find(|state| text(state, "input_of") == Some(feature))
+                .ok_or("its input topology is missing")?;
+            json!({"kind":"delete_body","value":{
+                "mode":"delete_selected","bodies":{"kind":"historical",
+                    "value":{"state":state.get("id"),"bodies":bodies}}}})
+        }
         "transform_bodies" => {
             super::ops::refuse_stated(
                 value,
@@ -225,7 +252,28 @@ pub(super) fn project(
                 ],
                 &[],
             )?;
-            let bodies = moved_bodies(value.get("bodies"))?;
+            let picked = value.get("bodies");
+            let native = picked
+                .and_then(|bodies| bodies.pointer("/picks/value"))
+                .and_then(Value::as_array)
+                .is_some_and(|picks| {
+                    picks.iter().any(|pick| {
+                        pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                    })
+                });
+            // A pick the source resolves can name a body by an identity other than its
+            // stored one; the mapper matches it to a live body. Any other pick needs the
+            // body to be proven in this feature's input state.
+            let (bodies, proven) = match (moved_bodies(picked), picked) {
+                (Ok(bodies), _) => (bodies, false),
+                (Err(_), Some(picked)) if native => (input_bodies(picked, feature, plan)?, true),
+                (Err(reason), picked) => (
+                    picked
+                        .and_then(|picked| input_bodies(picked, feature, plan).ok())
+                        .ok_or(reason)?,
+                    true,
+                ),
+            };
             let mode = value
                 .get("mode")
                 .ok_or("its move or copy mode is not resolved")?;
@@ -253,19 +301,21 @@ pub(super) fn project(
                     .ok_or("its body transform is absent")?,
             )?;
             let mut selection = json!({"kind":"bodies","value":bodies});
-            // A sole captured input can carry a local identity distinct from its
-            // producer's result. Keep that state binding for the body mapper.
+            // A sole captured input, or a body proven in the input state, can carry a local
+            // identity distinct from its producer's result. Keep that state binding for the
+            // body mapper.
             if let Some(state) = plan.input_topologies.iter().find(|state| {
                 text(state, "input_of") == Some(feature)
-                    && state
-                        .get("bodies")
-                        .and_then(Value::as_array)
-                        .is_some_and(|held| {
-                            held.len() == 1
-                                && bodies.len() == 1
-                                && held.first().and_then(Value::as_str)
-                                    == bodies.first().map(String::as_str)
-                        })
+                    && (proven
+                        || state
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(|held| {
+                                held.len() == 1
+                                    && bodies.len() == 1
+                                    && held.first().and_then(Value::as_str)
+                                        == bodies.first().map(String::as_str)
+                            }))
             }) {
                 selection =
                     json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
@@ -495,6 +545,8 @@ pub(super) fn require_planar(selection: &Value, feature: &str, plan: &Plan) -> R
     }
     Ok(())
 }
+
+/// The moved bodies by the one identity the source resolves each pick to.
 fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
     let value = value.ok_or("its moved bodies are not given")?;
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
@@ -524,20 +576,19 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
             .and_then(Value::as_array)
             .filter(|v| !v.is_empty())
             .ok_or("its moved body identities are not resolved")?;
-        for body in resolved {
-            if kind(body) != Some("body") {
-                return Err("its selection does not resolve only to bodies".into());
-            }
-            let id = payload(body)
-                .as_str()
-                .ok_or("its moved body identity is absent")?;
-            // A pick with several resolutions never collapses: the mapper refuses a
-            // body it then finds twice.
-            if resolved.len() == 1 && repeats.repeats(pick, id)? {
-                continue;
-            }
-            bodies.push(id.to_owned());
+        let [body] = resolved.as_slice() else {
+            return Err("its body pick must resolve to one identity".into());
+        };
+        if kind(body) != Some("body") {
+            return Err("its selection does not resolve only to bodies".into());
         }
+        let id = payload(body)
+            .as_str()
+            .ok_or("its moved body identity is absent")?;
+        if repeats.repeats(pick, id)? {
+            continue;
+        }
+        bodies.push(id.to_owned());
     }
     Ok(bodies)
 }

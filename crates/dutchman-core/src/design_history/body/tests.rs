@@ -89,9 +89,6 @@ fn resolved_face_profiles_require_input_membership() {
 #[test]
 fn unresolved_native_body_picks_keep_the_named_refusal() {
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
-    assert!(moved_bodies(Some(&selection))
-        .unwrap_err()
-        .contains("native body reference"));
     assert!(named(Some(&selection), "body")
         .unwrap_err()
         .contains("native body reference"));
@@ -999,12 +996,12 @@ fn repeated_picks_of_one_body_move_it_once() {
         moved_bodies(Some(&twice)).unwrap(),
         ["test:model:body#2", "test:model:body#1"]
     );
-    // A pick with several resolutions is not collapsed; the mapper refuses the repeat.
+    // A pick with several resolutions is refused: one moved pick names one body.
     let mut several = picked(3, 2);
     several["resolved"] = json!([{"kind":"body","value":"test:model:body#2"},
         {"kind":"body","value":"test:model:body#1"}]);
-    let kept = moved_bodies(Some(&named_picks(&[picked(1, 2), several]))).unwrap();
-    assert_eq!(kept.len(), 3);
+    let refused = moved_bodies(Some(&named_picks(&[picked(1, 2), several]))).unwrap_err();
+    assert!(refused.contains("resolve to one identity"), "{refused}");
 }
 
 #[test]
@@ -1292,4 +1289,122 @@ fn a_split_body_with_the_sources_record_beside_it_binds_in_the_input_state() {
     // A body that is not in the split's input state is not taken from elsewhere.
     plan.input_topologies[0]["bodies"] = json!(["test:model:body#2"]);
     assert!(project(&operation, "split", &plan, &sketches, &binder).is_err());
+}
+
+#[test]
+fn delete_and_move_resolve_only_proven_input_bodies() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let surface = json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "bodies":["test:model:body#1","test:model:body#2"],"faces":["test:model:face#1"],
+        "face_owners":[{"face":"test:model:face#1","body":"test:model:body#1"}],
+        "face_geometry":[{"face":"test:model:face#1","surface":surface,"reversed":false}]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    for operation in ["delete_bodies", "transform_bodies"] {
+        for pick in [
+            json!({"target":{"kind":"feature_result","value":"test:design:feature#1"},"resolved":[{"kind":"body","value":"test:model:body#1"}]}),
+            json!({"target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"test:model:body#1"}]}),
+            json!({"target":{"kind":"native","value":{}},"witness":{"surface":surface}}),
+        ] {
+            let mut op = json!({"kind":operation,"value":{
+                "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
+                "native_options":{},"source_settings":{}}});
+            if operation == "delete_bodies" {
+                op["value"]["retain"] = json!("delete_selected");
+                if op
+                    .pointer("/value/bodies/picks/value/0/target/kind")
+                    .and_then(Value::as_str)
+                    == Some("feature_result")
+                {
+                    let _: cadmpeg_ir::design::ops::body::DeleteBodies =
+                        serde_json::from_value(op["value"].clone()).unwrap();
+                }
+            } else {
+                op["value"]["mode"] = json!({"kind":"move"});
+                op["value"]["transformation"] = json!({"steps":[{"kind":"translate","value":{
+                    "direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]});
+            }
+            let (row, _) = project(&op, "consumer", &plan, &sketches, &binder).unwrap();
+            // A Move the source already resolves keeps its plain identity; every other
+            // selection is bound to the input state that proves it.
+            let selected = &row["value"]["bodies"];
+            if selected["kind"] == "bodies" {
+                assert_eq!(operation, "transform_bodies");
+                assert_eq!(selected["value"], json!(["test:model:body#1"]));
+            } else {
+                assert_eq!(selected["kind"], "historical");
+                assert_eq!(selected["value"]["state"], "input");
+                assert_eq!(selected["value"]["bodies"], json!(["test:model:body#1"]));
+            }
+            for bad in [
+                json!({"target":{"kind":"native","value":{}}}),
+                json!({"target":{"kind":"body","value":"unknown"}}),
+                json!({"target":{"kind":"native","value":{}},"resolved":[]}),
+                json!({"target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"test:model:body#1"},{"kind":"body","value":"test:model:body#2"}]}),
+                json!({"target":{"kind":"body","value":"test:model:body#1"},"context":{}}),
+                json!({"target":{"kind":"body","value":"test:model:body#1"},"domain":{}}),
+            ] {
+                op["value"]["bodies"]["picks"]["value"] = json!([bad]);
+                assert!(project(&op, "consumer", &plan, &sketches, &binder).is_err());
+            }
+            op["value"]["bodies"]["picks"]["value"] =
+                json!([{"target":{"kind":"native","value":{}}}]);
+            assert!(project(&op, "consumer", &plan, &sketches, &binder)
+                .unwrap_err()
+                .contains("provide a resolved input body or face/edge witness"));
+        }
+    }
+    let op = json!({"kind":"delete_bodies","value":{"retain":"keep_selected","native_options":{},"source_settings":{}}});
+    assert!(project(&op, "consumer", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("keep_selected"));
+    // The source can resolve a Move to an identity its stored input state does not use, and
+    // the order it states is kept; one pick naming two bodies is refused.
+    let mut op = json!({"kind":"transform_bodies","value":{"mode":{"kind":"move"},
+        "transformation":{"steps":[{"kind":"translate","value":{
+            "direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]},
+        "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+             "resolved":[{"kind":"body","value":"test:model:body#9"}]},
+            {"target":{"kind":"feature_result","value":"test:design:feature#2"},
+             "resolved":[{"kind":"body","value":"test:model:body#8"}]}]}},
+        "native_options":{},"source_settings":{}}});
+    let (row, _) = project(&op, "consumer", &plan, &sketches, &binder).unwrap();
+    assert_eq!(
+        row["value"]["bodies"]["value"],
+        json!(["test:model:body#9", "test:model:body#8"])
+    );
+    op["value"]["bodies"]["picks"]["value"] = json!([
+        {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+         "resolved":[{"kind":"body","value":"test:model:body#1"},{"kind":"body","value":"test:model:body#2"}]}]);
+    assert!(project(&op, "consumer", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("resolve to one identity"));
+    // Without a stored input state, a resolved Move still names its bodies; a native pick does not.
+    let mut stateless = Plan::new(&design).unwrap();
+    stateless.input_topologies.clear();
+    let mut op = json!({"kind":"transform_bodies","value":{"mode":{"kind":"move"},
+        "transformation":{"steps":[{"kind":"translate","value":{
+            "direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]},
+        "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+             "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+        "native_options":{},"source_settings":{}}});
+    let (row, _) = project(&op, "consumer", &stateless, &sketches, &binder).unwrap();
+    assert_eq!(
+        row["value"]["bodies"]["value"],
+        json!(["test:model:body#1"])
+    );
+    op["value"]["bodies"]["picks"]["value"][0]["target"] = json!({"kind":"native","value":{}});
+    assert!(project(&op, "consumer", &stateless, &sketches, &binder).is_err());
+    plan.input_topologies[0]["bodies"] = json!(["test:model:body#2"]);
+    let selection = |id: &str| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"body","value":id}}]}});
+    assert_eq!(
+        input_bodies(&selection("test:model:body#2"), "consumer", &plan).unwrap(),
+        ["test:model:body#2"]
+    );
+    assert!(input_bodies(&selection("test:model:body#1"), "consumer", &plan).is_err());
 }

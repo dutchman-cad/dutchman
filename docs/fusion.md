@@ -1507,3 +1507,14 @@ identifiers. Line–circle touches within the arrangement's positional tolerance
 count once; distinct crossings still count twice. Bounded carrier checks, stated
 fragment counts, and unique boundary closure remain required. Explicit fragment
 ends continue to select their stated spans and traversal direction.
+
+A Remove step that deletes chosen bodies is rebuilt when each of those bodies is found in
+the shape Fusion stored just before the step. A removal that keeps the chosen bodies and
+deletes the rest, or that does not state which it does, is not supported yet. A later step
+that names a removed body is refused with "it selects a body that an earlier step removed".
+
+A Move or Remove can pick a body by a reference only Fusion understands. Dutchman then needs
+either the body that reference resolves to, or one face or edge that belongs to a single body
+in the stored shape before the step. A pick of a body inside a component instance, a pick
+that fits no body or several, and a body missing from that stored shape are not supported
+yet. Dutchman never chooses a body by its name, order or position.
