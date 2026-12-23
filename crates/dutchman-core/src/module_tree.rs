@@ -176,3 +176,64 @@ mod tests {
         assert!(!running().modules.contains(&pid));
     }
 }
+
+#[cfg(all(test, windows))]
+#[allow(clippy::unwrap_used)]
+mod windows_tests {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    use super::Tree;
+
+    /// Starts a program of its own, writes that program's id to a file, and waits for it.
+    const PARENT: &str = "$p = Start-Process -FilePath ping.exe \
+        -ArgumentList '-n 600 127.0.0.1' -NoNewWindow -PassThru; \
+        Set-Content -LiteralPath $env:GRANDCHILD_ID -Value $p.Id; \
+        Wait-Process -Id $p.Id";
+
+    fn listed(pid: u32) -> bool {
+        let listed = crate::background_command("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .unwrap();
+        assert!(listed.status.success());
+        String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    fn wait_for<T>(mut ready: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            if let Some(value) = ready() {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn stopping_a_module_ends_what_its_programs_started() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("grandchild");
+        let mut command = crate::background_command("powershell.exe");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command", PARENT])
+            .env("GRANDCHILD_ID", &file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut tree = Tree::spawn(&mut command, "test").unwrap();
+        // Without a job, `stop` would fall back to taskkill and this would test that instead.
+        assert!(tree.job.is_some());
+        let child = tree.process.id();
+        let grandchild: u32 = wait_for(|| {
+            let text = std::fs::read_to_string(&file).ok()?;
+            text.ends_with('\n')
+                .then(|| text.trim().parse::<u32>().ok())?
+        });
+        assert!(listed(child));
+        assert!(listed(grandchild));
+        tree.stop();
+        wait_for(|| (!listed(child) && !listed(grandchild)).then_some(()));
+    }
+}
