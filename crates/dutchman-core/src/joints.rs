@@ -224,14 +224,18 @@ fn feature_rows(
     };
     let operation = field(definition, "operation")?;
     match text(operation, "kind")? {
-        "joint" => out.push(project_or_leave_out(
-            id,
-            feature.get("name"),
-            suppressed,
-            field(operation, "value")?,
-            occurrences,
-            export,
-        )?),
+        "joint" => {
+            let mut joint = field(operation, "value")?.clone();
+            name_from_root(&mut joint, definition_id, occurrences);
+            out.push(project_or_leave_out(
+                id,
+                feature.get("name"),
+                suppressed,
+                &joint,
+                occurrences,
+                export,
+            )?);
+        }
         "place" => {
             let place = field(operation, "value")?;
             let occurrence = text(place, "occurrence")?;
@@ -774,6 +778,46 @@ fn literal(value: &Value) -> Result<f64, String> {
 }
 fn optional_number(value: &Value, name: &str) -> Result<f64, String> {
     value.get(name).map_or(Ok(0.0), literal)
+}
+
+/// Fusion names the picks of a joint that is a step of a part by way of the assembly that part is
+/// in. Where that is the design's root assembly, the path from it to each pick is the one a step
+/// of the assembly itself states, so it is stated that way here. An assembly that is placed
+/// somewhere may be there more than once, and a part whose own place isn't one path may too: both
+/// stay unread.
+fn name_from_root(joint: &mut Value, root: &str, occurrences: &BTreeMap<&str, &Value>) {
+    let placed = |row: &&Value| row.get("prototype").and_then(Value::as_str) == Some(root);
+    if !root.starts_with("f3d:") || occurrences.values().any(placed) {
+        return;
+    }
+    let Some(connectors) = joint.get_mut("connectors").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let picks = connectors
+        .iter_mut()
+        .filter_map(|connector| connector.get_mut("inputs")?.as_array_mut())
+        .flatten()
+        .filter_map(|input| {
+            input
+                .pointer_mut("/reference/value/picks/value")?
+                .as_array_mut()
+        })
+        .flatten();
+    for context in picks.filter_map(|pick| pick.get_mut("context")) {
+        let from_root = context.get("kind").and_then(Value::as_str) == Some("in_context")
+            && context
+                .pointer("/value/assembly/definition")
+                .and_then(Value::as_str)
+                == Some(root)
+            && context.pointer("/value/assembly/configuration").is_none()
+            && context.pointer("/value/own").is_some_and(nonempty);
+        if !from_root {
+            continue;
+        }
+        if let Some(target) = context.pointer("/value/target").cloned() {
+            *context = json!({"kind":"occurrence","value":target});
+        }
+    }
 }
 
 /// [`project`], except that a joint the design cannot place is kept as a row that states why,

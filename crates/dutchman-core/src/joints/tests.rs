@@ -296,6 +296,73 @@ fn a_joint_named_by_way_of_its_assembly_is_not_blamed_on_another_design() {
     );
 }
 
+/// A Fusion joint that is a step of part `a`: it names `a` and `b` by way of the root assembly.
+fn part_step_joint(edit: impl FnOnce(&mut Value)) -> Value {
+    let root = "f3d:model:component#root";
+    let step = |id: &str| json!([{"occurrence":{"kind":"occurrence","value":id}}]);
+    let mut value = joint(json!({"kind":"rigid"}));
+    for (index, id) in ["a", "b"].into_iter().enumerate() {
+        value["connectors"][index]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+            ["context"] = json!({"kind":"in_context","value":{
+            "assembly":{"definition":root},"own":step("a"),"target":step(id)}});
+    }
+    let mut wire = document(vec![feature("named", value)]);
+    wire["design"]["scopes"][0]["definition"] = json!(root);
+    edit(&mut wire);
+    let result = read_for_export(&ReadView::from_test_document(wire), root);
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 1, "{:?}", result.rows);
+    result.rows[0].clone()
+}
+
+fn second_context(wire: &mut Value) -> &mut Value {
+    &mut wire["design"]["features"][0]["definition"]["operation"]["value"]["connectors"][1]
+        ["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"]
+}
+
+#[test]
+fn a_joint_of_a_part_named_by_way_of_the_root_assembly_is_read() {
+    let row = part_step_joint(|_| {});
+    assert!(row.get("frame_projection_error").is_none(), "{row}");
+    for (index, id) in ["a", "b"].into_iter().enumerate() {
+        let operand = &row["operands"]["value"]["connectors"][index]["operand"];
+        assert_eq!(operand["container"]["occurrence"], id, "{row}");
+    }
+}
+
+#[test]
+fn a_joint_whose_parts_are_not_certain_stays_unread() {
+    let edits: [fn(&mut Value); 4] = [
+        // The path starts at an assembly that is placed, here twice.
+        |wire| {
+            for id in ["first", "second"] {
+                wire["model"]["occurrences"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id":id,"prototype":"f3d:model:component#root"}));
+            }
+        },
+        // The path starts at another assembly than the design's.
+        |wire| second_context(wire)["assembly"]["definition"] = json!("f3d:model:component#sub"),
+        // The part that holds the step has no one place: it is there twice.
+        |wire| {
+            second_context(wire).as_object_mut().unwrap().remove("own");
+        },
+        |wire| {
+            second_context(wire)
+                .as_object_mut()
+                .unwrap()
+                .remove("target");
+        },
+    ];
+    for edit in edits {
+        assert_eq!(
+            part_step_joint(edit)["frame_projection_error"],
+            "its parts are named by way of the assembly they are in, which can't be read yet"
+        );
+    }
+}
+
 #[test]
 fn an_empty_occurrence_path_names_the_design_root() {
     let mut value = frame("a");
