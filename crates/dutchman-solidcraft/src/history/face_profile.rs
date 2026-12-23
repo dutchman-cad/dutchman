@@ -389,6 +389,15 @@ pub(super) fn map(
     section: Option<usize>,
 ) -> Result<(String, Value), String> {
     let mut faces = boundaries(feature, value, ctx)?;
+    // Faces of two bodies name their common edges apart, so a hole they surround together
+    // shows in neither face's loops.
+    if meet_along_an_edge(&faces) {
+        return Err(
+            "its selected faces meet along an edge that each of them lists on its own, so \
+             which loops they surround together isn't known; this is not supported yet"
+                .to_owned(),
+        );
+    }
     if section.is_some() {
         let [face] = faces.as_slice() else {
             return Err("a loft section of several faces is not mapped yet".to_owned());
@@ -1586,10 +1595,8 @@ pub(super) fn axial_cylinder_end(
         return Ok(None);
     }
     let why = "an extrude along its terminal cylinder axis is not supported yet";
-    if !crate::VersionGate::CylindricalTerminalFace.supported(ctx.target_version) {
-        return Err(format!(
-            "{why}: this target needs SolidCraft 0.51.2 or newer"
-        ));
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err(format!("{why}: this target needs SolidCraft 0.60 or newer"));
     }
     if !cylinder.curved.iter().any(|c| c.3) {
         return Err(format!("{why}: a complete terminal cylinder is missing"));
@@ -2025,6 +2032,60 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
         });
     }
     Ok(faces)
+}
+
+/// Whether edges of two different faces run along each other, whatever the source calls them.
+fn meet_along_an_edge(faces: &[Boundary]) -> bool {
+    faces.iter().enumerate().any(|(i, face)| {
+        faces.iter().skip(i + 1).any(|other| {
+            face.edges
+                .iter()
+                .any(|a| other.edges.iter().any(|b| coincide(a, b)))
+        })
+    })
+}
+
+/// Whether two edges lie on one line or circle and share a length of it.
+fn coincide(a: &Edge, b: &Edge) -> bool {
+    match (a, b) {
+        (
+            Edge::Line { start, end },
+            Edge::Line {
+                start: from,
+                end: to,
+            },
+        ) => {
+            let Some(direction) = unit(sub(*end, *start)) else {
+                return false;
+            };
+            let along = |p: V3| dot(sub(p, *start), direction);
+            let off = |p: V3| norm(sub(sub(p, *start), scale(direction, along(p))));
+            let (low, high) = (along(*from).min(along(*to)), along(*from).max(along(*to)));
+            off(*from) <= NEAR && off(*to) <= NEAR && high.min(a.length()) - low.max(0.0) > NEAR
+        }
+        (Edge::Line { .. }, _) | (_, Edge::Line { .. }) => false,
+        _ => {
+            let (Some((center, radius, axis)), Some((other, size, turned))) =
+                (carrier(a), carrier(b))
+            else {
+                return false;
+            };
+            let middle = |edge: &Edge| match edge {
+                Edge::Arc { mid, .. } => Some(*mid),
+                _ => None,
+            };
+            norm(sub(center, other)) <= NEAR
+                && (radius - size).abs() <= NEAR
+                && norm(cross(axis, turned)) <= ANGLE
+                && match (middle(a), middle(b)) {
+                    (Some(first), Some(second)) => {
+                        within_turn(a, center, axis, second) || within_turn(b, other, turned, first)
+                    }
+                    // A whole circle runs along every arc of it.
+                    _ => true,
+                }
+        }
+    }
 }
 
 const BAD: &str = "a boundary edge of its face is malformed";
@@ -2816,7 +2877,7 @@ pub(crate) struct Cap {
     pub(crate) mirrored: bool,
 }
 
-/// How close, in millimetres, the end of an extrude must come to the plane of a face the next
+/// How close, in millimeters, the end of an extrude must come to the plane of a face the next
 /// feature starts from.
 const END_MM: f64 = 1e-3;
 
@@ -2869,7 +2930,7 @@ impl Proof {
         Some((normal, dot(self.origin, normal)))
     }
 
-    /// The same face `by` millimetres along its normal.
+    /// The same face `by` millimeters along its normal.
     pub(crate) fn shifted(&self, by: f64) -> Option<Proof> {
         let offset = scale(self.normal()?, by);
         let mut moved_proof = self.clone();
@@ -3307,6 +3368,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_boundary_read_refuses_more_input_states_than_the_limit() {
+        let feature = json!({"id": "feature"});
+        let selection = json!({"state": "state#0", "faces": ["face"]});
+        let read = |count: usize| {
+            let states: Vec<Value> = (0..count)
+                .map(|i| {
+                    json!({"id": format!("state#{i}"), "input_of": "feature",
+                        "faces": ["face"], "edge_geometry": []})
+                })
+                .collect();
+            let model = json!({ "feature_input_topologies": states });
+            boundaries(&feature, &selection, &Context::testing(&model)).err()
+        };
+        // At the limit the state is read, and only its missing edges refuse it.
+        assert_eq!(read(10_000).as_deref(), Some(NO_EDGE_GEOMETRY));
+        assert_eq!(
+            read(10_001).as_deref(),
+            Some("its input topology exceeds the face resolution limit")
+        );
+    }
+
+    #[test]
     fn resolved_circular_edges_use_face_pick_samples() {
         let model = json!({"curves": [{"id": "rim", "geometry": {"kind": "solved", "value": {
             "kind": "circle", "center": {"x": 0.0, "y": 0.0, "z": 0.0},
@@ -3512,6 +3595,57 @@ mod tests {
 
     fn point(x: f64, y: f64) -> Value {
         json!({"x": x, "y": y, "z": 0.0})
+    }
+
+    #[test]
+    fn two_half_rings_of_two_bodies_are_refused() {
+        // Each half has one loop, and each body names the ends the two share by its own ids.
+        let half = |face: &str, side: f64| {
+            let row = |name: &str, a: (f64, f64), mid: (f64, f64), b: (f64, f64), t: (f64, f64)| {
+                json!({"edge": format!("{face}-{name}"), "faces": [face], "start": point(a.0, a.1),
+                    "interior": point(mid.0, mid.1), "end": point(b.0, b.1),
+                    "tangent": point(t.0, t.1)})
+            };
+            vec![
+                row(
+                    "outer",
+                    (10.0, 0.0),
+                    (0.0, 10.0 * side),
+                    (-10.0, 0.0),
+                    (-side, 0.0),
+                ),
+                row("left", (-10.0, 0.0), (-7.5, 0.0), (-5.0, 0.0), (1.0, 0.0)),
+                row(
+                    "inner",
+                    (-5.0, 0.0),
+                    (0.0, 5.0 * side),
+                    (5.0, 0.0),
+                    (side, 0.0),
+                ),
+                row("right", (5.0, 0.0), (7.5, 0.0), (10.0, 0.0), (1.0, 0.0)),
+            ]
+        };
+        let edges: Vec<Value> = half("upper", 1.0)
+            .into_iter()
+            .chain(half("lower", -1.0))
+            .collect();
+        let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "feature",
+            "faces": ["upper", "lower"], "edge_geometry": edges}]});
+        let feature = json!({"id": "feature"});
+        let mut ctx = Context::testing(&model);
+        let both = json!({"state": "state", "faces": ["upper", "lower"]});
+        let why = map(&feature, &both, &mut ctx, None).unwrap_err();
+        assert!(
+            why.starts_with("its selected faces meet along an edge"),
+            "{why}"
+        );
+        // One half alone has nothing to meet.
+        let one = json!({"state": "state", "faces": ["upper"]});
+        let alone = map(&feature, &one, &mut ctx, None).err();
+        assert!(
+            alone.is_none_or(|why| !why.starts_with("its selected faces meet")),
+            "one half ring was refused for meeting another"
+        );
     }
 
     fn row(start: (f64, f64), mid: (f64, f64), end: (f64, f64), tangent: (f64, f64)) -> Value {
@@ -3788,7 +3922,12 @@ mod tests {
             let reason = cylinder_end(&feature, &value, &mut ctx, direction).unwrap_err();
             assert!(reason.starts_with("an extrude along its terminal cylinder axis"));
             assert_eq!(ctx.terminal_faces.len(), count);
+            let older = axial_cylinder_end(&feature, &value, &ctx, direction).unwrap_err();
+            assert!(older.contains("needs SolidCraft 0.60 or newer"), "{older}");
+            let supported = ctx.target_version;
+            ctx.target_version = crate::SolidCraftVersion::V0_60_0;
             let missing = axial_cylinder_end(&feature, &value, &ctx, direction).unwrap_err();
+            ctx.target_version = supported;
             assert!(
                 missing.contains("no body is stored immediately after"),
                 "{missing}"

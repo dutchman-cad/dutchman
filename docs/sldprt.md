@@ -65,7 +65,9 @@ the source application and convert that file instead.
 Only a solid's own cavities count. When cadmpeg names the solid whose shells it could not close
 and that solid has no cavities, the part converts: the solid with cavities stays whole, the open
 one is written as an open surface, and the result is partial (exit code 3). When cadmpeg doesn't
-name the solid, the part is refused as above.
+name the solid, Dutchman settles it from what gets written: every solid with cavities is either
+there whole, or is planned on its own to find which ones lose theirs (up to 32 such solids). Only
+those count as above. When that can't be shown, every solid with cavities does.
 
 
 | What the codec gives | What Dutchman does |
@@ -148,7 +150,7 @@ SolidWorks set:
 | Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
 | Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
-| Sweeps | A circular profile stated by its diameter is drawn in a sketch of its own at an end of the open path; "a circular section along a closed path is not mapped yet". Other sweeps stop at "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
+| Sweeps | A circular profile stated by its diameter is drawn in a sketch of its own at an end of the open path; "a circular section along a closed path is not mapped yet". Other sweeps stop at "it has no path", or "its swept shape is not resolved" (an unstated form is read as a solid only when every saved body is a solid). | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
 | Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
 | Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
 | Sheet metal | Sheet-Metal, Corner Relief, and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
@@ -345,7 +347,7 @@ that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. On
-SolidCraft 0.52 and newer a face profile can also start at another face and end
+SolidCraft 0.60 and newer a face profile can also start at another face and end
 at a face or a parallel work plane. Older targets keep the original geometry
 and report `history/face-extrude-object`. So does an object end after a starting
 face with an offset.

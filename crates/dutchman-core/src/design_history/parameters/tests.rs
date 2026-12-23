@@ -836,9 +836,13 @@ fn evaluates_neutral_length_and_angle_units() {
         }
         let design = json!({"parameters":[row]});
         let binder = Binder::new(&design);
-        let value = binder
-            .number(&json!({"kind":"parameter","value":"p"}))
-            .unwrap();
+        let dimension = json!({"kind":"parameter","value":"p"});
+        let value = if angle {
+            binder.angle(&dimension)
+        } else {
+            binder.number(&dimension)
+        }
+        .unwrap();
         assert!((value - expected).abs() < 1e-10, "{unit}");
         assert_eq!(binder.evaluated(), vec!["p"]);
         assert!(design["parameters"][0].get("value").is_none());
@@ -857,7 +861,7 @@ fn evaluates_variable_chain_and_integer_count() {
         neutral_parameter(&full_id("c"), "$0 / 2", reference("b")), count
     ]});
     let binder = Binder::new(&design);
-    for (id, expected) in [("b", 10.0), ("c", 5.0), ("count", 5.0)] {
+    for (id, expected) in [("b", 10.0), ("c", 5.0)] {
         assert_eq!(
             binder
                 .number(&json!({"kind":"parameter","value":full_id(id)}))
@@ -865,6 +869,8 @@ fn evaluates_variable_chain_and_integer_count() {
             expected
         );
     }
+    let count = json!({"kind":"parameter","value":full_id("count")});
+    assert_eq!(binder.plain(&count).unwrap(), 5.0);
 }
 
 #[test]
@@ -1006,6 +1012,61 @@ fn an_onshape_expression_beside_a_placeholder_zero_is_worked_out() {
         }
         assert_eq!(binder.evaluated(), vec![id]);
     }
+}
+
+/// A value worked out from an expression must have the unit its field takes. Without this a
+/// length would be written as an angle, or an angle as a depth.
+#[test]
+fn a_worked_out_value_fits_only_a_field_of_its_unit() {
+    let row = neutral_parameter("p", "6[mm] * 2", json!([]));
+    let design = json!({"parameters":[row]});
+    let binder = Binder::new(&design);
+    let dimension = json!({"kind":"parameter","value":"p"});
+    assert_eq!(binder.number(&dimension).unwrap(), 12.0);
+    assert_eq!(binder.any(&dimension).unwrap(), 12.0);
+    for (result, what) in [
+        (binder.angle(&dimension), "does not give an angle"),
+        (binder.plain(&dimension), "does not give a plain number"),
+    ] {
+        let reason = result.unwrap_err();
+        assert!(reason.contains(what), "{reason}");
+    }
+}
+
+#[test]
+fn a_creo_parameter_of_no_readable_kind_is_left_out_alone() {
+    let mut unread = parameter("creo:unread", 0, None);
+    unread.as_object_mut().unwrap().remove("kind");
+    unread.as_object_mut().unwrap().remove("unit");
+    let mut mass = parameter("creo:mass", 1, None);
+    mass["kind"]["value"] = json!({"length":0,"mass":1,"angle":0,"time":0});
+    mass.as_object_mut().unwrap().remove("unit");
+    let kept = parameter("creo:kept", 2, None);
+    let result = read(&document(vec![unread.clone(), mass, kept]), "part");
+    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].id, "creo:kept");
+
+    // Another source's parameters are still stated all or none.
+    unread["id"] = json!("p");
+    let result = read(&document(vec![unread, parameter("q", 1, None)]), "part");
+    assert_eq!(result.source, Source::Declined);
+}
+
+#[test]
+fn creo_relation_parameters_are_kept_without_sketches() {
+    let rows = vec![
+        parameter("creo:relsym:parameter#0", 0, None),
+        parameter("creo:relsym:dimension#4", 1, None),
+    ];
+    let result = read(&document(rows), "part");
+    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+    let retained: Vec<bool> = result
+        .rows
+        .iter()
+        .map(|row| row.retain_without_sketches)
+        .collect();
+    assert_eq!(retained, [true, false]);
 }
 
 #[test]

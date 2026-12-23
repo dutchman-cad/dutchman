@@ -1906,6 +1906,15 @@ fn kept_history_lost_only_geometry(result: &Value) -> bool {
             .is_some_and(|rebuilt| rebuilt > 0)
 }
 
+/// Whether a native result is partial only because edges lie far off their faces. Every face
+/// is there, so the design stays as it was written.
+fn only_edges_off_faces(result: &Value) -> bool {
+    result.pointer("/error/message").is_none()
+        && report::edge_gap_message(result).is_some()
+        && report::missing_geometry_message(result).is_none()
+        && report::unplaced_message(result).is_none()
+}
+
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
     if result.get("ok").and_then(Value::as_bool) == Some(true) {
         return result;
@@ -1917,7 +1926,7 @@ fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) 
     let Some(input) = &job.fallback else {
         return result;
     };
-    if kept_history_lost_only_geometry(&result) {
+    if kept_history_lost_only_geometry(&result) || only_edges_off_faces(&result) {
         return result;
     }
     let mut fallback = job.clone();

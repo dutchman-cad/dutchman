@@ -55,8 +55,11 @@ fn pattern(layout: Value) -> Value {
     )
 }
 
+/// A kind of step, the step, and the values it states.
+type Step = (&'static str, Value, Vec<(&'static str, Value)>);
+
 /// One step of each kind with exactly one unread pick, and values it states besides.
-fn steps() -> Vec<(&'static str, Value, Vec<(&'static str, Value)>)> {
+fn steps() -> Vec<Step> {
     let mut pad = extrude(1, Some(blind(7.0)), new_body());
     pad["value"]["profile"] = unread();
     let joined = extrude(

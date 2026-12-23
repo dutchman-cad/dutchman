@@ -42,29 +42,110 @@ pub(crate) fn data(value: &Value) -> Result<String, Error> {
     Ok(format!("json.loads({})", quoted(&json(value, 0)?)?))
 }
 
+/// The mapped features the rebuild script makes.
+pub(crate) const KINDS: [&str; 10] = [
+    "sketch", "extrude", "revolve", "loft", "sweep", "hole", "pattern", "sphere", "torus", "coil",
+];
+
+/// Sketch curves and constraints the rebuild script draws.
+const CURVES: [&str; 5] = ["line", "circle", "arc", "ellipse", "spline"];
+const CONSTRAINTS: [&str; 22] = [
+    "angle",
+    "coincident",
+    "collinear",
+    "concentric",
+    "diameter",
+    "distance",
+    "distance_x",
+    "distance_y",
+    "equal",
+    "fix",
+    "horizontal",
+    "length",
+    "line_angle",
+    "midpoint",
+    "parallel",
+    "perpendicular",
+    "point_line_distance",
+    "point_on_curve",
+    "radius",
+    "symmetric",
+    "tangent",
+    "vertical",
+];
+
+/// What a helix along a sketched profile needs. The sketch gives its radius and start angle;
+/// the history already turns a stated height into turns.
+const HELIX: [&str; 6] = ["sketch", "base", "axis", "pitch", "turns", "clockwise"];
+
+fn text<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
+    row.get(key).and_then(Value::as_str)
+}
+
+fn list<'a>(row: &'a Value, key: &str) -> &'a [Value] {
+    row.get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
 /// Mapped options the rebuild script does not apply yet, named for the report. Anything the
 /// script would silently ignore is refused here so the part stays STEP and the reason is told.
-fn unsupported(kind: &str, row: &Value) -> Option<&'static str> {
-    match kind {
+fn unsupported(kind: &str, row: &Value) -> Option<String> {
+    let by_point = |owner: &Value| {
+        owner
+            .get("profiles")
+            .and_then(|profiles| text(profiles, "type"))
+            == Some("points")
+    };
+    if by_point(row) || list(row, "sections").iter().any(by_point) {
+        return Some("profiles picked by a point inside them".to_owned());
+    }
+    let reason = match kind {
+        "sketch" => return undrawn(row.get("sketch")?),
+        "extrude" if row.get("thin").is_some() => "thin-wall extrudes",
         "extrude" => {
             let extent = row.get("extent")?;
             ["from", "to", "to_offset", "taper"]
                 .iter()
                 .any(|key| extent.get(*key).is_some())
-                .then_some("extrudes from or to a point or face, or with taper,")
+                .then_some("extrudes from or to a point or face, or with taper,")?
         }
         "hole" => {
-            let form = row.get("hole").and_then(|hole| hole.get("type"));
-            (row.get("to").is_some()
-                || !matches!(form.and_then(Value::as_str), Some("simple" | "drilled")))
-            .then_some("counterbored, countersunk, or face-ended holes")
+            let form = row.get("hole").and_then(|hole| text(hole, "type"));
+            (row.get("to").is_some() || !matches!(form, Some("simple" | "drilled")))
+                .then_some("counterbored, countersunk, or face-ended holes")?
         }
-        "loft" => row
-            .get("sections")
-            .and_then(Value::as_array)?
+        "loft" => list(row, "sections")
             .iter()
             .any(|section| section.get("point").is_some())
-            .then_some("lofts that end at a point"),
+            .then_some("lofts that end at a point")?,
+        "sweep" if row.get("path_edges").is_some() => "sweeps along body edges",
+        // Curves of a 3D sketch are its wires, named w1, w2, and so on.
+        "sweep" => list(row, "path")
+            .iter()
+            .any(|curve| curve.as_str().is_some_and(|id| id.starts_with('w')))
+            .then_some("sweeps along a 3D sketch")?,
+        "pattern" if row.get("bodies").is_some() => "patterns of bodies",
+        "pattern" => {
+            let layout = row.get("pattern")?;
+            if text(layout, "type") == Some("path") {
+                "patterns along a path"
+            } else {
+                layout
+                    .get("alignment")
+                    .is_some()
+                    .then_some("patterns centered on their original")?
+            }
+        }
+        // A coil without a section size is a helix along a sketched profile.
+        "coil" if row.get("section").is_none() => {
+            if row.get("targets").is_some() {
+                return Some("helices limited to named bodies".to_owned());
+            }
+            let missing = HELIX.iter().find(|key| row.get(**key).is_none())?;
+            return Some(format!("helices without a resolved {missing}"));
+        }
         "coil" => {
             let axis = row.get("axis").and_then(Value::as_array)?;
             let along_z = axis.len() == 3
@@ -72,10 +153,55 @@ fn unsupported(kind: &str, row: &Value) -> Option<&'static str> {
                     .iter()
                     .map(Value::as_f64)
                     .eq([Some(0.0), Some(0.0), Some(1.0)]);
-            (!along_z).then_some("coils about an axis other than Z")
+            if !along_z {
+                return Some("coils about an axis other than Z".to_owned());
+            }
+            row.get("targets")
+                .is_some()
+                .then_some("hollow coils beside other bodies")?
         }
-        _ => None,
+        _ => return None,
+    };
+    Some(reason.to_owned())
+}
+
+/// The first thing in a sketch the rebuild script cannot draw.
+fn undrawn(sketch: &Value) -> Option<String> {
+    if !list(sketch, "links").is_empty() {
+        return Some("sketches with text".to_owned());
     }
+    for (key, known) in [
+        ("curves", CURVES.as_slice()),
+        ("constraints", CONSTRAINTS.as_slice()),
+    ] {
+        for row in list(sketch, key) {
+            let kind = text(row, "type").unwrap_or("unnamed");
+            if !known.contains(&kind) {
+                let kind = kind.replace('_', " ");
+                return Some(format!("{kind} sketch {key}"));
+            }
+        }
+    }
+    None
+}
+
+/// What the script leaves behind of rows it does rebuild, with each row's name.
+pub(crate) fn left_behind(rows: &[Value]) -> Vec<(String, &'static str)> {
+    rows.iter()
+        .filter_map(|row| {
+            let wires = row
+                .get("sketch")
+                .is_some_and(|sketch| !list(sketch, "wires").is_empty());
+            let note = if wires {
+                "its 3D sketch curves are not supported yet in FreeCAD output; left out"
+            } else if row.get("thread").is_some() {
+                "its thread label is not supported yet in FreeCAD output; the plain hole is kept"
+            } else {
+                return None;
+            };
+            Some((text(row, "name").unwrap_or("feature").to_owned(), note))
+        })
+        .collect()
 }
 
 pub(crate) fn history(rows: &[Value]) -> Result<String, String> {
@@ -107,14 +233,10 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
                 "feature {name:?}: duplicate feature names are not supported yet"
             ));
         }
-        match kind {
-            "sketch" | "extrude" | "revolve" | "loft" | "sweep" | "hole" | "pattern" | "sphere"
-            | "torus" | "coil" => {}
-            _ => {
-                return Err(format!(
-                    "feature {name:?}: {kind} features are not supported yet in FreeCAD output"
-                ));
-            }
+        if !KINDS.contains(&kind) {
+            return Err(format!(
+                "feature {name:?}: {kind} features are not supported yet in FreeCAD output"
+            ));
         }
         if kind == "sketch"
             && ["points", "curves", "constraints"].iter().any(|key| {
@@ -198,6 +320,7 @@ import itertools
 import json
 import math
 import os
+import re
 import tempfile
 if App.GuiUp:
     import FreeCADGui as Gui
@@ -270,17 +393,40 @@ def parameter_table(rows):
 parameter_values = {}
 
 def quantity(value):
-    # Quantities come from the mapper, never from source expressions. A parameter the mapper
-    # names (a dimension driven by it) is its solved value: FreeCAD's quantity parser takes a
-    # single quantity, not a name or an expression.
-    text = str(value).strip().strip('()').strip()
-    sign, name = (-1, text[1:].strip()) if text.startswith('-') else (1, text)
-    if name in parameter_values:
-        return sign * quantity(parameter_values[name])
-    if '/' in str(value):
-        first, second = str(value).split('/', 1)
-        return quantity(first) / quantity(second)
-    return App.Units.Quantity(text).Value
+    # Quantities come from the mapper, never from source expressions: numbers with units,
+    # parameter names, abs(), and arithmetic. FreeCAD's quantity parser takes a single
+    # quantity, so a parameter is its solved value and the arithmetic is done here.
+    tokens = re.findall(r'[0-9.]+(?:[eE][+-]?[0-9]+)?\s*[^\W\d]*|[^\W\d]\w*|\S', str(value))[::-1]
+    def take():
+        return tokens.pop() if tokens else ''
+    def factor():
+        name = take()
+        if name in parameter_values:
+            return quantity(parameter_values[name])
+        if name == '-':
+            return -factor()
+        if name == 'abs':
+            return abs(factor())
+        if name == '(':
+            result = total()
+            if take() != ')':
+                raise RuntimeError('Dimension is not supported: ' + str(value))
+            return result
+        return App.Units.Quantity(name).Value
+    def product():
+        result = factor()
+        while tokens and tokens[-1] in ('*', '/'):
+            result = result * factor() if take() == '*' else result / factor()
+        return result
+    def total():
+        result = product()
+        while tokens and tokens[-1] in ('+', '-'):
+            result = result + product() if take() == '+' else result - product()
+        return result
+    result = total()
+    if tokens:
+        raise RuntimeError('Dimension is not supported: ' + str(value))
+    return result
 
 def vector(value):
     return App.Vector(*value)
@@ -290,6 +436,10 @@ def plane(value):
         frames = {'XY': ([1,0,0], [0,1,0]), 'XZ': ([1,0,0], [0,0,-1]), 'YZ': ([0,1,0], [0,0,1])}
         x, y = map(vector, frames[value['name']])
         origin = App.Vector()
+    elif value['type'] == 'offset':
+        base = plane(value['base'])
+        base.Base += base.Rotation.multVec(App.Vector(0,0,quantity(value['distance'])))
+        return base
     else:
         frame = value['plane']
         x, y = vector(frame['x_dir']), vector(frame['y_dir'])
@@ -480,6 +630,25 @@ def axis(body, origin, direction):
     visible(obj, False)
     return (obj, [''])
 
+def revolve_axis(row, body, objects):
+    line = row['axis']
+    if line['type'] == 'line':
+        return axis(body, line['origin'], line['dir'])
+    # A line of the profile's own sketch, by its curve id.
+    data = objects[('data', row['sketch'])]['sketch']
+    curve = [c for c in data['curves'] if c['id'] == line['curve']][0]
+    place = objects[row['sketch']].Placement
+    start, end = [place.multVec(App.Vector(*data['points'][curve[key]]['pos'], 0)) for key in ('a', 'b')]
+    return axis(body, start, end - start)
+
+def toward_normal(selected, reference):
+    # Whether a right-hand turn about the axis first moves the profile along its sketch normal.
+    place = reference[0].Placement
+    direction = place.Rotation.multVec(App.Vector(0,0,1))
+    normal = selected.Placement.Rotation.multVec(App.Vector(0,0,1))
+    middle = selected.Shape.BoundBox.Center
+    return direction.cross(middle - place.Base).dot(normal) > 0
+
 def rebuild(row, body, objects, names, tip):
     kind = row['type']
     op = row.get('operation', 'join')
@@ -490,8 +659,9 @@ def rebuild(row, body, objects, names, tip):
         names[row['name']] = obj
         visible(obj, False)
         return tip
-    if kind in ('extrude', 'revolve', 'loft', 'sweep'):
-        types = {'extrude': ('Pad','Pocket'), 'revolve': ('Revolution','Groove'), 'loft': ('AdditiveLoft','SubtractiveLoft'), 'sweep': ('AdditivePipe','SubtractivePipe')}
+    helix = kind == 'coil' and 'sketch' in row
+    if kind in ('extrude', 'revolve', 'loft', 'sweep') or helix:
+        types = {'coil': ('AdditiveHelix','SubtractiveHelix'), 'extrude': ('Pad','Pocket'), 'revolve': ('Revolution','Groove'), 'loft': ('AdditiveLoft','SubtractiveLoft'), 'sweep': ('AdditivePipe','SubtractivePipe')}
         typename = types[kind][int(op == 'cut')]
         if kind == 'loft':
             sections = [profile(s, body, objects) for s in row['sections']]
@@ -499,7 +669,9 @@ def rebuild(row, body, objects, names, tip):
         else:
             selected = profile(row, body, objects)
         if kind == 'revolve':
-            reference = axis(body, row['axis']['origin'], row['axis']['dir'])
+            reference = revolve_axis(row, body, objects)
+        elif helix:
+            reference = axis(body, row['base'], row['axis'])
         if tip:
             body.Tip = tip
         obj = body.newObject('PartDesign::' + typename, 'Feature')
@@ -532,7 +704,11 @@ def rebuild(row, body, objects, names, tip):
             obj.Reversed = (extent['direction'] == 'negative') != cut
         elif kind == 'revolve':
             obj.ReferenceAxis = reference
-            obj.Angle = quantity(row['angle'])
+            # A positive angle turns the profile toward its sketch normal, whichever way the axis runs.
+            angle = quantity(row['angle'])
+            obj.Angle = abs(angle)
+            if abs(angle) < 360 and not row.get('symmetric'):
+                obj.Reversed = (angle > 0) != toward_normal(selected, reference)
             if row.get('symmetric'):
                 if hasattr(obj, 'SideType'):
                     obj.SideType = 'Symmetric'
@@ -545,6 +721,16 @@ def rebuild(row, body, objects, names, tip):
             edges = ['Edge%d' % indices[curve] for curve in row['path']]
             obj.Spine = (path, edges)
             obj.Transition = 0
+        elif helix:
+            turns, pitch = quantity(row['turns']), quantity(row['pitch'])
+            if not (0 < turns <= 10000 and pitch > 0):
+                raise RuntimeError('Helix exceeds the macro limit')
+            # The sketch is the section where it stands: it gives the radius and the start angle.
+            obj.ReferenceAxis = reference
+            obj.Mode = 'pitch-turns-angle'
+            obj.Pitch, obj.Turns, obj.Angle = pitch, turns, 0
+            obj.LeftHanded = row['clockwise']
+            obj.Reversed = False
     elif kind == 'pattern':
         layout = row['pattern']
         circular = layout['type'] == 'circular'
@@ -563,18 +749,23 @@ def rebuild(row, body, objects, names, tip):
             obj.Length = quantity(layout['spacing1']) * (count-1)
             obj.Occurrences = count
     elif kind == 'hole':
-        source = objects[row['points']['sketch']]
-        points = objects[('data', row['points']['sketch'])]['sketch']['points']
         centers = body.newObject('Sketcher::SketchObject', 'HoleCenters')
-        centers.Placement = source.Placement
-        for p in points:
-            if p['id'] in row['points']['ids']:
-                centers.addGeometry(Part.Circle(App.Vector(*p['pos'], 0), App.Vector(0,0,1), quantity(row['diameter'])/2), False)
+        if 'points' in row:
+            centers.Placement = objects[row['points']['sketch']].Placement
+            points = objects[('data', row['points']['sketch'])]['sketch']['points']
+            positions = [p['pos'] for p in points if p['id'] in row['points']['ids']]
+        else:
+            # One hole placed in space, on a plane of its own facing against the drilling.
+            facing = App.Rotation(App.Vector(0,0,1), vector(row['direction']) * -1)
+            centers.Placement = App.Placement(vector(row['position']), facing)
+            positions = [[0, 0]]
+        for at in positions:
+            centers.addGeometry(Part.Circle(App.Vector(*at, 0), App.Vector(0,0,1), quantity(row['diameter'])/2), False)
         if tip:
             body.Tip = tip
         obj = body.newObject('PartDesign::Hole', 'Hole')
         obj.Profile = centers
-        normal = source.Placement.Rotation.multVec(App.Vector(0,0,1))
+        normal = centers.Placement.Rotation.multVec(App.Vector(0,0,1))
         alignment = normal.dot(vector(row['direction']))
         if abs(alignment) < 1 - 1e-9:
             raise RuntimeError('Oblique hole direction is not supported yet')

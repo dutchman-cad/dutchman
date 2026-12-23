@@ -56,12 +56,12 @@ fn fixed(matrix: &Value) -> Value {
 #[test]
 fn a_fixed_translation_keeps_its_stored_coordinates() {
     let matrix = json!([
-        [1.0, 0.0, 0.0, 12.300000000000001],
+        [1.0, 0.0, 0.0, 12.300_000_000_000_001],
         [0.0, 1.0, 0.0, -4.7],
         [0.0, 0.0, 1.0, 0.0]
     ]);
     let (delta, rotation) = motion(&fixed(&matrix)).unwrap();
-    assert_eq!(delta, [12.300000000000001, -4.7, 0.0]);
+    assert_eq!(delta, [12.300_000_000_000_001, -4.7, 0.0]);
     assert!(rotation.is_none());
 }
 
@@ -738,6 +738,34 @@ fn boolean_projection_keeps_both_produced_operands() {
         input_body_list
     )
     .is_err());
+}
+
+#[test]
+fn a_combine_body_of_the_input_state_without_a_stored_result_keeps_that_state() {
+    let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let pick = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "resolved":[{"kind":"body","value":"test:model:body#import"}]}]}});
+    for feature in ["test:design:feature#3", "onshape:design:feature#3"] {
+        let mut plan = Plan::new(&d).unwrap();
+        plan.positions.insert(feature.into(), 2);
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":feature,"bodies":["test:model:body#import"]})];
+        let (selection, dependencies) =
+            combine_selection(Some(&pick), feature, &plan, input_bodies).unwrap();
+        assert_eq!(
+            selection,
+            json!({"kind":"historical","value":{"state":"input","bodies":["test:model:body#import"]}})
+        );
+        assert!(dependencies.is_empty());
+        // An earlier stored result doesn't change that.
+        plan.positions.insert("maker".into(), 0);
+        plan.result_topologies = vec![
+            json!({"output_of":"maker","members":[{"kind":"body","id":"test:model:body#import"}]}),
+        ];
+        let (selection, _) = combine_selection(Some(&pick), feature, &plan, input_bodies).unwrap();
+        assert_eq!(selection["kind"], "historical");
+    }
 }
 
 #[test]
@@ -1931,6 +1959,48 @@ fn delete_and_move_resolve_only_proven_input_bodies() {
                 .contains("provide a resolved input body or face/edge witness"));
         }
     }
+    // A pick only the source can read is the body the states show was taken out, as long as
+    // there are as many such bodies as different picks.
+    let unread = |id: u32| {
+        json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[id]}}})
+    };
+    let removal = |picks: Vec<Value>| {
+        json!({"kind":"delete_bodies","value":{"retain":"delete_selected",
+            "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
+            "native_options":{},"source_settings":{}}})
+    };
+    let removed = |plan: &Plan, picks: Vec<Value>| {
+        project(&removal(picks), "consumer", plan, &sketches, &binder)
+            .map(|(row, _)| row["value"]["bodies"]["value"]["bodies"].clone())
+    };
+    assert!(removes_an_unread_body(&removal(vec![unread(7)])));
+    assert!(removed(&plan, vec![unread(7)]).is_err());
+    plan.removed_bodies = [("consumer".to_owned(), vec!["test:model:body#2".to_owned()])].into();
+    assert_eq!(
+        removed(&plan, vec![unread(7)]).unwrap(),
+        json!(["test:model:body#2"])
+    );
+    assert!(removed(&plan, vec![unread(7), unread(7)]).is_err());
+    assert!(removed(&plan, vec![unread(7), unread(8)]).is_err());
+    // Two bodies went and the step picks one: either could be meant, so the reason stays.
+    plan.removed_bodies = [(
+        "consumer".to_owned(),
+        vec![
+            "test:model:body#1".to_owned(),
+            "test:model:body#2".to_owned(),
+        ],
+    )]
+    .into();
+    assert!(removed(&plan, vec![unread(7)])
+        .unwrap_err()
+        .contains("provide a resolved input body or face/edge witness"));
+    assert_eq!(
+        removed(&plan, vec![unread(7), unread(8)]).unwrap(),
+        json!(["test:model:body#1", "test:model:body#2"])
+    );
+    plan.removed_bodies = [("consumer".to_owned(), vec!["test:model:body#9".to_owned()])].into();
+    assert!(removed(&plan, vec![unread(7)]).is_err());
     let op = json!({"kind":"delete_bodies","value":{"retain":"keep_selected","native_options":{},"source_settings":{}}});
     assert!(project(&op, "consumer", &plan, &sketches, &binder)
         .unwrap_err()

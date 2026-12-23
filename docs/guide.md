@@ -109,8 +109,8 @@ See [the port audit](cadir-v11.md) for the pinned reader contract.
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
 `dutchman convert bracket.onshape-bundle bracket.sc`. The reader works offline on
 a root Part Studio plus its captured Derived studios, including sketch-only bundles
-without STEP. Assembly bundles convert with each instance at its saved position; mates
-are not supported yet. Supported history includes
+without STEP. Assembly bundles convert with each instance at its saved position, and
+fastened, revolute, and slider mates become joints. Supported history includes
 built-in-plane sketches, tangent chains, construction-line revolve axes,
 counterbore/countersink holes, midpoint relations, assigned variables, and symmetric
 blind extrudes. Variables become SolidCraft parameters that keep sketch dimensions,
@@ -169,10 +169,10 @@ Bundles marked `consistent: false` are refused; fetch again or use a version lin
 Older v1 bundles without consistency metadata still convert. Default-plane sketches
 and explicit sketch-region extrudes also accept the API's compressed query records;
 ambiguous boundaries retain a specific history loss and the final STEP geometry.
-Custom FeatureScript features name why history stops: bundle format 1 lacks complete
-per-feature body geometry to prove a frozen step. Use the retained final STEP shape;
-fetching another v1 bundle does not add the missing shapes. Later body-building features
-remain blocked.
+A custom FeatureScript feature becomes one fixed body when the bundle stores its complete
+result, and later steps stay editable on it. The report names the custom feature and every
+earlier step the fixed body cuts off. When that result is missing or incomplete, the history
+stops there with the reason, and the final STEP shape is kept.
 
 ## Public share links
 
@@ -783,12 +783,12 @@ what can be read; **Converts** describes what the output can keep.
 | Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
 | NX part | `.prt` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Alibre Design assembly | `.AD_ASM` | Reads geometry | L4 | Placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet |
+| Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry; sketches and extrusions as editable history where they map |
+| Alibre Design assembly | `.AD_ASM` | Reads geometry | L4 | Placed components with their grounding, constraints as joints, and configurations, read from the part files beside the assembly; the parts' sketches and extrusions as editable history where they map |
 | Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet |
+| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; fastened, revolute, and slider mates as joints |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
 | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
@@ -801,7 +801,7 @@ what can be read; **Converts** describes what the output can keep.
 | Solid Edge drawing | `.dft` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | Solid Edge part | `.par` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
 | Solid Edge sheet-metal part | `.psm` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
-| Solid Edge assembly | `.asm` | Reads geometry | L2 | The bodies the file holds; component placements aren't read yet, so none are written |
+| Solid Edge assembly | `.asm` | Reads geometry | L2 | Placed parts and sub-assemblies, read from their files beside the assembly or in the project; assembly relationships aren't supported yet, so no joints are written |
 
 FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
 
@@ -1197,7 +1197,9 @@ geometry, apart from fillets and chamfers, is a blind extrude of a sketch, one-s
 states for the face fits exactly one of that extrude's faces: its end cap, its start cap, or
 the side made from one line, arc, or circle. The report says the face was found this way. A
 later step other than a hole, fillet, or chamfer, or a surface that fits no face or two
-faces, leaves the shell unrebuilt.
+faces, leaves the shell unrebuilt. A Creo file doesn't say which body a step makes, so such a
+shell states no body when that extrude sweeps one region: SolidCraft then shells the only body
+there is. An extrude of separate outlines makes several bodies, and the shell is not rebuilt.
 
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later
@@ -1895,7 +1897,7 @@ loop list (at most three loops). Only a unique complete-shape match replaces the
 face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
 measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
 `history/profile-selection-confirmed`. On
-SolidCraft 0.52 and newer a face profile can also start at another face and end
+SolidCraft 0.60 and newer a face profile can also start at another face and end
 at a face or a parallel work plane. Older targets keep the original geometry
 and report `history/face-extrude-object`. So does an object end after a starting
 face with an offset.
@@ -1983,7 +1985,7 @@ An older electronics module must be updated before we can offer these choices.
 Before you convert in the desktop app, a short note below **Convert** explains what
 to expect for selected Fusion files and Onshape bundles or pasted links. Fusion
 linked components need a .f3z export; Onshape assembly instances keep their saved
-positions, but mates are not converted yet. Each note links to the export guide.
+positions, and fastened, revolute, and slider mates become joints. Each note links to the export guide.
 
 ### Missing linked components
 
@@ -2259,6 +2261,24 @@ larger, or has clearly more area, the result is partial too: "geometry is missin
 the preview in the file has an area of 900.0 mm², the result only 700.0 mm². Export the part as
 STEP from the program that made it to get the whole shape." We don't compare them when the
 preview may show something else, such as another configuration or hidden bodies.
+
+A solid can also have every face and still be wrong, for example when a face is trimmed on the
+wrong side. So for a single part or a part of an assembly, we compare the volume SolidCraft
+measures with the source file's own: a volume stated for checking, or a closed display mesh of
+the same shape. When they clearly disagree, the report names the solid with both volumes, the
+design is still written, and the exit code is 3. Compare that solid with your source before
+using it.
+
+In an assembly, the parts are first looked for in the opened assembly. A part that can't be told
+apart there is opened once by itself, which makes the conversion take longer. The parts that
+weren't compared are named together, with the reason.
+
+Many files have nothing reliable to compare with: no such volume, or a mesh that is open, too
+coarse, or perhaps older than the model. The JSON report and `--verbose` then say that the shape
+was not compared, and the exit code doesn't change. They say so too when the file has something
+to compare with, but SolidCraft didn't open the result or couldn't verify the history. A part
+already reported as smaller than its display mesh gets that one message. `--no-verify` skips the
+comparison.
 
 A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
 code. The result line then starts with "incomplete" and names the part.

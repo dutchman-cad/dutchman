@@ -33,6 +33,8 @@ mod hole;
 mod hole_sides;
 pub(crate) mod infer;
 mod late_join;
+mod live;
+pub(crate) use live::{drop_names, settle, NAMES};
 mod loft;
 mod modify;
 mod move_body;
@@ -42,6 +44,7 @@ mod open_profile;
 mod open_region;
 pub(crate) mod order;
 pub(crate) mod params;
+mod part_split;
 mod pattern;
 mod primitive;
 mod produced;
@@ -191,6 +194,10 @@ pub(crate) struct History {
     /// sketch's normal. A partial history keeps one only when the replayed box proves the side
     /// ([`History::first_unproven_side`]).
     pub(crate) unsided: BTreeMap<u64, f64>,
+    /// Ids of solid features that take a whole sketch whose holes aren't known. SolidCraft
+    /// would fill them, so each is kept only when the source's bodies prove the result
+    /// ([`History::first_unproven_holes`]).
+    pub(crate) holes_unknown: BTreeSet<u64>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -203,8 +210,12 @@ pub(crate) struct History {
     /// the bar, so the document's timeline marker is written there and the body the source
     /// stores is the body at the marker. `None` when the source rolls back nothing.
     pub(crate) marker: Option<usize>,
-    /// The name of the source step held as a frozen shape ([`base::freeze`]).
-    pub(crate) frozen: Option<String>,
+    /// The names of the source steps held as frozen shapes ([`base::freeze`],
+    /// [`base::freeze_custom`]).
+    pub(crate) frozen: Vec<String>,
+    /// What was reported about the frozen steps, as (source row, subject, detail), so it can be
+    /// taken back when such a step is not written after all. Kept in [`Mapping::references`].
+    pub(crate) frozen_losses: Vec<(usize, String, String)>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -677,7 +688,9 @@ fn checkpoint_centers(records: &Value) -> Option<Vec<crate::verify::StoredBody>>
 
 /// Whether `feature`'s profile is a whole sketch that has more than one profile. cadmpeg
 /// doesn't say which of them such a reference takes: a cut that took them all can remove
-/// the body Fusion keeps.
+/// the body Fusion keeps. Onshape's whole sketch takes every region, so nothing is open where
+/// its loops lie apart. With a loop inside another, its filter for inner loops decides, and the
+/// reference does not state that.
 fn whole_of_several(feature: &Value, ctx: &Context) -> bool {
     let Some(profile) = operation(feature).get("profile") else {
         return false;
@@ -687,7 +700,14 @@ fn whole_of_several(feature: &Value, ctx: &Context) -> bool {
         && profile
             .get("value")
             .and_then(Value::as_str)
-            .is_some_and(|sketch| profile::profile_count(ctx, sketch) > 1)
+            .is_some_and(|sketch| {
+                profile::profile_count(ctx, sketch) > 1
+                    && !(feature
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.starts_with("onshape:"))
+                        && profile::without_inner_loops(ctx, sketch))
+            })
 }
 
 /// Why a feature that took the only body of its part can't stay unless the finished shape
@@ -954,6 +974,27 @@ impl History {
         self.stored_bodies
             .get(&last.get("id").and_then(Value::as_u64)?)
             .map(Vec::as_slice)
+    }
+
+    /// The source row of the first kept feature that may fill a hole of its sketch, and why it
+    /// is refused. `proven`: the rows after which the source's stored bodies agree with the
+    /// replay in number, volume and face count.
+    pub(crate) fn first_unproven_holes(&self, proven: &BTreeSet<usize>) -> Option<(usize, String)> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            let row = *self.sources.get(&id)?;
+            if !self.holes_unknown.contains(&id) || proven.contains(&row) {
+                return None;
+            }
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            Some((
+                row,
+                format!(
+                    "feature \"{name}\": its sketch doesn't say which of its loops are holes, \
+                     and nothing stored proves the result"
+                ),
+            ))
+        })
     }
 
     /// The source row of the first kept feature whose selection needs confirmation,
@@ -1280,11 +1321,40 @@ impl History {
                 }
             }
         }
+        // A sheet rule whose thickness names a renamed parameter follows it, under a name of its
+        // own: the parts of a design share rules by name.
+        let mut rules = BTreeMap::new();
+        for rule in &mut self.sheet_rules {
+            let Some(fields) = rule.as_object_mut() else {
+                continue;
+            };
+            let (Some(name), Some(thickness)) = (
+                fields.get("name").and_then(Value::as_str),
+                fields.get("thickness").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let new = params::rename_in(thickness, &renamed);
+            if new == thickness {
+                continue;
+            }
+            let own = name.replace(&format!("({thickness})"), &format!("({new})"));
+            rules.insert(name.to_owned(), own.clone());
+            fields.insert("name".to_owned(), Value::String(own));
+            fields.insert("thickness".to_owned(), Value::String(new));
+        }
         for feature in &mut self.features {
             order::shift_sketches(feature, offset);
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
+            if let Some(own) = fields
+                .get("rule")
+                .and_then(Value::as_str)
+                .and_then(|name| rules.get(name))
+            {
+                fields.insert("rule".to_owned(), Value::String(own.clone()));
+            }
             if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                 fields.insert("id".to_owned(), Value::from(id.saturating_add(offset)));
             }
@@ -1294,9 +1364,14 @@ impl History {
             for (parent, key) in [
                 ("extent", "distance"),
                 ("extent", "distance2"),
+                ("extent", "start_offset"),
                 ("", "angle"),
                 ("", "pitch"),
                 ("", "turns"),
+                ("", "height"),
+                ("", "radius"),
+                ("", "start_setback"),
+                ("", "end_setback"),
             ] {
                 let slot = if parent.is_empty() {
                     fields.get_mut(key)
@@ -1618,6 +1693,8 @@ pub(crate) struct Context<'a> {
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
     pattern_features: BTreeMap<String, Vec<String>>,
+    /// Source ids of hollow coils, each written as an outer coil and a cut along it.
+    hollow_coils: BTreeSet<String>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
     native_loft_replay_required: bool,
@@ -1653,6 +1730,8 @@ pub(crate) struct Context<'a> {
     builds: bool,
     /// The sheet thicknesses (mm) its sheet-metal features use, each with its rule's name.
     sheet_rules: Vec<sheet::SheetRule>,
+    /// The dimensions of the edge flanges written so far, by SolidCraft feature id.
+    sheet_flanges: BTreeMap<u64, sheet::FlangeSize>,
     /// Blends, sweep paths and face profiles waiting for SolidCraft's replay to prove them.
     blends: Vec<blend::Pending>,
     /// Terminal proofs acquire real feature/outcome indices only after mapping succeeds.
@@ -1670,6 +1749,9 @@ pub(crate) struct Context<'a> {
     cap_results: std::rc::Rc<cap::Results>,
     /// Set by the feature being mapped: its profile region disagrees with the source.
     profile_mismatch: bool,
+    /// Set by the feature being mapped: it takes a whole sketch that may hold a hole nothing
+    /// states.
+    holes_unknown: bool,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
@@ -1727,6 +1809,19 @@ impl<'a> Context<'a> {
         ));
     }
 
+    /// How far, in millimeters, the source allows an end it stores of an edge to lie from its
+    /// curve, up to what the edge proof takes.
+    fn stored_slack(&self) -> f64 {
+        self.source.map_or(0.0, |source| {
+            source
+                .ir
+                .tolerances
+                .linear
+                .get()
+                .min(crate::tolerances::EDGE_STORED_END_MM)
+        })
+    }
+
     fn states(&self) -> Option<&dutchman_core::design_history::states::StateIndex<'a>> {
         self.states.as_deref()
     }
@@ -1769,6 +1864,7 @@ impl<'a> Context<'a> {
             composite_sweeps: BTreeSet::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
+            hollow_coils: BTreeSet::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
             native_loft_replay_required: false,
@@ -1786,6 +1882,7 @@ impl<'a> Context<'a> {
             planes: BTreeMap::new(),
             builds: false,
             sheet_rules: Vec::new(),
+            sheet_flanges: BTreeMap::new(),
             blends: Vec::new(),
             terminal_faces: Vec::new(),
             extra: Vec::new(),
@@ -1795,6 +1892,7 @@ impl<'a> Context<'a> {
             profile_exact: false,
             cap_results: Default::default(),
             profile_mismatch: false,
+            holes_unknown: false,
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
@@ -1958,6 +2056,39 @@ impl<'a> Context<'a> {
         })
     }
 
+    /// The SolidCraft expression for `value` (mm), a signed length that the source binds
+    /// to the parameter named `name`, or to its opposite when `negated`. `None` when the
+    /// history does not write that parameter, or its value disagrees.
+    fn signed_parameter(&self, name: &str, value: f64, negated: bool) -> Option<String> {
+        let tolerance = 1e-6 * value.abs().max(1.0);
+        let mut found = None;
+        for row in crate::source_params::of(self.source?) {
+            if row.name != name {
+                continue;
+            }
+            let Some(crate::source_params::ParameterValue::Length(held)) = row.value.as_ref()
+            else {
+                continue;
+            };
+            let Some(written) = self.params.get(row.id.as_str()) else {
+                continue;
+            };
+            let held = if negated { -held.get() } else { held.get() };
+            if (held - value).abs() > tolerance {
+                continue;
+            }
+            let expression = if negated {
+                format!("-{written}")
+            } else {
+                written.clone()
+            };
+            if found.replace(expression).is_some() {
+                return None;
+            }
+        }
+        found
+    }
+
     /// The SolidCraft name of the parameter the projected feature binds (its source property
     /// `bound_parameter`, the parameters' source names joined by `, `) that holds `magnitude`
     /// (mm or radians) as its own value. The name is inside `abs()` when the source signs it.
@@ -2041,7 +2172,9 @@ impl<'a> Context<'a> {
         let relief_width = self.source_length("BendReliefWidth");
         let gap = self.source_length("GapSize");
         if let Some(known) = self.sheet_rules.iter().find(|known| {
-            (known.thickness - thickness).abs() < 1e-9
+            known.thickness_expression.is_none()
+                && known.relief_depth.is_none()
+                && (known.thickness - thickness).abs() < 1e-9
                 && same(known.radius, radius)
                 && same(known.k_factor, k_factor)
                 && same(known.relief_width, relief_width)
@@ -2058,9 +2191,11 @@ impl<'a> Context<'a> {
         }
         self.sheet_rules.push(sheet::SheetRule {
             thickness,
+            thickness_expression: None,
             radius,
             k_factor,
             relief_width,
+            relief_depth: None,
             gap,
             tear_corner: false,
             name: name.clone(),
@@ -2117,6 +2252,20 @@ impl Mapping {
         if self.result.is_err() && !self.keep_sketches {
             let notes = std::mem::take(&mut self.references.frozen_notes);
             self.withdrawn.extend(notes.into_values());
+        }
+        let stopped = self.result.is_err();
+        for (row, subject, detail) in std::mem::take(&mut self.references.frozen_losses) {
+            let Some(outcome) = self.features.get_mut(row) else {
+                continue;
+            };
+            if stopped && outcome.status == FeatureStatus::Frozen {
+                outcome.status = FeatureStatus::Blocked;
+            }
+            if outcome.status == FeatureStatus::Frozen {
+                self.references.frozen_losses.push((row, subject, detail));
+            } else {
+                self.withdrawn.push((subject, detail));
+            }
         }
         for (subject, detail) in self.withdrawn.drain(..) {
             report.withdraw(&subject, &detail);
@@ -2424,9 +2573,78 @@ fn map_checked_until(
     mapping
 }
 
+/// The ids of the source steps that are custom Onshape features: programmed by a user, so the
+/// source gives no construction for them. Only the reader's own loss says so, and it names the
+/// step. A name shared with a step that did not get that loss names none.
+fn custom_features(model: &Model, losses: &[dutchman_core::Loss]) -> BTreeSet<String> {
+    use cadmpeg_ir::design::feature::FeatureOperation;
+    let mut said: BTreeMap<&str, usize> = BTreeMap::new();
+    for loss in losses {
+        if loss.code.as_deref() != Some("onshape/history.not-supported") {
+            continue;
+        }
+        if let Some((name, _)) = loss
+            .detail
+            .strip_prefix("custom FeatureScript feature ")
+            .and_then(|rest| rest.split_once(" is not supported yet"))
+        {
+            let times = said.entry(name).or_default();
+            *times = times.saturating_add(1);
+        }
+    }
+    if said.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut named: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for feature in &model.ir.design.features {
+        let unread = matches!(
+            feature.definition.operation,
+            FeatureOperation::Native { .. } | FeatureOperation::Unresolved { .. }
+        );
+        // The reader names a step without a name by its Onshape id, the end of its own id.
+        let id = feature.id.as_str();
+        let name = feature
+            .name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| id.rsplit_once('#').map(|(_, own)| own));
+        if let (true, Some(name)) = (unread, name) {
+            named.entry(name).or_default().push(id);
+        }
+    }
+    named
+        .into_iter()
+        .filter(|(name, ids)| said.get(name).is_some_and(|times| ids.len() <= *times))
+        .flat_map(|(_, ids)| ids)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether the step that stops a history is a custom feature with a stored result to stand in
+/// for it. Whether that result is a whole body is checked when it is written.
+pub(crate) fn custom_freezable(
+    model: &Model,
+    features: &[FeatureOutcome],
+    losses: &[dutchman_core::Loss],
+) -> bool {
+    let Some(id) = features
+        .iter()
+        .find(|row| row.status == FeatureStatus::Blocked)
+        .and_then(|row| row.source_id.as_deref())
+    else {
+        return false;
+    };
+    if !custom_features(model, losses).contains(id) {
+        return false;
+    }
+    let states = dutchman_core::design_history::states::StateIndex::new(&model.ir);
+    states.stored_result(id).is_ok() || states.sole_addition(id).is_some()
+}
+
 /// The mapping with the first step that can't be rebuilt held as a frozen shape
-/// ([`base::freeze`]). The caller keeps it only when every other step maps and the complete
-/// replay matches the source.
+/// ([`base::freeze`]), and every custom feature with a stored result ([`base::freeze_custom`]).
+/// For a step that is no custom feature the caller keeps it only when every other step maps and
+/// the complete replay matches the source.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn map_frozen(
     model: &Model,
@@ -2793,6 +3011,9 @@ fn map_into(
         == 1;
 
     let mut history = History::default();
+    let customs = custom_features(model, source_losses);
+    // The source rows already reported as cut off by a custom feature's fixed body.
+    let mut cut_off: BTreeSet<usize> = BTreeSet::new();
     let mut blocked: Option<String> = None;
     let mut blocked_at_sheet = false;
     // A history cut short on request (`--stop-at-feature`) still carries the finished design's
@@ -2806,16 +3027,7 @@ fn map_into(
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
     let last_builder = features.iter().take(live).rposition(|feature| {
-        let kind = kind(feature);
-        feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-            && !unchanged_geometry(feature)
-            && !construction_only(feature)
-            && !(is_sketch(feature)
-                || kind.starts_with("datum")
-                || matches!(kind.as_str(), "tree_node" | "reference_image")
-                || is_assembly_feature(feature)
-                || helpers::is_helper(feature)
-                || ctx.refused_reference(feature))
+        !is_sketch(feature) && !ctx.refused_reference(feature) && builds_geometry(feature)
     });
     let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
@@ -3089,15 +3301,17 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        let assumed = base::assumed_pick(feature, ctx.design, source_losses);
+        let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_chain(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
-            .or_else(|| base::assumed_pick(feature, ctx.design, source_losses))
+            .or_else(|| assumed.clone().filter(|_| !judged))
         {
             Err(reason)
         } else {
-            infer::map(
+            let mapped = infer::map(
                 feature,
                 &mut ctx,
                 report,
@@ -3106,12 +3320,35 @@ fn map_into(
                 last_builder == Some(position),
                 check,
             )
-            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
+            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features));
+            match assumed {
+                // The step is kept only if its result is the source's, so a wrong pick
+                // can't pass.
+                Some(reason) if !mapped.as_ref().is_ok_and(judged_by_result) => {
+                    ctx.builds = builds;
+                    ctx.named_bodies.truncate(named_bodies);
+                    ctx.unnamed_bodies = unnamed_bodies;
+                    ctx.extra.clear();
+                    ctx.blends.truncate(blends);
+                    ctx.terminal_faces.truncate(terminal_faces);
+                    ctx.profile_unverified = false;
+                    ctx.profile_mismatch = false;
+                    ctx.inferred = None;
+                    ctx.measured = None;
+                    history.features.truncate(before);
+                    Err(reason)
+                }
+                _ => mapped,
+            }
         };
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
-        // refuses the feature when it replays.
+        // refuses the feature when it replays. A hollow coil brings the body it cuts.
+        let brings_body = ctx
+            .extra
+            .iter()
+            .any(|extra| extra.get("operation").and_then(Value::as_str) == Some("new_body"));
         let mapped = mapped.and_then(|mapped| match &mapped {
-            Mapped::Feature(built) if !builds && cuts_a_body(built) => Err(
+            Mapped::Feature(built) if !builds && !brings_body && cuts_a_body(built) => Err(
                 "it cuts or intersects a body, and no earlier feature in the history builds one"
                     .to_owned(),
             ),
@@ -3166,14 +3403,27 @@ fn map_into(
             imported_body = true;
             Ok(Mapped::Feature(imported))
         });
-        // One step that can't be rebuilt may stand as the body the source stores after it.
+        // One step that can't be rebuilt may stand as the body the source stores after it, and
+        // so may every custom feature: nothing says how those were built.
+        let custom = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| customs.contains(id));
         let mut frozen = None;
         let mapped = mapped.or_else(|reason| {
-            if !freeze
-                || blocked.is_some()
-                || history.frozen.is_some()
-                || operation_kind(feature) == Some("split_face")
-            {
+            if blocked.is_some() || operation_kind(feature) == Some("split_face") {
+                return Err(reason);
+            }
+            let no_body = |why: String| {
+                format!("{reason}; it is a custom feature, and no fixed body can stand in for it: {why}")
+            };
+            if custom && !freeze {
+                return Err(match base::custom_result(feature, &ctx) {
+                    Ok(_) => reason,
+                    Err(why) => no_body(why),
+                });
+            }
+            if !freeze || (!custom && !history.frozen.is_empty()) {
                 return Err(reason);
             }
             ctx.builds = builds;
@@ -3183,27 +3433,76 @@ fn map_into(
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
             history.features.truncate(before);
-            let Some(imported) = base::freeze(feature, &mut ctx) else {
-                return Err(reason);
+            let (imported, replaces) = if custom {
+                base::freeze_custom(feature, &mut ctx).map_err(no_body)?
+            } else {
+                match base::freeze(feature, &mut ctx) {
+                    Some(imported) => (imported, false),
+                    None => return Err(reason),
+                }
             };
             ctx.profile_unverified = false;
             ctx.profile_mismatch = false;
             ctx.final_body = false;
             ctx.inferred = None;
             ctx.measured = None;
-            report.push_coded(
-                Severity::Degraded,
+            let mut losses = vec![(
                 describe(feature),
                 "history/frozen-step",
-                format!(
-                    "Kept as a frozen shape, because this step can't be rebuilt ({reason}). It holds the body the file stores right after the step, and later features build on it; parameters used before it no longer change the shape after it"
-                ),
-            );
-            history.frozen = Some(name(feature).unwrap_or("an unnamed step").to_owned());
+                if custom {
+                    format!(
+                        "Custom feature kept as a fixed body, because the file doesn't say how it is built ({reason}). It holds the body the file stores right after the step, and later features build on it"
+                    )
+                } else {
+                    format!(
+                        "Kept as a frozen shape, because this step can't be rebuilt ({reason}). It holds the body the file stores right after the step, and later features build on it; parameters used before it no longer change the shape after it"
+                    )
+                },
+            )];
+            if replaces {
+                // Every body built so far gives way to the fixed one, and with it what each of
+                // these steps still does to the shape.
+                for emitted in &history.features {
+                    let Some(row) = emitted
+                        .get("id")
+                        .and_then(Value::as_u64)
+                        .and_then(|id| history.sources.get(&id).copied())
+                    else {
+                        continue;
+                    };
+                    if keeps_bodies(emitted) || !cut_off.insert(row) {
+                        continue;
+                    }
+                    let earlier = out
+                        .get(row)
+                        .and_then(|outcome| outcome.name.as_deref())
+                        .map_or_else(
+                            || "an unnamed feature".to_owned(),
+                            |name| format!("feature \"{name}\""),
+                        );
+                    losses.push((
+                        earlier,
+                        "history/cut-off-by-custom-feature",
+                        format!(
+                            "Still editable, but cut off by the custom {}: the fixed body stored after it replaces what this step built, so editing this step no longer changes the shape after it",
+                            describe(feature)
+                        ),
+                    ));
+                }
+            }
+            for (subject, code, detail) in losses {
+                report.push_coded(Severity::Degraded, subject.clone(), code, detail.clone());
+                references.frozen_losses.push((out.len(), subject, detail));
+            }
+            history
+                .frozen
+                .push(name(feature).unwrap_or("an unnamed step").to_owned());
             imported_body = true;
             frozen = Some(reason);
             Ok(Mapped::Feature(imported))
         });
+        // Set for a flat sheet whose unstated side the saved body's faces show.
+        let mut side_read = false;
         match mapped {
             Ok(Mapped::Nothing) => {
                 history.mapped += 1;
@@ -3369,6 +3668,21 @@ fn map_into(
                         },
                     );
                 }
+                if !imported_body && unsided_sheet(feature) {
+                    if let Some(against) = sheet::side_from_body(&ctx, &history.features, &mapped) {
+                        side_read = true;
+                        if let (true, Some(fields)) = (against, mapped.as_object_mut()) {
+                            fields.insert("flip".to_owned(), Value::Bool(true));
+                        }
+                        report.push_coded(
+                            Severity::Info,
+                            describe(feature),
+                            "history/sheet-side-from-body",
+                            "The file doesn't state on which side of its sketch the sheet lies; \
+                             the saved body's flat faces show it",
+                        );
+                    }
+                }
                 history.features.push(mapped);
                 if operation(feature).get("both_sides").is_some() {
                     hole_sides::note(&mut history, before);
@@ -3482,6 +3796,7 @@ fn map_into(
             }
         }
         let measured = ctx.measured.take();
+        let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
         // the feature then splits) are not checkpoints.
@@ -3495,6 +3810,14 @@ fn map_into(
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {
                     history.measured.insert(id, kind);
+                }
+                if holes_unknown
+                    && matches!(
+                        emitted.get("type").and_then(Value::as_str),
+                        Some("extrude" | "revolve" | "sweep" | "coil" | "sheet_base")
+                    )
+                {
+                    history.holes_unknown.insert(id);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
@@ -3533,7 +3856,7 @@ fn map_into(
                     history.unconfirmed.insert(id);
                     history.only_bodies.insert(id, why);
                 }
-                if !imported_body && unsided_sheet(feature) {
+                if !imported_body && !side_read && unsided_sheet(feature) {
                     let thickness = sketch::number(operation(feature).get("thickness"));
                     history.unsided.insert(id, thickness.unwrap_or(0.0));
                 }
@@ -4048,6 +4371,11 @@ fn replay_for(
         return replay(history, steps, false);
     }
     replayed
+}
+
+/// Whether `mapped` is kept only if its result matches the source's.
+fn judged_by_result(mapped: &Mapped) -> bool {
+    matches!(mapped, Mapped::Feature(built) if built.get(extrude::BASE_FACE_RESULT).is_some())
 }
 
 /// Why a face extrude on an imported base is refused when no check of the source's result
@@ -4600,6 +4928,14 @@ fn prove_blend_inputs(
                         if let Some(angle) = fields.get("angle").and_then(Value::as_str) {
                             let flipped = revolve::negated(angle);
                             fields.insert("angle".to_owned(), json!(flipped));
+                        }
+                        let offered = fields
+                            .get(live::NAMES)
+                            .and_then(|names| names.get("angle"))
+                            .and_then(Value::as_str)
+                            .map(revolve::negated);
+                        if let Some(offered) = offered {
+                            live::offer(fields, "angle", offered);
                         }
                     }
                     let start = pending.face.as_ref().and_then(|face| face.mirrored_start);
@@ -6162,6 +6498,29 @@ fn unchanged_geometry(feature: &Value) -> bool {
         || (kind == "base_feature" && base::holds_none(definition)))
 }
 
+/// Whether `feature` can change the source's bodies, so that no earlier feature's state is
+/// the final one. The caller leaves sketches out: which rows are one depends on the target.
+fn builds_geometry(feature: &Value) -> bool {
+    let kind = kind(feature);
+    feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        && !unchanged_geometry(feature)
+        && !is_flat_pattern(feature)
+        && !construction_only(feature)
+        && !(kind.starts_with("datum")
+            || matches!(kind.as_str(), "tree_node" | "reference_image")
+            || is_assembly_feature(feature)
+            || helpers::is_helper(feature))
+}
+
+/// A flat-pattern record describes the flattened sheet; it changes no solid.
+fn is_flat_pattern(feature: &Value) -> bool {
+    operation_kind(feature) == Some("native")
+        && matches!(
+            operation(feature).get("kind").and_then(Value::as_str),
+            Some("FlatPattern" | "FlatPatternDefinition")
+        )
+}
+
 /// One source feature as a SolidCraft feature, or why it cannot be.
 /// CADIR supplies placed tessellations, rather than a separate mesh transform.
 fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
@@ -6400,7 +6759,7 @@ fn map_feature(
         Some("helical_sweep") => helix::map(feature, definition, ctx, report, preceding).map(Mapped::Feature),
         Some("primitive") => primitive::placed(feature, definition, ctx).map(Mapped::Feature),
         Some("block") => primitive::block(feature, definition, ctx).map(Mapped::Feature),
-        Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("shell") => shell::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
         Some("split_face") => modify::split_face(feature, definition, ctx, preceding).map(Mapped::Feature),
@@ -6452,7 +6811,7 @@ fn map_feature(
             hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
-        Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding),
+        Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding, report),
         Some("sheet_metal_base_flange") => {
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
         }
@@ -6460,7 +6819,7 @@ fn map_feature(
             sheet::contour_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
         }
         Some("sheet_metal_edge_flange") => {
-            sheet::edge_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
+            sheet::edge_flange(feature, definition, ctx, preceding, report).map(Mapped::Feature)
         }
         Some("sheet_fold") => {
             sheet::fold(feature, definition, ctx, preceding).map(Mapped::Feature)
@@ -6505,15 +6864,7 @@ fn map_feature(
         {
             Err("a Fusion body-state change has no resolved timeline position; not supported yet: cadmpeg must associate the trailing body states with their owning feature before this history can continue".to_owned())
         }
-        // A flat-pattern record describes the flattened sheet; it changes no solid.
-        Some("native")
-            if matches!(
-                definition.get("kind").and_then(Value::as_str),
-                Some("FlatPattern" | "FlatPatternDefinition")
-            ) =>
-        {
-            Ok(Mapped::Nothing)
-        }
+        Some("native") if is_flat_pattern(feature) => Ok(Mapped::Nothing),
         Some("native")
             if definition
                 .get("kind")
@@ -6806,6 +7157,9 @@ mod tests {
             "{missing}"
         );
         assert!(super::base_face_refusal(Ok(infer::Fit::Unknown)).is_some());
+        assert!(
+            super::base_face_refusal(Ok(infer::Fit::Exhausted("out of time".to_owned()))).is_some()
+        );
     }
 
     #[test]
@@ -7550,6 +7904,38 @@ mod tests {
         assert_eq!(equations[1]["y"], "Part_pitch");
         assert_eq!(history.features[1]["pitch"], "Part_pitch");
         assert_eq!(history.features[1]["turns"], "Part_pitch / 1 mm");
+    }
+
+    #[test]
+    fn a_sheet_rules_thickness_parameter_follows_assembly_renaming() {
+        let mut history = History {
+            params: vec![json!({"name":"gauge", "expr":"2 mm", "unit":"mm"})],
+            sheet_rules: vec![json!({"name":"Sheet 2 mm (gauge)", "thickness":"gauge"})],
+            features: vec![
+                json!({"id":1, "type":"sheet_base", "rule":"Sheet 2 mm (gauge)"}),
+                json!({"id":2, "type":"sheet_flange", "height":"gauge", "radius":"1 mm"}),
+            ],
+            ..History::default()
+        };
+        let mut taken = ["gauge".to_owned()].into_iter().collect();
+        history.relocate(10, 2, "Part", &mut taken);
+        assert_eq!(history.sheet_rules[0]["thickness"], "Part_gauge");
+        assert_eq!(history.sheet_rules[0]["name"], "Sheet 2 mm (Part_gauge)");
+        assert_eq!(history.features[0]["rule"], "Sheet 2 mm (Part_gauge)");
+        assert_eq!(history.features[1]["height"], "Part_gauge");
+        assert_eq!(history.features[1]["radius"], "1 mm");
+    }
+
+    #[test]
+    fn a_start_offset_parameter_follows_assembly_renaming() {
+        let mut history = History {
+            params: vec![json!({"name":"lift", "expr":"2 mm", "unit":"mm"})],
+            features: vec![json!({"id":1, "type":"extrude", "extent":{"start_offset":"-lift"}})],
+            ..History::default()
+        };
+        let mut taken = ["lift".to_owned()].into_iter().collect();
+        history.relocate(10, 2, "Part", &mut taken);
+        assert_eq!(history.features[0]["extent"]["start_offset"], "-Part_lift");
     }
 
     #[test]
@@ -8600,6 +8986,17 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_pattern_is_not_a_later_body_step() {
+        let row = |name: &str| {
+            json!({"definition": {"kind": "operation", "value":
+                {"kind": "native", "value": {"kind": name}}}})
+        };
+        assert!(!builds_geometry(&row("FlatPattern")));
+        assert!(!builds_geometry(&row("FlatPatternDefinition")));
+        assert!(builds_geometry(&row("FlatPatternSomethingElse")));
+    }
+
+    #[test]
     fn inventor_flat_patterns_stop_the_history() {
         // Without a proven no-op transition, this synthetic native flat-pattern
         // row stops history and names the feature in its plain-language refusal.
@@ -8839,6 +9236,11 @@ mod tests {
 
     #[test]
     fn a_shell_finds_a_face_of_the_extrude_mapped_before_it() {
+        let design = json!({"features": [{"id": "shell", "definition": {"operation":
+                {"kind": "shell", "value": {"thickness": {"kind": "one_side", "value":
+                    {"value": {"kind": "parameter", "value": "p"}}}}}}}],
+            "parameters": [{"id": "p", "value": {"kind": "number", "value": 1.0},
+                "kind": {"kind": "quantity", "value": {"length": 1}}}]});
         let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let entities: Vec<Value> = corners
             .iter()
@@ -8855,6 +9257,7 @@ mod tests {
             .collect();
         let source = json!({"sketches": [{"id": "a", "profiles": [ring]}],
             "sketch_entities": entities});
+        let creo = crate::testing::from_format("creo");
         let mut ctx = with_sketches(&source, &[("a", 1)]);
         let block = json!({"id": "block", "name": "Block"});
         let definition = json!({"profile": {"kind": "sketch", "value": "a"},
@@ -8874,9 +9277,119 @@ mod tests {
             &json!({"id": "shell", "name": "Shell"}),
             &definition,
             &mut ctx,
+            &[],
         )
         .unwrap();
         assert_eq!(row["faces"][0][2], 4.0);
+        assert_eq!(row["thickness"], "1 mm");
+
+        // The same shell, its thickness bound to a parameter the history writes.
+        ctx.source = Some(&creo);
+        ctx.design = &design;
+        ctx.params = BTreeMap::from([("p".to_owned(), "wall".to_owned())]);
+        let row = shell::map(
+            &json!({"id": "shell", "name": "Shell"}),
+            &definition,
+            &mut ctx,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(row["thickness"], "1 mm");
+        assert_eq!(row[live::NAMES]["thickness"], "wall");
+    }
+
+    /// A shell of a side face of a 10 mm square that a sketch extrudes 4 mm, before any step has
+    /// named a body. `beside` adds a second square, apart from the first, to the sketch, and
+    /// `later` the written steps between the extrude and the shell.
+    fn shell_of_an_unnamed_body(
+        format: &str,
+        beside: bool,
+        later: &[Value],
+    ) -> Result<Value, String> {
+        let mut entities = Vec::new();
+        let mut profiles = Vec::new();
+        for (square, left) in [0.0, 20.0]
+            .into_iter()
+            .take(1 + usize::from(beside))
+            .enumerate()
+        {
+            let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+            let mut ring = Vec::new();
+            for (i, (a, b)) in corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .enumerate()
+            {
+                let id = format!("side{square}{i}");
+                ring.push(json!({"entity": id}));
+                entities.push(json!({"id": id, "sketch": "a", "construction": false,
+                    "geometry": {"kind": "line", "start": {"u": a[0] + left, "v": a[1]},
+                        "end": {"u": b[0] + left, "v": b[1]}}}));
+            }
+            profiles.push(json!(ring));
+        }
+        let source = json!({"sketches": [{"id": "a", "profiles": profiles}],
+            "sketch_entities": entities});
+        let model = crate::testing::from_format(format);
+        let mut ctx = with_sketches(&source, &[("a", 1)]);
+        let definition = json!({"profile": {"kind": "sketch", "value": "a"},
+            "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+            "extent": {"kind": "one_sided",
+                "side": {"termination": {"kind": "blind", "length": 4.0}}},
+            "op": "new_body"});
+        let block = extrude::map(
+            &json!({"id": "block", "name": "Block"}),
+            &definition,
+            &mut ctx,
+            &[],
+        )
+        .unwrap();
+        assert!(ctx.unnamed_bodies && ctx.named_bodies.is_empty());
+        ctx.feature_ids
+            .insert("block".to_owned(), block["id"].as_u64().unwrap());
+        ctx.source = Some(&model);
+        let mut preceding = vec![json!({"id": 1, "type": "sketch"}), block];
+        preceding.extend(later.iter().cloned());
+        let side = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let definition = json!({"thickness": 1.0, "outward": false,
+            "removed_faces": {"kind": "produced", "value": {"feature": "block",
+                "surfaces": [side], "reach": 0.0, "square_only": false}}});
+        shell::map(
+            &json!({"id": "shell", "name": "Shell"}),
+            &definition,
+            &mut ctx,
+            &preceding,
+        )
+    }
+
+    #[test]
+    fn a_creo_shell_after_one_extrude_needs_no_body_name() {
+        let edge = json!({"id": 90, "type": "fillet"});
+        for later in [vec![], vec![json!({"id": 91, "type": "sketch"}), edge]] {
+            let row = shell_of_an_unnamed_body("creo", false, &later).unwrap();
+            assert_eq!(row["faces"], json!([[0.0, 5.0, 2.0]]));
+            assert_eq!(row["direction"], "inside");
+            // SolidCraft takes the only body there is.
+            assert!(row.get("body").is_none());
+        }
+    }
+
+    #[test]
+    fn a_shell_that_could_mean_another_body_is_refused() {
+        let refused = Err("its shell target is not a unique earlier named body".to_owned());
+        // Another format states the bodies its steps make; one it leaves out stays unread.
+        assert_eq!(shell_of_an_unnamed_body("f3d", false, &[]), refused);
+        // Two squares apart make two bodies.
+        assert_eq!(shell_of_an_unnamed_body("creo", true, &[]), refused);
+        for step in [
+            json!({"id": 90, "type": "extrude", "operation": "new_body"}),
+            json!({"id": 90, "type": "extrude", "operation": "cut"}),
+            json!({"id": 90, "type": "import"}),
+            json!({"id": 90, "type": "mirror"}),
+        ] {
+            assert_eq!(shell_of_an_unnamed_body("creo", false, &[step]), refused);
+        }
     }
 
     #[test]
@@ -8942,6 +9455,40 @@ mod tests {
         assert!(joined.first_unproven_side(Some(&[placed(1.0)])).is_some());
         // An unverified complete history with such a sheet stays behind the original.
         assert!(crate::SolidCraftWriter::new().keep_unverified_history_hidden(&right));
+    }
+
+    #[test]
+    fn a_whole_onshape_sketch_of_separate_outlines_needs_no_confirmation() {
+        let circle = |id: &str, sketch: &str, u: f64, radius: f64| {
+            json!({"id": id, "sketch": sketch, "construction": false, "geometry": {
+                "kind": "circle", "center": {"u": u, "v": 0.0}, "radius": radius}})
+        };
+        let model = json!({
+            "sketches": [
+                {"id": "apart", "profiles": [[{"entity": "a", "reversed": false}], [{"entity": "b", "reversed": false}]]},
+                {"id": "nested", "profiles": [[{"entity": "c", "reversed": false}], [{"entity": "d", "reversed": false}]]},
+            ],
+            "sketch_entities": [
+                circle("a", "apart", 0.0, 5.0), circle("b", "apart", 20.0, 5.0),
+                circle("c", "nested", 0.0, 5.0), circle("d", "nested", 0.0, 2.0),
+            ],
+        });
+        let ctx = Context::testing(&model);
+        let waits = |codec: &str, sketch: &str| {
+            let mut whole = feature(
+                1,
+                0,
+                "Extrude",
+                json!({"kind": "extrude", "value": {
+                    "profile": {"kind": "planar", "value": {"kind": "sketch", "value": sketch}}
+                }}),
+            );
+            whole["id"] = json!(format!("{codec}:model:feature#1"));
+            whole_of_several(&whole, &ctx)
+        };
+        assert!(!waits("onshape", "apart"));
+        assert!(waits("onshape", "nested"));
+        assert!(waits("f3d", "apart"));
     }
 
     #[test]

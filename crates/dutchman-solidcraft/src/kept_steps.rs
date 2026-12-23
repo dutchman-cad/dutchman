@@ -4,7 +4,8 @@
 //! The first step that rests on an assumption is the suspect, but the error may as well lie
 //! before it. So the steps before it stay only where the bodies they leave match the original's.
 //! A body that a left-out step changes can't be compared: the original holds it only as that
-//! later step left it. Its steps are left out too.
+//! later step left it. Its steps are left out too, unless the body already matches one of the
+//! original's: then the later step was meant for another body.
 use super::*;
 use crate::verify::finished::{self, Body};
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,7 +100,12 @@ impl SolidCraftWriter {
         let original = measure(history, Live::Original)?;
         let changed: BTreeSet<String> = left
             .iter()
-            .filter(|(name, body)| !whole.get(*name).is_some_and(|other| body.unchanged(other)))
+            .filter(|(name, body)| {
+                // A body that is already a finished one was compared, whatever the assumed step
+                // does to it here: that step belongs to another body.
+                !whole.get(*name).is_some_and(|other| body.unchanged(other))
+                    && finished::all_match([*body], &original).is_err()
+            })
             .map(|(name, _)| name.clone())
             .collect();
         if changed.len() == left.len() {

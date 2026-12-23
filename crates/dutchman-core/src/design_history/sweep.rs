@@ -15,7 +15,7 @@ pub(super) fn project(
     if let Some(result) = super::helix::sweep(operation, feature, plan, _sketches, _binder) {
         return result;
     }
-    native_options(operation)?;
+    let several_allowed = native_options(operation)?;
     let sketches_rows: Vec<Value> = super::json::rows(plan.design, "sketches")
         .chain(super::json::rows(plan.design, "spatial_sketches"))
         .cloned()
@@ -54,13 +54,11 @@ pub(super) fn project(
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
     let (mut normalized, scope) = scoped(operation, feature, plan)?;
-    if let Some(output) = normalized.get("output").cloned() {
-        if let Some(fields) = normalized.as_object_mut() {
-            fields.insert(
-                "output".into(),
-                super::ops::first_body_output(&output, feature, plan),
-            );
-        }
+    // The body form comes first: the proof of a first body needs a stated solid.
+    let unstated_body = settle_unstated_body(&mut normalized, plan);
+    if let Some(output) = normalized.get_mut("output") {
+        let first = super::ops::first_body_output(output, feature, plan);
+        *output = super::ops::settle_sole_body(&first, feature, plan);
     }
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
@@ -89,6 +87,17 @@ pub(super) fn project(
     if let Some(section) = section {
         if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
             shape.insert("section".into(), section);
+        }
+    }
+    // The option only admits a profile of several faces, so with one face it changes nothing.
+    if several_allowed {
+        let section = row.pointer("/shape/section");
+        let one = section.and_then(kind) == Some("generated")
+            || section
+                .and_then(|section| section.pointer("/value/value"))
+                .is_some_and(|profile| _sketches.one_face(profile));
+        if !one {
+            return Err("its profile is not proved to be a single face, and a sweep of several faces (AllowMultiFace) is not supported yet".into());
         }
     }
     let mut dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
@@ -141,6 +150,21 @@ pub(super) fn project(
     }
     dependencies.sort();
     dependencies.dedup();
+    held_sections(
+        operation,
+        &entities,
+        &["section", "path"],
+        "its sweep holds a sketch that neither its section nor its path names",
+    )?;
+    if let Some(fields) = row.as_object_mut() {
+        let names = creo_option_names(operation);
+        if !names.is_empty() {
+            fields.insert("native_option_names".into(), json!(names));
+        }
+        if unstated_body {
+            fields.insert("unstated_body".into(), json!(true));
+        }
+    }
     Ok((
         json!({"kind":"sweep","value":row.get("kind").map_or_else(|| row.clone(), |_| { let mut r = row.clone(); if let Some(o) = r.as_object_mut() { o.remove("kind"); } r })}),
         dependencies,
@@ -487,7 +511,35 @@ fn generated_section(operation: &Value, binder: &Binder<'_>) -> Result<Value, St
     Ok(json!({"kind":"generated","value":{"kind":"circle","diameter":binder.number(diameter)?}}))
 }
 
-fn native_options(op: &Value) -> Result<(), String> {
+/// Why a sweep stops when the Onshape reader's note names a setting it did not read that shapes
+/// the solid. The typed sweep has no field for it, so it would be rebuilt without it.
+pub(crate) fn unread_control(detail: &str, feature: &Value) -> Option<&'static str> {
+    let operation = feature.pointer("/definition/operation")?;
+    if kind(operation) != Some("sweep") {
+        return None;
+    }
+    let parameter = detail.strip_prefix("parameter ")?.split(' ').next()?;
+    match parameter {
+        "hasTwist" => Some("it twists its profile along the path, which is not supported yet"),
+        "extendToFullPath" => Some("it extends along the full path, which is not supported yet"),
+        "trimEnds" => Some("it trims its ends, which is not supported yet"),
+        // A profile that keeps one orientation already states this.
+        "keepProfileOrientation"
+            if operation
+                .pointer("/value/controls/orientation/kind")
+                .and_then(Value::as_str)
+                != Some("fixed") =>
+        {
+            Some("it keeps its profile's orientation in a form that is not supported yet")
+        }
+        _ => None,
+    }
+}
+
+/// Refuses every stated source option that would change the sweep. Returns whether
+/// `AllowMultiFace` is stated, which the caller settles against the profile.
+fn native_options(op: &Value) -> Result<bool, String> {
+    let mut several_allowed = false;
     for arena in ["native_options", "source_settings"] {
         let options = op
             .get(arena)
@@ -495,6 +547,9 @@ fn native_options(op: &Value) -> Result<(), String> {
             .ok_or("its sweep options are unreadable")?;
         for (key, option) in options {
             if arena == "source_settings" && super::json::records_dependencies(key) {
+                continue;
+            }
+            if creo_record(arena, key, option) {
                 continue;
             }
             let value = option
@@ -516,6 +571,10 @@ fn native_options(op: &Value) -> Result<(), String> {
                     Some("interpolation") => Some("sweeps with native smooth section interpolation are not mapped yet"),
                     _ => return Err("its sweep section interpolation is not supported yet".into()),
                 },
+                "fcstd:AllowMultiFace" if value.is_boolean() => {
+                    several_allowed = true;
+                    None
+                }
                 _ => return Err(format!("its sweep option {key} is not supported yet")),
             };
             if let Some(reason) = refusal {
@@ -523,7 +582,110 @@ fn native_options(op: &Value) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    Ok(several_allowed)
+}
+
+/// Whether an option of a Creo feature records the rows it was read from and states no
+/// operand: record classes, parent features, the generated entities, the sketches the feature
+/// holds (checked by [`held_sections`]), and the stored recipe name.
+pub(super) fn creo_record(arena: &str, key: &str, option: &Value) -> bool {
+    match arena {
+        "native_options" => matches!(
+            key,
+            "creo:schema_class"
+                | "creo:row_classes"
+                | "creo:parents"
+                | "creo:parent_feature_ids"
+                | "creo:generated_entities"
+                | "creo:section"
+        ),
+        "source_settings" => {
+            key == "creo:recipe"
+                && kind(option) == Some("text")
+                && option
+                    .get("value")
+                    .and_then(super::json::literal)
+                    .is_some_and(Value::is_string)
+        }
+        _ => false,
+    }
+}
+
+/// The keys [`creo_record`] accepts on `operation`, which the sweep is written without.
+fn creo_option_names(operation: &Value) -> Vec<&str> {
+    ["native_options", "source_settings"]
+        .into_iter()
+        .filter_map(|arena| Some((arena, operation.get(arena)?.as_object()?)))
+        .flat_map(|(arena, options)| {
+            options
+                .iter()
+                .filter(move |(key, option)| creo_record(arena, key, option))
+                .map(|(key, _)| key.as_str())
+        })
+        .collect()
+}
+
+/// Refuses a Creo sweep or loft that holds a sketch which none of its `operands` names,
+/// since that sketch may be a further section.
+pub(super) fn held_sections(
+    operation: &Value,
+    entities: &BTreeMap<&str, &Value>,
+    operands: &[&str],
+    refusal: &str,
+) -> Result<(), String> {
+    let Some(held) = operation.pointer("/native_options/creo:section") else {
+        return Ok(());
+    };
+    let mut names = Vec::new();
+    for operand in operands {
+        if let Some(value) = operation.get(operand) {
+            crate::assembly::strings(value, &mut names);
+        }
+    }
+    let named: BTreeSet<&str> = names
+        .into_iter()
+        .flat_map(|name| {
+            let sketch = entities.get(name).and_then(|row| text(row, "sketch"));
+            [Some(name), sketch]
+        })
+        .flatten()
+        .collect();
+    let all_named = held
+        .pointer("/value/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| {
+            picks.iter().all(|pick| {
+                pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch")
+                    && pick
+                        .pointer("/target/value")
+                        .and_then(Value::as_str)
+                        .is_some_and(|sketch| named.contains(sketch))
+            })
+        });
+    if all_named {
+        Ok(())
+    } else {
+        Err(refusal.into())
+    }
+}
+
+/// States a solid for a sweep or loft whose source states no body form, when every body the
+/// source saved is a solid. The writer then keeps the history only if the rebuilt geometry
+/// matches. Returns whether it did.
+pub(super) fn settle_unstated_body(operation: &mut Value, plan: &Plan) -> bool {
+    plan.saved_solids_only && state_solid(operation)
+}
+
+/// Writes a solid body form where the output states none.
+fn state_solid(operation: &mut Value) -> bool {
+    let Some(output) = operation.get_mut("output").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    if output.get("body").is_some_and(|body| !body.is_null()) {
+        return false;
+    }
+    output.insert("body".into(), json!({"kind": "solid"}));
+    true
 }
 
 /// Project explicit, unoriented bodies at the feature input. "All" omits the
@@ -926,5 +1088,75 @@ mod all_target_tests {
             targets(&json!({"kind":"native"})).unwrap_err(),
             "its sweep target form is not supported yet"
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod creo_record_tests {
+    use super::*;
+
+    fn text_option(value: &str) -> Value {
+        json!({"kind":"text","value":{"kind":"literal","value":value}})
+    }
+
+    fn operation(held: &str) -> Value {
+        let pick =
+            |kind: &str, id: &str| json!({"picks":{"value":[{"target":{"kind":kind,"value":id}}]}});
+        json!({"section":pick("sketch","profile"),"path":pick("sketch_entity","line"),
+            "native_options":{
+                "creo:generated_entities":{"kind":"list","value":[]},
+                "creo:section":{"kind":"ordered_selection","value":pick("sketch",held)}},
+            "source_settings":{"creo:recipe":text_option("featvarswp")}})
+    }
+
+    #[test]
+    fn creo_row_records_are_accepted_and_named() {
+        let op = operation("profile");
+        native_options(&op).unwrap();
+        assert_eq!(
+            creo_option_names(&op),
+            ["creo:generated_entities", "creo:section", "creo:recipe"]
+        );
+    }
+
+    #[test]
+    fn another_creo_option_or_recipe_form_is_refused() {
+        let mut other = operation("profile");
+        other["native_options"]["creo:revolution_extent"] = text_option("full_turn");
+        assert!(native_options(&other)
+            .unwrap_err()
+            .contains("creo:revolution_extent"));
+        let mut recipe = operation("profile");
+        recipe["source_settings"]["creo:recipe"] =
+            json!({"kind":"integer","value":{"kind":"literal","value":1}});
+        assert!(native_options(&recipe).unwrap_err().contains("creo:recipe"));
+    }
+
+    #[test]
+    fn a_held_sketch_must_be_the_section_or_the_path() {
+        let line = json!({"id":"line","sketch":"rail"});
+        let entities = BTreeMap::from([("line", &line)]);
+        let check = |operation: &Value| {
+            held_sections(operation, &entities, &["section", "path"], "refused")
+        };
+        for held in ["profile", "rail"] {
+            check(&operation(held)).unwrap();
+        }
+        assert_eq!(check(&operation("third")).unwrap_err(), "refused");
+        let mut unread = operation("profile");
+        unread["native_options"]["creo:section"] = json!({"kind":"ordered_selection","value":{}});
+        assert!(check(&unread).is_err());
+    }
+
+    #[test]
+    fn only_an_unstated_body_form_becomes_solid() {
+        let mut unstated = json!({"output":{"boolean":{"kind":"new_body"}}});
+        assert!(state_solid(&mut unstated));
+        assert_eq!(unstated["output"]["body"], json!({"kind":"solid"}));
+        let mut sheet = json!({"output":{"body":{"kind":"sheet"}}});
+        assert!(!state_solid(&mut sheet));
+        assert_eq!(sheet["output"]["body"], json!({"kind":"sheet"}));
+        assert!(!state_solid(&mut json!({})));
     }
 }

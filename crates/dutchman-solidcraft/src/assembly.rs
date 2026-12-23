@@ -1043,6 +1043,7 @@ pub(crate) fn prepare_history(
                 step,
                 progress,
                 stored,
+                search: None,
             },
             progress,
             &losses,
@@ -1079,6 +1080,9 @@ pub(crate) fn prepare_history(
             part_report = notes;
             checked = Some(verify::Outcome::Matches);
         }
+    }
+    if writer.stop_unverified_holes(part, &mut mapping, checked.as_ref(), stored, step) {
+        checked = None;
     }
     writer.measure_states(&mut mapping, checked.as_ref(), stored, part);
     // The check of the kept steps and the import check share an evaluation of the same bytes.
@@ -1568,6 +1572,8 @@ impl Builder<'_> {
     /// SolidCraft solver closes A * motion * facing = B at those placements.
     fn joints(&mut self, assembly: &Assembly, top: &[Option<u64>]) -> Vec<Value> {
         let mut out = Vec::new();
+        // The joints the source suppresses. They hold nothing.
+        let mut off = BTreeSet::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for joint in &assembly.joints {
             let (Some((a, _)), Some((b, _))) =
@@ -1593,7 +1599,11 @@ impl Builder<'_> {
                     json!([angle]),
                     json!([limits.map(|(min, max)| [min, max])]),
                 ),
-                Motion::Slider { distance } => ("slider", json!([distance]), json!([null])),
+                Motion::Slider { distance, limits } => (
+                    "slider",
+                    json!([distance]),
+                    json!([limits.map(|(min, max)| [min, max])]),
+                ),
             };
             let (a_frame, b_frame) = (joint.frame_a, joint.frame_b);
             let id = self.id();
@@ -1613,6 +1623,9 @@ impl Builder<'_> {
             if let (true, Some(fields)) = (joint.suppressed, row.as_object_mut()) {
                 fields.insert("suppressed".to_owned(), json!(true));
             }
+            if joint.suppressed && !joint.conflicting {
+                off.insert(out.len());
+            }
             out.push(row);
         }
         self.report.set_joints(
@@ -1621,7 +1634,13 @@ impl Builder<'_> {
                 .map(|(kind, n)| ((*kind).to_owned(), u64::try_from(*n).unwrap_or(u64::MAX)))
                 .collect(),
         );
-        self.ground(&out);
+        let holding: Vec<&Value> = out
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !off.contains(index))
+            .map(|(_, row)| row)
+            .collect();
+        self.ground(&holding);
         if !out.is_empty() {
             let kinds: Vec<String> = counts
                 .iter()
@@ -1631,9 +1650,17 @@ impl Builder<'_> {
                 Severity::Info,
                 "joints",
                 format!(
-                    "{} {word_joint} written as built ({}), holding their parts as placed",
+                    "{} {word_joint} written as built ({}), holding their parts as placed{}",
                     out.len(),
                     kinds.join(", "),
+                    if off.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "; {} suppressed in the original file, holding nothing",
+                            off.len()
+                        )
+                    },
                     word_joint = if out.len() == 1 { "joint" } else { "joints" }
                 ),
             );
@@ -1659,10 +1686,12 @@ impl Builder<'_> {
     }
 
     /// Grounds one occurrence in each set of occurrences the joints tie together but none
-    /// ties to the design: the second side of the set's first joint, the side a joint moves
-    /// the other towards. A source that grounds nothing leaves SolidCraft's solver free to
-    /// move the whole set; holding that side keeps every part where the source places it.
-    fn ground(&mut self, joints: &[Value]) {
+    /// ties to the design and none of which is held already: the second side of the set's
+    /// first joint, the side a joint moves the other towards. A source that grounds nothing
+    /// leaves SolidCraft's solver free to move the whole set; holding that side keeps every
+    /// part where the source places it. `joints` leaves out those the source suppresses,
+    /// which tie nothing together.
+    fn ground(&mut self, joints: &[&Value]) {
         let side = |row: &Value, key: &str| row.pointer(&format!("/{key}/occurrence"))?.as_u64();
         // Union-find over the occurrences the joints name, 0 being the design.
         let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
@@ -1690,7 +1719,15 @@ impl Builder<'_> {
                 parent.insert(join, keep);
             }
         }
-        let mut grounded = BTreeSet::new();
+        // A set the source holds a part of already is held.
+        let mut grounded: BTreeSet<u64> = self
+            .occurrences
+            .iter()
+            .filter(|row| row.get("grounded").and_then(Value::as_bool) == Some(true))
+            .filter_map(|row| row.get("id").and_then(Value::as_u64))
+            .filter(|id| parent.contains_key(id))
+            .map(|id| root(&parent, id))
+            .collect();
         for row in joints {
             let (Some(a), Some(b)) = (side(row, "a"), side(row, "b")) else {
                 continue;
@@ -2164,6 +2201,8 @@ impl Builder<'_> {
                 .map(|body| (component, body.clone())),
         );
         self.next_id = history.next_id;
+        // No replay compares an assembly part's names, so its numbers stay.
+        history::drop_names(&mut history.features);
         debug_assert_eq!(
             history::order::forward(&history.features),
             None,
@@ -2439,10 +2478,20 @@ fn retain_unassigned_rows(
             .and_then(|feature| feature.get("suppressed"))
             .and_then(|state| state.get("value").unwrap_or(state).as_bool())
             == Some(true);
+        // The occurrences hold where components are, whether or not the source's own step for a
+        // placement is resolved.
+        let places = kind == "place"
+            || (kind == "unresolved"
+                && stated
+                    .and_then(|feature| feature.pointer("/definition/operation/value/family"))
+                    .and_then(Value::as_str)
+                    == Some("place"));
         let (status, reason) = if suppressed {
             (FeatureStatus::LeftOut, "suppressed in the source")
         } else if matches!(kind, "sketch" | "spatial_sketch" | "datum") {
             (FeatureStatus::NotNeeded, "no rebuilt step uses it")
+        } else if places {
+            (FeatureStatus::NotNeeded, "changes no shape")
         } else if let Some(stated) = history::shapeless(row) {
             stated
         } else {
@@ -3202,6 +3251,11 @@ mod feature_history_accounting_tests {
             ),
             ("Suppressed shape", native("test:Fillet"), true),
             ("Placement", native("f3d:Position"), false),
+            (
+                "Component Insert",
+                json!({"kind":"unresolved","value":{"family":"place","native_options":{},"source_settings":{}}}),
+                false,
+            ),
         ];
         let members: Vec<_> = (1..=steps.len())
             .map(|n| json!({"kind":"feature","value":id(n)}))
@@ -3243,6 +3297,7 @@ mod feature_history_accounting_tests {
         assert!(shape.reason.as_deref().unwrap().contains("no stored state"));
         assert_eq!(row("Unused sketch").status, FeatureStatus::NotNeeded);
         assert_eq!(row("Suppressed shape").status, FeatureStatus::LeftOut);
+        assert_eq!(row("Component Insert").status, FeatureStatus::NotNeeded);
         assert!(blocked_since(&rows, 0));
         // Only a shape step leaves the history incomplete.
         assert!(!blocked_since(&rows, 1));

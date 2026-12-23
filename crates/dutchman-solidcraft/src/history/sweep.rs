@@ -54,7 +54,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let drawn = if generated {
         None
     } else {
-        let (sketch_id, profiles) = profile(section.get("value"), ctx)?;
+        let (sketch_id, mut profiles) = profile(section.get("value"), ctx)?;
+        if !surface {
+            let reference = section.get("value").map(super::profile::planar);
+            super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
+        }
         let sketch = ctx
             .sketches
             .get(&sketch_id)
@@ -105,7 +109,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             return Err("a circular section along the curves of several sketches is not mapped yet; draw the section in a sketch".to_owned());
         }
         if !crate::VersionGate::CrossSketchPath.supported(ctx.target_version) {
-            return Err("sweep paths across several sketches need SolidCraft 0.45 or newer; choose a newer target to keep this feature editable".to_owned());
+            return Err("sweep paths across several sketches need SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".to_owned());
         }
         let (sketch, path) = chain(definition.pointer("/path/value"), ctx)?;
         (Some(sketch), path, None)
@@ -261,6 +265,9 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         None => (path_sketch, path),
     };
+    // Unread source options or an unstated body form: only a matching replay proves the sweep.
+    ctx.native_loft_replay_required |= definition.get("native_option_names").is_some()
+        || definition.get("unstated_body").is_some();
     let id = ctx.id();
     ctx.builds = true;
     let mut out = plain(

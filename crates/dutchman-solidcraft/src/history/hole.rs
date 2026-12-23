@@ -289,10 +289,17 @@ pub(crate) fn map(
         depth = None;
         ends_at_point = true;
     }
+    // A kept open side removes nothing. That is the source's hole only where the source
+    // states the direction.
+    if direction_assumed(definition) && keeps_open_side(points.as_ref()) {
+        return Err(UNCONFIRMED_OPEN_SIDE.to_owned());
+    }
     if definition.get("taper_angle").is_some_and(|t| !t.is_null()) {
         return Err("a tapered hole is not mapped yet".to_owned());
     }
 
+    // Without a finished check, an unconfirmed direction stays beside the original.
+    ctx.native_loft_replay_required |= direction_assumed(definition);
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
@@ -405,6 +412,22 @@ pub(crate) fn map(
         report.push(Severity::Degraded, describe(feature), note);
     }
     Ok(out)
+}
+
+const UNCONFIRMED_OPEN_SIDE: &str = "its drilling direction is not confirmed by the file, and as \
+                                     read it points away from the body and would remove nothing";
+
+/// Whether nothing in the file confirms the sense the hole drills in.
+fn direction_assumed(definition: &Value) -> bool {
+    definition.get("direction_assumed").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether sketch locations are flipped to the side away from the body.
+fn keeps_open_side(points: Option<&Value>) -> bool {
+    points
+        .and_then(|points| points.get("flip"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 /// Where a hole ends: the depth of its bore to the shoulder, and how it is written, as a depth
@@ -1092,6 +1115,10 @@ fn spatial_placements(
     }
     let mut entries = Vec::new();
     let mut single = definition.clone();
+    // Each placement is read alone. The sketch it may add for its own side is dropped, as
+    // one sketch of all the locations replaces it, but the side it found still counts.
+    let sketches = ctx.extra.len();
+    let mut open_side = false;
     for item in placements {
         // An axis takes its side from the entry face, as a single one does.
         if !matches!(
@@ -1103,8 +1130,13 @@ fn spatial_placements(
         *single
             .get_mut("placements")
             .ok_or("its placements are missing")? = json!([item]);
-        let (position, direction, _) = placement(feature, &single, ctx)?;
+        let (position, direction, points) = placement(feature, &single, ctx)?;
+        open_side |= keeps_open_side(points.as_ref());
         entries.push((position, direction));
+    }
+    ctx.extra.truncate(sketches);
+    if open_side && direction_assumed(definition) {
+        return Err(UNCONFIRMED_OPEN_SIDE.to_owned());
     }
     let &(origin, direction) = entries.first().ok_or("its placements are missing")?;
     // Match an entry sketch's outward-facing normal; drilling runs against it.
@@ -3151,7 +3183,7 @@ mod tests {
     fn whole_sketch_caps_need_no_stored_regions_but_need_every_edge() {
         for (duplicate, selected) in [(false, false), (true, false), (false, true), (true, true)] {
             let ids = ["a", "b", "c", "d"];
-            let entities: Vec<_> = ids
+            let mut entities: Vec<_> = ids
                 .iter()
                 .map(|id| {
                     json!({
@@ -3160,6 +3192,13 @@ mod tests {
                     })
                 })
                 .collect();
+            // Some sources keep a line's end points as rows of their own, with no curve.
+            for id in ["a-start", "a-end"] {
+                entities.push(json!({
+                    "id": id, "sketch": "s", "construction": false,
+                    "geometry": {"kind": "point"}
+                }));
+            }
             let mut model = json!({
                 "features": [{"id":"base", "ordinal":0, "definition":{
                     "kind":"operation", "value":{"kind":"extrude", "value":{
@@ -3186,6 +3225,8 @@ mod tests {
                 ("p3".to_owned(), [0.0, 10.0]),
             ];
             mapped.shapes.clear();
+            mapped.shapes.insert("a-start".to_owned(), Shape::Point(0));
+            mapped.shapes.insert("a-end".to_owned(), Shape::Point(1));
             for (i, id) in ids.iter().enumerate() {
                 let start = if duplicate && i == 3 { 0 } else { i };
                 mapped.shapes.insert(
@@ -3239,8 +3280,13 @@ mod tests {
     }
 
     fn on_datum(extra: Value, target: &str) -> (Result<Value, String>, usize) {
-        let model = json!({});
-        let mut ctx = Context::testing(&model);
+        on_datum_over(&json!({}), extra, target)
+    }
+
+    fn on_datum_over(model: &Value, extra: Value, target: &str) -> (Result<Value, String>, usize) {
+        let mut ctx = Context::testing(model);
+        ctx.feature_names
+            .insert("box".to_owned(), "Box1".to_owned());
         ctx.target_version = target.parse().unwrap();
         ctx.planes.insert(
             "plane".to_owned(),
@@ -3260,7 +3306,7 @@ mod tests {
             definition[key] = value.clone();
         }
         let mapped = map(
-            &json!({"name": "Hole"}),
+            &json!({"name": "Hole", "ordinal": 1}),
             &definition,
             &mut ctx,
             &mut Report::default(),
@@ -3287,14 +3333,44 @@ mod tests {
         }
     }
 
+    /// A 10 mm box at the origin whose top face, `entry`, is stored with its boundary.
+    fn box_with_top_face() -> Value {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let row = |kind: &str, n: usize| format!("{kind}{n}");
+        let each = |build: &dyn Fn(usize) -> Value| (0..4).map(build).collect::<Vec<_>>();
+        json!({
+            "features": [{"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}}],
+            "faces": [{"id": "entry", "surface": "top", "sense": "forward",
+                "loops": {"loops": ["rim"]}}],
+            "surfaces": [{"id": "top", "geometry": {"kind": "solved", "value": {"kind": "plane",
+                "origin": {"x": 0.0, "y": 0.0, "z": 10.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}],
+            "loops": [{"id": "rim", "boundary": {"coedges": each(&|n| json!(row("coedge", n)))}}],
+            "coedges": each(&|n| json!({"id": row("coedge", n), "edge": row("edge", n),
+                "sense": "forward"})),
+            "edges": each(&|n| json!({"id": row("edge", n), "carrier": {"curve": "straight"},
+                "ends": {"start": row("vertex", n), "end": row("vertex", (n + 1) % 4)}})),
+            "curves": [{"id": "straight", "geometry": {"kind": "solved",
+                "value": {"kind": "line"}}}],
+            "vertices": each(&|n| json!({"id": row("vertex", n), "point": row("point", n)})),
+            "points": corners.iter().enumerate().map(|(n, [x, y])| json!({"id": row("point", n),
+                "position": {"x": x, "y": y, "z": 10.0}})).collect::<Vec<_>>(),
+        })
+    }
+
     #[test]
     fn a_picked_entry_face_does_not_replace_the_end_of_a_hole_from_a_datum() {
         let face = json!({"face": {"kind": "faces", "value": ["entry"]}});
+        let model = box_with_top_face();
         // The picked face keeps the stated position, so the hole ends 6 below z = 10.
-        let mapped = on_datum(face.clone(), "0.60.0").0.unwrap();
+        let mapped = on_datum_over(&model, face.clone(), "0.60.0").0.unwrap();
         assert!(mapped.get("depth").is_none(), "{mapped}");
         assert_eq!(mapped["to"], json!([3.0, 4.0, 4.0]));
-        assert!(on_datum(face, "0.59.0")
+        assert!(on_datum_over(&model, face, "0.59.0")
             .0
             .unwrap_err()
             .contains("preserve its end position"));
@@ -3510,6 +3586,80 @@ mod tests {
                 assert_eq!(out["points"]["flip"], true);
             } else {
                 assert!(out.get("points").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn an_assumed_direction_never_keeps_the_open_side() {
+        for (z, outward) in [(1.0, true), (-1.0, false)] {
+            let directed = hole(json!({"direction_assumed": true,
+                "placements": [{"kind": "directed",
+                    "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+                    "direction": {"x": 0.0, "y": 0.0, "z": z}}]}));
+            let model = json!({"features": [
+                {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                    "kind": "block", "value": {"op": "new_body",
+                        "dimensions": [10.0, 10.0, 10.0],
+                        "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                      [0.0, 0.0, 1.0, 0.0]]}}}},
+            ]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.60.0".parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            ctx.sketches.insert("s".to_owned(), sketch());
+            let out = map(
+                &json!({"name": "Hole", "ordinal": 2}),
+                &directed,
+                &mut ctx,
+                &mut Report::default(),
+            );
+            if outward {
+                assert!(out.unwrap_err().contains("would remove nothing"));
+            } else {
+                assert!(out.unwrap().get("points").is_none());
+                // Only a finished comparison may show this hole as the model.
+                assert!(ctx.native_loft_replay_required);
+            }
+        }
+    }
+
+    #[test]
+    fn an_assumed_direction_never_keeps_the_open_side_at_several_placements() {
+        let model = json!({"features": [
+            {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body",
+                    "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}},
+        ]});
+        for (assumed, z, refused) in [(true, 1.0, true), (true, -1.0, false), (false, 1.0, false)] {
+            let placements: Vec<_> = [3.0, 6.0]
+                .into_iter()
+                .map(|x| {
+                    json!({"kind": "directed", "position": {"x": x, "y": 4.0, "z": 10.0},
+                        "direction": {"x": 0.0, "y": 0.0, "z": z}})
+                })
+                .collect();
+            let definition = hole(json!({"profile": null, "direction_assumed": assumed,
+                "placements": placements}));
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.60.0".parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            let out = map(
+                &json!({"name": "Hole", "ordinal": 2}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            );
+            if refused {
+                assert!(out.unwrap_err().contains("would remove nothing"));
+            } else {
+                assert!(out.is_ok(), "{out:?}");
+                // The one sketch of both locations.
+                assert_eq!(ctx.extra.len(), 1);
             }
         }
     }

@@ -39,6 +39,9 @@ no stored body between the steps. Dutchman follows those bodies through the time
   and so do open profile and outside cuts.
 - A body that a later step joined to another one is followed to the joined body. Choosing the
   joined body beside a third one is not supported yet.
+- When the stored shape before the step holds several bodies, each picked body is named by the one
+  earlier step whose stored result lists it and that did not have it before. With no such step, or
+  with more than one, the history stops.
 - Copies that a pattern or mirror made of the only body count as that body, and the Info code
   `design-history/target-with-copies` says so.
 - When the design does not state what an earlier step does to the bodies, the history stops at
@@ -91,7 +94,8 @@ subset is imported.
     0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
     when that face contains the hole's boundary and placements;
     a hole that names only some of the bodies, on SolidCraft 0.60 or newer;
-  - sweeps, lofts, and coils;
+  - sweeps, lofts, and coils; a coil of hollow round section that makes a new body becomes two
+    features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer;
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
     booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
@@ -289,7 +293,7 @@ refuses the choice rather than failing the replay):
 
 | Proof | Allowed difference |
 |---|---|
-| Fillet and chamfer input edge | Exactly one rebuilt edge passes through the edge midpoint within 1e-6 mm, with ends and length within 1e-6 (of the larger, at least 1 mm), and direction within 1e-6 of parallel. A refusal says the nearest rebuilt edge is farther than 0.01 mm when the rebuilt body, not the tolerance, differs. |
+| Fillet and chamfer input edge | Exactly one rebuilt edge passes through the edge midpoint within 1e-6 mm, with ends and length within 1e-6 (of the larger, at least 1 mm), and direction within 1e-6 of parallel. Where the two midpoints agree, each end may also miss by the linear tolerance the source states, at most 1e-5 mm; not on a sweep path. A refusal says the nearest rebuilt edge is farther than 0.01 mm when the rebuilt body, not the tolerance, differs. |
 | Inferred fillet and chamfer edges | When the midpoint proof finds no edge, each nearby straight rebuilt edge is a candidate and is picked at its own midpoint; a pick that also lies on another straight rebuilt edge is dropped, so two close parallel edges are never picked between. |
 | Profile face the source names | Positions within 1e-5 mm; directions within 1e-5 of parallel; the face's plane within 1e-4 mm of the sketch plane; area within 1e-4 (2e-2 when an edge is curved, as SolidCraft measures those from a mesh) of the face's, at least 1 mm². Its edges are covered within 1e-4 of a straight edge's length, within 1e-3 of the radius (at least 1 mm) from the circle, and within 2e-3 rad of a curved edge's turn. |
 | Extrude end cap | The swept profile's area within the larger of 1 mm² and 3% of the cap's area; a face's plane within 1e-4 mm of the end plane. |
@@ -652,7 +656,7 @@ its wires; one given by native selection records is reported and keeps the origi
 
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
 sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
-may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.45
+may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.60
 or newer. Guide rails, surface sweeps, and 3D sketches across several sketches keep the original geometry.
 Taper, explicit right or round corners,
 changing sections, tangent-path extension, and post-sweep simplification keep the original
@@ -661,6 +665,9 @@ remain editable; a guide rail requires the default orientation without twist or 
 A sweep whose section keeps its angle to the path tangent is written with the default
 orientation when the path is drawn in one plane sketch; on any other path it is not mapped
 yet.
+An Onshape sweep that twists its profile, trims its ends, extends along the full path, or keeps
+its profile's orientation through the older setting keeps the original geometry and names the
+setting, also when it cuts or scales.
 
 Loft settings that state the plain loft keep the loft editable: trimming at the end sections,
 a position-only or default section condition, and smoothing that is off. A surface style,
@@ -726,6 +733,21 @@ A whole-sketch selection needs a curve that can bound a profile. When a sketch h
 points and helper curves, the history stops and says so. An outline is not closed with a side
 the source does not state.
 
+An extrude, revolve, sweep, coil, or base flange that takes a whole sketch must not fill a hole.
+Where the sketch states no loops, or not all of them, Dutchman follows its own solid curves: when
+they close into loops that do not touch or cross, each hole is written as a hole, and an island
+inside a hole as material again. Loops that touch beside each other (two rectangles with a common
+side, two circles touching from outside) enclose no hole and stay as they are. Where the curves
+can enclose a hole that they don't settle (a loop touching the one around it from inside, curves
+that cross or end partway along another), the step is kept only when the source's bodies prove the
+result: the final shape of a complete history, or the state stored right after the step, with the
+same number of bodies, the same volumes and the same face counts, all of them known. Otherwise it
+is refused with `its sketch doesn't say which of its loops are holes, and nothing stored proves
+the result`. A sketch whose curves bound one region has no hole to fill.
+
+Selected faces of two bodies that meet along an edge each of them lists on its own (two half
+rings around one hole) are refused: neither face's loops show the hole they surround together.
+
 A cut or intersection that comes before any feature builds a body has nothing to cut, so it is
 not mapped: the report says so ("it cuts or intersects a body, and no earlier feature in the
 history builds one") instead of SolidCraft refusing the history when it replays it.
@@ -788,6 +810,10 @@ Bézier spline pieces, up to 200 pieces, sharing their endpoints. Uniform spline
 spline. Profiles and sweep paths select the entire chain; constraints that cannot apply to
 a chain are left out with an Info message. A loft whose section or guide rail uses such a
 chain is not mapped yet: more edges in a section would make a different lofted surface.
+A ruled solid loft through more than two sections is written as one two-section loft for each
+pair of neighboring sections, named "... segment N" but for the last, which keeps the feature's
+name. A later mirror or pattern of the loft repeats all of them. A FreeCAD solid loft section
+stored as one edge of a sketch is read as that sketch's one closed outline.
 A loft section that takes several loops of one sketch (the whole sketch, or a list of its
 profiles) is not mapped yet either: the source can loft the filled outer loop where the loops
 read as a ring, so whether an inner loop is a hole is not known.
@@ -840,19 +866,32 @@ options). The final geometry is kept when that disagreement prevents editable hi
 You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file whether a part is sheet metal, and converts it the same way as any other part.
 
 Sheet-metal history includes base flanges (not of symmetric thickness) and full-edge flanges
-on an unchanged rectangular base sheet. An edge flange needs its own CADIR input topology
+on a rectangular base sheet. Several flange steps can follow each other: each can use a free side
+of the sheet, or the free end of an earlier right-angle flange. A corner break becomes a fillet or
+an equal-distance chamfer of the sheet's corner. An edge flange needs its own CADIR input topology
 with edge midpoint, tangent, and end vertices, or a straight edge whose two end points the
 source stores with the pick, as Solid Edge does. Each edge must be exactly one whole edge
-of the rebuilt base sheet, and a flange found by stored end points must also rebuild the original
+of the rebuilt sheet, and a flange found by stored end points must also rebuild the original
 shape. Fixed heights, angles between zero and 180 degrees, material-inside bend placement, material-outside
 bend placement, and positive bend radii map. Material outside means that the wall's inner face
 is at the selected edge. It needs SolidCraft 0.60 or newer; older targets keep the geometry and
 report the reason, because their other placements put the wall somewhere else. SolidCraft
 measures a flange height from where the outer faces meet, so a height measured from the inner
 faces is written as the equal outer height, without a link to its parameter. A stated K-factor
-must be the base sheet's. Partial widths, object-ended heights, adjacent/tangent bend placement,
-flanges flipped to the other side of the sheet, and picks on already modified sheets keep the
+must be the base sheet's. Partial widths and tangent bend placement (except the FreeCAD walls
+below), object-ended heights, adjacent bend placement,
+flanges flipped to the other side of the sheet, and flanges after a cut or another shape change keep the
 geometry and report the reason. Final-body edges alone never select a flange.
+A flange's height, angle, and radius can be read from a file whose edge for it was not. Dutchman
+then builds the flange along each edge of the base sheet's two faces. It tries every bend
+position the target SolidCraft can write if the position was not read either, and uses the whole edge if the width was not. It keeps a
+flange only when the source's final solid matches exactly one of them, so no later step may
+change the body, the body must be a single solid, and every candidate must be measured. The
+height, angle, radius, and the faces the height is measured from must have been read. The report
+says
+`history/flange-edge-inferred`. A narrower flange, two flanges made in one step, or a base that
+is not one plain rectangle keep the geometry and report the reason.
+
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
 stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's
@@ -876,7 +915,20 @@ inside bend radius, and any supplied K-factor become a separate sheet rule. A fl
 own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
-with SolidCraft's own bend radius in its rule. A symmetric
+with SolidCraft's own bend radius in its rule.
+
+A wall FreeCAD's sheet metal add-on made stands on an ordinary pad. When cadmpeg states such a
+wall as a flange and the target is SolidCraft 0.60 or newer, the pad is written as a base flange
+with the same profile and thickness, and the wall as an edge flange on it. This happens only when
+the pad is the one body so far, a plain rectangle with a one-way fixed or parameter-driven depth,
+and the wall's edge is proven to lie between its cap and its side. A pad depth driven by a
+parameter keeps it. The rebuilt shape must match the original. A wall that stops short of its
+edge's ends keeps both gaps and its rectangular relief; round reliefs that are cut, gaps narrower
+than the relief, and gaps on several edges are not supported yet. Walls mitered at a corner map at
+90 degrees inside the sheet's edges. The K-factor, a cut relief, and the miter gap become fixed
+numbers in the sheet's rule, and the report says so.
+
+A symmetric
 width is one sweep to both sides of the profile, on SolidCraft 0.60.0 or newer. A width that differs
 to each side is one sweep from a copy of the profile at the far side; editing the original profile
 sketch doesn't change the copy, and such a flange stays editable only when it rebuilds the
@@ -921,6 +973,19 @@ All of these must hold, and otherwise the history stops at the step as described
 
 Only one step per part is frozen. The part counts as partly converted: the frozen step is not
 counted as rebuilt.
+
+A custom Onshape feature follows wider rules, because the file never says how one is built:
+
+- Every custom feature of a part can be frozen, not only one, and the finished part may have
+  several bodies.
+- A later step that can't be rebuilt stops the history at that step; the custom feature's fixed
+  body and the steps up to there are kept.
+- When the replay could not run, or differs from the original, the original shape stays the
+  visible model and the history is not reported as verified.
+- Each earlier step whose body the fixed body replaces is named in a Degraded
+  `history/cut-off-by-custom-feature` loss.
+- Without a complete stored body right after it, the history stops there and the reason says
+  whether that state is missing or incomplete. See [Onshape](onshape.md).
 
 ## Partial history
 
@@ -1121,6 +1186,15 @@ rotation. This reuses the existing profile sampler and face-position/direction t
 The input face must be found on replay, and the resulting body must positively match the
 source feature checkpoint or final body before the reduction is kept. Missing evidence or
 an inconclusive replay keeps the original geometry.
+
+Some sources run an extrude end on past the target face's bounds, to its whole surface
+(Onshape Up to face, NX until extended). Where the target face is resolved and that surface is a plane parallel to the sketch, Dutchman writes a
+blind distance from the start to the plane, plus the source's offset along the end's travel. It
+is the distance to the plane wherever the profile lies, so the face's trim does not matter; a
+later edit that moves the face does not move the end. Any other target
+(a curved face, a plane at a slant to the sketch) is read as a `to_face` end at the bounded face,
+with the same replay checks, and keeps a named stop where that end is not supported. An Onshape target that cadmpeg states only as a native pick, without a resolved
+face or its surface, also still stops.
 
 Stepped targets whose profile rays end on multiple faces keep a named stop: SolidCraft has no extent for this yet (tangency-labs/solidcraft#24404).
 The one-sided reduction currently requires resolved historical planar target boundaries, a sampled
@@ -1372,8 +1446,12 @@ extrusion can run to the next face on one side or on both.
 An extrusion that ends at a plane made from other geometry or placement steps uses the
 plane's stored position. The report then carries the Info code
 `design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.
-A plane whose position depends on the configuration still stops the history, and so does a
-plane with no stored position.
+When the source stores no position but names one earlier plane, or one flat face of the shape
+before the step, Dutchman takes the position from there. An Onshape end can also name a vertex:
+the plane then runs through it, parallel to the sketch. A positive Onshape offset lies farther
+along the extrusion's travel, whichever way the plane or face looks. An extrusion can start at
+such a plane too, without an offset. A plane whose position depends on the configuration still
+stops the history, and so does a plane that nothing places.
 
 The two ends of an extrusion can be planes parallel to the sketch, vertices, or lengths, in
 any pair. When both are on the same side of the sketch, the extrusion becomes the slab between

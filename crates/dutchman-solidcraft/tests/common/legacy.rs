@@ -1412,10 +1412,16 @@ fn side_end(side: &Value) -> Option<Value> {
             };
             Some(json!({"kind":"to_point","value":resolved(point)}))
         }
-        Some("to_face") => Some(json!({"kind":"to_geometry","value":{
-            "target":extent_faces(&termination["face"])?,
-            "offset":{"kind":termination.get("offset_kind").and_then(Value::as_str).unwrap_or("translated"),"value":lit(termination.get("offset").cloned().unwrap_or_else(|| json!(0.0)))}
-        }})),
+        Some("to_face") => {
+            let mut limit = json!({"kind":"to_geometry","value":{
+                "target":extent_faces(&termination["face"])?,
+                "offset":{"kind":termination.get("offset_kind").and_then(Value::as_str).unwrap_or("translated"),"value":lit(termination.get("offset").cloned().unwrap_or_else(|| json!(0.0)))}
+            }});
+            if termination["extend"] == true {
+                limit["value"]["extend"] = lit(json!(true));
+            }
+            Some(limit)
+        }
         Some("to_shape") => Some(json!({"kind":"to_geometry","value":{
             "target":extent_faces(&termination["target"])?
         }})),
@@ -1536,7 +1542,7 @@ fn extrude(value: &Value) -> Option<Value> {
         "profile_plane" => json!({"kind": "profile_plane"}),
         "from_face" => {
             json!({"kind":"faces","value":{"faces":extent_faces(&value["start"]["face"])?,
-            "offset":lit(value["start"]["offset"].clone())}})
+            "offset":lit(value["start"].get("offset").cloned().unwrap_or_else(|| json!(0.0)))}})
         }
         // The model view states this along the sketch normal, the design along its direction.
         "offset_profile_plane" => {

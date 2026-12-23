@@ -28,6 +28,19 @@ pub(crate) fn cube() -> Model {
     read(Format::FusionArchive, &path, &mut Report::default()).unwrap()
 }
 
+/// The cube model as if read from a file of the registry format `format`.
+pub(crate) fn from_format(format: &str) -> Model {
+    let model = cube();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["source"] = serde_json::json!({"identity": {"kind": "unclassified", "format": format},
+        "attributes": {}});
+    let ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    Model {
+        ir: ir.into(),
+        ..model
+    }
+}
+
 /// `model` with a design whose history holds the given feature rows and parameter rows. The
 /// rows are written the way the legacy arenas stated them (`id`, `ordinal`, `name`, `owner`,
 /// `expression`, and a `value` tagged `length`, `angle` in radians, `real` or `string`); the

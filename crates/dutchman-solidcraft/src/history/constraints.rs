@@ -439,6 +439,7 @@ impl Mapper<'_, '_> {
         match self.shape(entity)? {
             Shape::Point(p) => Some(vec![*p]),
             Shape::Collapsed(_) => None,
+            Shape::Center(_) => None,
             Shape::Curve(c) => {
                 let row = self.builder_curve(c.index)?;
                 if c.kind == "compound_spline" {
@@ -1075,6 +1076,7 @@ impl Mapper<'_, '_> {
             ("end", Shape::Curve(c)) => c.end,
             ("center", Shape::Curve(c)) => c.center,
             ("start" | "end", Shape::Collapsed(p)) => Some(*p),
+            ("center", Shape::Center(p)) => Some(*p),
             _ => None,
         }
     }
@@ -1776,6 +1778,45 @@ mod tests {
         arc["construction"] = json!(false);
         arc["id"] = json!("zb");
         assert!(builder.entity(&arc, &mut report).is_err());
+    }
+
+    #[test]
+    fn a_construction_circle_of_no_radius_is_left_out_and_its_center_stays() {
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        let mut z = entity(
+            "z",
+            json!({"kind": "circle", "center": {"u": 20.0, "v": 0.0}, "radius": 0.0}),
+        );
+        z["construction"] = json!(true);
+        for e in entities().into_iter().take(4).chain([z]) {
+            builder.entity(&e, &mut report).unwrap();
+        }
+        assert_eq!(builder.curve_count(), 4);
+        assert_eq!(report.losses().len(), 1);
+        let detail = &report.losses()[0].detail;
+        assert!(detail.contains("\"z\"") && detail.contains("zero radius"));
+        let rows: Vec<Value> = [
+            json!({"kind": "point_on_object", "point": locus("center", "z"), "entity": "b"}),
+            json!({"kind": "equal", "first": "z", "second": "b"}),
+            json!({"kind": "tangent", "first": "z", "second": "b"}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, definition)| {
+            json!({"id": format!("f3d:model:sketch-constraint#{i}"), "sketch": SKETCH,
+                   "definition": definition})
+        })
+        .collect();
+        let model = json!({"sketch_constraints": rows});
+        let ctx = Context::testing(&model);
+        let out = map(SKETCH, "sketch \"S\"", &ctx, &mut builder, &mut report);
+        let types: Vec<&str> = out.iter().map(|c| c["type"].as_str().unwrap()).collect();
+        assert_eq!(types, ["point_on_curve"], "{out:?}");
+        // Both relations on the circle itself are dropped, counted and named.
+        assert_eq!(report.losses().len(), 2);
+        let detail = &report.losses()[1].detail;
+        assert!(detail.starts_with("2 of 3 constraints"), "{detail}");
     }
 
     #[test]

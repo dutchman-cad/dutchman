@@ -179,6 +179,7 @@ fn root_features_get_a_unique_folder_and_joints_stay_out() {
     model.name = "Block".to_owned();
     let assembly = model.assembly.as_mut().unwrap();
     assembly.joints.push(dutchman_core::Joint {
+        conflicting: false,
         as_built_group: false,
         a: vec![0],
         b: vec![1],
@@ -429,6 +430,7 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
         assembly.parts.push(empty);
         assembly.placements[1].part = 1;
         assembly.joints.push(dutchman_core::Joint {
+            conflicting: false,
             as_built_group: false,
             a: vec![0],
             b: vec![1],
@@ -562,6 +564,33 @@ fn an_assembly_that_places_no_parts_is_written_as_an_empty_design() {
             "the assembly places no parts".to_owned()
         ))
     );
+}
+
+#[test]
+fn an_assembly_with_every_part_left_out_is_refused_instead_of_written_empty() {
+    let mut model = placed_twice();
+    if let Some(assembly) = &mut model.assembly {
+        assembly.parts.clear();
+        assembly.placements.clear();
+        assembly.left_out = ["lid", "base"]
+            .map(|name| dutchman_core::LeftOut {
+                name: Some(name.to_owned()),
+                file: None,
+                reason: "no body matches the part".to_owned(),
+                stage: dutchman_core::Stage::Map,
+            })
+            .to_vec();
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let refused =
+        "none of the assembly's parts could be found or read (2: no body matches the part)";
+    assert!(writer.convertible(&model).unwrap_err().ends_with(refused));
+    let mut bytes = Vec::new();
+    let error = writer
+        .write(&model, &mut bytes, &mut Report::default())
+        .unwrap_err();
+    assert!(error.to_string().ends_with(refused), "{error}");
+    assert!(bytes.is_empty());
 }
 
 #[test]
@@ -1585,6 +1614,54 @@ fn joints_tied_to_nothing_ground_one_part_and_keep_their_frame_sense() {
 }
 
 #[test]
+fn a_joint_the_source_suppresses_ties_no_part_to_the_design() {
+    let _integration_test = crate::parallel_test();
+    // Per joint (the first part to the design, the hinge between the parts), whether the
+    // source suppresses it; then how many parts are grounded.
+    for (off, expected) in [
+        ([false, false], 0),
+        ([true, false], 1),
+        ([false, true], 0),
+        ([true, true], 0),
+    ] {
+        let mut model = hinged(serde_json::json!({"kind": "revolute"}));
+        if let Some(assembly) = &mut model.assembly {
+            for (joint, off) in assembly.joints.iter_mut().zip(off) {
+                joint.suppressed = off;
+            }
+        }
+        let (bytes, report) = written(&model);
+        let document = document(&bytes);
+        let grounded = document["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|occurrence| occurrence["grounded"] == true)
+            .count();
+        assert_eq!(grounded, expected, "{off:?}");
+        let count = off.iter().filter(|off| **off).count();
+        let noted = report.losses().iter().any(|loss| {
+            loss.detail.ends_with(&format!(
+                "; {count} suppressed in the original file, holding nothing"
+            ))
+        });
+        assert_eq!(noted, count > 0, "{off:?} {report:?}");
+    }
+    // One suppressed here, for a conflict, is counted as before.
+    let mut model = hinged(serde_json::json!({"kind": "revolute"}));
+    if let Some(assembly) = &mut model.assembly {
+        assembly.joints[0].suppressed = true;
+        assembly.joints[0].conflicting = true;
+    }
+    let (bytes, _) = written(&model);
+    assert!(document(&bytes)["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|occurrence| occurrence["grounded"] == false));
+}
+
+#[test]
 fn revolute_and_slider_joints_are_written_with_their_motion() {
     let _integration_test = crate::parallel_test();
     let (bytes, report) = written(&hinged(serde_json::json!({"kind": "revolute",
@@ -1619,6 +1696,32 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
         .map(|(kind, n)| (kind.as_str(), *n))
         .collect();
     assert_eq!(kinds, [("revolute", 1), ("rigid", 1)]);
+}
+
+#[test]
+fn a_slider_is_written_with_its_limits() {
+    let _integration_test = crate::parallel_test();
+    // B stands 4 mm up its axis and may travel from -5 to 20 mm.
+    let mut model = hinged(json!({"kind": "slider", "distance": 4.0}));
+    let joints = &mut model.assembly.as_mut().unwrap().joints;
+    let dutchman_core::Motion::Slider { distance, limits } = &mut joints[1].motion else {
+        panic!("the second joint is not a slider");
+    };
+    assert_eq!(*distance, 4.0);
+    *limits = Some((-5.0, 20.0));
+    let (bytes, _) = written(&model);
+    let joint = &document(&bytes)["assembly"]["joints"][1];
+    assert_eq!(joint["kind"], "slider");
+    assert_eq!(joint["values"], json!([4.0]));
+    assert_eq!(joint["limits"], json!([[-5.0, 20.0]]));
+    let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+        return;
+    };
+    // SolidCraft opens it and drives it inside its limits: B's floor goes to 10 mm.
+    assert_eq!(
+        driven(&cli, &bytes, "Slider 1", 10.0),
+        [[0.0, 0.0, 0.0, 10.0, 10.0], [30.0, 0.0, 10.0, 40.0, 10.0]]
+    );
 }
 
 #[test]
@@ -1755,17 +1858,13 @@ fn grounded_hinge() -> Model {
 }
 
 #[test]
-fn a_grounded_joint_fixes_its_occurrence_and_keeps_the_revolute_joint() {
+fn a_grounded_component_is_held_and_keeps_its_revolute_joint() {
     let _integration_test = crate::parallel_test();
     let model = grounded_hinge();
     let assembly = model.assembly.as_ref().unwrap();
     assert!(assembly.left_out.is_empty(), "{:?}", assembly.left_out);
-    assert_eq!(assembly.joints.len(), 2);
-    let ground = &assembly.joints[0];
-    assert!(ground.a.is_empty());
-    assert_eq!(ground.b, [0]);
-    assert_eq!(ground.motion, dutchman_core::Motion::Rigid);
-    assert_eq!(ground.frame_a, assembly.placements[0].transform);
+    assert_eq!(assembly.joints.len(), 1);
+    assert_eq!(assembly.held, [vec![0]]);
 
     let (bytes, report) = written(&model);
     assert!(
@@ -1795,14 +1894,21 @@ fn a_grounded_joint_fixes_its_occurrence_and_keeps_the_revolute_joint() {
         ])
     );
     let joints = document["assembly"]["joints"].as_array().unwrap();
-    assert_eq!(joints.len(), 2);
-    assert_eq!(joints[0]["kind"], "rigid");
-    assert_eq!(joints[0]["a"]["occurrence"], 0);
-    assert_eq!(joints[0]["b"]["occurrence"], occurrences[0]["id"]);
-    assert_eq!(joints[1]["kind"], "revolute");
-    assert_eq!(joints[1]["a"]["occurrence"], occurrences[0]["id"]);
-    assert_eq!(joints[1]["b"]["occurrence"], occurrences[1]["id"]);
-    assert_eq!(report.joints().get("rigid"), Some(&1));
+    assert_eq!(joints.len(), 1);
+    assert_eq!(joints[0]["kind"], "revolute");
+    assert_eq!(joints[0]["a"]["occurrence"], occurrences[0]["id"]);
+    assert_eq!(joints[0]["b"]["occurrence"], occurrences[1]["id"]);
+    // The source's own ground holds the hinge: its other part isn't grounded as well.
+    assert_eq!(occurrences[0]["grounded"], true);
+    assert_eq!(occurrences[1]["grounded"], false);
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("is grounded, inferred")),
+        "{report:?}"
+    );
+    assert_eq!(report.joints().get("rigid"), None);
     assert_eq!(report.joints().get("revolute"), Some(&1));
 }
 
@@ -2079,6 +2185,7 @@ fn sketch_and_joint_choices_leave_only_geometry_at_stored_placements() {
     let stored = assembly.placements[1].transform;
     assembly.placements[1].transform[0][3] += 123.0;
     assembly.joints.push(dutchman_core::Joint {
+        conflicting: false,
         as_built_group: false,
         a: vec![0],
         b: vec![1],
@@ -3292,6 +3399,7 @@ fn a_sub_assembly_a_joint_reaches_inside_keeps_its_own_occurrences() {
         .unwrap()
         .joints
         .push(dutchman_core::Joint {
+            conflicting: false,
             as_built_group: false,
             a: vec![0, 0, 0],
             b: vec![1, 0, 0],

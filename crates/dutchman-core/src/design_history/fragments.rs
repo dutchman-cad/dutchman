@@ -13,6 +13,9 @@ mod spline_cuts;
 pub(super) use outlined::follow;
 use spline_cuts::{meet, Path, BUDGET};
 const EPS: f64 = 1e-7;
+/// Curves whose carriers overlap by no more than this touch in one point. The root of a
+/// rounding error is far longer than `EPS`, and would split the touch point into two cuts.
+const TOUCH: f64 = 1e-10;
 type P = (f64, f64);
 fn sub(a: P, b: P) -> P {
     (a.0 - b.0, a.1 - b.1)
@@ -561,9 +564,10 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
                 return Ok(vec![]);
             }
             let middle = -dot(f, d) / aa;
-            // A line just outside the circle within the arrangement's positional
-            // tolerance touches once. Keep genuine secants as two intersections.
-            let offset = ((r - distance).max(0.) * (r + distance)).sqrt() / length;
+            if r - distance <= TOUCH {
+                return Ok(vec![a.at(middle)]);
+            }
+            let offset = ((r - distance) * (r + distance)).sqrt() / length;
             Ok(vec![a.at(middle - offset), a.at(middle + offset)])
         }
         (Curve::Round(..), Curve::Line(..)) => intersections(b, a),
@@ -580,8 +584,11 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
                 return Ok(vec![]);
             }
             let x = (r * r - s * s + length * length) / (2. * length);
-            let h = (r * r - x * x).max(0.).sqrt();
             let base = (c.0 + x * delta.0 / length, c.1 + x * delta.1 / length);
+            if r - x.abs() <= TOUCH {
+                return Ok(vec![base]);
+            }
+            let h = ((r - x.abs()) * (r + x.abs())).sqrt();
             Ok(vec![
                 (base.0 - h * delta.1 / length, base.1 + h * delta.0 / length),
                 (base.0 + h * delta.1 / length, base.1 - h * delta.0 / length),
@@ -957,6 +964,101 @@ struct Uses<'a> {
     duplicates: usize,
 }
 
+/// Where `points` cut `c`, as sorted parameters of `c`.
+fn cuts(c: Curve, points: &[Cut]) -> Vec<f64> {
+    let (a, _) = c.bounds();
+    let mut cuts = Vec::new();
+    for (p, _) in points {
+        if let Some(t) = c.parameter(*p) {
+            // A cut at the seam of a closed curve is its origin,
+            // never the end of a full turn.
+            if c.closed() {
+                cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
+            } else if c.inside(t) {
+                cuts.push(t)
+            }
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|x, y| near(c.at(*x), c.at(*y)));
+    cuts
+}
+
+/// The outline around whole curves that form several closed rings crossing each other, as the
+/// pieces of each ring that lie outside every other ring. It proves that the regions the curves
+/// make fill this outline: each ring alone is simple, each has a piece on the outline (so none
+/// lies inside the others), and the outline is one loop (so nothing between the rings is
+/// enclosed without being inside one). `geometries` holds the boundary's own curves only.
+pub(super) fn crossed_outline(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+) -> Result<Value, String> {
+    const MAX_PIECES: usize = 4096;
+    let paths = paths(geometries);
+    let read = uses(boundary, geometries, &paths)?;
+    if read.duplicates > 0 {
+        return Err("a curve is stated twice".into());
+    }
+    let rings = separate::rings(&read.rows, &read.spans)
+        .ok_or("the curves are not several closed rings")?;
+    separate::simple(&rings)?;
+    let curves: BTreeMap<String, Curve> = read
+        .rows
+        .iter()
+        .zip(&read.spans)
+        .filter_map(|((row, _, _), (carrier, _))| Some((text(row, "entity")?.to_owned(), *carrier)))
+        .collect();
+    let mut outline = Vec::new();
+    let mut pieces = 0usize;
+    let mut budget = BUDGET;
+    for (index, ring) in rings.iter().enumerate() {
+        let before = outline.len();
+        for id in ring.iter().filter_map(|piece| text(&piece.row, "entity")) {
+            let curve = *curves.get(id).ok_or("a ring curve is not stated")?;
+            let mut ends = cuts(curve, &cut_points(id, &curves, &mut budget)?);
+            let (start, end) = curve.bounds();
+            if curve.closed() {
+                let first = ends.first().copied();
+                if first.is_none() {
+                    ends.push(start);
+                }
+                ends.push(first.unwrap_or(start) + curve.period());
+            } else {
+                ends.insert(0, start);
+                ends.push(end);
+            }
+            let count = ends.len() - 1;
+            pieces += count;
+            if pieces > MAX_PIECES {
+                return Err("the rings cross too often to compare".into());
+            }
+            for (k, (a, b)) in ends.iter().zip(ends.iter().skip(1)).enumerate() {
+                let middle = curve.at((a + b) / 2.);
+                let mut outside = true;
+                for (other, ring) in rings.iter().enumerate() {
+                    if other != index
+                        && separate::surrounds(ring, middle)
+                            .ok_or("whether a piece lies inside another ring is not proved")?
+                    {
+                        outside = false;
+                        break;
+                    }
+                }
+                if outside {
+                    outline.push(json!({"entity":id,"fragment":{"index":k,"count":count}}));
+                }
+            }
+        }
+        if outline.len() == before {
+            return Err("one ring lies inside the others".into());
+        }
+    }
+    match loops(&json!(outline), geometries)? {
+        Loops::One(ring) => Ok(ring),
+        _ => Err("the rings do not have one outline".into()),
+    }
+}
+
 fn uses<'a>(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
@@ -1078,20 +1180,7 @@ fn uses_named<'a>(
                     .entry(id)
                     .or_insert_with(|| cut_points(id, &curves, &mut budget))
                     .clone()?;
-                let mut cuts = Vec::new();
-                for (p, _) in points {
-                    if let Some(t) = c.parameter(p) {
-                        // A cut at the seam of a closed curve is its origin,
-                        // never the end of a full turn.
-                        if c.closed() {
-                            cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
-                        } else if c.inside(t) {
-                            cuts.push(t)
-                        }
-                    }
-                }
-                cuts.sort_by(f64::total_cmp);
-                cuts.dedup_by(|x, y| near(c.at(*x), c.at(*y)));
+                let mut cuts = cuts(c, &points);
                 // A single explicit fragment of an unsplit closed carrier starts at
                 // its own parameter origin. Intersected carriers still need cut proof.
                 if c.closed() && n == 1 && cuts.is_empty() {
@@ -1605,6 +1694,48 @@ mod tests {
         assert!(ring(&mismatch, &curves)
             .unwrap_err()
             .contains("the source divides this curve"));
+    }
+    /// The rounding of these centres and radii puts each curve a hair inside its neighbour.
+    #[test]
+    fn a_curve_that_only_touches_cuts_once() {
+        let round = |u: f64, v: f64, radius: f64| json!({"kind":"circle","center":{"u":u,"v":v},"radius":radius});
+        let curves = BTreeMap::from([
+            ("bottom".into(), line((0., 0.), (13.9, 0.))),
+            ("right".into(), line((13.9, 0.), (13.9, 20.))),
+            ("top".into(), line((13.9, 20.), (0., 20.))),
+            ("left".into(), line((0., 20.), (0., 0.))),
+            ("round".into(), round(8.100000000000001, 8., 5.8)),
+        ]);
+        let resolved = ring(
+            &json!([
+                edge("bottom", 0, 1),
+                edge("right", 0, 2),
+                edge("right", 1, 2),
+                edge("top", 0, 1),
+                edge("left", 0, 1)
+            ]),
+            &curves,
+        )
+        .unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 5);
+        let cut = resolved[1]["interval"][1].as_f64().unwrap();
+        assert!((cut - 0.4).abs() < 1e-7, "{cut}");
+        assert_eq!(resolved[2]["interval"][0], resolved[1]["interval"][1]);
+
+        let circles = BTreeMap::from([
+            ("a".into(), round(0.1, 0., 3.8)),
+            ("b".into(), round(10.799999999999999, 0., 6.9)),
+        ]);
+        assert!(ring(&json!([edge("a", 0, 1)]), &circles).is_ok());
+    }
+    /// A chord of half a thousandth of a millimetre is a crossing, not a touch.
+    #[test]
+    fn a_shallow_crossing_still_cuts_twice() {
+        let circle = Curve::Round((0., 0.), 5., 0., TAU, true);
+        let height = 5. - 1e-8;
+        let points = intersections(Curve::Line((-9., height), (9., height)), circle).unwrap();
+        assert_eq!(points.len(), 2);
+        assert!(!near(points[0], points[1]));
     }
     #[test]
     fn sketch_points_do_not_poison_fragment_arrangements() {
@@ -2356,6 +2487,28 @@ mod ellipse_tests {
         assert!(check(vec![line((0., 0.), (9., 0.)), line((9., 0.), (0., 0.))]).is_err());
         assert!(check(vec![line((1., 1.), (1., 1.))]).is_err());
     }
+    #[test]
+    fn crossed_rings_have_one_outline_of_their_outer_pieces() {
+        // Radius 5 and centers 6 apart: the circles cross at u = 3, v = 4 and -4.
+        let round = |u: f64| json!({"kind":"circle","center":{"u":u,"v":0.},"radius":5.});
+        let curves = BTreeMap::from([("a".to_owned(), round(0.)), ("b".to_owned(), round(6.))]);
+        let boundary = json!([{"entity":"a"},{"entity":"b"}]);
+        let outline = crossed_outline(&boundary, &curves).unwrap();
+        let pieces = outline.as_array().unwrap();
+        assert_eq!(pieces.len(), 2);
+        // The longer arc of each circle is on the outline. Half the shorter one is atan(4 / 3).
+        for piece in pieces {
+            let range = [0usize, 1].map(|end| piece["interval"][end].as_f64().unwrap());
+            assert!((range[1] - range[0] - (TAU - 2. * 4f64.atan2(3.))).abs() < 1e-9);
+        }
+        // Apart, touching, and one inside the other.
+        for (u, radius) in [(20., 5.), (10., 5.), (1., 2.)] {
+            let other = json!({"kind":"circle","center":{"u":u,"v":0.},"radius":radius});
+            let curves = BTreeMap::from([("a".to_owned(), round(0.)), ("b".to_owned(), other)]);
+            assert!(crossed_outline(&boundary, &curves).is_err(), "{u}");
+        }
+    }
+
     #[test]
     fn unproved_ellipse_intersections_are_refused() {
         let a = Curve::read(&ellipse(0., None)).unwrap();

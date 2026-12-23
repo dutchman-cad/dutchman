@@ -726,7 +726,8 @@ pub enum VersionGate {
     ThinExtrude,
     /// Sweep paths selected from proven input edges.
     TopologicalEdges,
-    /// A sweep path joining the curves of several sketches, first stored by SolidCraft 0.45.0.
+    /// A sweep path joining the curves of several sketches. SolidCraft has stored one since 0.45.0;
+    /// the gate starts at the default target, which is inside the support window.
     CrossSketchPath,
     /// Explicit flat tips compensate for changed entry-recess angle handling.
     EntryRecessTip,
@@ -749,9 +750,8 @@ pub enum VersionGate {
     /// and newer; older targets retain the original geometry.
     TwoDistanceFillet,
     /// Join, cut and intersect extrudes whose source names only some bodies as targets. SolidCraft
-    /// has accepted extrude `targets` by body name since 0.44 (see `ScopedBodies`), and no 0.57
-    /// release note changes that: 0.57.0 is only the oldest release of the support window, which
-    /// `scripts/check-version-gates.py` requires for new gates. Older targets retain the original
+    /// has accepted extrude `targets` by body name since 0.44 (see `ScopedBodies`); the gate starts
+    /// at the default target, which is inside the support window. Older targets retain the original
     /// geometry.
     StoredBodyTargets,
     /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
@@ -763,6 +763,9 @@ pub enum VersionGate {
     SquareFaceChamfer,
     /// Negative source revolve angles composed with the proven sketch sweep side.
     SignedRevolve,
+    /// Unequal two-sided partial revolves (`angle` and `angle2`). SolidCraft stored both
+    /// before the support window; the gate starts at the default target, inside it.
+    UnequalRevolve,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
     /// Planar extrude face picks evaluated from circular or classified trims.
@@ -809,6 +812,10 @@ pub enum VersionGate {
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
     MeasuredSplit,
+    /// Body splits of Onshape sources: by a plane or by swept sketch curves, with the pieces
+    /// the source discards removed. SolidCraft has had both features longer; the gate starts at
+    /// the oldest release of the support window.
+    PartSplit,
     /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has it in the oldest
     /// supported release; older targets keep the original geometry.
     SheetFold,
@@ -832,6 +839,10 @@ pub enum VersionGate {
     /// starts at the default target, which is inside the support window. Older targets keep the
     /// original geometry.
     FlangeMaterialOutside,
+    /// A coil of hollow section, written as an outer coil and a coil cut along it. SolidCraft
+    /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
+    /// window.
+    HollowCoil,
 }
 
 impl VersionGate {
@@ -843,7 +854,7 @@ impl VersionGate {
             Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
-            Self::MoveBody | Self::CrossSketchPath => SolidCraftVersion::V0_45_0,
+            Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
@@ -858,9 +869,8 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
-            Self::SignedRevolve => SolidCraftVersion::V0_60_0,
+            Self::SignedRevolve | Self::UnequalRevolve => SolidCraftVersion::V0_60_0,
             Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
-            Self::StoredBodyTargets => SolidCraftVersion::V0_57_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
@@ -871,13 +881,17 @@ impl VersionGate {
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin
+            | Self::CrossSketchPath
+            | Self::StoredBodyTargets
             | Self::MeasuredSplit
+            | Self::PartSplit
             | Self::SheetFold
             | Self::HoleBothSides
             | Self::MirroredPartCopy
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
-            | Self::FlangeMaterialOutside => SolidCraftVersion::V0_60_0,
+            | Self::FlangeMaterialOutside
+            | Self::HollowCoil => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -979,11 +993,6 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
-    /// First release that imports the retained result of an adjusted pattern.
-    pub const V0_58_0: Self = Self([0, 58, 0]);
-
-    /// Oldest release supported by shell-direction inference.
-    pub const V0_58_3: Self = Self([0, 58, 3]);
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 
@@ -996,10 +1005,6 @@ impl SolidCraftVersion {
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
-
-    /// Oldest release of the support window when extrudes that combine with only the bodies their
-    /// source names were added; no 0.57 feature is involved.
-    pub const V0_57_0: Self = Self([0, 57, 0]);
 
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
@@ -3005,6 +3010,35 @@ pub(crate) struct Opened {
     pub omitted: bool,
     /// The bodies SolidCraft may show nothing of: no bounding box, and no faces or no measure.
     pub empty: u64,
+    /// The bodies with a finite, positive volume, one by one.
+    pub solids: Vec<Solid>,
+    /// The solids SolidCraft names as not imported.
+    pub refused: Vec<dutchman_core::MissingBody>,
+}
+
+/// One solid as SolidCraft opens it, in millimeters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Solid {
+    pub volume: f64,
+    /// How far the volume can be off, as SolidCraft measures it from a mesh.
+    pub slack: f64,
+    /// The sides of its box in ascending order, when SolidCraft gives the box.
+    pub sides: Option<[f64; 3]>,
+}
+
+impl Solid {
+    fn of(body: &Measured) -> Self {
+        Self {
+            volume: body.volume,
+            // Only this side of the comparison is SolidCraft's mesh.
+            slack: mesh_slack(body, body) * 0.5,
+            sides: body.bounds.map(|([ax, ay, az], [bx, by, bz])| {
+                let mut sides = [bx - ax, by - ay, bz - az];
+                sides.sort_by(f64::total_cmp);
+                sides
+            }),
+        }
+    }
 }
 
 impl Opened {
@@ -3016,6 +3050,11 @@ impl Opened {
                     .iter()
                     .any(|loss| warning.contains(loss))
             }),
+            refused: eval
+                .warnings
+                .iter()
+                .flat_map(|warning| crate::missing::refused_solids(warning))
+                .collect(),
             ..Self::default()
         };
         for body in &eval.bodies {
@@ -3026,6 +3065,7 @@ impl Opened {
             if body.volume.is_finite() && body.volume > NO_VOLUME {
                 opened.with_volume = opened.with_volume.saturating_add(1);
                 opened.volume += body.volume;
+                opened.solids.push(Solid::of(body));
             } else if body.closed == Some(true) {
                 opened.closed_without_volume = opened.closed_without_volume.saturating_add(1);
             }
@@ -3886,6 +3926,53 @@ fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
             .and_then(|index| usize::try_from(index).ok()),
         circle: None,
     })
+}
+
+/// The warnings the CLI prints for reading the STEP file `step`; `None` when the run gave no
+/// answer. They go to a file, so a long list cannot stall the run.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn step_warnings(
+    cli: &Path,
+    timeout: Duration,
+    dir: &Path,
+    name: &str,
+    step: &[u8],
+) -> Option<Vec<String>> {
+    let input = dir.join(format!("{name}.step"));
+    let output = dir.join(format!("{name}-result.json"));
+    let log = dir.join(format!("{name}-warnings.txt"));
+    std::fs::write(&input, step).ok()?;
+    let mut child = spawn(cli, "list the import's warnings", |command| {
+        command
+            .arg("eval")
+            .arg(&input)
+            .arg("--allow-errors")
+            .arg("--quiet")
+            .arg("--json-out")
+            .arg(&output)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from));
+    })
+    .ok()?;
+    let status = wait(&mut child, cli, Instant::now().checked_add(timeout)).ok()?;
+    if !status.success() {
+        return None;
+    }
+    use std::io::Read;
+    let mut text = Vec::new();
+    std::fs::File::open(&log)
+        .ok()?
+        .take(16 << 20)
+        .read_to_end(&mut text)
+        .ok()?;
+    Some(
+        String::from_utf8_lossy(&text)
+            .lines()
+            .filter_map(|line| line.split_once(": warning: "))
+            .map(|(_, warning)| warning.to_owned())
+            .collect(),
+    )
 }
 
 /// Runs `script` on `design` with the CLI and returns its per-command results.
@@ -6301,6 +6388,12 @@ mod cli_tests {
                 area: None,
                 omitted: true,
                 empty: 0,
+                solids: vec![super::Solid {
+                    volume: 1000.0,
+                    slack: 0.0,
+                    sides: None,
+                }],
+                refused: Vec::new(),
             }
         );
         // The box goes around all bodies and the areas add up; both are unknown when one body

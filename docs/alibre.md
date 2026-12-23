@@ -31,8 +31,8 @@ and its configurations as design configurations.
 
 A component file that is not beside the assembly is not read. The component stays placed
 as an empty reference, and the report names it with
-`alibre/assembly.member-unavailable` and the reason. The parts' own feature history is
-still not written, as for a part; the report names it with `alibre/history.not-supported`.
+`alibre/assembly.member-unavailable` and the reason. The parts' own sketches and
+extrusions are written as editable history where they map, as for a part.
 A diagnostic bundle for an assembly includes the component files beside it.
 
 Whole, hole-free profile boundaries use the existing sketch profile nesting proof,

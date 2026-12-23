@@ -850,15 +850,16 @@ mod history_tests {
             unconfirmed: Default::default(),
             only_bodies: Default::default(),
             unsided: Default::default(),
+            holes_unknown: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,
-            frozen: None,
             stop: None,
             replayed_bodies: None,
             rest_from: None,
             sources: Default::default(),
-            next_ends: Default::default(),
+            frozen: Vec::new(),
+            frozen_losses: Vec::new(),
         }
     }
 
@@ -1468,6 +1469,7 @@ fn strip_outside_marks(features: &mut [Value]) {
         fields.remove(crate::history::SEVERAL_RESULT);
         fields.remove(crate::history::OUTSIDE_NOTE);
         fields.remove(crate::history::NEXT_RESULT);
+        fields.remove(crate::history::NAMES);
     }
 }
 

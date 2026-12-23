@@ -67,7 +67,9 @@ pub(crate) fn map(
     } else {
         axis
     };
-    let (sketch_id, profiles) = profile(construction.get("profile"), ctx)?;
+    let (sketch_id, mut profiles) = profile(construction.get("profile"), ctx)?;
+    let reference = construction.get("profile").map(super::profile::planar);
+    super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
     let mapped = ctx
         .sketches
         .get(&sketch_id)
@@ -465,7 +467,9 @@ fn spiral(
     let axis = v3(c.get("axis_direction"))
         .and_then(unit)
         .ok_or("its spiral axis is unread")?;
-    let (sketch_id, profiles) = profile(c.get("profile"), ctx)?;
+    let (sketch_id, mut profiles) = profile(c.get("profile"), ctx)?;
+    let reference = c.get("profile").map(super::profile::planar);
+    super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
     let mapped = ctx
         .sketches
         .get(&sketch_id)

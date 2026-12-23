@@ -178,9 +178,15 @@ pub(super) fn map(feature: &Value, ctx: &Context, report: &mut Report) -> Result
         Some("datum_plane" | "datum_coordinate_system" | "datum_frame") => {
             operation(user).get("frame").is_some_and(Value::is_object)
         }
-        Some("datum_point") => operation(user)
-            .get("position")
-            .is_some_and(Value::is_object),
+        // A Creo datum point feature keeps all of its points in one row.
+        Some("datum_point") => {
+            let point = operation(user);
+            point.get("position").is_some_and(Value::is_object)
+                || point
+                    .get("positions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|all| !all.is_empty() && all.iter().all(Value::is_object))
+        }
         Some("datum_axis") => {
             // The model layer nests the axis under `axis`; older rows state it flat.
             let axis = operation(user).get("axis").unwrap_or(operation(user));
@@ -302,6 +308,28 @@ mod tests {
             map(&wire["features"][0], &ctx, &mut Report::default()),
             Ok(Mapped::Nothing)
         ));
+    }
+
+    #[test]
+    fn several_datum_points_carry_their_own_placements() {
+        let axis = helper(json!({"kind": "datum_axis", "value": {}}));
+        for (positions, carried) in [
+            (
+                json!([{"x": 1, "y": 2, "z": 3}, {"x": 4, "y": 5, "z": 6}]),
+                true,
+            ),
+            (json!([{"x": 1, "y": 2, "z": 3}, null]), false),
+            (json!([]), false),
+        ] {
+            let points = user(json!({"kind": "datum_point", "value": {"positions": positions}}));
+            let wire = json!({"features": [axis.clone(), points]});
+            let mapped = map(
+                &wire["features"][0],
+                &Context::testing(&wire),
+                &mut Report::default(),
+            );
+            assert_eq!(mapped.is_ok(), carried, "{positions}");
+        }
     }
 
     #[test]

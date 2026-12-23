@@ -22,13 +22,17 @@ pub mod camtools;
 mod companion;
 pub mod contents;
 mod decode;
-pub use decode::{body_owners, mesh_only_refusal, omit_bodies};
+#[doc(hidden)]
+pub use decode::check_design;
+pub use decode::{body_owners, mesh_only_refusal, omit_bodies, recovery_body_owners};
 #[cfg(any(feature = "onshape", feature = "design-port-tests"))]
 #[doc(hidden)]
 pub use decode::{read_onshape_codec, read_onshape_in_tree};
 pub mod design_history;
 pub mod drawing;
+mod edge_gaps;
 mod edge_repair;
+pub use edge_gaps::EdgeGap;
 mod error;
 pub mod estimate;
 mod export_folder;
@@ -71,6 +75,7 @@ mod refusal;
 pub mod safe_output;
 pub mod source;
 mod source_errors;
+mod source_shape;
 mod source_version;
 pub mod state_parts;
 #[cfg(test)]
@@ -91,9 +96,9 @@ pub mod repro;
 use std::path::Path;
 
 pub use assembly::{
-    frame_aligned, local_assembly, local_assembly_with_positions, unclaimed_steps, Assembly, Joint,
-    JointNote, LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion, Parts, Placement, MAX_DEPTH,
-    MAX_PARTS, MAX_PLACEMENTS,
+    frame_aligned, local_assembly, local_assembly_with_positions, nothing_placed, unclaimed_steps,
+    Assembly, Joint, JointNote, LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion, Parts,
+    Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
@@ -227,10 +232,12 @@ impl Model {
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::{
     AppearanceLoss, Area, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput,
-    FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss,
-    MissingGeometry, Mode, Outcome, OutputMatch, PartHistory, PreviewArea, PreviewSize, Report,
-    RestImported, Severity, Size, SourceError, Stage, HISTORY_CUT,
+    FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingBody,
+    MissingGeometry, MissingReason, Mode, Outcome, OutputMatch, PartHistory, PreviewArea,
+    PreviewSize, Report, RestImported, Severity, Size, SourceError, Stage, VolumeDifference,
+    HISTORY_CUT,
 };
+pub use source_shape::{ShapeSource, SourceShape, SourceSolid};
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
 /// type recognition in the core, so writers need only handle the neutral helper role.

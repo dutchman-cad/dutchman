@@ -7,7 +7,7 @@ use super::super::sketch::Sketches;
 use super::super::states::HoleChange;
 use super::unit;
 
-/// How far, in millimetres, a stored wall may lie from the hole's own axis or size.
+/// How far, in millimeters, a stored wall may lie from the hole's own axis or size.
 const DISTANCE: f64 = 1e-4;
 /// How far, in radians, a stored wall may turn from the hole's own axis or angle.
 const ANGLE: f64 = 1e-6;

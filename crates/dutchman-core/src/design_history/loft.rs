@@ -50,18 +50,29 @@ pub(super) fn project(
         input_after: plan.input_after(feature),
         own: plan.owned.get(feature).map_or(&[][..], Vec::as_slice),
     };
-    let mut operation = operation.clone();
-    if let Some(output) = operation.get("output") {
+    let mut settled = operation.clone();
+    // The body form comes first: the proof of a first body needs a stated solid.
+    let unstated_body = super::sweep::settle_unstated_body(&mut settled, plan);
+    if let Some(output) = settled.get_mut("output") {
         let first = super::ops::first_body_output(output, feature, plan);
-        if let Some(fields) = operation.as_object_mut() {
-            fields.insert("output".into(), first);
-        }
+        *output = super::ops::settle_sole_body(&first, feature, plan);
     }
     if feature.starts_with("onshape:") {
-        drop_default_conditions(&mut operation);
+        drop_default_conditions(&mut settled);
     }
-    let operation = super::ops::every_body_operation(&operation, feature, plan)?;
-    let row = normalize(&operation, &selections, binder)?;
+    let settled = super::ops::every_body_operation(&settled, feature, plan)?;
+    let mut row = normalize(&settled, &selections, binder)?;
+    super::sweep::held_sections(
+        operation,
+        &entities,
+        &["sections", "cross", "guides", "spine"],
+        "its loft holds a sketch that none of its sections or paths names",
+    )?;
+    if unstated_body {
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("unstated_body".into(), json!(true));
+        }
+    }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
@@ -94,6 +105,53 @@ struct Selections<'a> {
 }
 
 impl Selections<'_> {
+    /// The sketch of a section that names one edge of it, as `FreeCAD` stores some solid
+    /// loft sections. An open edge bounds no solid and a closed one is its own outline, so
+    /// the section is the sketch's outline; the writer still requires that the sketch holds
+    /// one closed loop.
+    fn outline_of_edge(&self, selection: &Value) -> Result<Option<Value>, String> {
+        let Some([pick]) = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        else {
+            return Ok(None);
+        };
+        let edge = super::json::native_pick_text(pick)
+            .map(|name| name.rsplit('.').next().unwrap_or(name))
+            .and_then(|name| name.strip_prefix("Edge"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !edge
+            || pick.pointer("/native/codec").and_then(Value::as_str) != Some("fcstd")
+            || pick
+                .pointer("/target/value/within/kind")
+                .and_then(Value::as_str)
+                != Some("feature")
+            || ["context", "domain", "resolved"]
+                .iter()
+                .any(|key| pick.get(*key).is_some())
+            || !selection
+                .get("at")
+                .is_some_and(|at| at_input(at, self.input_after))
+        {
+            return Ok(None);
+        }
+        let producer = pick
+            .pointer("/target/value/within/value")
+            .and_then(Value::as_str);
+        let owned: Vec<&str> = self
+            .sketches
+            .iter()
+            .filter(|(_, row)| producer.is_some() && text(row, "owner") == producer)
+            .map(|(id, _)| *id)
+            .collect();
+        let [id] = owned.as_slice() else {
+            return Ok(None);
+        };
+        self.sketch(id)?;
+        Ok(Some(json!({"kind":"sketch","value":id})))
+    }
+
     fn sketch(&self, id: &str) -> Result<(), String> {
         let row = self
             .sketches
@@ -469,6 +527,7 @@ fn normalize(
     });
     absent(&coupled, "vertex", &["correspondence"])?;
     let mut sections = Vec::new();
+    let solid = value.pointer("/output/body/kind").and_then(Value::as_str) == Some("solid");
     let point = |p: &Value| -> Result<Value, String> {
         absent(p, "point", &["condition"])?;
         let p = p.get("point").ok_or("a loft point is missing")?;
@@ -510,36 +569,53 @@ fn normalize(
         if kind(form) != Some("profile") {
             return Err("placed loft sections are not supported yet".into());
         }
-        sections.push(json!({"kind":"profile","value":selections.selection(form, false)?}));
+        let outline = if solid {
+            selections.outline_of_edge(form)?
+        } else {
+            None
+        };
+        let operand = match outline {
+            Some(outline) => outline,
+            None => selections.selection(form, false)?,
+        };
+        sections.push(json!({"kind":"profile","value":operand}));
     }
     if let Some(end) = value.get("end") {
         sections.push(point(end)?);
     }
     let mut out = json!({"sections":sections});
-    if let Some(options) = value
+    let mut names: Vec<&String> = value
         .get("native_options")
         .and_then(Value::as_object)
-        .filter(|m| !m.is_empty())
-    {
-        let names = json!(options.keys().collect::<Vec<_>>());
-        out.as_object_mut()
-            .ok_or("a loft row cannot be formed")?
-            .insert("native_option_names".into(), names);
-    }
-    if let Some(settings) = value
+        .into_iter()
+        .flat_map(serde_json::Map::keys)
+        .collect();
+    let mut unread: Vec<&str> = Vec::new();
+    for (key, setting) in value
         .get("source_settings")
         .and_then(Value::as_object)
-        .filter(|m| m.keys().any(|key| !super::json::records_dependencies(key)))
+        .into_iter()
+        .flatten()
     {
-        let names: Vec<&str> = settings
-            .keys()
-            .map(String::as_str)
-            .filter(|key| !super::json::records_dependencies(key))
-            .collect();
+        if super::json::records_dependencies(key) {
+            continue;
+        }
+        if !super::sweep::creo_record("source_settings", key, setting) {
+            unread.push(key.as_str());
+            continue;
+        }
+        names.push(key);
+    }
+    if !unread.is_empty() {
         return Err(format!(
             "its loft source setting control ({}) is not supported yet",
-            names.join(", ")
+            unread.join(", ")
         ));
+    }
+    if !names.is_empty() {
+        out.as_object_mut()
+            .ok_or("a loft row cannot be formed")?
+            .insert("native_option_names".into(), json!(names));
     }
     let object = out.as_object_mut().ok_or("a loft row cannot be formed")?;
     let shape = value

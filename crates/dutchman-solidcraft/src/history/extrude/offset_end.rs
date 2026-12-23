@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use super::super::sketch::{dot, number, unit, v3, V3};
+use super::super::sketch::{along, dot, minus, number, unit, v3, V3};
 use super::super::Context;
 
 /// The largest distance in millimeters between a measured offset and the stated one.
@@ -44,7 +44,7 @@ pub(super) fn side(termination: &Value, ctx: &Context, travel: V3) -> Result<(V3
         let point = super::super::faces::interior_point(ctx, id)
             .ok_or("its end surface has no interior point to measure from")?;
         let base = project(source, point).ok_or(malformed)?;
-        let away: V3 = std::array::from_fn(|i| point[i] - base[i]);
+        let away: V3 = minus(point, base);
         if (dot(away, away).sqrt() - distance).abs() > SAME {
             return Err(several());
         }
@@ -67,29 +67,23 @@ fn project(surface: &Value, point: V3) -> Option<V3> {
     let read = |key: &str| v3(surface.get(key));
     let radius = |key: &str| number(surface.get(key)).map(f64::abs);
     let from = |center: V3, radius: f64| {
-        let out = unit(std::array::from_fn(|i| point[i] - center[i]))?;
-        Some(std::array::from_fn(|i| center[i] + radius * out[i]))
+        let out = unit(minus(point, center))?;
+        Some(along(center, radius, out))
     };
     match surface.get("kind").and_then(Value::as_str)? {
         "cylinder" => {
             let (origin, axis) = (read("origin")?, unit(read("axis")?)?);
-            let height = dot(std::array::from_fn(|i| point[i] - origin[i]), axis);
-            from(
-                std::array::from_fn(|i| origin[i] + height * axis[i]),
-                radius("radius")?,
-            )
+            let height = dot(minus(point, origin), axis);
+            from(along(origin, height, axis), radius("radius")?)
         }
         "sphere" => from(read("center")?, radius("radius")?),
         "torus" => {
             let (center, axis) = (read("center")?, unit(read("axis")?)?);
-            let between: V3 = std::array::from_fn(|i| point[i] - center[i]);
+            let between: V3 = minus(point, center);
             let height = dot(between, axis);
-            let out = unit(std::array::from_fn(|i| between[i] - height * axis[i]))?;
+            let out = unit(along(between, -height, axis))?;
             let major = number(surface.get("major_radius"))?;
-            from(
-                std::array::from_fn(|i| center[i] + major * out[i]),
-                radius("minor_radius")?,
-            )
+            from(along(center, major, out), radius("minor_radius")?)
         }
         _ => None,
     }

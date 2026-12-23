@@ -73,7 +73,7 @@ fn chains(uses: &[(Value, P, P)]) -> Option<Vec<Vec<(usize, bool)>>> {
 
 /// One curve of a loop: the used part of its carrier, and whether the loop runs it backwards.
 pub(super) struct Piece<'a> {
-    row: Value,
+    pub(super) row: Value,
     pub(super) curve: Curve<'a>,
     pub(super) back: bool,
     pub(super) low: P,
@@ -525,15 +525,14 @@ fn meaning(rings: &[Vec<Piece>]) -> Result<Loops, String> {
     Ok(Loops::Regions(regions))
 }
 
-/// Read a boundary whose uses form several closed loops. `None` when they do not, so the
-/// caller's own refusal stands. `spans` holds the used part of the carrier of each use.
-pub(super) fn read(
+/// The closed loops the uses form, when they form more than one. `spans` holds the used part of
+/// the carrier of each use. Whether the loops meet is not looked at.
+pub(super) fn rings<'a>(
     uses: &[(Value, P, P)],
-    spans: &[(Curve, Curve)],
-) -> Option<Result<Loops, String>> {
-    let chains = chains(uses).filter(|chains| chains.len() > 1)?;
-    let count = chains.len();
-    let rings = chains
+    spans: &[(Curve<'a>, Curve<'a>)],
+) -> Option<Vec<Vec<Piece<'a>>>> {
+    chains(uses)
+        .filter(|chains| chains.len() > 1)?
         .into_iter()
         .map(|steps| {
             let alone = steps.len() == 1;
@@ -555,7 +554,24 @@ pub(super) fn read(
                 })
                 .collect::<Option<Vec<_>>>()
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect()
+}
+
+/// Prove that no loop crosses or touches itself, as a bow tie does. Two loops may meet.
+pub(super) fn simple(rings: &[Vec<Piece>]) -> Result<(), String> {
+    rings
+        .iter()
+        .try_for_each(|ring| prove_separate(std::slice::from_ref(ring)))
+}
+
+/// Read a boundary whose uses form several closed loops. `None` when they do not, so the
+/// caller's own refusal stands. `spans` holds the used part of the carrier of each use.
+pub(super) fn read(
+    uses: &[(Value, P, P)],
+    spans: &[(Curve, Curve)],
+) -> Option<Result<Loops, String>> {
+    let rings = rings(uses, spans)?;
+    let count = rings.len();
     Some(meaning(&rings).map_err(|why| {
         format!(
             "its boundary is {count} separate closed loops, and {why}; this is not supported yet"

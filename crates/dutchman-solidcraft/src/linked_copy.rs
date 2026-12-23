@@ -65,6 +65,7 @@ impl SolidCraftWriter {
                 step,
                 progress,
                 stored,
+                search: None,
             },
             progress,
             source_losses,

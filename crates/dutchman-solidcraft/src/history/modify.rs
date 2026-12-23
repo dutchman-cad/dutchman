@@ -5,7 +5,8 @@
 //! names a body by the feature that made it; a selection in the feature's own input state
 //! names the one body that state holds. A generated result can also resolve through its
 //! producer's single named output, or captured result identities with unique earlier mapped
-//! names. Native selections and ambiguous or unproven identities are refused.
+//! names. In a state of several bodies, a body is named by the one earlier step that made it.
+//! Native selections and ambiguous or unproven identities are refused.
 
 use serde_json::{json, Value};
 
@@ -208,7 +209,7 @@ fn generated_names(
 /// one body and the history so far has named exactly one: the two are then the same body.
 /// A captured import can register final and historical ids under the same body name;
 /// these aliases describe one live SolidCraft body, not two input candidates.
-/// A state with several bodies says nothing about which named body each one is.
+/// In a state with several bodies, a history slot or the one step that made a body names it.
 fn input_state_body(
     source: &Value,
     selection: &Value,
@@ -237,10 +238,14 @@ fn input_state_body(
             if let Ok(named) = bodies(source, &direct, ctx) {
                 return Ok(named);
             }
+            if let Some(named) = held_bodies_by_id(selected, ctx) {
+                return Ok(named);
+            }
         }
     }
     if held_bodies.len() > 1 {
         return slot_bodies(source, held_bodies, selection, ctx)
+            .or_else(|| made_bodies(source, held_bodies, selection, ctx))
             .ok_or_else(|| UNSUPPORTED.to_owned());
     }
     let [held] = held_bodies else {
@@ -278,6 +283,133 @@ fn input_state_body(
         (Some(body), None) => Ok(vec![body]),
         _ => Err("its one input body is not the one body an earlier feature named".to_owned()),
     }
+}
+
+/// The selected bodies of a several-body input state, each named by the one earlier step that
+/// made it. Other bodies in the state don't matter: the step's own stored result lists the
+/// picked body by the same id. `None` when a body has no such step, or more than one.
+fn made_bodies(
+    source: &Value,
+    held: &[Value],
+    selection: &Value,
+    ctx: &Context,
+) -> Option<Vec<(Option<String>, String)>> {
+    let selected = selection
+        .pointer("/value/bodies")?
+        .as_array()
+        .filter(|bodies| !bodies.is_empty() && bodies.len() <= 256)?;
+    let mut found: Vec<(Option<String>, String)> = Vec::new();
+    for body in selected {
+        if !held.contains(body) {
+            return None;
+        }
+        let id = body.as_str()?;
+        let names: std::collections::BTreeSet<_> = ctx
+            .generated_bodies
+            .iter()
+            .filter(|((_, local), _)| local == id)
+            .map(|(_, name)| name)
+            .collect();
+        let named = match (names.len(), names.first()) {
+            // A body with a name of its own was refused above because that name is shared.
+            _ if ctx.named_bodies.iter().any(|(known, _)| known == id) => return None,
+            (1, Some(name)) if !ctx.named_bodies.iter().any(|(_, known)| known == *name) => {
+                (None, (*name).clone())
+            }
+            (0, _) => {
+                let made = json!({"kind": "generated", "value": {"bodies": [
+                    {"feature": maker(source, id, ctx)?, "local_id": id}]}});
+                generated_names(source, &made, ctx)
+                    .ok()?
+                    .into_iter()
+                    .next()?
+            }
+            _ => return None,
+        };
+        if found.iter().any(|(_, name)| name == &named.1) {
+            return None;
+        }
+        found.push(named);
+    }
+    Some(found)
+}
+
+/// The one step before `source` whose stored result lists `body` and that did not have it
+/// before.
+fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
+    let own = source.get("ordinal").and_then(Value::as_u64)?;
+    let mut makers = std::collections::BTreeSet::new();
+    for state in ctx.arena("feature_result_topologies") {
+        let lists = state
+            .get("members")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|member| {
+                member.get("kind").and_then(Value::as_str) == Some("body")
+                    && member.get("id").and_then(Value::as_str) == Some(body)
+            });
+        let Some(step) = state
+            .get("output_of")
+            .and_then(Value::as_str)
+            .filter(|_| lists)
+        else {
+            continue;
+        };
+        let Some(row) = ctx.row("features", step) else {
+            continue;
+        };
+        let earlier = row
+            .get("ordinal")
+            .and_then(Value::as_u64)
+            .is_some_and(|ordinal| ordinal < own);
+        // A step's result also lists the bodies it only changed.
+        let had_it = ctx.implicit_input_states(row).any(|input| {
+            input
+                .get("bodies")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|held| held.as_str() == Some(body))
+        });
+        if earlier && !had_it {
+            makers.insert(step);
+        }
+    }
+    let first = makers.pop_first()?;
+    makers.is_empty().then_some(first)
+}
+
+/// The names of bodies an input state holds under the ids their producers' results list: a body
+/// a later step consumes has no other name. An id two producers list, or a name two ids share,
+/// leaves the whole selection unresolved.
+fn held_bodies_by_id(selected: &[Value], ctx: &Context) -> Option<Vec<(Option<String>, String)>> {
+    let mut found: Vec<(Option<String>, String)> = Vec::new();
+    for body in selected {
+        let id = body.as_str()?;
+        let mut named = ctx.named_bodies.iter().filter(|(known, _)| known == id);
+        let one = if let Some((_, name)) = named.next() {
+            if named.next().is_some() || ctx.body_name_shared(id, name) {
+                return None;
+            }
+            (Some(id.to_owned()), name.clone())
+        } else {
+            let mut made = ctx
+                .generated_bodies
+                .iter()
+                .filter(|((_, local), _)| local == id);
+            let (_, name) = made.next()?;
+            if made.next().is_some() || ctx.named_bodies.iter().any(|(_, known)| known == name) {
+                return None;
+            }
+            (None, name.clone())
+        };
+        if found.iter().any(|(_, name)| *name == one.1) {
+            return None;
+        }
+        found.push(one);
+    }
+    (!found.is_empty()).then_some(found)
 }
 
 /// The earlier-named bodies that the selected bodies of a several-body input state are.
@@ -457,7 +589,7 @@ fn generated_output_bodies(
     Ok(names)
 }
 
-fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Value {
+pub(super) fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Value {
     let id = ctx.id();
     let mut out = serde_json::Map::new();
     out.insert("id".to_owned(), json!(id));
@@ -476,7 +608,7 @@ fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Valu
 }
 
 /// Builds the stored custom plane, whose in-plane axes do not affect a reflection.
-fn plane(origin: [f64; 3], normal: [f64; 3]) -> Result<Value, String> {
+pub(super) fn plane(origin: [f64; 3], normal: [f64; 3]) -> Result<Value, String> {
     let normal = unit(normal).ok_or("its plane normal is not resolved")?;
     let away = if normal[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
@@ -835,7 +967,7 @@ fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
 
 /// Which side of the plane through `origin` with `normal` a body lies on: `Some(true)` on the
 /// side the normal points to, `Some(false)` on the other, `None` when it is on both or unknown.
-fn side(ctx: &Context, body: &str, origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
+pub(super) fn side(ctx: &Context, body: &str, origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
     const TOLERANCE: f64 = 1e-6;
     let distances: Vec<f64> = vertices(ctx, body)?
         .into_iter()
@@ -1292,7 +1424,15 @@ pub(super) fn split(
     }
     let names = ctx.named_bodies.clone();
     let generated = ctx.generated_bodies.clone();
-    let mapped = split_bodies(source, definition, ctx);
+    let onshape = source
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("onshape:"));
+    let mapped = if onshape {
+        super::part_split::map(source, definition, ctx)
+    } else {
+        split_bodies(source, definition, ctx)
+    };
     if mapped.is_err() {
         ctx.named_bodies = names;
         ctx.generated_bodies = generated;
@@ -2263,6 +2403,78 @@ mod tests {
         assert!(picked(json!(["t", "b", "c"]), &[("b", "B")], &[("t", "T")]).is_none());
         assert!(picked(two(), &[("b", "B"), ("c", "C")], &[("t", "T")]).is_none());
         assert!(picked(two(), &[("b", "T")], &[("t", "T")]).is_none());
+    }
+
+    #[test]
+    fn a_several_body_state_resolves_a_body_by_the_one_step_that_made_it() {
+        // Two blocks, a step that changes the first one, then a cut of the first one only.
+        let step = |id: &str, ordinal: u64, outputs: Value| json!({"id": id, "ordinal": ordinal, "outputs": outputs});
+        let made = |by: &str, bodies: &[&str]| {
+            let members: Vec<Value> = bodies
+                .iter()
+                .map(|id| json!({"kind": "body", "id": id}))
+                .collect();
+            json!({"id": format!("r:{by}"), "output_of": by, "members": members})
+        };
+        let model = |results: Value| {
+            json!({"features": [step("f:one", 1, json!(["end-one"])),
+                    step("f:two", 2, json!(["end-two"])), step("f:change", 3, json!([])),
+                    step("f:cut", 4, json!([]))],
+                "bodies": [{"id": "end-one"}, {"id": "end-two"}],
+                "feature_input_topologies": [
+                    {"id": "s:change", "input_of": "f:change", "bodies": ["one", "two"]},
+                    {"id": "s:cut", "input_of": "f:cut", "bodies": ["one", "two"]}],
+                "feature_result_topologies": results})
+        };
+        let picked = |model: &Value, body: &str| {
+            let mut ctx = Context::testing(model);
+            for (step, body, name) in [
+                ("f:one", "end-one", "Body 1"),
+                ("f:two", "end-two", "Body 2"),
+            ] {
+                ctx.feature_names.insert(step.into(), step.into());
+                ctx.named_bodies.push((body.into(), name.into()));
+            }
+            let selection = json!({"kind": "historical",
+                "value": {"state": "s:cut", "bodies": [body], "native": "n"}});
+            input_state_body(&json!({"id": "f:cut", "ordinal": 4}), &selection, &ctx)
+                .map(|names| names.into_iter().map(|(_, name)| name).collect::<Vec<_>>())
+        };
+        // The changing step lists the body it already had, so it didn't make it.
+        let known = model(json!([
+            made("f:one", &["one"]),
+            made("f:two", &["two"]),
+            made("f:change", &["one"])
+        ]));
+        assert_eq!(picked(&known, "one").unwrap(), ["Body 1"]);
+        assert_eq!(picked(&known, "two").unwrap(), ["Body 2"]);
+        // Two possible makers, or none, prove nothing.
+        let twice = model(json!([made("f:one", &["one"]), made("f:two", &["one"])]));
+        assert!(picked(&twice, "one")
+            .unwrap_err()
+            .contains("several bodies"));
+        let never = model(json!([made("f:two", &["two"])]));
+        assert!(picked(&never, "one")
+            .unwrap_err()
+            .contains("several bodies"));
+    }
+
+    #[test]
+    fn a_piece_of_a_split_is_picked_by_the_name_the_split_gave_it() {
+        let model = json!({"features": [{"id": "f:split", "ordinal": 1, "outputs": []},
+                {"id": "f:cut", "ordinal": 2, "outputs": []}],
+            "feature_input_topologies": [
+                {"id": "s", "input_of": "f:cut", "bodies": ["left", "right"]}]});
+        let mut ctx = Context::testing(&model);
+        for (local, name) in [("left", "Body 1"), ("right", "Body 1 (split)")] {
+            ctx.generated_bodies
+                .push((("f:split".into(), local.into()), name.into()));
+        }
+        let selection = json!({"kind": "historical",
+            "value": {"state": "s", "bodies": ["right"], "native": "n"}});
+        let source = json!({"id": "f:cut", "ordinal": 2});
+        let names = input_state_body(&source, &selection, &ctx).unwrap();
+        assert_eq!(names, vec![(None, "Body 1 (split)".to_owned())]);
     }
 
     #[test]

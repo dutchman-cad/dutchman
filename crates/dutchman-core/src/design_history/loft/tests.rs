@@ -98,6 +98,47 @@ fn recorded_dependencies_do_not_stop_a_loft() {
 }
 
 #[test]
+fn a_solid_section_naming_one_sketch_edge_is_that_sketchs_outline() {
+    let mut doc = document();
+    let edge = json!({"kind":"profile","at":{"kind":"input"},"native":["test:property#Sections"],"picks":{"kind":"named","value":[
+        {"target":{"kind":"native","value":{"within":{"kind":"feature","value":"a"}}},
+         "native":{"codec":"fcstd","value":{"kind":"text","value":"Edge5"}}}]}});
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][1]["form"] = edge;
+    let row = operand(&doc).unwrap();
+    assert_eq!(
+        row["sections"][1],
+        json!({"kind":"profile","value":{"kind":"sketch","value":"test:design:sketch#1"}})
+    );
+    // A surface loft can run through the edge itself, so it keeps the stated selection.
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"]["kind"] =
+        json!("sheet");
+    assert!(operand(&doc).is_err());
+}
+
+#[test]
+fn a_loft_without_its_guide_list_is_refused() {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("guides");
+    assert_eq!(operand(&doc).unwrap_err(), "loft guides are missing");
+}
+
+#[test]
+fn a_creo_recipe_setting_is_named_and_other_settings_are_refused() {
+    let mut doc = document();
+    let recipe = json!({"kind":"text","value":{"kind":"literal","value":"protblend"}});
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"creo:recipe": recipe});
+    let row = operand(&doc).unwrap();
+    assert_eq!(row["native_option_names"], json!(["creo:recipe"]));
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"]
+        ["creo:other"] = recipe;
+    assert!(operand(&doc).is_err());
+}
+
+#[test]
 fn only_a_plain_loft_end_maps_and_another_is_refused_by_name() {
     use cadmpeg_ir::design::{ops::swept::PointCondition, options::SectionCondition};
     let doc = document();

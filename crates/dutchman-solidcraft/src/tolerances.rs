@@ -47,8 +47,24 @@ pub(crate) const NO_VOLUME_MM3: f64 = 1e-6;
 /// to make or to see.
 pub(crate) const NO_CAVITY_MM: f64 = 1e-3;
 
+/// How far, in millimeters, edges must lie off their faces before the report mentions it:
+/// smaller gaps are ordinary modeling tolerance in the files converted.
+pub(crate) const EDGE_GAP_NOTE_MM: f64 = 0.01;
+
+/// How far, in millimeters, edges must lie off their faces before a body needs a look: a gap
+/// this large can be seen and measured on the part.
+pub(crate) const EDGE_GAP_PARTIAL_MM: f64 = 0.1;
+
+/// The share of a body's box diagonal such a gap must also pass, so the same distance on a
+/// large body, where it changes little, stays a note.
+pub(crate) const EDGE_GAP_PARTIAL_DIAGONAL: f64 = 2e-3;
+
 /// Fillet and chamfer input-edge proof: how far apart two positions may be, in millimeters.
 pub(crate) const EDGE_POSITION_MM: f64 = 1e-6;
+
+/// Fillet and chamfer input-edge proof: the most, in millimeters, that the source's own position
+/// tolerance may add for the ends it stores of an edge whose middle is proven.
+pub(crate) const EDGE_STORED_END_MM: f64 = 1e-5;
 
 /// Fillet and chamfer input-edge proof: how far from square or parallel two unit directions
 /// may be.
@@ -146,6 +162,7 @@ pub fn report() -> Value {
         "import": {"no_volume_mm3": NO_VOLUME_MM3, "no_cavity_mm": NO_CAVITY_MM},
         "edge_proof": {
             "position_mm": EDGE_POSITION_MM,
+            "stored_end_mm": EDGE_STORED_END_MM,
             "direction": EDGE_DIRECTION,
             "blame_distance_mm": EDGE_BLAME_MM,
         },
@@ -193,9 +210,18 @@ mod tests {
         assert_eq!(NO_VOLUME_MM3, 1e-6);
         assert_eq!(NO_CAVITY_MM, 1e-3);
         assert_eq!(
+            (
+                EDGE_GAP_NOTE_MM,
+                EDGE_GAP_PARTIAL_MM,
+                EDGE_GAP_PARTIAL_DIAGONAL
+            ),
+            (0.01, 0.1, 2e-3)
+        );
+        assert_eq!(
             (EDGE_POSITION_MM, EDGE_DIRECTION, EDGE_BLAME_MM),
             (1e-6, 1e-6, 0.01)
         );
+        assert_eq!(EDGE_STORED_END_MM, 1e-5);
         assert_eq!((FACE_POSITION_MM, FACE_DIRECTION), (1e-5, 1e-5));
         assert_eq!((FACE_AREA_STRAIGHT, FACE_AREA_CURVED), (1e-4, 0.02));
         assert_eq!((FACE_PLANE_MM, FACE_LINE_COVER), (1e-4, 1e-4));

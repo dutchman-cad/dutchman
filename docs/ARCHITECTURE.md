@@ -355,6 +355,16 @@ them, the history mapper takes them, and a design split into components keeps on
 sketches need. A part that waits while an assembly's other files are read keeps none, and is
 projected again when it is mapped.
 
+A stored state is the whole model after a step, composed from the state it was stored as a change
+of. Fusion stores the last one whole and each earlier one as a change of the next, so
+`design_history/state_pass.rs` reads all states in one pass that follows how they build on each
+other, not the timeline. It takes everything the rows need from a state while the state is in
+memory and keeps the answers: the input topologies with what a shell or a corner changed, the
+extent faces pinned to other states, the proven targets, and the ids of the bodies each step made. At
+most 64 composed states and one sampled state are held at a time, and none once the pass ends.
+Extrudes that pick unnamed parts of a sketch need the finished sketches, so
+`design_history/stored_profile.rs` reads their states afterwards, in the same order.
+
 Curves that bound a selected trimmed sketch region stay solid (not
 construction), so SolidCraft splits the sketch there and sweeps that region, not the merged
 area around it. Complete-loop extrudes whose regions those curves subdivide use an editable
@@ -383,13 +393,16 @@ revolves about a line in the sketch plane (a line of the profile's sketch stays 
 that are symmetric, equal-angle two-sided or a full turn, including unequal sides that add up
 to one, as solids or, short of a full turn, as surfaces; one-sided partial solid revolves
 follow the oriented CADIR axis when bounds on the selected lines, circles, ellipses, or whole
-arc carriers prove the profile lies on one side of it. SolidCraft 0.18.2 and 0.26.0 both
+arc carriers prove the profile lies on one side of it, and unequal partial two-sided solid
+revolves do the same under the same proof (`angle` toward the sketch normal, `angle2` away from
+it; SolidCraft 0.60.0 and newer). SolidCraft 0.18.2 and 0.26.0 both
 sweep toward the sketch normal for a positive angle, independently of the axis direction;
-the writer signs the angle to preserve the source's right-hand sweep. Unproven sides and
-unequal partial two-sided revolves remain blockers;
+the writer signs the angle to preserve the source's right-hand sweep. Unproven sides remain
+blockers;
 lofts through two to fifty profile or terminal point sections (a section may be one face of
 the model as it was earlier, rebuilt as a sketch of its boundary and proven on the replay),
-open, smooth (or ruled through two sections without rails), solid or surface (a surface loft
+open, smooth (or ruled without rails; a solid ruled loft through more than two sections becomes
+one loft per pair of neighbors), solid or surface (a surface loft
 becomes a new surface body, without point ends), guided by up to two rails of sketch curves or
 one-curve whole sketches (sections can select separate regions of one sketch; resolved point and
 vertex ends become sketch points; closed, centerline, and degree-limited lofts and rails of
@@ -400,6 +413,9 @@ one rail without other orientation, twist, or scale options; a whole-sketch path
 when it has a single non-construction curve; taper, explicit corner transitions, changing
 sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, traveling up or down it, of round or square section,
 turning either way (tapered coils and triangular sections are not mapped; flat spiral sketch sections map to sweeps on SolidCraft 0.60 and newer);
+a new-body coil of hollow round section (a tube) as an outer coil and a coil of the inner
+diameter along the same center line, cut from that body only, on SolidCraft 0.60 and newer (one
+that joins, cuts, or intersects a body, or that a pattern repeats, is not mapped);
 simple, counterbore, and countersink
 holes drilled at the circle centers, arc centers, or points of a sketch (including explicit
 entity selections), or at a directed spatial placement, through all or to a depth, flat or
@@ -547,11 +563,15 @@ output has no independent source measurements.
 An assembly is checked for warnings and bodies inside out, with sheets exempt as for parts.
 
 Sheet-metal edge flanges select only from their own input topology. Midpoints, tangents, and
-end vertices must match unique perimeter edges of an unchanged rectangular base sheet,
-reconstructed from the mapped sketch and thickness; other input bodies are refused. Fixed
+end vertices must match unique perimeter edges of a rectangular base sheet, reconstructed from the
+mapped sketch and thickness, or either edge of the free end of an earlier right-angle flange. Only
+earlier edge flanges, fillets, and chamfers may have changed that sheet: the input edge can then be
+part of the rebuilt one. A side that already has a flange, the end of an oblique or material-outside
+flange, and other input bodies are refused. Fixed
 outer-face heights, full-edge widths, material-inside placement, material-outside placement, angles, and
 bend radii map. Material outside is SolidCraft's `material_outside` (the inner faces meet at the
 edge), not its `outside` (the bend starts at the edge), and needs a 0.60 or newer target.
+A plain FreeCAD pad under a wall is replaced by a base sheet only after the wall on it is proven.
 Hems are refused because their developed lengths cannot be passed as SolidCraft outer-face lengths,
 and rolled, teardrop, and unresolved hems have no SolidCraft form.
 

@@ -44,7 +44,7 @@ pub(super) fn project(
     };
     // The start is the frame's x axis, turned about the helix axis by the stated angle.
     let angle = match start.get("angle") {
-        Some(angle) => binder.number(angle)?,
+        Some(angle) => binder.angle(angle)?,
         None => 0.0,
     };
     let across = [
@@ -64,7 +64,8 @@ pub(super) fn project(
         Some("helix") => {
             if let Some(stated) = payload(shape).get("taper") {
                 taper = match kind(stated) {
-                    Some("angle" | "growth") => binder.number(payload(stated))?,
+                    Some("angle") => binder.angle(payload(stated))?,
+                    Some("growth") => binder.number(payload(stated))?,
                     _ => return Err(
                         "a tapered coil is not mapped yet: SolidCraft's coil has no taper option"
                             .into(),
@@ -78,7 +79,10 @@ pub(super) fn project(
                 payload(law)
                     .get(key)
                     .ok_or_else(|| format!("its {key} is not stated"))
-                    .and_then(|value| binder.number(value))
+                    .and_then(|value| match key {
+                        "turns" => binder.plain(value),
+                        _ => binder.number(value),
+                    })
             };
             match kind(law) {
                 Some("pitch_height") => json!({"kind": "height_pitch",
@@ -105,10 +109,20 @@ pub(super) fn project(
     };
     let profile = match kind(stated) {
         Some("circle") => {
+            let outer = size("diameter")?;
+            let mut round = json!({"kind": "circular", "diameter": outer});
             if payload(stated).get("inner_diameter").is_some() {
-                return Err("a coil of hollow section is not mapped yet".into());
+                let inner = size("inner_diameter")?;
+                if inner <= 0.0 || inner >= outer {
+                    return Err("a coil of hollow section is not mapped yet when its inner \
+                                diameter is zero or not smaller than its outer diameter"
+                        .into());
+                }
+                if let Some(fields) = round.as_object_mut() {
+                    fields.insert("inner_diameter".into(), json!(inner));
+                }
             }
-            json!({"kind": "circular", "diameter": size("diameter")?})
+            round
         }
         Some("square") => json!({"kind": "square", "size": size("size")?}),
         Some("triangle") => {
@@ -148,6 +162,14 @@ pub(super) fn project(
     };
     let result = match op {
         "new_body" => json!({"kind": "new_body"}),
+        "join" | "cut" | "intersect" if profile.get("inner_diameter").is_some() => {
+            return Err(
+                "a coil of hollow section that joins, cuts, or intersects a body is not \
+                        mapped yet: cutting its inside could also remove material that was \
+                        there before"
+                    .into(),
+            )
+        }
         op @ ("join" | "cut" | "intersect") => json!({"kind": "boolean", "operation": op}),
         _ => return Err("its result is not stated".into()),
     };
@@ -160,3 +182,6 @@ pub(super) fn project(
     boolean_scope::insert(&mut row, targets);
     Ok((json!({"kind": "coil", "value": row}), Vec::new()))
 }
+
+#[cfg(test)]
+mod tests;

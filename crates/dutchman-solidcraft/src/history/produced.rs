@@ -73,6 +73,30 @@ pub(super) fn points(value: &Value, ctx: &Context) -> Result<Vec<V3>, String> {
     Ok(points)
 }
 
+/// The loops of its sketch that `swept` sweeps.
+fn swept_loops<'s>(sketch: &'s Value, swept: &Swept) -> Result<Vec<&'s [Value]>, String> {
+    let all = super::crossing::loops(sketch);
+    match &swept.loops {
+        None => Ok(all),
+        Some(indices) => indices
+            .iter()
+            .map(|&index| all.get(index).copied())
+            .collect::<Option<_>>()
+            .ok_or_else(|| "its extrude's profile is not in the sketch".to_owned()),
+    }
+}
+
+/// Whether the extrude that `value` names sweeps one region, and so makes one body.
+pub(super) fn one_region(value: &Value, ctx: &Context) -> bool {
+    let region = || {
+        let swept = ctx.swept.get(value.get("feature")?.as_str()?)?;
+        let sketch = ctx.row("sketches", &swept.sketch)?;
+        let entities = super::profile::sketch_entities(ctx, &swept.sketch);
+        cap_point(&swept_loops(sketch, swept).ok()?, &entities).ok()
+    };
+    region().is_some()
+}
+
 /// A point on the one face of `swept` that lies on `surface`, clear of everything `trim` can
 /// have taken from that face.
 fn point(
@@ -84,6 +108,7 @@ fn point(
 ) -> Result<V3, String> {
     const MALFORMED: &str = "its removed face's surface is malformed";
     let end = &swept.end;
+    let wanted = swept_loops(sketch, swept)?;
     let origin = v3(surface.get("origin")).ok_or(MALFORMED)?;
     let from = minus(origin, end.origin);
     let at = |[u, v]: P2, height: f64| -> V3 {
@@ -92,15 +117,6 @@ fn point(
             *world += u * x + v * y + height * normal;
         }
         world
-    };
-    let all = super::crossing::loops(sketch);
-    let wanted: Vec<&[Value]> = match &swept.loops {
-        None => all,
-        Some(indices) => indices
-            .iter()
-            .map(|&index| all.get(index).copied())
-            .collect::<Option<_>>()
-            .ok_or("its extrude's profile is not in the sketch")?,
     };
     let middle = (swept.base + end.height) / 2.0;
     // From the middle of a side face to either of its caps.
@@ -126,13 +142,14 @@ fn point(
             let facing = dot(normal, end.normal).abs();
             if facing > 1.0 - ALIGNED {
                 let height = dot(from, end.normal);
-                if (height - end.height).abs() > NEAR && (height - swept.base).abs() > NEAR {
-                    return Err(NONE.to_owned());
-                }
-                let height = if (height - end.height).abs() <= NEAR {
-                    end.height
-                } else {
-                    swept.base
+                let at_end = (height - end.height).abs() <= NEAR;
+                let at_start = (height - swept.base).abs() <= NEAR;
+                let height = match (at_end, at_start) {
+                    (true, false) => end.height,
+                    (false, true) => swept.base,
+                    (false, false) => return Err(NONE.to_owned()),
+                    // The caps are too close together for the plane to say which one is meant.
+                    (true, true) => return Err(MANY.to_owned()),
                 };
                 let inside = cap_point(&wanted, entities)?;
                 if trim.reach > 0.0 {

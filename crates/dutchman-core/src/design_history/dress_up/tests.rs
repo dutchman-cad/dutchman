@@ -41,6 +41,22 @@ fn shell_keeps_removed_faces_and_wall_side() {
     );
 }
 #[test]
+fn shell_admits_only_the_plain_one_wall_offset() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let mode = |mode: i64| json!({"fcstd:Mode":{"kind":"integer","value":{"kind":"literal","value":mode}}});
+    let mut op = operands("shell");
+    op["face_meeting"] = json!("neighbours");
+    op["source_settings"] = mode(0);
+    let (row, _) = project("shell", &op, "f", &[state()], false, None, &binder).unwrap();
+    assert_eq!(row["value"]["outward"], false);
+    for (value, name) in [(1, "Pipe"), (2, "RectoVerso")] {
+        op["source_settings"] = mode(value);
+        let reason = project("shell", &op, "f", &[state()], false, None, &binder).unwrap_err();
+        assert!(reason.contains(name), "{reason}");
+    }
+}
+#[test]
 fn offset_keeps_signed_distance_in_move_face_row() {
     let design = json!({});
     let binder = Binder::new(&design);
@@ -844,6 +860,25 @@ fn without_stored_states_a_plane_decides_and_a_curved_face_takes_its_extrude() {
     assert!(read(&cylinder, None)
         .unwrap_err()
         .contains("only a curved surface"));
+
+    // A Creo face takes its extrude first, and keeps its plane beside it.
+    let design = json!({});
+    let (row, dependencies) = project(
+        "shell",
+        &plane,
+        "creo:model:feature#2",
+        &[],
+        true,
+        Some(&block),
+        &Binder::new(&design),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["removed_faces"]["kind"], "produced");
+    assert_eq!(
+        row["value"]["removed_faces"]["value"]["carrier"]["kind"],
+        "carrier_face"
+    );
+    assert_eq!(dependencies, ["block"]);
 }
 
 /// An open box input: two parallel faces 10 mm apart and one cylinder, each with the plane
@@ -898,6 +933,18 @@ fn a_native_face_pick_without_one_proven_face_is_refused() {
     )
     .unwrap_err()
     .contains("more than one"));
+    // A second face on the plane or axis that the state could not sample may be the one meant.
+    let mut beside = box_state();
+    for (face, point) in [(1, [0.0, 0.0, 10.0]), (2, [5.0, 5.0, 7.0])] {
+        beside["unsampled_faces"] =
+            json!([{"face":"hidden","surface":beside["face_geometry"][face]["surface"]}]);
+        assert!(
+            selection_ids(&named(point, [0.0, 0.0, 1.0]), "face", &beside, "f")
+                .unwrap_err()
+                .contains("could not be sampled")
+        );
+        assert!(selection_ids(&named([0.0; 3], [0.0, 0.0, 1.0]), "face", &beside, "f").is_ok());
+    }
     let mut bare = named([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
     bare["picks"]["value"][0]
         .as_object_mut()

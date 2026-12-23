@@ -610,6 +610,7 @@ pub(crate) fn quiet_when_stdout_closes() {
 const CLI_STACK: usize = 64 * 1024 * 1024;
 
 pub fn run(args: Vec<OsString>) -> ExitCode {
+    dutchman_core::parallel::limit_reader_threads();
     match std::thread::Builder::new()
         .name("dutchman".into())
         .stack_size(CLI_STACK)
@@ -3592,6 +3593,34 @@ mod partial_body_exit_tests {
         assert!(json.get("error").is_none());
         assert!(crate::present::incomplete(&json));
         assert_eq!(super::exit(&json), std::process::ExitCode::from(3));
+    }
+
+    #[test]
+    fn a_wrong_volume_returns_exit_code_three() {
+        let mut report = dutchman_core::Report::default();
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            name: "Cover".to_owned(),
+            faces: 27,
+            solids: 1,
+            bodies: 1,
+            volumes: vec![dutchman_core::VolumeDifference {
+                body: None,
+                written: 895.0,
+                source: 1000.0,
+                from: dutchman_core::ShapeSource::DisplayMesh,
+            }],
+            ..dutchman_core::MissingGeometry::default()
+        });
+        report.set_outcome(dutchman_core::Outcome {
+            mode: dutchman_core::Mode::Import,
+            check: dutchman_core::Check::Verified,
+            features: vec![],
+        });
+        assert_partial(
+            &report,
+            "\"Cover\" has a volume of 895.000 mm³, but the source file's display mesh gives \
+             1000.000 mm³, so its shape may be wrong.",
+        );
     }
 
     #[test]
