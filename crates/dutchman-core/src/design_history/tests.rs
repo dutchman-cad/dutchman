@@ -3176,17 +3176,22 @@ fn source_pad(prefix: &str, edit: impl FnOnce(&mut Value)) -> (CadIr, String) {
 #[test]
 fn a_freecad_taper_runs_from_the_drawn_profile() {
     for end in [-0.1, 0.1] {
-        for prefix in ["fcstd", "test"] {
+        for (prefix, boolean, stated) in [
+            ("fcstd", new_body(), true),
+            ("fcstd", cut(), false),
+            ("test", new_body(), false),
+        ] {
             let (ir, id) = source_pad(prefix, |op| {
+                op["value"]["output"] = output(boolean);
                 op["value"]["draft"] = json!({"end":lit(json!(end)),"holes":{"kind":"with_outer"}});
             });
             let rows = rows(&ir);
             let pad = rows.iter().find(|row| row["id"] == id).unwrap();
-            if prefix == "fcstd" {
+            if stated {
                 assert_eq!(operation(pad)["kind"], "extrude");
                 assert_eq!(operation(pad)["value"]["extent"]["side"]["draft"], -end);
             } else {
-                // Another format's unstated neutral plane stays unknown.
+                // A pocket, or another format, leaves the neutral plane unknown.
                 assert_eq!(operation(pad)["kind"], "native");
                 assert!(operation(pad)["value"]["projection_reason"]
                     .as_str()

@@ -946,7 +946,7 @@ pub(super) fn swept_profile(
 
 /// Restates an extrude's taper on the sides of its projected extent.
 fn extrude_draft(
-    feature: &str,
+    from_profile: bool,
     draft: &Value,
     span: Option<&Value>,
     row: &mut Map<String, Value>,
@@ -958,9 +958,7 @@ fn extrude_draft(
         .map_err(|error| format!("its taper is not completely readable: {error}"))?;
     match draft.get("neutral").and_then(Value::as_str) {
         Some("origin") => {}
-        // A FreeCAD taper starts at the drawn profile: the format has no other neutral
-        // plane, and the reader leaves it unstated.
-        None if feature.starts_with("fcstd:") => {}
+        None if from_profile => {}
         _ => return Err(UNSUPPORTED.into()),
     }
     match draft.pointer("/holes/kind").and_then(Value::as_str) {
@@ -1232,7 +1230,14 @@ fn extrude(
         }
     }
     if let Some(draft) = operation.get("draft") {
-        extrude_draft(feature, draft, operation.get("span"), &mut row, binder)?;
+        // A FreeCAD pad's taper starts at the drawn profile: the format has no other
+        // neutral plane, and the reader leaves it unstated. A pocket's is not proven.
+        let from_profile = feature.starts_with("fcstd:")
+            && operation
+                .pointer("/output/boolean/op/kind")
+                .and_then(Value::as_str)
+                != Some("cut");
+        extrude_draft(from_profile, draft, operation.get("span"), &mut row, binder)?;
     }
     match reversed {
         Some(true) => {

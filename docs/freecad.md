@@ -423,7 +423,7 @@ or to a point or face that the source does not resolve, counterbored, countersun
 about an axis other than Z, two-direction patterns, and combines across bodies. The report gives one result per source feature, including the reason each feature
 was not rebuilt. `--import-only` keeps every part as STEP and leaves out joints.
 Assemblies retain placements and rebuild supported joints as described below.
-A tapered pad or pocket keeps its profile at the drawn size on the sketch plane, so it rebuilds
+A tapered pad keeps its profile at the drawn size on the sketch plane, so it rebuilds
 with its taper angle where the target SolidCraft release can write it.
 Pattern counts are limited to 10,000. Solid lines drawn corner to
 corner across a profile taken whole (a center rectangle's diagonals, when the source does
