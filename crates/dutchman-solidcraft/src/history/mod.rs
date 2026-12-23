@@ -60,6 +60,9 @@ pub(crate) use extrude::{
 };
 pub(crate) use next_end::NEXT_RESULT;
 pub(crate) use open_region::{second_parts, Stop};
+pub(crate) use revolve::open::{
+    contains as revolved_region_contains, is_region as is_revolved_region,
+};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -4865,11 +4868,12 @@ fn note_earlier_removal(feature: &Value, mapped: &mut Value, report: &mut Report
         .and_then(|fields| fields.remove(extrude::EARLIER_REMOVAL))
         .is_some()
     {
-        report.push(
-            Severity::Info,
-            describe(feature),
-            "the closing edge of the open profile runs inside an earlier extrude, and a step in between can have removed material there; the stored body decides whether the join is right",
-        );
+        let note = if mapped.get("type").and_then(Value::as_str) == Some("revolve") {
+            "the closing edge of the open profile runs inside the material of an earlier feature, and a step in between can have removed material there; the stored body decides whether the join is right"
+        } else {
+            "the closing edge of the open profile runs inside an earlier extrude, and a step in between can have removed material there; the stored body decides whether the join is right"
+        };
+        report.push(Severity::Info, describe(feature), note);
     }
 }
 
@@ -5039,7 +5043,11 @@ fn map_feature(
             note_earlier_removal(feature, &mut mapped, report);
             Ok(Mapped::Feature(mapped))
         },
-        Some("revolve") => revolve::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("revolve") => {
+            let mut mapped = revolve::map(feature, definition, ctx)?;
+            note_earlier_removal(feature, &mut mapped, report);
+            Ok(Mapped::Feature(mapped))
+        }
         Some("loft") => loft::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("sweep") => sweep::map(feature, definition, ctx).map(Mapped::Feature),
         Some("sphere") => primitive::sphere(feature, definition, ctx).map(Mapped::Feature),

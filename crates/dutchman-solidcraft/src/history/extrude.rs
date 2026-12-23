@@ -6,7 +6,7 @@ use super::profile::profile;
 use super::sketch::{dot, number, unit, v3};
 use super::{name, Context};
 
-mod open_join;
+pub(super) mod open_join;
 
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
@@ -2205,6 +2205,10 @@ pub(crate) fn rebuild_outside(
     if bodies.is_empty() || bodies.len() > 10_000 {
         return Err(refused.to_owned());
     }
+    if super::revolve::open::is_region(cut) {
+        let copy = super::revolve::open::rebuilt(sketch, frame, &entities, bounds, bodies)?;
+        return replace_region(history, at, sketch, copy);
+    }
     let mut points = Vec::new();
     if bounds.get("open_side").is_some() {
         let (origin, x, y) = frame;
@@ -2245,7 +2249,9 @@ pub(crate) fn rebuild_outside(
 
 /// Whether the feature cuts with a region closed around an open profile.
 pub(crate) fn is_open_cut(cut: &Value) -> bool {
+    // A revolved region has no first exit along an extension to end at.
     cut.get("operation").and_then(Value::as_str) == Some("cut")
+        && !super::revolve::open::is_region(cut)
         && cut
             .get(OUTSIDE_BOUNDS)
             .is_some_and(|bounds| bounds.get("open_side").is_some())

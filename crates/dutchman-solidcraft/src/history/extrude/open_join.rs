@@ -6,7 +6,7 @@ use crate::history;
 
 /// The sketch plane as the source states it: origin, x, y and normal, matching the stored
 /// coordinates of the sketch's entities.
-fn stored_frame(sketch: &str, ctx: &Context) -> Option<[[f64; 3]; 4]> {
+pub(in crate::history) fn stored_frame(sketch: &str, ctx: &Context) -> Option<[[f64; 3]; 4]> {
     let frame = ctx.row("sketches", sketch)?.pointer("/placement/frame")?;
     let origin = v3(frame.get("origin"))?;
     let normal = unit(v3(frame.get("normal"))?)?;
@@ -17,7 +17,10 @@ fn stored_frame(sketch: &str, ctx: &Context) -> Option<[[f64; 3]; 4]> {
 
 /// The heights above its sketch plane that a straight extrude of fixed depth and no draft
 /// fills, along `normal`.
-fn swept_heights(definition: &Value, normal: [f64; 3]) -> Option<(f64, f64)> {
+pub(in crate::history) fn swept_heights(
+    definition: &Value,
+    normal: [f64; 3],
+) -> Option<(f64, f64)> {
     let depth = |side: &str| -> Option<f64> {
         let side = definition.get("extent")?.get(side)?;
         if side.pointer("/termination/kind")?.as_str()? != "blind"

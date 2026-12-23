@@ -496,7 +496,7 @@ the history. Unproven one-sided sweep sides, one-sided
 partial surface sweeps, unequal partial two-sided angles, ends at a face, vertex, or body,
 full-turn surface revolves, and faces built other than
 the way FreeCAD's default (bullseye) face maker builds them stop the history, and the report
-names which.
+names which. [Open profiles](#holes-and-open-profiles) describes revolves of open profiles.
 
 Whole-sketch hole placements exclude construction entities; explicit entity selections
 can still use construction points or circle centers.
@@ -1122,7 +1122,8 @@ chosen face, and older targets keep the original geometry, with a reason.
 
 Planar solid cuts with a stated left or right open profile material side use tangent
 extensions and helper boundary lines to close one chain of lines, arcs, and splines, or
-the overlap of two noncrossing chains. The stated side belongs to the first listed curve
+the overlap of two noncrossing chains. An elliptical arc counts as a curve of a chain, under
+the proofs of a spline. The stated side belongs to the first listed curve
 of a chain, and the curves may be stored in any direction and order. Two parallel lines
 keep the strip between them, and either stated side gives that strip. A spline must be clamped and nonperiodic
 with equal weights, and its control points must prove that it stays clear of itself, of
@@ -1165,6 +1166,16 @@ stated side, except between two parallel lines. When a step in between can have 
 material, the report says so. A join always needs the comparison with the stored result of
 the step or the final body, because the region it adds can also fill a hole or a gap that
 the profile spans. An open profile that makes a new body retains the original geometry.
+
+A solid revolve of an open profile with a stated material side cuts or joins the same way,
+in the half plane of the axis that holds the profile. The axis bounds the region: an
+extension stops there, a profile that ends on the axis closes along it, and a profile that
+reaches both sides of the axis is refused. A cut closes against a helper rectangle that holds
+the body measured around the axis (its largest radius and axial range), and the replay proves
+that size or rebuilds the region. Extensions that cross each other are refused. A join closes
+inside one earlier rebuilt body of revolution about the same axis: a full revolve, or an
+extrusion along the axis of circles centered on it. Full and partial turns keep their angle.
+A revolve of selected open curves is not supported.
 
 An extrusion that runs to both sides of its sketch and names one vertex reaches
 that vertex on one side and goes equally far on the other. It becomes a fixed

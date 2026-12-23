@@ -89,6 +89,14 @@ impl Curve {
                 spline = Some(pieces);
                 (a, b, None)
             }
+            // An elliptical arc is analyzed as cubic pieces; its row stays exact.
+            Some("ellipse") => {
+                let pieces = elliptical_pieces(g).ok_or(bad)?;
+                let a = *pieces.first().and_then(|p| p.first()).ok_or(bad)?;
+                let b = *pieces.last().and_then(|p| p.last()).ok_or(bad)?;
+                spline = Some(pieces);
+                (a, b, None)
+            }
             _ => return Err(bad.into()),
         };
         if !a.iter().chain(b.iter()).all(|v| v.is_finite()) || near(a, b) {
@@ -180,6 +188,53 @@ impl Curve {
                 .map_or(0.0, |(_, r, s, e)| r * r * ((e - s) - (e - s).sin()));
         (area, area.abs())
     }
+}
+/// The longest parameter span of one cubic piece of an elliptical arc. The pieces then lie
+/// within 1e-7 of the radius from the arc.
+const ELLIPSE_PIECE: f64 = std::f64::consts::PI / 8.0;
+
+/// The cubic Bezier pieces of an elliptical arc, with its exact ends and end tangents.
+fn elliptical_pieces(g: &Value) -> Option<Vec<Vec<P>>> {
+    let center = p2(g.get("center"))?;
+    let turn = number(g.get("major_angle"))?;
+    let major = number(g.get("major_radius")).filter(|r| *r > EPS)?;
+    let minor = number(g.get("minor_radius")).filter(|r| *r > EPS)?;
+    let [start, end] = g.get("bounds")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let (start, end) = (number(Some(start))?, number(Some(end))?);
+    let sweep = end - start;
+    if sweep.abs() <= 1e-9 || sweep.abs() >= std::f64::consts::TAU {
+        return None;
+    }
+    let along = [turn.cos(), turn.sin()];
+    let across = [-turn.sin(), turn.cos()];
+    let point = |t: f64| {
+        add(
+            center,
+            add(mul(along, major * t.cos()), mul(across, minor * t.sin())),
+        )
+    };
+    let slope = |t: f64| add(mul(along, -major * t.sin()), mul(across, minor * t.cos()));
+    let count: u32 = (1..16)
+        .find(|n| sweep.abs() <= f64::from(*n) * ELLIPSE_PIECE)
+        .unwrap_or(16);
+    let step = sweep / f64::from(count);
+    let handle = 4.0 / 3.0 * (step / 4.0).tan();
+    Some(
+        (0..count)
+            .map(|i| {
+                let (a, b) = (start + step * f64::from(i), start + step * f64::from(i + 1));
+                let (from, to) = (point(a), point(b));
+                vec![
+                    from,
+                    add(from, mul(slope(a), handle)),
+                    sub(to, mul(slope(b), handle)),
+                    to,
+                ]
+            })
+            .collect(),
+    )
 }
 fn line(a: P, b: P, id: usize) -> Curve {
     let [u, v] = a;
@@ -304,14 +359,21 @@ fn extend(p: P, tangent: P, corners: &[P; 4]) -> Result<P, String> {
 }
 struct Chain {
     curves: Vec<Curve>,
+    /// Whether the first and the last curve are extensions: a free end that already lies on the
+    /// helper boundary has none.
+    extended: [bool; 2],
     start: f64,
     end: f64,
 }
 impl Chain {
     /// The source curve, when it is one straight line between the two extensions.
     fn single_line(&self) -> Option<&Curve> {
-        match self.curves.as_slice() {
-            [_, curve, _] if curve.arc.is_none() && curve.spline.is_none() => Some(curve),
+        let [first, last] = self.extended.map(usize::from);
+        match self
+            .curves
+            .get(first..self.curves.len().saturating_sub(last))
+        {
+            Some([curve]) if curve.arc.is_none() && curve.spline.is_none() => Some(curve),
             _ => None,
         }
     }
@@ -331,9 +393,18 @@ fn extensions(chains: &[Chain]) -> Vec<[P; 2]> {
     chains
         .iter()
         .flat_map(|chain| {
+            let [first, last] = chain.extended;
             [
-                chain.curves.first().map(|line| [line.b, line.a]),
-                chain.curves.last().map(|line| [line.a, line.b]),
+                chain
+                    .curves
+                    .first()
+                    .filter(|_| first)
+                    .map(|line| [line.b, line.a]),
+                chain
+                    .curves
+                    .last()
+                    .filter(|_| last)
+                    .map(|line| [line.a, line.b]),
             ]
         })
         .flatten()
@@ -528,16 +599,30 @@ pub(super) fn enclose(
     for mut path in paths {
         let first = path.first().ok_or("an open profile has no curves")?;
         let last = path.last().ok_or("an open profile has no curves")?;
-        let a = extend(first.a, mul(first.tangent(false), -1.0), &corners)?;
-        let b = extend(last.b, last.tangent(true), &corners)?;
-        let begin = line(a, first.a, entities.len() + chains.len() * 2);
-        let end = line(last.b, b, entities.len() + chains.len() * 2 + 1);
+        let (from, to) = (first.a, last.b);
+        let extended = [from, to].map(|p| boundary(p, &corners).is_err());
+        let [before, after] = extended;
+        let a = if before {
+            extend(from, mul(first.tangent(false), -1.0), &corners)?
+        } else {
+            from
+        };
+        let b = if after {
+            extend(to, last.tangent(true), &corners)?
+        } else {
+            to
+        };
         let start = boundary(a, &corners)?.rem_euclid(4.0);
         let finish = boundary(b, &corners)?.rem_euclid(4.0);
-        path.insert(0, begin);
-        path.push(end);
+        if before {
+            path.insert(0, line(a, from, entities.len() + chains.len() * 2));
+        }
+        if after {
+            path.push(line(to, b, entities.len() + chains.len() * 2 + 1));
+        }
         chains.push(Chain {
             curves: path,
+            extended,
             start,
             end: finish,
         });
@@ -545,7 +630,7 @@ pub(super) fn enclose(
     // Only the two ends of a single chain can close at their meeting point.
     // Other crossings still go through the ordinary intersection refusal below.
     let mut crossing_loop = None;
-    if chains.len() == 1 {
+    if chains.len() == 1 && chains.iter().all(|chain| chain.extended == [true; 2]) {
         let chain = chains.first_mut().ok_or("an open chain is empty")?;
         let begin = chain.curves.first().ok_or("an open chain is empty")?;
         let end = chain.curves.last().ok_or("an open chain is empty")?;
@@ -621,8 +706,12 @@ pub(super) fn enclose(
                         .iter()
                         .any(|p| !adjacent || !near(*p, c.b) || !near(*p, d.a))
                     {
-                        let first_extension = u == 0 || u + 1 == a.curves.len();
-                        let second_extension = v == 0 || v + 1 == b.curves.len();
+                        let extension = |chain: &Chain, at: usize| {
+                            let [first, last] = chain.extended;
+                            (first && at == 0) || (last && at + 1 == chain.curves.len())
+                        };
+                        let first_extension = extension(a, u);
+                        let second_extension = extension(b, v);
                         let reason = match (first_extension, second_extension) {
                             (true, true) if i != j => "the extensions of two separate open profile chains cross inside the helper rectangle; not supported yet",
                             (true, true) => "an open profile extension crosses another extension inside the helper rectangle; not supported yet",
