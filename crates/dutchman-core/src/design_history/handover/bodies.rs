@@ -7,7 +7,7 @@ use super::{picks, spatial, steps, Source};
 
 /// The bodies a selection of the design names, with the ids `bodies_before` and `effect.bodies`
 /// use. Not stated, stated but not readable, and listed stay apart.
-fn bodies(source: &Source<'_>, id: &str, selection: Option<&Value>) -> Value {
+pub(super) fn bodies(source: &Source<'_>, id: &str, selection: Option<&Value>) -> Value {
     steps::effect(source, id, Some(&json!("cut")), selection)
         .get("bodies")
         .cloned()

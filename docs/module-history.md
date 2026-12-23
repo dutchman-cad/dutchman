@@ -68,9 +68,11 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | `sketch` | Names an entry in `sketches`. |
 | `sketch_3d` | Names an entry in `sketches_3d`. See [3D sketches](#3d-sketches). |
 | `extrude`, `revolve`, `fillet`, `chamfer`, `hole`, `shell` | See below. |
+| `thread` | A thread on a face that no hole step makes. See [Threads](#threads). |
 | `pattern`, `mirror` | See [Pattern and mirror](#pattern-and-mirror). |
-| `sheet_base`, `sheet_edge_flange`, `sheet_attached_plate`, `sheet_bend` | See [Sheet metal](#sheet-metal). |
+| `sheet_base`, `sheet_edge_flange`, `sheet_contour_flange`, `sheet_attached_plate`, `sheet_bend`, `sheet_corner`, `sheet_hem` | See [Sheet metal](#sheet-metal). |
 | `combine`, `split_body`, `move_bodies`, `delete_bodies` | See [Steps on whole bodies](#steps-on-whole-bodies). |
+| `move_faces`, `offset_faces`, `delete_faces`, `replace_faces`, `split_faces` | See [Steps on faces](#steps-on-faces). |
 | `thin_extrude`, `thin_revolve`, `variable_fillet` | An `extrude`, `revolve`, or `fillet` with a wall or a changing radius. See [Walls and changing radii](#walls-and-changing-radii). |
 | `draft` | Faces tilted about a neutral plane. See below. |
 | `loft`, `sweep`, `coil`, `helical_sweep` | See [Loft, sweep, and coil](#loft-sweep-and-coil). |
@@ -126,6 +128,33 @@ none). The ids are the ones in `bodies_before`.
 - **`delete_bodies`** has `bodies` and `removes`: `selected` (those bodies are removed), `all_unselected`
   (every other body is removed), or `not_stated`.
 
+### Steps on faces
+
+`faces` lists the picked faces, each with [how it is known](#picked-edges-and-faces). A step is `unread` when
+nothing is known about any of its faces. When only some are unknown, the step is handed over and those faces say
+`no`, so check every pick before you rebuild.
+
+- **`move_faces`** moves `faces` rigidly by `motions`, applied in the order of the list: `translate` by
+  `distance` along `direction` (length 1; a negative distance goes against it), or `rotate` right-handed about
+  `axis` by `angle`. Directions and axes are fixed in the model and don't move along with the faces.
+- **`offset_faces`** has `sets`, each with its `faces` and one `distance`. Every point of a face moves by that
+  distance along the face's outward normal. A negative distance goes into the body, so an offset of 1 makes a
+  shaft 1 mm larger in radius and a hole 1 mm smaller.
+- **`delete_faces`** removes `faces`. `gap.kind` says what becomes of the opening: `left_open` (the result is a
+  surface), `neighbors_extended` (the faces around it are extended until they meet), `new_face` (one new face
+  closes it, `tangent` to its neighbors, meeting them at an angle with `false`, or `null` when that isn't
+  stated), or `not_stated`.
+- **`replace_faces`** puts the faces of `replacement` in the place of `faces`.
+- **`split_faces`** divides `faces` where `tool` crosses them. The body keeps its shape and only gets more faces,
+  and all pieces stay. The tool is a `plane` (`step` is the step of that plane), `bodies`, `faces`, a whole
+  `sketch`, or some `curves` of one. With `tool_extended`, the cut runs on past the tool's own edges until it
+  divides the faces. How a sketch reaches a face it doesn't touch isn't stated.
+
+The source doesn't state how the neighbors of moved, offset, or replaced faces follow. Extending and trimming
+them until they meet is the usual way, and `shape.step` shows what came out. A move that also scales or is
+only given as a matrix, an offset that makes a new body, and a step with settings we don't read are `unread`.
+`source_options` lists the names of settings that the source keeps with the step but that don't change its result.
+
 ### Extrude and revolve
 
 - `direction` is the way the extrusion goes, already turned around if the source reverses it. It's
@@ -159,6 +188,33 @@ the bottom, but not at which end the stated diameter is measured, and the bore c
 A design that states the end will be handed over as its own kind, `tapered_hole`, and never as an extra
 field of `hole`: a reader of this draft takes an unknown kind as `unread` instead of drilling a straight hole.
 
+### Threads
+
+A `hole` with a thread has `thread: "not_described"`, as before, and `thread_spec`, which describes it. A reader that only
+knows `thread` still learns that there is one. The hole's own sizes don't change: `diameter` is the bore as the
+source states it.
+
+A **`thread`** step threads `faces`, the shaft or the bore, and has the same `thread_spec`. A source can keep the thread
+of a hole as a step of its own after the hole, and then `faces` has the wall of that hole.
+
+| `thread_spec` field | Meaning |
+|---|---|
+| `standard`, `designation`, `class` | The standard, the size as the source writes it (such as `M10x1.5`), and the tolerance class or fit. |
+| `fastener` | The kind of fastener the size is for, when the source names one. |
+| `major_diameter`, `minor_diameter`, `pitch_diameter`, `pitch` | The sizes the source states. They are sizes of the thread and not of the face it's on. |
+| `hand` | `right` or `left`. |
+| `modeled` | `true` when the body has the real grooves, and `false` when the thread is only a note on a smooth face. |
+| `internal` | `true` in a hole, `false` on a shaft. For a `thread` step we read it from the stored face. |
+| `length` | `full` (the whole face, or the whole depth of the hole), a `distance`, `to_faces` with an `offset`, or `standard_rule` (the source takes the length from the standard and doesn't state the number). |
+| `starts_at` | Where a `distance` counts from: `hole_start` is where the depth of the hole counts from too, and `picks` are the edges or faces the source names. |
+
+`null` and `not_stated` mean that the source states nothing. We don't look sizes up in a table of the standard, so an
+M10 thread can have a `designation` and no `pitch`. When the source states something that we can't read, the
+field is `null`, or `not_described` for the `length`, and `not_read` names it.
+
+A thread step is `unread` when nothing is known about its faces. `source_options` lists the names of the source's own
+options and settings that we keep without reading them.
+
 ### Pattern and mirror
 
 `repeats` says what is repeated: `steps` (the listed earlier steps, so each copy does again what
@@ -176,7 +232,7 @@ they did), `bodies` (whole bodies, by id), or `faces` (picked faces, as in a fil
 With `steps`, `copies` is `plain` when the source says each copy is the seed's result moved to its
 place, and `not_stated` otherwise. A pattern that rebuilds each copy against the model is `unread`.
 
-`layout` is one of:
+`layout` is one of the following, or one of the [layouts with arms, stages, points, or a table](#layouts-with-arms-stages-points-or-a-table):
 
 - **`linear`** has one or two `runs`. Each has a `direction` (length 1), a `count`, and a `spacing`.
   Instance k of a run lies k steps along its direction from the original. With two runs,
@@ -204,17 +260,58 @@ in the form the source states:
 | `span` | `span` is the distance from the first instance to the last, so the pitch is `span` / (`count` - 1). |
 | `pitch_and_span` | Both are stated. `count` is then 1 + `span` / `pitch`. |
 | `gaps` | `gaps` lists the distance from each instance to the next, so `count` is one more than the list. |
-| `full_turn` | Circular only: `count` instances evenly around a full turn, 2π / `count` apart. |
+| `full_turn` | Circular only: `count` instances evenly around a full turn, 2π / `count` apart. A `span` of a full turn is handed over like this too, because its last instance doesn't repeat the first. |
 
 A `mirror` has a `plane` (`through` a point, with a `normal` of length 1). The original stays, and
 the one copy is its reflection. `stitch_tolerance` is there when the source states how closely the
 reflection is joined to the original.
 
+#### Layouts with arms, stages, points, or a table
+
+What the layouts above can't say has a `layout.kind` of its own. A reader that doesn't know the kind has to treat
+the whole step as `unread`: the copies would be missing or in the wrong place.
+
+**`linear_arms`, `circular_arms`, and `path_arms`** are `linear`, `circular`, and `path` with `arms` in the place of
+`count` and `spacing`. In `linear_arms`, each of the `runs` has its own `arms`.
+
+- An arm has an instance at every whole step from `from` to `to`. Step 0 is the original, which always exists.
+  Step k lies k times the pitch along the run, so a negative step lies against the direction of the run, or turns
+  left-handed about the axis.
+- `count` is the number of instances from `from` to `to`, with the original. When the source counts each
+  side of a symmetric run on its own, `count_per_side` has that count, which includes the original too.
+- With two arms, the first goes along the run and the second against it, each with its own spacing. Both include
+  the original, so it's in both counts but exists once.
+- A `span` is the distance from the instance at `from` to the one at `to`. One more spacing is `span_per_side`: `span`
+  is the distance from the original to the last instance on each side, so the pitch is `span` / `to`. `gaps` start at
+  the instance at `from`.
+- A symmetric run of an even count has one more instance along the run than against it, so 4 instances go from
+  -1 to 2.
+- `combine` is `every_pair`, or `one_run_at_a_time`: the second run repeats only the original, so there is no instance
+  away from the original along both runs.
+- `orientation: "fixed"` on a circle means that each copy is only shifted, not turned. How far it is shifted depends
+  on which point of the original goes around the axis, and the file doesn't say which: `carried_point` is
+  `not_stated`. Compare with `shape.step`. On a path, a copy can be `fixed`, turn with the tangent of the path
+  (`turns_with_path`), or follow its `frenet` frame.
+
+**`stages`** has several layouts in `stages`, applied in order: each stage repeats everything that the stages before it
+made, with the original. A stage is one of the layouts with arms, or a `mirror` with a `plane`.
+
+**`points`** makes one copy for each point in `at`, besides the original. A copy is the original shifted so that its
+`reference` lands on the point. `reference` is a `point` of the original (`at`), its `centroid`, or `not_stated`.
+
+**`table`** makes one copy per entry of `rows`. Each has the `values` that the sizes in `parameters` take in that copy, in
+the same order, and `null` keeps the original's value. Where the copy goes follows from those sizes.
+
+`skipped` names each left-out instance by its step along every run. In `stages`, the steps of all stages follow one
+another in one list, and the reflection of a mirror is step 1. In `points`, the copy at the first point is 1, and in
+`table` it is the row's `instance`.
+
+`source_options` lists the names of settings that the source keeps with the pattern but that don't change its result.
+
 Suppressed patterns are marked in `suppressed`, as for any step. These stay `unread` with a
-reason: patterns with several stages, scaled, point, table, and dimension-driven patterns, a
-radial run, copies that keep their orientation around a circle or turn with a path, copies that
-change a seed's sizes, runs against their direction or with a second arm, and a symmetric run of an
-even count.
+reason: scaled and dimension-driven patterns, a radial run, copies that change a seed's sizes along a run, runs
+that fill a whole path or go up to a face, copies that are steps of their own, a symmetric run
+whose count or distance could be for one side or for both, and settings we don't read.
 
 
 ### Sheet metal
@@ -248,8 +345,53 @@ the stored shape is `unread`, and so is one that has sheet-metal options we don'
   `form` and a `radius`. We describe the sizes the design states; the shape a named `form` makes is the
   source's own.
 
-Hems, contour flanges, corners, bends of a sheet along a line, unfolds, refolds, and flat patterns are still
-`unread`. The design layer has no readable unfold or refold yet.
+- **`sheet_contour_flange`** is a sheet from an open `profile` of `curves`, with a bend of `bend_radius` at
+  each corner of the chain. It is extruded along `direction` with `first`, `second`, and `symmetric` as in an
+  [extrude](#extrude-and-revolve), and thickened by `thickness` to one `side` of the profile. `left` and `right`
+  are seen with the sketch's `normal` pointing at you, while you walk the curves from the first toward the next
+  (`"walk": "as_listed"`). With only one curve the file doesn't say which way to walk it: `not_stated`. Whether the
+  result joins a sheet that is already there isn't stated either.
+- **`sheet_corner`** is a corner that the source keeps as a step after the step `bend`. `changes_shape` is always
+  `false`: the shape after it is the same as before, so you can skip it.
+- **`sheet_hem`** folds the sheet back over itself at `edges`. `over` is the face it folds over: the
+  `face_of_picked_edge`, or the `opposite_face` of the sheet. `fold_position` is `at_edge` when the fold starts
+  at the picked edge, and `tangent_to_side` when the fold is tangent to the plane of the sheet's end face.
+  Both can be `not_stated`. `rule_bend_radius` is the bend radius of the sheet's rule, when the source keeps it
+  with the hem. The hem doesn't fold with it: `form` says how it folds.
+
+| `form.kind` | Meaning |
+|---|---|
+| `flat`, `open` | Folds through half a turn and runs back parallel to the face at `gap`, so the inside radius of the fold is half the gap. A `flat` hem can have a `gap` of `null`: the file states none. |
+| `flat_or_open` | The same, but the file doesn't say which of the two it is. |
+| `teardrop` | Folds past half a turn with `inside_radius`, then runs straight back until its inner face is `gap` from the face. |
+| `rolled` | An arc of `inside_radius` through `angle`, with no straight part. |
+
+A hem's `length` counts from what `length_from` says: `outer_apex` is the outermost point of the fold, measured
+along the face to the free end, `developed` is the length of flat sheet the hem takes, and `not_stated` means that
+the file doesn't say.
+
+#### Sheet rules
+
+`sheet_rules` lists the rules of the design: sizes that several steps share. The list is left out when there are
+none. `sheet_base`, `sheet_edge_flange`, `sheet_contour_flange`, and `sheet_hem` have the id of their rule in `rule`
+when the design names one.
+
+**The step's own values win.** A flange can have a bend radius of its own, so its `bend_radius` can differ from
+its rule's. Build with the step's value, and use the rule for what the step leaves `null`.
+
+| Field | Meaning |
+|---|---|
+| `id`, `name` | The rule's id, and its name when it has one. |
+| `thickness` | The thickness of the sheet, or `null`. |
+| `bend_radius`, `bend_radius_side` | The radius of a bend, or `null`, and whether it is the `inside` or the `outside` radius of the bend. With `not_stated`, the file gives a radius but not which one. |
+| `bend_allowance` | How the flat length of a bend is found: by a `k_factor`, by a table or formula we can't describe yet (`not_described`), or `not_stated`. |
+| `k_factor` | The K-factor, counted as above, or `null`. |
+| `relief` | The cut beside a bend, or `null`: its `shape` (`obround` is a slot with round ends), `width`, `width_in_thicknesses` (the width as a multiple of the thickness), and `depth`. |
+| `source_options` | The names of settings of the rule that we don't read. |
+
+Bends of a sheet along a line, seams and broken corners, unfolds, refolds, and flat patterns are still `unread`. The
+design layer has no readable unfold or refold yet. So are hems whose form the file names only in its own words, and
+contour flanges that are attached to an edge, thickened to both sides, or bent with other radii at some corners.
 
 ### Walls and changing radii
 
@@ -416,7 +558,7 @@ advances from there along `axis.direction`. A helix that widens or narrows is `u
 | `known` | Meaning | What you get |
 |---|---|---|
 | `stored` | We found it on the shape the file stores from just before this step. | Its geometry as it was there. |
-| `described` | The file stores no such shape, or the edge isn't on it, but the pick says something about itself. | The `edge` fields the pick has, and a `reason`. |
+| `described` | The file stores no such shape, or the edge isn't on it, but the pick says something about itself. | The `edge` fields the pick has, or for a face what it `lies_on`, and a `reason`. |
 | `no` | We don't know which one it is. | A `reason`. |
 
 **An edge** has its `curve` with the range it covers (`from` and `to`), the `start` point at `from`
@@ -427,6 +569,11 @@ all we know of it is the line it lies on, its curve is an `infinite_line`.
 **A face** has its `surface`, its `body`, and a `point` on it. `point_on` is `inside` when the point
 is inside the face, and `border` when it's on one of its edges. We find an inside point for flat
 faces only.
+
+A `described` face has no `surface`. It has the surface it `lies_on`, a `point` on it, or both. We don't know which
+side of that surface the body is on: a plane's `normal` can point either way there, and `material` is left out.
+
+For a `stored` face:
 
 - A plane's `normal` points out of the body.
 - A curved surface has `material`: `inside` for a shaft, `outside` for a hole.
@@ -579,14 +726,14 @@ These stay in the list as `unread`:
 
 - the lofts, sweeps, and coils named under [Loft, sweep, and coil](#loft-sweep-and-coil)
 - the drafts, walls, and changing radii named under [Walls and changing radii](#walls-and-changing-radii) and [Draft](#draft)
-- hems, contour flanges, corners, unfolds, and refolds of sheet metal
+- the sheet-metal steps named under [Sheet rules](#sheet-rules), such as unfolds and refolds
 - tapered holes
 - ellipses and other curves in a 3D sketch that the design layer doesn't read yet, and 3D sketches that
   are profiles, paths, or tools
-- splits of faces, and scales of bodies
+- scales of bodies, and the face steps named under [Steps on faces](#steps-on-faces)
 - the patterns named under [Pattern and mirror](#pattern-and-mirror)
 
-A thread on a hole says `not_described`. An assembly's joints say `not_described` too. [What a
+An assembly's joints say `not_described`. [What a
 module gets for an assembly](module-assembly.md) is on its own page.
 
 ## Questions for module authors

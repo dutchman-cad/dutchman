@@ -6,7 +6,9 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::geometry::{self, field3, number, P3};
-use super::{bodies, coil, dress, loft, loops, picks, sheet, spatial, Source, Values};
+use super::{
+    bodies, coil, dress, faces, loft, loops, picks, sheet, spatial, threads, Source, Values,
+};
 
 /// Every step of the timeline. A step the projection writes no row for is still listed.
 pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
@@ -163,16 +165,31 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         _ if matches!(kind(raw), Some("fillet" | "chamfer")) => blend(source, id, raw),
         // The design states a removal of bodies, but the projection has no row for it.
         _ if kind(raw) == Some("delete_bodies") => bodies::delete_bodies(source, id, raw),
+        _ if matches!(
+            kind(raw),
+            Some("move_faces" | "offset" | "delete_faces" | "replace_faces")
+        ) =>
+        {
+            faces::step(source, id, raw)
+        }
+        // The projection refuses every hem, but the design states its form and sizes.
+        _ if sheet::is_hem(raw) => sheet::hem(source, id, raw),
+        _ if kind(raw) == Some("thread") => threads::step(source, id, raw),
+        Some("split_face") => faces::split(source, id, value, raw),
         Some("combine") => bodies::combine(source, id, value, raw),
         Some("split_body") => bodies::split_body(source, id, value, raw),
         Some("move_body") => bodies::move_bodies(source, id, value, raw),
         Some("hole") => hole(source, id, value, raw),
         Some("shell") => shell(source, id, value, raw),
+        // The projection has no row for these layouts, so they are read from the design.
+        _ if super::repeat::is_variant(source, raw) => super::repeat::variant(source, id, raw),
         Some("pattern") => super::repeat::step(source, id, value, raw),
         Some("sheet_metal_base_flange") => sheet::base_flange(source, id, value, raw),
         Some("sheet_metal_edge_flange") => sheet::edge_flange(source, id, value, raw),
         Some("sheet_metal_attached_plate") => sheet::attached_plate(source, id, value, raw),
         Some("sheet_metal_bend") => sheet::bend(source, id, value, raw),
+        Some("sheet_metal_contour_flange") => sheet::contour_flange(source, id, value, raw),
+        Some("sheet_metal_corner") => sheet::corner(value),
         Some("loft") => loft::loft(source, id, value, raw),
         Some("sweep") => loft::sweep(source, id, value, raw),
         Some("coil") => coil::coil(source, id, value, raw),
@@ -423,8 +440,44 @@ pub(super) fn extrude(
     out.insert("start".into(), start(source, id, row, raw)?);
 
     let extent = row.get("extent").ok_or("how far it goes is not stated")?;
-    let span = raw.get("span").unwrap_or(&Value::Null);
-    let taper = |key: &str| raw.get("draft").and_then(|draft| draft.get(key));
+    ends(
+        source,
+        id,
+        extent,
+        raw.get("span"),
+        raw.get("draft"),
+        &mut out,
+    )?;
+    if let Some(solid) = row.get("solid") {
+        out.insert("solid".into(), solid.clone());
+    }
+    if row.get("inner_wire_taper").is_some() {
+        out.insert("holes_taper_with_outside".into(), json!(true));
+    }
+    out.insert(
+        "effect".into(),
+        effect(
+            source,
+            id,
+            row.get("op"),
+            raw.pointer("/output/boolean/targets"),
+        ),
+    );
+    Ok(Value::Object(out))
+}
+
+/// Writes how far an extrusion goes: `first`, `second`, and `symmetric`. `span` and `draft` are
+/// what the design states for it.
+pub(super) fn ends(
+    source: &Source<'_>,
+    id: &str,
+    extent: &Value,
+    span: Option<&Value>,
+    draft: Option<&Value>,
+    out: &mut Map<String, Value>,
+) -> Result<(), String> {
+    let span = span.unwrap_or(&Value::Null);
+    let taper = |key: &str| draft.and_then(|draft| draft.get(key));
     let side = |key: &str| {
         extent
             .get(key)
@@ -473,22 +526,7 @@ pub(super) fn extrude(
         }
         _ => return Err("how far it goes is not known".to_owned()),
     }
-    if let Some(solid) = row.get("solid") {
-        out.insert("solid".into(), solid.clone());
-    }
-    if row.get("inner_wire_taper").is_some() {
-        out.insert("holes_taper_with_outside".into(), json!(true));
-    }
-    out.insert(
-        "effect".into(),
-        effect(
-            source,
-            id,
-            row.get("op"),
-            raw.pointer("/output/boolean/targets"),
-        ),
-    );
-    Ok(Value::Object(out))
+    Ok(())
 }
 
 /// Where an extrusion starts.
@@ -887,6 +925,9 @@ fn hole(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value
     if raw.get("thread").is_some_and(|thread| !thread.is_null()) {
         // The bore is complete without it, so the step is described and says what is missing.
         out.insert("thread".into(), json!("not_described"));
+    }
+    if let Some(spec) = threads::of_hole(source, id, raw) {
+        out.insert("thread_spec".into(), spec);
     }
     out.insert(
         "effect".into(),
