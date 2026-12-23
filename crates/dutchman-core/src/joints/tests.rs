@@ -336,7 +336,7 @@ fn a_joint_to_the_assembly_it_is_named_from_holds_that_assembly() {
 fn an_empty_occurrence_path_names_the_design_root() {
     let mut value = frame("a");
     value["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"] = json!([]);
-    let row = connector(&value, &BTreeMap::new()).unwrap();
+    let row = connector(&value, "assembly", &BTreeMap::new()).unwrap();
     assert_eq!(row["operand"]["container"], json!({"kind": "root"}));
     assert_eq!(row["frame"], json!(IDENTITY));
 }
@@ -349,7 +349,7 @@ fn an_unqualified_connector_keeps_its_root_frame() {
         .unwrap()
         .remove("context");
     root["resolved"]["origin"]["x"] = json!(12.0);
-    let mapped = connector(&root, &BTreeMap::new()).unwrap();
+    let mapped = connector(&root, "assembly", &BTreeMap::new()).unwrap();
     assert_eq!(mapped["operand"]["container"], json!({"kind":"root"}));
     assert_eq!(mapped["frame"][0][3], json!(12.0));
 }
@@ -872,7 +872,7 @@ fn duplicate_frame_tolerances_do_not_apply_the_frame_twice() {
         connector["after"] = json!([{"kind":"fixed","value":[
             [1. + axis_delta,0.,0.,4. + origin_delta],
             [0.,1.,0.,0.],[0.,0.,1.,0.]]}]);
-        let result = connector_impl(&connector, &BTreeMap::new(), true);
+        let result = connector_impl(&connector, "assembly", &BTreeMap::new(), true);
         assert_eq!(result.is_ok(), accepted);
         if accepted {
             assert_eq!(result.unwrap()["frame"][0][3], 4.);
