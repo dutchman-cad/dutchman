@@ -489,11 +489,22 @@ pub(super) fn historical(
             .and_then(Value::as_array)
             .is_some_and(|picks| picks.iter().any(recorded))
     }) {
-        return super::extent::input_faces(selection, feature, std::slice::from_ref(state))
+        let row = super::extent::input_faces(selection, feature, std::slice::from_ref(state))
             .map_err(|_| {
                 "one of its face picks has neither a resolved input face nor a surface that only one input face has"
                     .to_owned()
-            });
+            })?;
+        let differs = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .is_some_and(|picks| picks.iter().any(|pick| cached_surface_differs(pick, state)));
+        if differs {
+            return Err(
+                "the surface the source cached for a picked face differs from that face in its input topology"
+                    .into(),
+            );
+        }
+        return Ok(row);
     }
     let faces = named_with_resolved_native(
         selection,
@@ -511,26 +522,6 @@ pub(super) fn historical(
         .any(|id| !held.iter().any(|v| v.as_str() == Some(id)))
     {
         return Err("some of its faces are not resolved in its input topology".into());
-    }
-    // `faces` holds one face per pick, in pick order.
-    let picks = selection
-        .and_then(|selection| selection.pointer("/picks/value"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten();
-    for (pick, face) in picks.zip(&faces) {
-        let cached = pick
-            .pointer("/witness/surface")
-            .filter(|surface| !surface.is_null());
-        if cached
-            .zip(input_surface(state, face))
-            .is_some_and(|(cached, held)| !same_surface(cached, held))
-        {
-            return Err(
-                "the surface the source cached for a picked face differs from that face in its input topology"
-                    .into(),
-            );
-        }
     }
     Ok(
         json!({"kind":"historical","value":{"state":state.get("id"),"faces":faces,"native":"design input faces"}}),
@@ -550,6 +541,32 @@ fn historical_or_carried(
         Some(faces) => faces,
         None => historical(selection, feature, plan),
     }
+}
+
+/// Whether a pick resolves to one face of the input and caches another surface than the
+/// state holds for it. A witness the native pick proof accepts does not differ.
+fn cached_surface_differs(pick: &Value, state: &Value) -> bool {
+    let Some(cached) = pick
+        .pointer("/witness/surface")
+        .filter(|surface| !surface.is_null())
+    else {
+        return false;
+    };
+    let face = match pick
+        .get("resolved")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    {
+        Some([face]) if kind(face) == Some("face") => payload(face).as_str(),
+        _ => None,
+    };
+    face.is_some_and(|face| {
+        state
+            .get("faces")
+            .and_then(Value::as_array)
+            .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(face)))
+            && input_surface(state, face).is_some_and(|held| !same_surface(cached, held))
+    }) && super::native_picks::resolve_members(pick, state, Some("face"), true).is_none()
 }
 
 /// The surface the input topology states for `face`, where it states one.
@@ -2056,9 +2073,12 @@ pub(super) fn combine_selection(
     // Read the neutral resolved identities without replacing a native target with
     // a topology reference (topology references are not typed selection targets).
     let resolved = resolve(value, feature, plan);
-    if let (Err(reason), true) = (&resolved, entries::several(value)) {
-        // The fallback below reads one identity per pick, so this reason is the final one.
-        return Err(reason.clone());
+    if let Err(reason) = &resolved {
+        // The fallback below reads one identity per pick and only typed targets, so it
+        // cannot restate these reasons.
+        if reason == AMBIGUOUS_REPEAT || entries::several(value) {
+            return Err(reason.clone());
+        }
     }
     if let Ok(bodies) = resolved {
         let state = plan

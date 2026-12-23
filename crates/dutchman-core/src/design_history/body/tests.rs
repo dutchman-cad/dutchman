@@ -1192,25 +1192,26 @@ fn split_one_body_proof_refuses_two_body_timeline() {
 fn split_producer_target_requires_one_earlier_stored_body() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
     let mut plan = Plan::new(&design).unwrap();
-    plan.positions.insert("producer".into(), 0);
+    let (producer, body) = ("test:design:feature#1", "test:model:body#1");
+    plan.positions.insert(producer.into(), 0);
     plan.positions.insert("split".into(), 1);
     plan.result_topologies =
-        vec![json!({"output_of":"producer","members":[{"kind":"body","id":"body"}]})];
-    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"producer"}}]}});
+        vec![json!({"output_of":producer,"members":[{"kind":"body","id":body}]})];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":producer}}]}});
     let resolved = producer_bodies(&selection, "split", &plan).unwrap();
     assert_eq!(
         resolved["picks"]["value"][0]["resolved"],
-        json!([{"kind":"body","value":"body"}])
+        json!([{"kind":"body","value":body}])
     );
     assert!(combine_selection(Some(&resolved), "split", &plan, input_bodies).is_ok());
-    plan.input_topologies = vec![json!({"input_of":"split","bodies":["body"]})];
+    plan.input_topologies = vec![json!({"input_of":"split","bodies":[body]})];
     assert_eq!(
         input_bodies(&selection, "split", &plan).unwrap(),
-        vec!["body"]
+        vec![body]
     );
-    plan.positions.insert("producer".into(), 2);
+    plan.positions.insert(producer.into(), 2);
     assert!(producer_bodies(&selection, "split", &plan).is_none());
-    plan.positions.insert("producer".into(), 0);
+    plan.positions.insert(producer.into(), 0);
     plan.result_topologies[0]["members"] =
         json!([{"kind":"body","id":"a"},{"kind":"body","id":"b"}]);
     assert!(producer_bodies(&selection, "split", &plan).is_none());
@@ -1477,7 +1478,7 @@ fn face_picks_bind_by_identity_beside_a_source_name_and_witness() {
         .remove("resolved");
     assert_eq!(
         historical(Some(&selection), "consumer", &plan).unwrap_err(),
-        "a native face reference is not supported yet"
+        "one of its face picks has neither a resolved input face nor a surface that only one input face has"
     );
 }
 
@@ -1512,10 +1513,17 @@ fn native_picks_refuse_what_their_identity_does_not_settle() {
     let outside = json!([{"kind":"face","value":"test:brep:face#9"}]);
     assert_eq!(
         historical(Some(&selection(outside, json!({}))), "consumer", &plan).unwrap_err(),
-        "some of its faces are not resolved in its input topology"
+        "one of its face picks has neither a resolved input face nor a surface that only one input face has"
     );
+    // A face operand is a list: one pick may name several faces, each held by the input.
     let two = json!([face, {"kind":"face","value":"test:brep:face#2"}]);
-    assert!(historical(Some(&selection(two, json!({}))), "consumer", &plan).is_err());
+    let both = historical(Some(&selection(two, json!({}))), "consumer", &plan).unwrap();
+    assert_eq!(
+        both["value"]["faces"],
+        json!(["test:brep:face#1", "test:brep:face#2"])
+    );
+    let one_outside = json!([face, {"kind":"face","value":"test:brep:face#9"}]);
+    assert!(historical(Some(&selection(one_outside, json!({}))), "consumer", &plan).is_err());
 
     // The same plane stated from another of its points, facing the other way, agrees.
     let witness = |z: f64, normal: f64| {
@@ -1562,10 +1570,9 @@ fn an_earlier_result_is_not_bound_by_a_witnessed_native_pick() {
     let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"native","value":{}},"witness":{"curves":[],"point":{"x":0.0,"y":0.0,"z":0.0}},
         "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}});
-    assert!(
-        combine_selection(Some(&selection), "consumer", &plan, input_bodies)
-            .unwrap_err()
-            .contains("native body reference")
+    assert_eq!(
+        combine_selection(Some(&selection), "consumer", &plan, input_bodies).unwrap_err(),
+        "its body pick states a witness, but the body is not in this step's input"
     );
     selection["picks"]["value"][0]
         .as_object_mut()

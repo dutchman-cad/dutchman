@@ -160,7 +160,11 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
             && sample["ends_vertices"]["start"] != sample["ends_vertices"]["end"]
     }));
     let view = crate::ir_wire::to_value(&ir).unwrap();
-    assert_eq!(view["model"]["feature_input_topologies"], json!([input]));
+    // What proves a shell's side stays in the plan; the written design does not state it.
+    let mut written = input.clone();
+    let proof = written.as_object_mut().unwrap().remove("shell_complete");
+    assert_eq!(proof, Some(json!(true)));
+    assert_eq!(view["model"]["feature_input_topologies"], json!([written]));
     let again = crate::ir_wire::from_value(view).unwrap();
     assert_eq!(
         input_topology(&again, &feature_id(2)),

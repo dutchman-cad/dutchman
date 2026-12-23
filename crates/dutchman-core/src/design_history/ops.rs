@@ -6130,15 +6130,23 @@ mod revolve_axis_boundary_tests {
                         sense
                     );
                     labeled["axis"]["resolved"]["origin"]["x"] = json!(8.0);
-                    assert!(revolve(
-                        &labeled,
-                        &feature_id(2),
-                        &plan,
-                        &sketches,
-                        &Binder::new(&Value::Null)
-                    )
-                    .unwrap_err()
-                    .contains("contradicts"));
+                    // A pick with its own native name is checked as the pick is read; a bare
+                    // one is checked against the line itself.
+                    assert_eq!(
+                        revolve(
+                            &labeled,
+                            &feature_id(2),
+                            &plan,
+                            &sketches,
+                            &Binder::new(&Value::Null)
+                        )
+                        .unwrap_err(),
+                        if native {
+                            "its revolve axis sketch reference is not projected: the sketch curve it names does not lie on the axis it states"
+                        } else {
+                            "its resolved revolve axis contradicts the picked straight line"
+                        }
+                    );
                 }
             }
             let mut other = design.clone();
@@ -6817,7 +6825,7 @@ mod unsupported_profile_target_tests {
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
         let plan = Plan::new(&design).unwrap();
         let sketches = Sketches::new(&design);
-        for target_kind in ["entity", "feature_result", "native", "datum", "future_kind"] {
+        for target_kind in ["entity", "native", "datum", "future_kind"] {
             let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
                 "target":{"kind":target_kind,"value":"synthetic-target"}}]}});
             let reason = profile(Some(&selection), "consumer", &plan, &sketches).unwrap_err();
@@ -6827,6 +6835,13 @@ mod unsupported_profile_target_tests {
                 "its profile target kind {target_kind} is not supported yet as a sketch profile")
             );
         }
+        // A feature stands for its sketch, but only when exactly one sketch belongs to it.
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":"synthetic-target"}}]}});
+        assert_eq!(
+            profile(Some(&selection), "consumer", &plan, &sketches).unwrap_err(),
+            "its feature_result profile is not exactly one sketch"
+        );
         let selection =
             json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{}}]}});
         assert_eq!(

@@ -407,6 +407,15 @@ fn loft_region_inner_loop_survives_projection() {
         row["sections"][0]["value"]["value"]["regions"][0]["holes"],
         json!([1])
     );
+    // The same two circles stated as one boundary: the hole is only read, not stated.
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"]
+        ["picks"]["value"][0]["target"]["value"]["region"] = json!({
+        "outer":[{"entity":"test:design:sketch-entity#1"},{"entity":"test:design:sketch-entity#2"}],
+        "holes":[]});
+    assert_eq!(
+        operand(&doc).unwrap_err(),
+        "loft regions with holes are not supported yet"
+    );
 }
 
 #[test]
