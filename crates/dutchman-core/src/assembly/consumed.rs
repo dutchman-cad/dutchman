@@ -330,8 +330,7 @@ pub(super) fn find(
             .collect();
         let start = states
             .range(..life.first)
-            .filter(|(_, complete)| **complete)
-            .next_back()
+            .rfind(|(_, complete)| **complete)
             .map_or(0, |(at, _)| *at);
         // A Remove step: the source can keep the body in its later states.
         let removal = history.members.iter().enumerate().find_map(|(at, step)| {

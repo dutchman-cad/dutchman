@@ -2675,14 +2675,14 @@ pub(super) struct Solids {
 /// A stored state's evaluation id, body names by body id, and records.
 type StateBodies = (String, BTreeMap<String, Option<String>>, Rc<StoredState>);
 
-/// The bodies of the state of `scope` at `position`, with their names, when it is stored and
-/// resolves.
 /// The start of the root timeline that holds `place`.
 fn timeline_start(place: &Place<'_>) -> Option<Position> {
     let root = place.scope.roots.get(place.timeline)?;
     Some(Position::Start(root.clone()))
 }
 
+/// The bodies of the state of `scope` at `position`, with their names, when it is stored and
+/// resolves.
 fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> Option<StateBodies> {
     let evaluation = index.evaluations.at(scope, position)?;
     let state = index.resolve(evaluation)?;
