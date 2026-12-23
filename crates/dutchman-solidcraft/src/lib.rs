@@ -916,8 +916,6 @@ impl SolidCraftWriter {
                 let cli = self
                     .selected_evaluator(&self.verification)
                     .map_err(|_| "result verification is unavailable".to_owned())?;
-                let prefix = through_last(history, &[id]);
-                let prefix = prefix.as_ref().unwrap_or(history);
                 let second_parts = |history: &history::History| {
                     self.second_parts(model, history, id, step, cli.as_ref(), &reach)
                 };
@@ -939,6 +937,23 @@ impl SolidCraftWriter {
                     }
                     Ok(fit)
                 };
+                // The stored boxes and centers can fit a body that keeps material beyond a
+                // revolved region, so its size is always proven on the replay.
+                if outside
+                    && history.features.iter().any(|feature| {
+                        feature.get("id").and_then(Value::as_u64) == Some(id)
+                            && history::is_revolved_region(feature)
+                    })
+                {
+                    let fit = contained(history)?;
+                    if !matches!(fit, Fit::Matches(_))
+                        || (!final_state && !history.stored_bodies.contains_key(&id))
+                    {
+                        return Ok(fit);
+                    }
+                }
+                let prefix = through_last(history, &[id]);
+                let prefix = prefix.as_ref().unwrap_or(history);
                 // The same history with the cut ended at the first exit from the body, when that
                 // makes a difference.
                 let first_exit = |history: &history::History| -> Option<history::History> {

@@ -840,10 +840,9 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin
-            | Self::HoleBothSides
-            | Self::MirroredPartCopy
-            | Self::ThinLoft => SolidCraftVersion::V0_60_0,
+            Self::CornerJoin | Self::HoleBothSides | Self::MirroredPartCopy | Self::ThinLoft => {
+                SolidCraftVersion::V0_60_0
+            }
         }
     }
 
@@ -7332,6 +7331,14 @@ pub(crate) fn outside_contained(
     }
     if targets.is_none() && bodies.len() > 1 && bounds.get("open_side").is_some() {
         return Err(OPEN_CUT_TARGET.to_owned());
+    }
+    // A revolved region is measured around its axis.
+    if let Some(axis) = bounds.get("axis") {
+        return match crate::history::revolved_region_contains(axis, bodies) {
+            Some(true) => Ok(()),
+            Some(false) => Err(OUTSIDE_TOO_SMALL.to_owned()),
+            None => Err(unmeasured.to_owned()),
+        };
     }
     let vector = |key: &str| -> Result<[f64; 3], String> {
         serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)
