@@ -423,6 +423,10 @@
     "source": "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
     "text": "Einige Teile verwenden eine gespeicherte Position ohne weitere Bestätigung; prüfe diese, wenn ein Teil falsch platziert aussieht."
   },
+  "result.note_27": {
+    "source": "Some kept features were not compared with the solids the file stores after each step, so compare them with your source before you edit them.",
+    "text": "Einige beibehaltene Features wurden nicht mit den Volumenkörpern verglichen, die die Datei nach jedem Schritt speichert. Vergleiche sie mit der Quelle, bevor du sie bearbeitest."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

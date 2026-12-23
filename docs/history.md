@@ -689,7 +689,8 @@ reason gives the measures of both.
 
 Each row says how it compared in `shape_check`, and why in `shape_check_reason` when it was not
 compared (see [json.md](json.md)). Not compared is not a fault and stops nothing. The summary
-counts those features when the file stores solids to compare with. A feature is not compared when:
+counts those features when the file stores solids to compare with, and the report has the
+note `history/steps-not-compared`. A feature is not compared when:
 
 - the file stores no solid for it, or one that cannot be measured;
 - the file is a Fusion, FreeCAD, or Inventor file. They store states too, but the reader does not
