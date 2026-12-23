@@ -386,6 +386,14 @@ the sketch to force it. Disjoint parallel segments can likewise retain a uniquel
 endpoint pair when their source value identifies it. Infinite reference axes never gain
 artificial endpoint dimensions.
 
+Solid Edge states a driving sketch dimension as a number on the sketch. It becomes a
+SolidCraft dimension at the value the sketch has. One that the sketch does not measure, or
+that the other constraints already fix, is left out, as is one in a sketch with constraints
+Dutchman cannot check; one line per sketch says how many. The stored geometry does not move.
+A Solid Edge named variable keeps its name (made usable for SolidCraft where it must be), and
+a fillet radius, chamfer setback, shell thickness, hole size or counterbore size bound to it
+is written as that name where SolidCraft rebuilds the same bodies with it.
+
 A feature keeps the parameter that sets it: a blind extrude distance and a partial revolve
 angle take the parameter the source feature owns for that value (as `abs()` of it when the
 source signs it) when exactly one matches. A sketch lying parallel to an origin plane at the

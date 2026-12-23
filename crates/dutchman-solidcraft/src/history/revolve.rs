@@ -178,12 +178,13 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     // like any other. The stored angle's own comes first: it covers symmetric turns, and
     // does not rest on two numbers being equal.
     // Neither angle of an unequal revolve is known to be the parameter's.
-    let offered = if other_side.is_none() && super::live::follows_parameters(ctx) {
-        let found = bound.take();
-        super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()).or(found)
-    } else {
-        None
-    };
+    let offered =
+        if other_side.is_none() && super::live::follows_parameters(ctx, Slot::RevolveAngle) {
+            let found = bound.take();
+            super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()).or(found)
+        } else {
+            None
+        };
     if surface && TAU - angle.abs() <= FULL_TURN {
         return Err(
             "full-turn surface revolves are not supported yet (SolidCraft closes them into a solid)"
