@@ -3529,7 +3529,11 @@ fn map_into(
                 history.not_needed += 1;
                 out.push(outcome(
                     FeatureStatus::NotNeeded,
-                    helpers::helix_reason(feature, &ctx),
+                    if operation_kind(feature) == Some("mirror_components") {
+                        Some(MIRRORS_STAY.to_owned())
+                    } else {
+                        helpers::helix_reason(feature, &ctx)
+                    },
                 ));
             }
             Ok(Mapped::Consumed) => {
@@ -6563,6 +6567,7 @@ fn unchanged_geometry(feature: &Value) -> bool {
             | "tree_node"
             | "insert_component"
             | "component_transfer"
+            | "mirror_components"
             | "assembly_joint"
             | "reference_image"
             | "cosmetic_thread"
@@ -7011,12 +7016,17 @@ pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)
         .then_some((FeatureStatus::NotNeeded, "changes no shape"))
 }
 
+/// What a mirror of components is reported as when its copies are only placed.
+pub(crate) const MIRRORS_STAY: &str = "mirrors components; they stay placed";
+
 /// Assembly timeline rows build no part geometry; occurrences and joints carry them. A
 /// component transfer copies an occurrence or moves it to another owner: the occurrence
 /// tree places the result, whether or not cadmpeg resolves which occurrence it was.
 fn is_assembly_feature(feature: &Value) -> bool {
     match operation_kind(feature) {
-        Some("insert_component" | "component_transfer" | "assembly_joint") => true,
+        Some(
+            "insert_component" | "component_transfer" | "mirror_components" | "assembly_joint",
+        ) => true,
         // cadmpeg retains unresolved As-built joints as native operations with a stable
         // source tag. Display names may be edited and must never identify an operation.
         Some("native") => matches!(
@@ -8901,6 +8911,18 @@ mod tests {
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
         assert_eq!(statuses[1], FeatureStatus::Blocked);
+    }
+
+    #[test]
+    fn mirrored_components_build_no_geometry_and_stop_no_later_step() {
+        let row = json!({"id": "mirror", "definition": {"kind": "operation",
+            "value": {"kind": "mirror_components", "value": {}}}});
+        assert!(is_assembly_feature(&row));
+        assert!(!builds_geometry(&row));
+        assert_eq!(
+            shapeless(&row),
+            Some((FeatureStatus::NotNeeded, "changes no shape"))
+        );
     }
 
     #[test]

@@ -175,9 +175,10 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
             .ok_or_else(|| "its point is not resolved".to_owned()),
         Some("block" | "sphere" | "torus" | "primitive") => primitive(source, id, row, raw),
         Some("stored_geometry" | "base_feature") => Ok(json!({"kind": "stored_shape"})),
-        Some("tree_node" | "assembly_joint" | "insert_component" | "datum_frame") => {
-            Ok(no_shape(raw))
-        }
+        Some(
+            "tree_node" | "assembly_joint" | "insert_component" | "mirror_components"
+            | "datum_frame",
+        ) => Ok(no_shape(raw)),
         Some("native") => Err(text(value, "projection_reason")
             .unwrap_or("only the source's own name for it is known")
             .to_owned()),
