@@ -1047,6 +1047,50 @@ fn wall_inherits_only_one_preceding_rule_in_its_scope() {
     );
 }
 
+/// The SolidWorks reader keeps the step's own dimensions in its options map.
+#[test]
+fn unread_options_of_an_applied_rule_reach_the_steps_it_governs() {
+    let options = json!({"sldprt:D1":{"kind":"length","value":{"kind":"literal","value":3.0}}});
+    let mut application = sheet(
+        "apply_rule",
+        json!({"rule":{
+        "thickness":{"kind":"literal","value":2.0},
+        "bend_radius":{"kind":"literal","value":3.0},
+        "k_factor":{"kind":"literal","value":0.4}}}),
+    );
+    let mut d = design();
+    d["features"][0]["definition"]["operation"] =
+        json!({"kind":"sheet_metal","value":application.clone()});
+    let wall = sheet("wall", json!({}));
+    let unread = |d: &Value| {
+        governed(
+            &wall,
+            &feature_id(2),
+            &Plan::new(d).unwrap(),
+            &Binder::new(d),
+        )
+        .unwrap()
+        .1
+    };
+    assert!(!unread(&d));
+    application["native_options"] = options;
+    assert_eq!(
+        run(application.clone()).unwrap().0["value"]["unread_sheet_options"],
+        true
+    );
+    d["features"][0]["definition"]["operation"] = json!({"kind":"sheet_metal","value":application});
+    assert!(unread(&d));
+    d["features"][0]["component"] = json!("other");
+    assert!(governed(
+        &wall,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Binder::new(&d)
+    )
+    .unwrap_err()
+    .contains("another component"));
+}
+
 #[test]
 fn multiple_rule_applications_do_not_choose_a_default() {
     let mut d = design();

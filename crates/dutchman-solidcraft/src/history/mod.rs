@@ -264,6 +264,7 @@ fn keeps_bodies(feature: &Value) -> bool {
             "sketch"
                 | "spatial_sketch"
                 | "tree_node"
+                | "sheet_metal_rule"
                 | "reference_image"
                 | "cosmetic_thread"
                 | "plane"
@@ -286,7 +287,12 @@ fn growth_of(feature: &Value) -> Growth {
     if kind.starts_with("datum")
         || matches!(
             kind.as_str(),
-            "sketch" | "spatial_sketch" | "tree_node" | "reference_image" | "cosmetic_thread"
+            "sketch"
+                | "spatial_sketch"
+                | "tree_node"
+                | "sheet_metal_rule"
+                | "reference_image"
+                | "cosmetic_thread"
         )
     {
         return Growth::Inert;
@@ -3018,7 +3024,10 @@ fn map_into(
             !(is_sketch(feature)
                 || construction_only(feature)
                 || kind.starts_with("datum")
-                || matches!(kind.as_str(), "tree_node" | "reference_image")
+                || matches!(
+                    kind.as_str(),
+                    "tree_node" | "sheet_metal_rule" | "reference_image"
+                )
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature)
                 || ctx.refused_reference(feature))
@@ -3247,7 +3256,7 @@ fn map_into(
         }
         let structural = matches!(
             operation_kind(feature),
-            Some("datum_principal_plane" | "tree_node" | "reference_image")
+            Some("datum_principal_plane" | "tree_node" | "sheet_metal_rule" | "reference_image")
         ) || is_assembly_feature(feature)
             || helpers::is_helper(feature);
         if blocked.is_some() && (!is_sketch(feature) || !keep_sketches) && !structural {
@@ -6504,6 +6513,7 @@ fn unchanged_geometry(feature: &Value) -> bool {
         "sketch"
             | "spatial_sketch"
             | "tree_node"
+            | "sheet_metal_rule"
             | "insert_component"
             | "component_transfer"
             | "assembly_joint"
@@ -6523,7 +6533,10 @@ fn builds_geometry(feature: &Value) -> bool {
         && !is_flat_pattern(feature)
         && !construction_only(feature)
         && !(kind.starts_with("datum")
-            || matches!(kind.as_str(), "tree_node" | "reference_image")
+            || matches!(
+                kind.as_str(),
+                "tree_node" | "sheet_metal_rule" | "reference_image"
+            )
             || is_assembly_feature(feature)
             || helpers::is_helper(feature))
 }
@@ -6922,6 +6935,7 @@ pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)
             | "datum_frame"
             | "datum_coordinate_system"
             | "tree_node"
+            | "sheet_metal_rule"
             | "reference_image"
             | "sketch_block_definition",
         ) => true,
@@ -8252,6 +8266,7 @@ mod tests {
             "datum_coordinate_system",
             "binder",
             "tree_node",
+            "sheet_metal_rule",
             "insert_component",
             "component_transfer",
             "assembly_joint",
