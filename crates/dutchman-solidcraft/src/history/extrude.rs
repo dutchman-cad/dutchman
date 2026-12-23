@@ -3377,6 +3377,7 @@ mod open_cut_tests {
                     },
                 ))
             },
+            |_, _, _| Ok(super::super::infer::Fit::Unknown),
         );
         assert_eq!(
             checked,

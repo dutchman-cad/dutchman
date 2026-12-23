@@ -841,6 +841,7 @@ impl SolidCraftWriter {
                     |_, _, _| Err(why.clone()),
                     |_, _| history::infer::Fit::Unknown,
                     |_, _, _, _| Ok(history::infer::Fit::Unknown),
+                    |_, _, _| Ok(history::infer::Fit::Unknown),
                 );
             }
         }
@@ -997,6 +998,7 @@ impl SolidCraftWriter {
                     )
                 }
             },
+            |history, id, source| self.after_feature_fit(model, history, id, source, progress),
         );
         match failure {
             Some(err) => Err(err),
@@ -1028,6 +1030,40 @@ impl SolidCraftWriter {
             Some(why) => Err(why),
             None => Ok(()),
         }
+    }
+
+    /// Compare the replay through the feature `id` with the source's stored result after the
+    /// feature `source`: the same measurements and surface comparison as at the end.
+    fn after_feature_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        source: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::Host as _;
+        let unread =
+            |why: String| format!("the source's result after this feature cannot be read: {why}");
+        let state = dutchman_core::state_after(model, source)
+            .map_err(unread)?
+            .ok_or_else(|| history::NO_RESULT_AFTER.to_owned())?;
+        let step =
+            step::restate(&state, &mut Report::default()).map_err(|why| unread(why.to_string()))?;
+        let prefix = through_last(history, &[id]);
+        // The comparison asks for no stored step: `state` is the one being compared with.
+        let stored = DesignStates::new(&state, &[], false);
+        let mut measuring = Measuring {
+            writer: self,
+            model: &state,
+            step: &step,
+            progress,
+            stored: &stored,
+        };
+        Ok(measuring.extent_fit(
+            prefix.as_ref().unwrap_or(history),
+            history::infer::MEASURE_BUDGET,
+        ))
     }
 
     /// Proves an estimated outside-cut region without a recorded result: the bodies before the
@@ -3988,6 +4024,7 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         |_, _, _| Err("only a SolidCraft design is replayed to find them".to_owned()),
         |_, _| history::infer::Fit::Unknown,
         |_, _, _, _| Ok(history::infer::Fit::Unknown),
+        |_, _, _| Ok(history::infer::Fit::Unknown),
     );
     mapping.withdraw_notes(report);
     for feature in &mut mapping.features {

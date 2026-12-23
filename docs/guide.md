@@ -415,17 +415,13 @@ candidate matches, the report gives the closest candidate's failure: the one tha
 the most checks (body count, position, box, volume, area, then surface). This is
 diagnostic evidence, not proof that the other candidates failed the same check.
 
-A Fusion base body stored only at the end can retain its timeline position when
-later operations only read it: new-body extrudes, revolves, sweeps and lofts,
-or resolved moves that copy it or select another body. A decoded input retained
-at the first later writer can supply the earlier shape when only explicit readers
-or construction helpers intervene. Unknown operations, ambiguous captures and
-opaque payload references cannot establish that shape and still stop history.
-
-Face extrusions on imported bases require a matching final source result after the
-input face is proved. An intermediate result, an unavailable check, or a measured
-mismatch keeps the final imported shape and reports
-`a face extrude on an imported base is not supported yet without a matching source result check`.
+Face extrusions on imported bases require a matching source result after the input
+face is proved. Earlier extrusions are checked against the stored result after that
+feature, with the same body measurements and surface tolerance as the final check.
+Without a stored result, Dutchman keeps the final imported shape and reports
+`the source states no result after this feature`. Unavailable checks and measured
+mismatches also keep the final imported shape. Surface checks cover up to eight bodies;
+larger states remain refused.
 
 History checks stay on by default and fit themselves to free memory. If a second build
 will not fit after reading the design, the built file is still written and verification

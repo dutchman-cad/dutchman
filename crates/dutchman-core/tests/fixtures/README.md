@@ -775,3 +775,9 @@ and dimensions are invented in code; no additional native file is stored.
 The unread split option tests in `dutchman-solidcraft/tests/all/history.rs` build 10 mm boxes
 from `cadmpeg_ir::examples::unit_cube()`, halved in height by body transforms, with synthetic
 design operations and recorded states. No external CAD files are used or stored.
+
+Imported-base face-extrude checkpoint tests construct a generic cube and timeline in
+`crates/dutchman-solidcraft/tests/all/history.rs`, with a later extrude and an optional
+design evaluation after the earlier face extrude. Recorded evaluator responses are
+synthetic. Core after-state tests build empty topology records in code; no native
+files or private design data are used.
