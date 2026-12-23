@@ -15,7 +15,6 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use dutchman_core::{Check, Mode, Model, Report, Severity, Writer};
-use dutchman_solidcraft::SolidCraftEvaluator as _;
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -37247,7 +37246,6 @@ fn solidworks_imported_single_body_converts_as_an_import() {
     assert_eq!(document["features"][0]["type"], "import");
 }
 
-#[test]
 /// Synthetic historical cube with a SolidWorks identity and an unstated shell direction.
 fn unstated_shell() -> Model {
     let model = historical_shell(false);
