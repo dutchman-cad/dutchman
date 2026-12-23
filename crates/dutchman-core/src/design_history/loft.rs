@@ -93,6 +93,53 @@ struct Selections<'a> {
 }
 
 impl Selections<'_> {
+    /// The sketch of a section that names one edge of it, as `FreeCAD` stores some solid
+    /// loft sections. An open edge bounds no solid and a closed one is its own outline, so
+    /// the section is the sketch's outline; the writer still requires that the sketch holds
+    /// one closed loop.
+    fn outline_of_edge(&self, selection: &Value) -> Result<Option<Value>, String> {
+        let Some([pick]) = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        else {
+            return Ok(None);
+        };
+        let edge = super::json::native_pick_text(pick)
+            .map(|name| name.rsplit('.').next().unwrap_or(name))
+            .and_then(|name| name.strip_prefix("Edge"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !edge
+            || pick.pointer("/native/codec").and_then(Value::as_str) != Some("fcstd")
+            || pick
+                .pointer("/target/value/within/kind")
+                .and_then(Value::as_str)
+                != Some("feature")
+            || ["context", "domain", "resolved"]
+                .iter()
+                .any(|key| pick.get(*key).is_some())
+            || !selection
+                .get("at")
+                .is_some_and(|at| at_input(at, self.input_after))
+        {
+            return Ok(None);
+        }
+        let producer = pick
+            .pointer("/target/value/within/value")
+            .and_then(Value::as_str);
+        let owned: Vec<&str> = self
+            .sketches
+            .iter()
+            .filter(|(_, row)| producer.is_some() && text(row, "owner") == producer)
+            .map(|(id, _)| *id)
+            .collect();
+        let [id] = owned.as_slice() else {
+            return Ok(None);
+        };
+        self.sketch(id)?;
+        Ok(Some(json!({"kind":"sketch","value":id})))
+    }
+
     fn sketch(&self, id: &str) -> Result<(), String> {
         let row = self
             .sketches
@@ -336,6 +383,7 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     });
     absent(&coupled, "vertex", &["correspondence"])?;
     let mut sections = Vec::new();
+    let solid = value.pointer("/output/body/kind").and_then(Value::as_str) == Some("solid");
     let point = |p: &Value| -> Result<Value, String> {
         let sharp = without_plain(p, |key, stated| {
             key == "condition" && kind(stated) == Some("sharp")
@@ -381,7 +429,16 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         if kind(form) != Some("profile") {
             return Err("placed loft sections are not supported yet".into());
         }
-        sections.push(json!({"kind":"profile","value":selections.selection(form, false)?}));
+        let outline = if solid {
+            selections.outline_of_edge(form)?
+        } else {
+            None
+        };
+        let operand = match outline {
+            Some(outline) => outline,
+            None => selections.selection(form, false)?,
+        };
+        sections.push(json!({"kind":"profile","value":operand}));
     }
     if let Some(end) = value.get("end") {
         sections.push(point(end)?);

@@ -1599,10 +1599,10 @@ fn lofts_solidcraft_would_build_differently_flatten_the_history() {
     let _integration_test = crate::parallel_test();
     for (change, reason) in [
         (
-            json!({"ruled": true, "sections": [first_profile(),
+            json!({"ruled": true, "op": "intersect", "sections": [first_profile(),
                 {"kind": "sketch_profiles", "value": {"sketch": TOP, "profiles": [0]}},
                 {"kind": "point", "value": {"x": 5.0, "y": 5.0, "z": 20.0}}]}),
-            "ruled lofts through more than two sections are not mapped yet",
+            "ruled lofts through more than two sections that intersect are not mapped yet",
         ),
         (json!({"closed": true}), "closed lofts are not mapped yet"),
         (
@@ -2248,6 +2248,67 @@ fn solidcraft_replays_ruled_and_surface_lofts() {
             assert!((actual - expected).abs() < 1e-6, "{boxes:?}");
         }
     }
+}
+
+/// The 10 mm base square, a 4 mm square 10 mm up and a point 20 mm up, ruled.
+fn ruled_loft_through_three_sections() -> Model {
+    loft_history(4.0, |definition| {
+        definition["ruled"] = json!(true);
+        definition["sections"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "point", "value": {"x": 5.0, "y": 5.0, "z": 20.0}}));
+    })
+}
+
+#[test]
+fn a_ruled_loft_through_three_sections_is_a_loft_per_pair_and_mirrors_whole() {
+    let _integration_test = crate::parallel_test();
+    let mut model = ruled_loft_through_three_sections();
+    model.ir = common::legacy::append_pattern(
+        &model.ir,
+        "f3d:model:feature#4",
+        "Copy",
+        &json!({"seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}],
+            "pattern": {"kind": "mirror", "plane_origin": {"x": 10.0, "y": 0.0, "z": 0.0},
+                "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}),
+    );
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let features = document["features"].as_array().unwrap();
+    let lofts: Vec<&Value> = features.iter().filter(|f| f["type"] == "loft").collect();
+    let names: Vec<&Value> = lofts.iter().map(|loft| &loft["name"]).collect();
+    assert_eq!(names, ["Block segment 1", "Block"]);
+    assert_eq!(lofts[0]["operation"], "new_body");
+    assert_eq!(lofts[1]["operation"], "join");
+    assert!(lofts[1].get("body_names").is_none());
+    for loft in &lofts {
+        assert_eq!(loft["sections"].as_array().unwrap().len(), 2);
+    }
+    // The pieces share their middle section.
+    assert_eq!(lofts[0]["sections"][1], lofts[1]["sections"][0]);
+    let mirror = features.iter().find(|f| f["type"] == "mirror").unwrap();
+    assert_eq!(mirror["features"], json!(["Block segment 1", "Block"]));
+    assert!(
+        history_line(&report).contains("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_replays_a_ruled_loft_through_three_sections() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // The 520 mm³ frustum and a 10 mm pyramid on its 4 mm top: 520 + 160/3 mm³.
+    let volume = volumes(&cli, &written(&ruled_loft_through_three_sections()).0);
+    assert_eq!(volume.len(), 1);
+    assert!(
+        (volume[0] - (520.0 + 160.0 / 3.0)).abs() < 1e-6,
+        "{volume:?}"
+    );
 }
 
 #[test]
