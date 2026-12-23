@@ -2658,9 +2658,10 @@ pub(crate) fn prove(
                 .iter()
                 .enumerate()
                 .filter(|(_, other)| {
+                    // A piece that ends at the edge's own end can be past it by rounding.
                     straight(other)
-                        && on_segment(other.start, input.ends)
-                        && on_segment(other.end, input.ends)
+                        && on_segment_tolerant(other.start, input.ends)
+                        && on_segment_tolerant(other.end, input.ends)
                 })
                 .map(|(other, _)| other)
                 .collect();
@@ -5443,11 +5444,16 @@ mod tests {
             edge.length *= to - from;
             edge
         };
-        let bodies = vec![("Body1".to_owned(), vec![piece(0.0, 0.6), piece(0.8, 1.0)])];
         let mut pending = proof(vec![input.clone()]);
         pending.trimmed = true;
-        let selections = super::prove(&pending, &bodies, &[]).unwrap();
-        assert_eq!(selections[0].points, [along(0.3), along(0.9)]);
+        // The second piece ends at the edge's end, or 1e-12 mm past it by rounding.
+        for end in [1.0, 1.0 + 1e-13] {
+            let pieces = vec![piece(0.0, 0.6), piece(0.8, end)];
+            let mids = [pieces[0].mid, pieces[1].mid];
+            let bodies = vec![("Body1".to_owned(), pieces)];
+            let selections = super::prove(&pending, &bodies, &[]).unwrap();
+            assert_eq!(selections[0].points, mids);
+        }
     }
 
     #[test]

@@ -564,10 +564,11 @@ Degraded loss `history/fillet-edge-ambiguous`: a mirror-image edge rounds to the
 and bounds, so the final comparison cannot always catch a wrong pick. An edge inferred from its only
 candidate still maps and is proven as usual.
 
-A Fusion fillet or chamfer whose selection takes edges beside its listed picks is refused when
-Dutchman's reader could not state all of them, and a fillet is refused when its tangency weight
-reached none of its edge sets, unless every weight it holds is 1. Rebuilding either from what was
-read would leave an edge sharp or give a set the wrong cross-section.
+A Fusion fillet or chamfer whose selection takes entities that its listed picks do not state one
+by one is refused when Dutchman's reader could not state them, also in a linked component. A fillet
+whose tangency weight reached none of its edge sets is refused too, unless every weight it holds is
+1. Rebuilding either from what was read could leave an edge sharp or give a set the wrong
+cross-section.
 
 A source that stores no body for each step can still give the straight edge, circle, or arc of
 each edge it picks. Dutchman then looks for it on SolidCraft's rebuilt body before the blend: it

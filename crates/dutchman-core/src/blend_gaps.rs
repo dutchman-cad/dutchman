@@ -1,9 +1,10 @@
 //! Fillets and chamfers that the Fusion reader states in part.
 //!
 //! The reader writes such a step with what it read and names what it left out only in a loss
-//! note. Two of those gaps leave a step that looks complete: edges that a selection takes
-//! beside its listed picks, and a tangency weight that no edge set received. Each would be
-//! rebuilt as a smaller or a differently shaped blend, so the step is refused instead.
+//! note. Two of those gaps leave a step that looks complete: entities that a selection takes
+//! and its listed picks do not state one by one, and a tangency weight that no edge set
+//! received. Each could be rebuilt as a smaller or a differently shaped blend, so the step is
+//! refused instead.
 
 use cadmpeg_ir::design::dimension::Dimension;
 use cadmpeg_ir::design::feature::FeatureOperation;
@@ -15,17 +16,23 @@ use cadmpeg_ir::CadIr;
 
 const CODE: &str = "f3d/feature.design-operand-omitted";
 
-const EDGES: &str =
-    "its edge selection takes edges beside its listed picks, and the file's reader \
-                     could not state all of them, which is not supported yet";
+const EDGES: &str = "its selection takes entities that its listed picks do not state one by one, \
+                     and the file's reader could not state them, which is not supported yet";
 const WEIGHT: &str = "it states a tangency weight that the file's reader gave to none of its edge \
                       sets, which is not supported yet";
 
 /// What the reader's note says it left out of a feature: the feature's id and the operands.
+/// The note of a component of an archive starts with `xref <label>: ` or
+/// `archive member <path>: `. The id after it is the component's own, so only its step matches.
 fn left_out(message: &str) -> Option<(&str, Vec<&str>)> {
-    let (id, operands) = message
-        .strip_prefix("feature ")?
-        .split_once(": the design operation does not state ")?;
+    let (head, operands) = message.split_once(": the design operation does not state ")?;
+    let id = match head.strip_prefix("feature ") {
+        Some(id) => id,
+        None if head.starts_with("xref ") || head.starts_with("archive member ") => {
+            head.rsplit_once(": feature ")?.1
+        }
+        None => return None,
+    };
     Some((id, operands.trim_end_matches('.').split(", ").collect()))
 }
 
@@ -105,6 +112,8 @@ mod tests {
 
     const ROUND: &str = "f3d:design:feature#1";
     const BEVEL: &str = "f3d:design:feature#2";
+    const FIRST: &str = "f3d:first@design:feature#1";
+    const SECOND: &str = "f3d:second@design:feature#1";
 
     fn literal(value: Value) -> Value {
         json!({"kind": "literal", "value": value})
@@ -135,6 +144,10 @@ mod tests {
     }
 
     fn note(feature: &str, what: &str) -> LossNote {
+        prefixed("", feature, what)
+    }
+
+    fn prefixed(prefix: &str, feature: &str, what: &str) -> LossNote {
         LossNote::new(
             NamespacedLossKind::new_owned(
                 "f3d".to_owned(),
@@ -142,7 +155,7 @@ mod tests {
                 LossTaxonomy::GeometryNotTransferred,
             )
             .unwrap(),
-            format!("feature {feature}: the design operation does not state {what}."),
+            format!("{prefix}feature {feature}: the design operation does not state {what}."),
         )
     }
 
@@ -182,6 +195,52 @@ mod tests {
             record(&mut ir, &[note(ROUND, "a tangency weight")]);
             assert_eq!(refusals(&ir), [refused.then(|| WEIGHT.to_owned()), None]);
         }
+    }
+
+    /// Two components of an archive whose features have the same id in their own files, and
+    /// the root file's feature of that id.
+    fn components() -> CadIr {
+        let mut wire = crate::ir_wire::to_value(&CadIr::empty()).unwrap();
+        let blend = json!({"sets": [], "native_options": {}, "source_settings": {},
+            "controls": {"corners": [], "limits": [], "transitions": []}});
+        wire["design"]["features"] = Value::Array(
+            [ROUND, FIRST, SECOND]
+                .iter()
+                .map(|id| {
+                    json!({"id": id, "name": "Round",
+                        "definition": {"operation": {"kind": "fillet", "value": blend}}})
+                })
+                .collect(),
+        );
+        crate::ir_wire::from_str(&wire.to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_note_of_a_linked_component_stops_only_its_step() {
+        let mut ir = components();
+        record(
+            &mut ir,
+            &[prefixed(
+                "xref Arm: left: ",
+                SECOND,
+                "the entities that a group selects",
+            )],
+        );
+        assert_eq!(refusals(&ir), [None, None, Some(EDGES.to_owned())]);
+    }
+
+    #[test]
+    fn a_note_of_an_archive_member_stops_only_its_step() {
+        let mut ir = components();
+        record(
+            &mut ir,
+            &[prefixed(
+                "archive member parts/arm.f3d: ",
+                FIRST,
+                "the entities that a group selects",
+            )],
+        );
+        assert_eq!(refusals(&ir), [None, Some(EDGES.to_owned()), None]);
     }
 
     #[test]
