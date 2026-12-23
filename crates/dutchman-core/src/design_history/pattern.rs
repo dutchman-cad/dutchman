@@ -623,11 +623,19 @@ fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
     }
     let spacing = run.get("spacing").ok_or("its run states no spacing")?;
     let body = payload(spacing);
+    // The steps of a circular run are angles.
+    let step = |value: &Value| match what {
+        "angular" => binder.angle(value),
+        _ => binder.number(value),
+    };
     let number = |key: &str, what: &str| -> Result<f64, String> {
-        binder.number(
-            body.get(key)
-                .ok_or_else(|| format!("its {what} is not stated"))?,
-        )
+        let value = body
+            .get(key)
+            .ok_or_else(|| format!("its {what} is not stated"))?;
+        match key {
+            "count" => binder.plain(value),
+            _ => step(value),
+        }
     };
     let placed = match kind(spacing) {
         Some("pitch") => Placed::Regular {
@@ -670,7 +678,7 @@ fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
                 if gap.is_null() {
                     return Err("one of its neighbor spacings is not stated".to_owned());
                 }
-                at += binder.number(gap)?;
+                at += step(gap)?;
                 offsets.push(at);
             }
             if offsets.len() as u64 > MAX_INSTANCES {

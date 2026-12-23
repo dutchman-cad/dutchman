@@ -816,6 +816,36 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     }))
 }
 
+/// What a field takes, which a value worked out from an expression must give. A value the
+/// source stores is taken as stored.
+#[derive(Clone, Copy)]
+enum Takes {
+    Length,
+    Angle,
+    /// A number of instances or turns, a weight or a fraction.
+    Plain,
+    Any,
+}
+
+impl Takes {
+    /// Why `kind` does not fit, named by what the field takes.
+    fn refuses(self, kind: &ValueKind) -> Option<&'static str> {
+        let (fits, what) = match (self, kind) {
+            (Self::Length, ValueKind::Quantity(found)) => (*found == Quantity::LENGTH, "a length"),
+            (Self::Length, _) => (false, "a length"),
+            (Self::Angle, ValueKind::Quantity(found)) => (*found == Quantity::ANGLE, "an angle"),
+            (Self::Angle, _) => (false, "an angle"),
+            (Self::Plain, ValueKind::Integer) => (true, "a plain number"),
+            (Self::Plain, ValueKind::Quantity(found)) => {
+                (*found == Quantity::REAL, "a plain number")
+            }
+            (Self::Plain, _) => (false, "a plain number"),
+            (Self::Any, _) => (true, "a number"),
+        };
+        (!fits).then_some(what)
+    }
+}
+
 /// Resolves the dimensions of one feature at a time and remembers which parameters they
 /// bound, so the projected row can name them.
 pub(super) struct Binder<'a> {
@@ -834,11 +864,38 @@ impl<'a> Binder<'a> {
     }
 
     /// The number of a dimension: its literal, or the resolved value of the parameter it binds.
+    /// A value worked out from an expression must be a length here; an angle uses
+    /// [`Self::angle`] and a plain number [`Self::plain`].
     pub(super) fn number(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(dimension, Takes::Length)
+    }
+
+    /// [`Self::number`] for a field that takes an angle.
+    pub(super) fn angle(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(dimension, Takes::Angle)
+    }
+
+    /// [`Self::number`] for a count, a weight or a fraction.
+    pub(super) fn plain(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(dimension, Takes::Plain)
+    }
+
+    /// [`Self::number`] for a reader that does not know what its field takes.
+    pub(super) fn any(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(dimension, Takes::Any)
+    }
+
+    fn read(&self, dimension: &Value, takes: Takes) -> Result<f64, String> {
         if self.design.is_null() {
             return super::json::number(dimension);
         }
         if let Some((evaluation, negated)) = self.evaluation(dimension) {
+            if let Some(what) = takes.refuses(&evaluation.kind) {
+                return Err(format!(
+                    "the expression of the parameter {} does not give {what}",
+                    evaluation.name
+                ));
+            }
             self.used.borrow_mut().insert(evaluation.name.clone());
             return Ok(if negated {
                 -evaluation.value

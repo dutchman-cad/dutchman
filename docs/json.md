@@ -3520,7 +3520,9 @@ and archive paths are omitted. No report fields are added.
 
 `design-history/expression-evaluated` is an informational diagnostic naming a bound parameter
 whose missing number the consumer evaluated from a neutral expression. It does not indicate a
-stored source value; `bound_parameter` continues to name the editable binding.
+stored source value; `bound_parameter` continues to name the editable binding. An evaluated value
+must have the unit its field takes (a length, an angle, or a plain number for a count, a weight, or
+a fraction); otherwise the feature is declined with a reason that names the parameter.
 
 A datum plane rebuilt from its complete stored frame despite unread definition members
 reports `design-history/datum-members-unread` at `Degraded` level. The warning says

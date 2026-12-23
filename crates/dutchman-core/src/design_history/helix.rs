@@ -52,9 +52,11 @@ fn validate_curve(operation: &Value, binder: &Binder<'_>) -> Result<(), String> 
         let value = payload(law)
             .get(key)
             .ok_or_else(|| format!("its helix {key} is missing"))?;
-        binder
-            .number(value)
-            .map_err(|e| format!("its helix {key} is unresolved: {e}"))?;
+        let read = match key {
+            "turns" => binder.plain(value),
+            _ => binder.number(value),
+        };
+        read.map_err(|e| format!("its helix {key} is unresolved: {e}"))?;
     }
     Ok(())
 }
@@ -79,7 +81,7 @@ fn start_values(helix: &Value, binder: &Binder<'_>) -> Result<(f64, f64), String
         return Err("its helix radius must be positive".into());
     }
     let angle = binder
-        .number(
+        .angle(
             start
                 .get("angle")
                 .ok_or("its helix start angle is missing")?,
@@ -352,7 +354,7 @@ fn normalize(
                     | "end_transition_angle"
                     | "end_flat_angle"
             ) && (kind(option) != Some("angle")
-                || binder.number(payload(option)) != Ok(0.0))
+                || binder.angle(payload(option)) != Ok(0.0))
             {
                 return Err(format!(
                     "helix {key} is non-zero or unread and is not supported yet"
@@ -445,7 +447,7 @@ fn normalize(
             ));
         }
         let angle = binder
-            .number(payload(taper))
+            .angle(payload(taper))
             .map_err(|reason| format!("its helix taper angle is unread: {reason}"))?;
         if angle != 0.0 {
             return Err("a non-zero helix taper angle is not supported yet: SolidCraft's sketch-profile coil has no cone angle".into());
@@ -456,12 +458,14 @@ fn normalize(
         .ok_or("its helix parameter law is not supported yet")?;
     // A spiral law states its values beside its tag, a helix law inside `value`.
     let values = if spiral { law } else { payload(law) };
-    let positive = |key| -> Result<f64, String> {
-        let n = binder.number(
-            values
-                .get(key)
-                .ok_or_else(|| format!("its helix {key} is malformed"))?,
-        )?;
+    let positive = |key: &str| -> Result<f64, String> {
+        let value = values
+            .get(key)
+            .ok_or_else(|| format!("its helix {key} is malformed"))?;
+        let n = match key {
+            "turns" => binder.plain(value),
+            _ => binder.number(value),
+        }?;
         if n > 0.0 {
             Ok(n)
         } else if spiral && key == "pitch" && n < 0.0 {
@@ -564,7 +568,7 @@ fn start_point(helix: &Value, binder: &Binder<'_>) -> Result<[f64; 3], String> {
             let angle = start
                 .get("angle")
                 .ok_or("its helix start states no start angle, so where the sweep begins is not proven")?;
-            let (sin, cos) = binder.number(angle)?.sin_cos();
+            let (sin, cos) = binder.angle(angle)?.sin_cos();
             let axis = |key: &str| {
                 helix
                     .pointer("/placement/resolved")

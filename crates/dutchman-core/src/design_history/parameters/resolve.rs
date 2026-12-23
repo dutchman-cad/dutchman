@@ -14,6 +14,8 @@ use super::{kind, payload, text, MAX_RECORDS, MAX_TEXT};
 pub(super) struct Evaluation {
     pub(super) name: String,
     pub(super) value: f64,
+    /// The declared kind, which the expression is proven to give.
+    pub(super) kind: ValueKind,
 }
 
 /// The evaluated numbers by parameter id.
@@ -86,8 +88,14 @@ pub(super) fn resolve_expressions(design: &Value) -> BTreeMap<String, Evaluation
             .and_then(|value| payload(&value).as_f64())
             .filter(|value| value.is_finite());
         if let Some(value) = value {
+            let Some(kind) = row
+                .get("kind")
+                .and_then(|kind| serde_json::from_value(kind.clone()).ok())
+            else {
+                continue;
+            };
             let name = text(row, "name").unwrap_or(id).to_owned();
-            evaluated.insert(id.clone(), Evaluation { name, value });
+            evaluated.insert(id.clone(), Evaluation { name, value, kind });
         }
     }
     evaluated

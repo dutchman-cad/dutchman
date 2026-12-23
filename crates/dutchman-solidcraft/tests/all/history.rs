@@ -4254,6 +4254,23 @@ fn every_non_angle_revolve_end_has_a_specific_refusal() {
     }
 }
 
+/// CADIR states a full turn as through all from the profile plane.
+#[test]
+fn a_revolve_through_all_from_its_profile_is_a_full_turn() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &ring_history(json!({"kind": "one_sided", "termination": {"kind": "through_all"}})),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][1]["type"], "revolve");
+    assert_eq!(document["features"][1]["angle"], "360 deg");
+}
+
 #[test]
 fn revolve_axis_sources_use_the_resolved_line_placement() {
     let _integration_test = crate::parallel_test();
