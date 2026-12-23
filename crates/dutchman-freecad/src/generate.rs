@@ -128,7 +128,10 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
                 "feature {name:?}: sketch size exceeds the macro limit"
             ));
         }
-        if row.get("operation").and_then(Value::as_str) == Some("intersect") {
+        // A saved row marked by `ends` was checked there, and the macro knows what to do.
+        let marked = row.get("ends").is_some();
+        let intersect = row.get("operation").and_then(Value::as_str) == Some("intersect");
+        if intersect && (!marked || bodies) {
             return Err(format!(
                 "feature {name:?}: intersect operations are not supported yet in FreeCAD output"
             ));
@@ -138,7 +141,7 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
                 "feature {name:?}: fixed, binormal, or scaled sweeps are not supported yet in FreeCAD output"
             ));
         }
-        if let Some(reason) = unsupported(kind, row) {
+        if let Some(reason) = unsupported(kind, row).filter(|_| !marked) {
             return Err(format!(
                 "feature {name:?}: {reason} are not supported yet in FreeCAD output"
             ));

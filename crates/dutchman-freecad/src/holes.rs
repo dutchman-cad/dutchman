@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 
+use crate::ends;
 use crate::primitives::{self, add, dot, point, Vector};
 
 /// How near (mm) a start must be to the far side of the finished box to have nothing over it.
@@ -22,8 +23,15 @@ fn start(row: &Value, into: Vector, before: &Before<'_>) -> Result<Vector, Strin
     let at = point(row.get("at"))
         .or_else(|| point(row.get("position")))
         .ok_or("it has no position")?;
+    let seated = ends::seated(row);
     // Taken as given: no run-on above it, and depths counted from it.
     if row.get("from_position").and_then(Value::as_bool) == Some(true) {
+        if seated {
+            return Err(
+                "counterbored or countersunk holes taken from their position are not supported yet"
+                    .to_owned(),
+            );
+        }
         return Ok(at);
     }
     let [low, high] = before.bounds.ok_or(
@@ -58,7 +66,11 @@ fn start(row: &Value, into: Vector, before: &Before<'_>) -> Result<Vector, Strin
         (meant && face.holds).then_some(face.foot)
     });
     let shown = found.filter(|foot| !before.cut && dot(*foot, outward) >= top - ON_BOUNDS);
-    let blind = row.get("depth").is_some_and(|depth| !depth.is_null());
+    // A depth, an end object, and a seat are all measured from the face the hole enters.
+    let blind = seated
+        || ["depth", "to", "to_ref"]
+            .iter()
+            .any(|key| row.get(*key).is_some_and(|value| !value.is_null()));
     match shown {
         Some(foot) => Ok(foot),
         // A through hole cuts the same from anywhere in the air before its face, and the
@@ -79,7 +91,7 @@ pub(crate) fn split(
     before: &Before<'_>,
 ) -> Result<[Value; 2], String> {
     match row.pointer("/hole/type").and_then(Value::as_str) {
-        Some("simple" | "drilled") => {}
+        Some("simple" | "drilled" | "counterbore" | "countersink") => {}
         Some(other) => return Err(format!("{other} holes are not supported yet")),
         None => return Err("it has no hole type".to_owned()),
     }
@@ -89,6 +101,8 @@ pub(crate) fn split(
     let origin = start(row, into, before)?;
     let mut hole = row.clone();
     let fields = hole.as_object_mut().ok_or("it is not a feature")?;
+    // Of a placed hole's face names, only the one of the face it ends at is still needed.
+    let to_face = row.pointer("/face_names/1").cloned();
     for key in [
         "position",
         "at",
@@ -98,6 +112,9 @@ pub(crate) fn split(
         "clearance",
     ] {
         fields.remove(key);
+    }
+    if let (true, Some(name)) = (row.get("to").is_some(), to_face) {
+        fields.insert("face_names".into(), json!([name]));
     }
     fields.insert("direction".into(), json!(into));
     fields.insert("points".into(), json!({"sketch": id, "ids": ["p1"]}));

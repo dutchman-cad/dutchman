@@ -1,6 +1,7 @@
 //! Rebuild scripts using FreeCAD's public Python scripting API. No FreeCAD code is linked.
 mod assembly;
 mod bodies;
+mod ends;
 mod generate;
 mod holes;
 mod loops;

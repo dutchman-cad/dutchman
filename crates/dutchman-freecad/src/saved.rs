@@ -7,7 +7,7 @@ use dutchman_solidcraft::saved::{evaluated_rows, Finished, SavedParameter};
 use dutchman_solidcraft::MappedHistory;
 use serde_json::{json, Value};
 
-use crate::{bodies, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW};
+use crate::{bodies, ends, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW};
 
 const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
 const RUN_ALONE: &str = concat!(
@@ -35,6 +35,7 @@ impl FreeCadWriter {
             crate::readable(&finished.step)?;
         }
         let mut multi = false;
+        let mut finishing = false;
         let generated = if self.import_only {
             Err("geometry only was requested".to_owned())
         } else {
@@ -54,6 +55,7 @@ impl FreeCadWriter {
                         })
                         .count()
                         > 1;
+                    finishing = rows.iter().any(|row| row.get("ends").is_some());
                     if multi {
                         generate::history_bodies(&rows)
                     } else {
@@ -74,6 +76,9 @@ impl FreeCadWriter {
 
         let mut script = generate::PRELUDE.to_owned();
         script.push_str(run::INIT);
+        if finishing {
+            script.push_str(ends::PRELUDE);
+        }
         script.push_str("parameter_values = ");
         script.push_str(&generate::data(&json!(mapping.parameter_values))?);
         script.push('\n');
@@ -198,7 +203,9 @@ fn prepared(
     // What a hole placed by position is placed by.
     let mut solids = Vec::new();
     let mut cut = false;
-    for row in evaluated_rows(rows, parameters)? {
+    let rows = ends::planes(evaluated_rows(rows, parameters)?)?;
+    let shared = ends::shared(&rows);
+    for row in rows {
         let name = row
             .get("name")
             .and_then(Value::as_str)
@@ -252,6 +259,13 @@ fn prepared(
             if adapted {
                 adapt(&mut row, &names, &sketches, bounds).map_err(named)?;
             }
+            let context = ends::Context {
+                solids: &solids,
+                sketches: &sketches,
+                bounds,
+                shared: &shared,
+            };
+            ends::finish(&mut row, &context).map_err(named)?;
             if kind_of(&row) == "sketch" {
                 if let Some(id) = row.get("id").and_then(Value::as_u64) {
                     sketches.insert(id, row.clone());
@@ -276,6 +290,8 @@ const PLACED_HOLE: &[&str] = &[
     "hole",
     "operation",
     "clearance",
+    "to",
+    "to_ref",
 ];
 
 /// What the form of a placed hole may say, counterbores and countersinks included, so that they
@@ -317,7 +333,7 @@ fn kind_of(row: &Value) -> &str {
 }
 
 /// Keys that cannot change the shape, or that the reader has already dealt with.
-const NEUTRAL: &[&str] = &[
+pub(crate) const NEUTRAL: &[&str] = &[
     "id",
     "name",
     "type",
@@ -349,7 +365,7 @@ fn used(kind: &str) -> Option<&'static [&'static str]> {
             "turn",
         ],
         "cylinder" => &["base", "axis", "radius", "height", "operation"],
-        "extrude" => &["sketch", "profiles", "extent", "operation"],
+        "extrude" => &["sketch", "profiles", "extent", "operation", "thin"],
         "revolve" => &[
             "sketch",
             "profiles",
@@ -378,6 +394,8 @@ fn used(kind: &str) -> Option<&'static [&'static str]> {
             "direction",
             "hole",
             "operation",
+            "to",
+            "to_ref",
         ],
         "pattern" => &["features", "pattern", "blend_copies_together"],
         "sphere" => &["center", "radius", "operation"],
@@ -400,7 +418,7 @@ fn used(kind: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Refuses, by name, a setting of `value` that is not among `keys` and is not its default.
-fn only(value: &Value, keys: &[&str], neutral: &[&str]) -> Result<(), String> {
+pub(crate) fn only(value: &Value, keys: &[&str], neutral: &[&str]) -> Result<(), String> {
     let Some(fields) = value.as_object() else {
         return Ok(());
     };
@@ -451,7 +469,10 @@ fn adapt(
             }
         }
         "extrude" => {
-            profiles(row, sketches)?;
+            // A thin wall follows its curves, not an area.
+            if row.get("thin").is_none_or(Value::is_null) {
+                profiles(row, sketches)?;
+            }
             let cut = row.get("operation").and_then(Value::as_str) == Some("cut");
             let extent = row.get_mut("extent").ok_or("it has no extent")?;
             // How far a through-all join reaches, which says nothing about a cut.
@@ -470,7 +491,7 @@ fn adapt(
         "sweep" => profiles(row, sketches)?,
         "hole" => {
             if let Some(hole) = row.get("hole") {
-                only(hole, &["type", "tip_angle"], &[])?;
+                only(hole, &["type", "tip_angle"], &ends::SEATS)?;
             }
             drill(row, sketches, bounds)?;
         }
@@ -503,15 +524,17 @@ fn adapt(
 }
 
 fn extrude(extent: &mut Value) -> Result<(), String> {
+    let mut keys = vec![
+        "distance",
+        "distance2",
+        "direction",
+        "start_offset",
+        "through_all",
+    ];
+    keys.extend(ends::EXTENT);
     only(
         extent,
-        &[
-            "distance",
-            "distance2",
-            "direction",
-            "start_offset",
-            "through_all",
-        ],
+        &keys,
         &[
             "convention",
             "through_all_by_direction",
@@ -546,7 +569,7 @@ fn extrude(extent: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-fn millimeters(value: &Value) -> Option<f64> {
+pub(crate) fn millimeters(value: &Value) -> Option<f64> {
     value.as_str()?.strip_suffix(" mm")?.parse().ok()
 }
 
@@ -626,7 +649,8 @@ fn drill(
     };
     // SolidCraft moves a start in the air on to the first face and counts the depth from there.
     let back = direction.map(|d| -d);
-    let blind = row.get("depth").is_some_and(|depth| !depth.is_null());
+    // A counterbore or countersink is measured from the face, as a depth is.
+    let blind = row.get("depth").is_some_and(|depth| !depth.is_null()) || ends::seated(row);
     if blind && dot(frame.origin, back) > reach(back).1 + ON_BOUNDS {
         return Err("blind holes that start off the part are not supported yet".to_owned());
     }
@@ -672,14 +696,14 @@ fn vector(value: Option<&Value>) -> Option<Vector> {
 }
 
 /// A sketch plane in model space.
-struct Frame {
-    origin: Vector,
+pub(crate) struct Frame {
+    pub(crate) origin: Vector,
     x: Vector,
     y: Vector,
 }
 
 impl Frame {
-    fn of(plane: &Value) -> Result<Frame, String> {
+    pub(crate) fn of(plane: &Value) -> Result<Frame, String> {
         let unsupported = || "sketches on this kind of plane are not supported yet".to_owned();
         match plane.get("type").and_then(Value::as_str) {
             Some("origin") => {
@@ -717,7 +741,7 @@ impl Frame {
         }
     }
 
-    fn normal(&self) -> Vector {
+    pub(crate) fn normal(&self) -> Vector {
         cross(self.x, self.y)
     }
 }
@@ -1141,12 +1165,7 @@ mod tests {
         ] {
             assert!(why(hole).contains("not shown to be on a face"));
         }
-        assert!(
-            why(json!({"hole": {"type": "counterbore", "cb_diameter": "9",
-            "cb_depth": "3"}}))
-            .contains("counterbore holes")
-        );
-        assert!(why(json!({"to": [0, 0, 0]})).contains("its to setting"));
+        assert!(why(json!({"hole": {"type": "tapped"}})).contains("tapped holes"));
         // After a cut the face may be gone.
         let mut rows = bored(&json!({"depth": "4"}));
         rows.insert(
