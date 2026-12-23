@@ -608,3 +608,81 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
         }
     }
 }
+
+/// Answers every design with this one body.
+#[derive(Debug)]
+struct OneBody(Value);
+impl SolidCraftEvaluator for OneBody {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(json!({"bodies": [self.0], "timeline": []}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands are needed".into())
+    }
+}
+
+/// A 10 mm square face with round holes of 1 mm radius, extruded by 10 mm or turned once about
+/// an axis 5 mm beside it. The holes lie symmetrically, so a filled one moves no center and
+/// changes no box: only the volume and the face count tell.
+#[test]
+fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
+    use std::f64::consts::PI;
+    let said = |revolve: bool, holes: u32, filled: bool, (volumes, faces): (bool, bool)| {
+        let (model, step, mut history) = fixture();
+        // The volume one square millimeter of the face makes, and the faces of a full body.
+        let (kind, low, high, sweep, sides, area) = if revolve {
+            let (low, high) = ([0.0, -15.0, -15.0], [10.0, 15.0, 15.0]);
+            ("revolve", low, high, 20.0 * PI, 4, 800.0 * PI)
+        } else {
+            ("extrude", [0.0; 3], [10.0; 3], 10.0, 6, 600.0)
+        };
+        let center = [0, 1, 2].map(|k: usize| (low[k] + high[k]) / 2.0);
+        let volume = |holes: u32| (100.0 - PI * f64::from(holes)) * sweep;
+        let made = if filled { 0 } else { holes };
+        let body = json!({"volume_mm3": volume(made), "center_of_mass": center,
+            "faces": sides + made, "area_mm2": area, "bbox": {"min": low, "max": high}});
+        for feature in &mut history.features {
+            feature["type"] = json!(kind);
+        }
+        for bodies in history.stored_bodies.values_mut() {
+            bodies[0].center = center;
+            bodies[0].volume = volumes.then(|| volume(holes));
+            bodies[0].faces = faces.then(|| u64::from(sides + holes));
+        }
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(OneBody(body)))
+            .target_version(Some(SolidCraftVersion::default()));
+        let mut mapping = history::map(&model, &mut Report::default(), writer.resolved_version());
+        mapping.result = Ok(history);
+        let check = writer
+            .partial(
+                &model,
+                &mut mapping,
+                &step,
+                None,
+                &mut Report::default(),
+                None,
+            )
+            .unwrap();
+        format!("{check:?}")
+    };
+    let says_match = |said: &str| said.contains("the bodies they make match the ones");
+    for revolve in [false, true] {
+        for holes in [1, 2] {
+            for known in [(true, true), (true, false), (false, true), (false, false)] {
+                let filled = said(revolve, holes, true, known);
+                assert!(
+                    !says_match(&filled),
+                    "revolve {revolve}, {holes} holes, {known:?}: {filled}"
+                );
+                // The right body is said to match where its shape is known, and only there.
+                let right = said(revolve, holes, false, known);
+                assert_eq!(
+                    says_match(&right),
+                    known == (true, true),
+                    "revolve {revolve}, {holes} holes, {known:?}: {right}"
+                );
+            }
+        }
+    }
+}
