@@ -10,6 +10,7 @@ mod revolve;
 mod rows;
 pub mod run;
 mod saved;
+mod shells;
 
 use dutchman_core::{
     Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, Report, Severity, Writer,

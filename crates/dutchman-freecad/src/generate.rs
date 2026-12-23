@@ -2,6 +2,8 @@
 use dutchman_core::Error;
 use serde_json::Value;
 
+use crate::shells;
+
 pub(crate) fn quoted(text: &str) -> Result<String, Error> {
     serde_json::to_string(text).map_err(|error| Error::Encode(error.to_string()))
 }
@@ -110,6 +112,7 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
         match kind {
             "sketch" | "extrude" | "revolve" | "loft" | "sweep" | "hole" | "pattern" | "sphere"
             | "torus" | "coil" => {}
+            "shell" | "draft" | "offset_face" if row.get(shells::PREPARED).is_some() => {}
             _ => {
                 return Err(format!(
                     "feature {name:?}: {kind} features are not supported yet in FreeCAD output"
@@ -176,7 +179,11 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
                     "feature {name:?}: one feature that makes several bodies is not supported yet in FreeCAD output"
                 ));
             }
-            code.push_str("rebuild_bodies(");
+            code.push_str(if shells::is_face_step(kind) {
+                "rebuild_faces_in_bodies("
+            } else {
+                "rebuild_bodies("
+            });
             code.push_str(&data(row).map_err(|error| error.to_string())?);
             code.push_str(", states, sketch_rows)\n");
         } else {

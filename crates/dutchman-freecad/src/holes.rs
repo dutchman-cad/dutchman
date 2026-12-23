@@ -13,6 +13,9 @@ pub(crate) struct Before<'a> {
     pub(crate) solids: &'a [Value],
     /// Whether a step other than a hole has taken material away, maybe a face with it.
     pub(crate) cut: bool,
+    /// Whether a shell, draft, or offset face has moved faces. The macro then checks where the
+    /// hole starts, so a face below the top of the finished box will do.
+    pub(crate) hollowed: bool,
     /// The finished shape's box, when there is a finished shape.
     pub(crate) bounds: Option<[Vector; 2]>,
 }
@@ -57,7 +60,8 @@ fn start(row: &Value, into: Vector, before: &Before<'_>) -> Result<Vector, Strin
         };
         (meant && face.holds).then_some(face.foot)
     });
-    let shown = found.filter(|foot| !before.cut && dot(*foot, outward) >= top - ON_BOUNDS);
+    let shown = found
+        .filter(|foot| !before.cut && (before.hollowed || dot(*foot, outward) >= top - ON_BOUNDS));
     let blind = row.get("depth").is_some_and(|depth| !depth.is_null());
     match shown {
         Some(foot) => Ok(foot),

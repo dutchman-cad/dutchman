@@ -7,7 +7,9 @@ use dutchman_solidcraft::saved::{evaluated_rows, Finished, SavedParameter};
 use dutchman_solidcraft::MappedHistory;
 use serde_json::{json, Value};
 
-use crate::{bodies, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW};
+use crate::{
+    bodies, generate, holes, loops, primitives, revolve, run, shells, FreeCadWriter, SHOW,
+};
 
 const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
 const RUN_ALONE: &str = concat!(
@@ -35,6 +37,7 @@ impl FreeCadWriter {
             crate::readable(&finished.step)?;
         }
         let mut multi = false;
+        let mut helpers = false;
         let generated = if self.import_only {
             Err("geometry only was requested".to_owned())
         } else {
@@ -54,6 +57,7 @@ impl FreeCadWriter {
                         })
                         .count()
                         > 1;
+                    helpers = shells::needed(&rows);
                     if multi {
                         generate::history_bodies(&rows)
                     } else {
@@ -74,6 +78,9 @@ impl FreeCadWriter {
 
         let mut script = generate::PRELUDE.to_owned();
         script.push_str(run::INIT);
+        if helpers {
+            script.push_str(shells::PRELUDE);
+        }
         script.push_str("parameter_values = ");
         script.push_str(&generate::data(&json!(mapping.parameter_values))?);
         script.push('\n');
@@ -122,6 +129,9 @@ impl FreeCadWriter {
         }
 
         let mut features = mapping.outcomes.clone();
+        if let Some(rows) = mapping.features.as_ref().ok().filter(|_| !self.import_only) {
+            note_threads(rows, &mut features);
+        }
         if let Err(reason) = &generated {
             for feature in &mut features {
                 if feature.status == FeatureStatus::Mapped {
@@ -161,6 +171,24 @@ impl FreeCadWriter {
     }
 }
 
+/// A thread that is only drawn needs no step of its own: the report names it in a note.
+fn note_threads(rows: &[Value], features: &mut [FeatureOutcome]) {
+    for row in rows.iter().filter(|row| shells::cosmetic_thread(row)) {
+        let Some(id) = row.get("id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let id = id.to_string();
+        for feature in features.iter_mut() {
+            if feature.status == FeatureStatus::Mapped
+                && feature.source_id.as_deref() == Some(id.as_str())
+            {
+                feature.status = FeatureStatus::NotNeeded;
+                feature.reason = Some(shells::THREAD_NOTE.to_owned());
+            }
+        }
+    }
+}
+
 /// The rows as the generator takes them: boxes and cylinders as sketches and extrudes,
 /// expressions as values, symmetric distances as totals,
 /// patterned features by name, axes as lines, and offset planes as custom ones. Refuses what
@@ -175,6 +203,7 @@ fn prepared(
 ) -> Result<Vec<Value>, String> {
     let names: HashMap<u64, String> = rows
         .iter()
+        .filter(|row| !shells::cosmetic_thread(row))
         .filter_map(|row| {
             Some((
                 row.get("id")?.as_u64()?,
@@ -198,6 +227,8 @@ fn prepared(
     // What a hole placed by position is placed by.
     let mut solids = Vec::new();
     let mut cut = false;
+    // The shells, drafts, and offset faces so far, by id and by name.
+    let mut face_steps: HashSet<String> = HashSet::new();
     for row in evaluated_rows(rows, parameters)? {
         let name = row
             .get("name")
@@ -205,7 +236,20 @@ fn prepared(
             .unwrap_or("feature")
             .to_owned();
         let named = |why: String| format!("feature {name:?}: {why}");
+        if shells::cosmetic_thread(&row) {
+            continue;
+        }
         let kind = kind_of(&row).to_owned();
+        if kind == "pattern" && shells::repeats(&row, &face_steps) {
+            return Err(named(
+                "patterns of shells, drafts, and offset faces are not supported yet".to_owned(),
+            ));
+        }
+        let hollowed = !face_steps.is_empty();
+        if shells::is_face_step(&kind) {
+            face_steps.insert(name.clone());
+            face_steps.extend(row.get("id").map(Value::to_string));
+        }
         let takes = matches!(
             row.get("operation").and_then(Value::as_str),
             Some("cut" | "intersect")
@@ -233,9 +277,16 @@ fn prepared(
                 let before = holes::Before {
                     solids: &solids,
                     cut,
+                    hollowed,
                     bounds,
                 };
-                let [sketch, hole] = holes::split(&row, last, &label, &before).map_err(named)?;
+                let [sketch, mut hole] =
+                    holes::split(&row, last, &label, &before).map_err(named)?;
+                let taken_as_given =
+                    row.get("from_position").and_then(Value::as_bool) == Some(true);
+                if let Some(fields) = hole.as_object_mut().filter(|_| hollowed && !taken_as_given) {
+                    fields.insert(shells::OPEN_START.to_owned(), Value::Bool(true));
+                }
                 vec![(sketch, true), (hole, false)]
             } else {
                 let [sketch, extrude] = primitives::split(&row, last, &label).map_err(named)?;
@@ -432,8 +483,11 @@ fn adapt(
     bounds: Option<Bounds>,
 ) -> Result<(), String> {
     let kind = kind_of(row).to_owned();
+    if let Some(why) = shells::refusal(&kind) {
+        return Err(why.to_owned());
+    }
     // The generator names any other kind it does not write.
-    let Some(keys) = used(&kind) else {
+    let Some(keys) = used(&kind).or_else(|| shells::used(&kind)) else {
         return Ok(());
     };
     only(row, keys, NEUTRAL)?;
@@ -468,6 +522,7 @@ fn adapt(
             }
         }
         "sweep" => profiles(row, sketches)?,
+        "shell" | "draft" | "offset_face" => shells::prepare(row)?,
         "hole" => {
             if let Some(hole) = row.get("hole") {
                 only(hole, &["type", "tip_angle"], &[])?;
@@ -672,14 +727,14 @@ fn vector(value: Option<&Value>) -> Option<Vector> {
 }
 
 /// A sketch plane in model space.
-struct Frame {
-    origin: Vector,
-    x: Vector,
-    y: Vector,
+pub(crate) struct Frame {
+    pub(crate) origin: Vector,
+    pub(crate) x: Vector,
+    pub(crate) y: Vector,
 }
 
 impl Frame {
-    fn of(plane: &Value) -> Result<Frame, String> {
+    pub(crate) fn of(plane: &Value) -> Result<Frame, String> {
         let unsupported = || "sketches on this kind of plane are not supported yet".to_owned();
         match plane.get("type").and_then(Value::as_str) {
             Some("origin") => {
@@ -717,7 +772,7 @@ impl Frame {
         }
     }
 
-    fn normal(&self) -> Vector {
+    pub(crate) fn normal(&self) -> Vector {
         cross(self.x, self.y)
     }
 }
