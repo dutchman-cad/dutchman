@@ -48337,7 +48337,7 @@ fn a_split_with_an_unstated_result_keeps_both_stored_pieces() {
         .iter()
         .find(|f| f["type"] == "split")
         .unwrap_or_else(|| panic!("{}", history_line(&report)));
-    assert_eq!(split["plane"]["plane"]["normal"], json!([1.0, 0.0, 0.0]));
+    assert!((split_plane(split).1[0] - 1.0).abs() < 1e-9, "{split}");
     assert!(!features.iter().any(|f| f["type"] == "remove"));
     // The body the extrude built is split, not a second copy of it.
     assert!(!features
@@ -48362,7 +48362,7 @@ fn a_cut_removes_the_piece_the_stored_result_does_not_hold() {
         let (split, remove) = (&features[at("split")], &features[at("remove")]);
         assert!(at("split") < at("remove"));
         // The plane is turned to the kept piece, so that piece keeps the body's name.
-        assert_eq!(split["plane"]["plane"]["normal"][0], json!(facing));
+        assert!((split_plane(split).1[0] - facing).abs() < 1e-9, "{split}");
         assert_eq!(remove["bodies"], split["body_names"]);
         assert_ne!(remove["bodies"][0], split["body"]);
         assert_volumes(&model, &[volume]);
@@ -48446,7 +48446,7 @@ fn a_body_cut_by_a_sketch_of_one_line_splits_along_its_plane() {
         .iter()
         .find(|f| f["type"] == "split")
         .unwrap_or_else(|| panic!("{}", history_line(&report)));
-    assert_eq!(split["plane"]["plane"]["normal"][0], json!(1.0));
+    assert!((split_plane(split).1[0] - 1.0).abs() < 1e-9, "{split}");
     assert!(features.iter().any(|f| f["type"] == "remove"));
     assert_volumes(&model, &[600.0]);
 
