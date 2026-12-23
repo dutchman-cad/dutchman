@@ -52,7 +52,13 @@ pub(super) fn project(
         let first = super::ops::settle_first_body(output, feature, plan);
         *output = super::ops::settle_sole_body(&first, feature, plan);
     }
-    let row = normalize(&settled, &selections)?;
+    let unstated_body = super::sweep::settle_unstated_body(&mut settled, plan);
+    let mut row = normalize(&settled, &selections)?;
+    if unstated_body {
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("unstated_body".into(), json!(true));
+        }
+    }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
@@ -300,22 +306,27 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         sections.push(point(end)?);
     }
     let mut out = json!({"sections":sections});
-    if let Some(options) = value
+    let mut names: Vec<&String> = value
         .get("native_options")
         .and_then(Value::as_object)
-        .filter(|m| !m.is_empty())
-    {
-        let names = json!(options.keys().collect::<Vec<_>>());
-        out.as_object_mut()
-            .ok_or("a loft row cannot be formed")?
-            .insert("native_option_names".into(), names);
-    }
-    if value
+        .into_iter()
+        .flat_map(serde_json::Map::keys)
+        .collect();
+    for (key, setting) in value
         .get("source_settings")
         .and_then(Value::as_object)
-        .is_some_and(|m| !m.is_empty())
+        .into_iter()
+        .flatten()
     {
-        return Err("loft native options are not supported yet".into());
+        if !super::sweep::creo_record("source_settings", key, setting) {
+            return Err("loft native options are not supported yet".into());
+        }
+        names.push(key);
+    }
+    if !names.is_empty() {
+        out.as_object_mut()
+            .ok_or("a loft row cannot be formed")?
+            .insert("native_option_names".into(), json!(names));
     }
     let object = out.as_object_mut().ok_or("a loft row cannot be formed")?;
     let shape = value

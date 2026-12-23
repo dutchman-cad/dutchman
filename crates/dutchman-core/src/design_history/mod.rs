@@ -193,6 +193,8 @@ pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// A datum plane nothing refers to was left out because its position was not read.
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
+/// A sweep or loft whose source states no body form was written as a solid.
+pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 
@@ -358,6 +360,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::General)
             .count();
     }
+    plan.saved_solids_only = !ir.geometry.bodies.is_empty()
+        && ir
+            .geometry
+            .bodies
+            .iter()
+            .all(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid);
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
         .order
@@ -744,6 +752,8 @@ struct Plan {
     /// scopes. A feature of a design of one scope that states no component has none, as the
     /// root's history has none.
     owners: BTreeMap<String, Option<String>>,
+    /// Whether the source saved at least one body and every saved body is a solid.
+    saved_solids_only: bool,
 }
 
 impl Plan {
@@ -869,6 +879,7 @@ impl Plan {
             sketch_features,
             owned,
             owners,
+            saved_solids_only: false,
         })
     }
 
@@ -1603,18 +1614,29 @@ impl Rows {
                             );
                         }
                     } else if (matches!(label, "helical_sweep" | "loft") && options.is_some())
+                        || (label == "sweep"
+                            && definition.pointer("/value/native_option_names").is_some())
                         || (unread_sheet_options
                             && (options.is_some() || unread_source_settings_count == 0))
                     {
                         let family = match label {
                             "helical_sweep" => "helix",
                             "loft" => "loft",
+                            "sweep" => "sweep",
                             _ => "sheet-metal native",
                         };
                         let keys = options
                             .map(|options| options.keys().cloned().collect::<Vec<_>>().join(", "))
                             .unwrap_or_else(|| "sheet-metal rule options".to_owned());
                         report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; rebuilt geometry must match the original"));
+                    }
+                    if definition.pointer("/value/unstated_body").is_some() {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            CODE_BODY_FORM,
+                            "the source does not state whether this makes a solid or a surface; it was written as a solid because every saved body is one; rebuilt geometry must match the original",
+                        );
                     }
                     if unread_source_settings_count > 0 {
                         report.push_coded(

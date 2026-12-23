@@ -3098,6 +3098,16 @@ The subject names the loft, and the detail lists the option keys and states that
 geometry requires verification. This note does not assert that verification succeeded;
 consult the conversion outcome. Without verification, the original remains visible.
 
+A Creo sweep or loft also reports this code. Its record classes, parent features, generated
+entities, held sketches, and recipe name record the rows it was read from, so the feature is
+rebuilt without them and needs the same verification. A sweep that holds a sketch which
+neither its section nor its path names stays unprojected.
+
+A sweep or loft whose source states neither a solid nor a surface is written as a solid when
+every saved body is a solid, and reports the Info code
+`design-history/body-form-unstated`, with the feature name as subject. It needs the same
+verification.
+
 The `design-history/construction-unstated` informational note also applies to 3D
 sketches. Its detail is "the source did not state which sketch entities are
 construction geometry; they were read as profile geometry". The projected
