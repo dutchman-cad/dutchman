@@ -2889,7 +2889,8 @@ type WrittenParams = BTreeMap<(String, String), String>;
 
 /// [`history::History::relocate`] to `(offset, component, prefix)`, writing each Fusion parameter
 /// of `file` once. The slices of one design each hold the parameters they name, so a parameter
-/// that several components use is in several of them: the later ones use the one in `params`.
+/// that several components use is in several of them: the later ones use the one in `params`,
+/// when it states the same.
 fn relocate_once(
     history: &mut history::History,
     file: &str,
@@ -2904,7 +2905,7 @@ fn relocate_once(
     let mut shared = BTreeMap::new();
     let mut fresh = BTreeMap::new();
     // The names written before that a feature of this part owns.
-    let mut owned = BTreeSet::new();
+    let mut owned: BTreeSet<String> = BTreeSet::new();
     let rows: BTreeMap<&str, &Value> = history
         .params
         .iter()
@@ -2922,11 +2923,23 @@ fn relocate_once(
             fresh.insert(local.clone(), key);
             continue;
         };
-        // The part whose feature owns it can come after one that only names it.
-        if param.get("model") == Some(&Value::Bool(true)) {
-            owned.insert(first.as_str());
-        }
         shared.insert(local.clone(), first.clone());
+    }
+    if !shared.is_empty() {
+        let first: BTreeMap<&str, &Value> = params
+            .iter()
+            .filter_map(|param| Some((name(param)?, param)))
+            .collect();
+        keep_equal(&rows, &first, &mut shared);
+    }
+    // The part whose feature owns it can come after one that only names it.
+    for (local, first) in &shared {
+        let owns = rows
+            .get(local.as_str())
+            .and_then(|param| param.get("model"));
+        if owns == Some(&Value::Bool(true)) {
+            owned.insert(first.clone());
+        }
     }
     if !owned.is_empty() {
         for param in params.iter_mut() {
@@ -2948,6 +2961,43 @@ fn relocate_once(
     for (local, param) in locals.iter().zip(&history.params) {
         if let (Some(key), Some(new)) = (fresh.remove(local), name(param)) {
             written.insert(key, new.to_owned());
+        }
+    }
+}
+
+/// Drops from `shared` each parameter whose row differs from the one written first. Two designs
+/// inserted without a file name of their own can use one identity for two parameters: the later
+/// one is then written on its own, and so is each parameter that names it.
+fn keep_equal(
+    rows: &BTreeMap<&str, &Value>,
+    first: &BTreeMap<&str, &Value>,
+    shared: &mut BTreeMap<String, String>,
+) {
+    // Stands for a parameter this part writes on its own; no expression holds it.
+    const OWN: &str = "\u{0}";
+    fn text<'v>(param: &'v Value, field: &str) -> Option<&'v str> {
+        param.get(field).and_then(Value::as_str)
+    }
+    loop {
+        let names: BTreeMap<String, String> = rows
+            .keys()
+            .map(|local| {
+                let new = shared.get(*local).map_or(OWN, String::as_str);
+                ((*local).to_owned(), new.to_owned())
+            })
+            .collect();
+        let before = shared.len();
+        shared.retain(|local, written| {
+            let (Some(own), Some(written)) =
+                (rows.get(local.as_str()), first.get(written.as_str()))
+            else {
+                return false;
+            };
+            let expr = text(own, "expr").map(|expr| history::params::rename_in(expr, &names));
+            expr.as_deref() == text(written, "expr") && text(own, "unit") == text(written, "unit")
+        });
+        if shared.len() == before {
+            return;
         }
     }
 }
@@ -3167,6 +3217,70 @@ mod prepare_tests {
         assert_eq!(params[0]["model"], true);
         assert_eq!(params[2]["expr"], "Part_width * 2");
         assert_eq!(features[1]["extent"]["distance"], "Part_width");
+    }
+
+    /// Writes one part after another as [`Builder::relocate`] does, each with the parameters
+    /// `(identity, name, expression)`, and returns every name and expression written.
+    fn written_params(parts: &[&[(&str, &str, &str)]]) -> Vec<(String, String)> {
+        let (mut taken, mut written) = (BTreeSet::new(), WrittenParams::new());
+        let mut params = Vec::new();
+        for (part, component) in parts.iter().zip(2..) {
+            let mut history = history::History {
+                params: part
+                    .iter()
+                    .map(|(_, name, expr)| json!({"name": name, "expr": expr, "unit": "mm"}))
+                    .collect(),
+                param_names: part
+                    .iter()
+                    .map(|(id, name, _)| (format!("f3d:{id}"), (*name).to_owned()))
+                    .collect(),
+                next_id: 1,
+                ..Default::default()
+            };
+            // Neither part states the file it is from.
+            relocate_once(
+                &mut history,
+                "",
+                (0, component, "Part"),
+                &mut taken,
+                &mut written,
+                &mut params,
+            );
+            params.append(&mut history.params);
+        }
+        let text = |param: &Value, field: &str| param[field].as_str().unwrap().to_owned();
+        params
+            .iter()
+            .map(|param| (text(param, "name"), text(param, "expr")))
+            .collect()
+    }
+
+    #[test]
+    fn two_designs_with_one_parameter_identity_keep_their_own_values() {
+        // `depth` states the same in both, but names a `width` that doesn't.
+        let first = [("1", "width", "10 mm"), ("2", "depth", "width * 2")];
+        let second = [("1", "width", "12 mm"), ("2", "depth", "width * 2")];
+        let expected = [
+            ("width", "10 mm"),
+            ("depth", "width * 2"),
+            ("Part_width", "12 mm"),
+            ("Part_depth", "Part_width * 2"),
+        ];
+        let owned = expected.map(|(name, expr)| (name.to_owned(), expr.to_owned()));
+        assert_eq!(written_params(&[&first, &second]), owned);
+        // A part after both that states the first one's values uses the first one's.
+        assert_eq!(written_params(&[&first, &second, &first]), owned);
+    }
+
+    #[test]
+    fn a_parameter_is_shared_under_the_name_each_part_gives_it() {
+        let first = [("1", "width", "10 mm"), ("2", "depth", "width * 2")];
+        let second = [("1", "width_2", "10 mm"), ("2", "depth", "width_2 * 2")];
+        assert_eq!(
+            written_params(&[&first, &second]),
+            [("width", "10 mm"), ("depth", "width * 2")]
+                .map(|(name, expr)| (name.to_owned(), expr.to_owned()))
+        );
     }
 
     #[test]
