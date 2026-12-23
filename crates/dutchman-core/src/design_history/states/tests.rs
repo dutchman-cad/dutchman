@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::{consumed_by, input_topology, made_by, topology};
 
+use crate::design_history::stored_profile::tests::{block, together};
 use crate::design_history::tests::{
     blind, construction, cut, datum, design_only, extrude, feature, feature_id, new_body,
     sketch_id, square_sketch, xyz,
@@ -2734,56 +2735,51 @@ fn changed_bodies_need_both_states_and_the_same_bodies_on_each_side() {
     }
 }
 
-/// A loft between two sketches whose sections name only their sketch, and the solid stored
-/// right after it. Each sketch holds the solid's outline, a smaller ring inside it, one side
-/// drawn twice and one drawn past its corners.
-fn loft_between_nested_rings(change: impl FnOnce(&mut Value)) -> Result<Value, String> {
-    let line = |n: u32, k: usize, a: [f64; 2], b: [f64; 2]| {
+/// Sketch `n` at `height`: a square, a smaller one inside it, one side drawn twice and one
+/// drawn past its corners.
+fn nested_rings(n: u32, height: f64) -> (Value, Vec<Value>) {
+    let line = |k: usize, a: [f64; 2], b: [f64; 2]| {
         json!({"id": format!("test:design:sketch-entity#{n}{k}"), "sketch": sketch_id(n),
             "definition": {"kind": "free", "value": {"kind": "line", "value": {
                 "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}}},
             "roles": [], "native_options": {}, "source_settings": {}})
     };
-    let nested = |n: u32, height: f64| {
-        let (mut sketch, mut entities) = square_sketch(n, n);
-        sketch["plane"]["resolved"]["origin"]["z"] = json!(height);
-        let corners = [[3.0, 3.0], [7.0, 3.0], [7.0, 7.0], [3.0, 7.0]];
-        for k in 0..4 {
-            entities.push(line(n, 4 + k, corners[k], corners[(k + 1) % 4]));
-        }
-        entities.push(line(n, 8, [10.0, 0.0], [0.0, 0.0]));
-        entities.push(line(n, 9, [0.0, -2.0], [0.0, 9.0]));
-        (sketch, entities)
-    };
+    let (mut sketch, mut entities) = square_sketch(n, n);
+    sketch["plane"]["resolved"]["origin"]["z"] = json!(height);
+    let corners = [[3.0, 3.0], [7.0, 3.0], [7.0, 7.0], [3.0, 7.0]];
+    for k in 0..4 {
+        entities.push(line(4 + k, corners[k], corners[(k + 1) % 4]));
+    }
+    entities.push(line(8, [10.0, 0.0], [0.0, 0.0]));
+    entities.push(line(9, [0.0, -2.0], [0.0, 9.0]));
+    (sketch, entities)
+}
+
+fn sketch_step(n: u32) -> Value {
+    feature(
+        n,
+        &format!("Sketch step {n}"),
+        json!({"kind": "sketch", "value": sketch_id(n)}),
+    )
+}
+
+/// A loft from sketch 1 to sketch 2 whose sections name only their sketch.
+fn unnamed_loft(boolean: Value) -> Value {
     let section = |n: u32| {
         json!({"form": {"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named",
             "value": [{"target": {"kind": "native", "value": {"within": {"kind": "sketch",
                 "value": sketch_id(n)}}},
                 "native": {"codec": "test", "value": {"kind": "integer", "value": 7}}}]}}})
     };
-    let sketch_step = |n: u32| {
-        feature(
-            n,
-            &format!("Sketch step {n}"),
-            json!({"kind": "sketch", "value": sketch_id(n)}),
-        )
-    };
     let loft = json!({"kind": "loft", "value": {"sections": [section(1), section(2)],
         "cross": [], "guides": [], "shape": {},
-        "output": {"body": {"kind": "solid"}, "boolean": {"kind": "new_body"}},
+        "output": {"body": {"kind": "solid"}, "boolean": boolean},
         "native_options": {}, "source_settings": {}}});
-    let base = design_only(
-        vec![
-            sketch_step(1),
-            sketch_step(2),
-            feature(3, "Transition", loft),
-        ],
-        vec![nested(1, 0.0), nested(2, 10.0)],
-        None,
-    );
-    let mut wire = crate::ir_wire::to_value(&base).unwrap();
-    wire["design"]["evaluations"] = json!([state(1, 3, &elsewhere(&base))]);
-    change(&mut wire["design"]);
+    feature(3, "Transition", loft)
+}
+
+/// The mapped loft of `wire`, or everything said about it.
+fn mapped_loft(wire: Value) -> Result<Value, String> {
     let ir = crate::ir_wire::from_value(wire).unwrap();
     let mut report = crate::Report::default();
     let rows = crate::design_history::project(&ir, &mut report);
@@ -2796,6 +2792,147 @@ fn loft_between_nested_rings(change: impl FnOnce(&mut Value)) -> Result<Value, S
             .filter(|definition| definition["kind"] == "loft")
     })
     .ok_or_else(|| format!("{report:?}"))
+}
+
+/// A new body lofted between two sketches of nested rings, and the solid stored right after it.
+fn loft_between_nested_rings(change: impl FnOnce(&mut Value)) -> Result<Value, String> {
+    let base = design_only(
+        vec![sketch_step(1), sketch_step(2), unnamed_loft(new_body())],
+        vec![nested_rings(1, 0.0), nested_rings(2, 10.0)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&base).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 3, &elsewhere(&base))]);
+    change(&mut wire["design"]);
+    mapped_loft(wire)
+}
+
+/// The same loft joined to the body of an earlier extrude, with the bodies stored right before
+/// it and right after it.
+fn joined_loft(before: Option<&[Value]>, after: Option<&[Value]>) -> Result<Value, String> {
+    let join = json!({"kind": "apply", "op": {"kind": "join"}});
+    let base = design_only(
+        vec![
+            sketch_step(1),
+            sketch_step(2),
+            feature(4, "Base", extrude(4, Some(blind(5.0)), new_body())),
+            unnamed_loft(join),
+        ],
+        vec![
+            nested_rings(1, 0.0),
+            nested_rings(2, 10.0),
+            square_sketch(4, 4),
+        ],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&base).unwrap();
+    let states: Vec<Value> = [(1, 4, before), (2, 3, after)]
+        .into_iter()
+        .filter_map(|(n, step, bodies)| Some(state(n, step, &together(bodies?))))
+        .collect();
+    wire["design"]["evaluations"] = json!(states);
+    mapped_loft(wire)
+}
+
+/// Each section's sketch curves, in order.
+fn section_curves(row: &Value) -> Vec<Vec<String>> {
+    let sections = row["value"]["sections"].as_array().unwrap();
+    sections
+        .iter()
+        .map(|section| {
+            let regions = section["value"]["value"]["regions"].as_array().unwrap();
+            assert_eq!(regions.len(), 1, "{row}");
+            let mut curves: Vec<String> = regions[0]["outer_boundary"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|edge| edge["entity"].as_str().unwrap().to_owned())
+                .collect();
+            curves.sort_unstable();
+            curves
+        })
+        .collect()
+}
+
+fn sides(n: u32, of: [u32; 4]) -> Vec<String> {
+    of.map(|k| format!("test:design:sketch-entity#{n}{k}"))
+        .to_vec()
+}
+
+#[test]
+fn a_joining_loft_takes_the_regions_its_own_end_faces_show() {
+    let base = block("base", [20., 1., 1.], [30., 9., 5.]);
+    for (low, high, of) in [(0., 10., [0, 1, 2, 3]), (3., 7., [4, 5, 6, 7])] {
+        let loft = block("loft", [low, low, 0.], [high, high, 10.]);
+        let row = joined_loft(
+            Some(std::slice::from_ref(&base)),
+            Some(&[base.clone(), loft]),
+        )
+        .unwrap();
+        assert_eq!(row["value"]["op"], "join");
+        assert_eq!(section_curves(&row), [sides(1, of), sides(2, of)], "{row}");
+    }
+}
+
+#[test]
+fn a_joining_loft_without_end_faces_of_its_own_is_refused() {
+    let loft = block("loft", [0.; 3], [10.; 3]);
+    let refused = |base: Value| {
+        joined_loft(
+            Some(std::slice::from_ref(&base)),
+            Some(&[base.clone(), loft.clone()]),
+        )
+        .unwrap_err()
+    };
+    for reason in [
+        // The body before already had a face in the first section's plane.
+        refused(block("base", [20., 1., 0.], [30., 9., 5.])),
+        // A wall continues a face of the body before, which can have cut the end face short.
+        refused(block("base", [0., 20., 1.], [9., 30., 5.])),
+    ] {
+        assert!(
+            reason.contains("no end face in the sketch's plane"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("the sketch has 2 closed regions"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_joining_loft_with_two_fitting_regions_is_refused_with_their_number() {
+    let base = block("base", [20., 1., 1.], [30., 9., 5.]);
+    let outer = block("loft", [0.; 3], [10.; 3]);
+    let inner = block("other", [3., 3., 0.], [7., 7., 10.]);
+    let reason = joined_loft(
+        Some(std::slice::from_ref(&base)),
+        Some(&[base.clone(), outer, inner]),
+    )
+    .unwrap_err();
+    assert!(
+        reason.contains("2 closed outlines of the sketch fit"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_joining_loft_without_both_stored_states_is_refused() {
+    let base = block("base", [20., 1., 1.], [30., 9., 5.]);
+    let loft = block("loft", [0.; 3], [10.; 3]);
+    let after = [base.clone(), loft];
+    for reason in [
+        joined_loft(Some(std::slice::from_ref(&base)), None).unwrap_err(),
+        joined_loft(None, Some(&after)).unwrap_err(),
+        joined_loft(None, None).unwrap_err(),
+    ] {
+        assert!(
+            reason.contains("the sketch has 2 closed regions"),
+            "{reason}"
+        );
+        assert!(!reason.contains("stored result does not name"), "{reason}");
+    }
 }
 
 #[test]

@@ -14,8 +14,11 @@ placements resolve. Mapping still depends on the resolved operands each feature 
 A loft section reported as a native profile has no resolved boundary or point for the writer
 to use. When the loft makes a new solid and the file keeps the model right after it, the solid's
 flat end face in the section's sketch plane shows which outline was lofted: Dutchman takes the
-whole lines, arcs, and circles of the sketch that run along that face's one edge loop. Otherwise the
-section remains a named loss, with the original shape retained. Resolved historical face
+whole lines, arcs, and circles of the sketch that run along that face's one edge loop. A loft that
+joins a body is read the same way when the file also keeps the model right before it: only a face
+the loft itself added counts, not one in a plane where that model already had a face, nor one that
+meets an earlier face. A section that lies inside the joined body leaves no end face and stays
+refused. Otherwise the section remains a named loss, with the original shape retained. Resolved historical face
 boundaries and terminal points already have editable sketch representations; Dutchman does
 not interpret native selection identifiers. A profile picked inside a sketch that does not name
 its boundary curves converts only when the whole sketch proves one region; otherwise the

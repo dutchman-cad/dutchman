@@ -2138,7 +2138,6 @@ fn only_recorded_dependencies_are_no_boolean_option() {
     assert!(op("native_options").is_err());
 }
 
-<<<<<<< HEAD
 fn unread_pick(id: u32) -> Value {
     json!({"target":{"kind":"native","value":{}},
         "native":{"codec":"f3d","value":{"kind":"integers","value":[id]}}})
@@ -2230,7 +2229,9 @@ fn a_combine_takes_the_changed_body_as_target_and_the_consumed_one_as_tool() {
         let plan = touched_plan(combine.clone(), &held, changed, gone);
         assert!(input_bodies(&target, "consumer", &plan).is_err());
         assert!(input_body_list(&tools, "consumer", &plan).is_err());
-=======
+    }
+}
+
 #[test]
 fn a_split_by_a_face_takes_the_one_face_on_the_surface_that_holds_the_picked_point() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
@@ -2272,6 +2273,5 @@ fn a_split_by_a_face_takes_the_one_face_on_the_surface_that_holds_the_picked_poi
         assert!(refused
             .unwrap_err()
             .contains("neither a resolved input face"));
->>>>>>> fusion-face-operation-owner
     }
 }

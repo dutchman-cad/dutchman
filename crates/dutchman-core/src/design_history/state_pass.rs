@@ -16,8 +16,8 @@ use crate::state_parts::Parts;
 use super::json::{kind, payload, state_input_after, text};
 use super::states::StateIndex;
 use super::{
-    body, construction, consumed_picks, extent, hole, imported, ops, pattern, pinned_selections,
-    Plan, EXTRUDE_FACE_SELECTIONS,
+    body, construction, consumed_picks, extent, hole, imported, loft, ops, pattern,
+    pinned_selections, Plan, EXTRUDE_FACE_SELECTIONS,
 };
 
 /// What the states around one step say of it.
@@ -265,7 +265,12 @@ pub(super) fn read(
             }
             Read::Flats(at) => {
                 let Some(id) = members.get(at) else { continue };
-                if let Some(flats) = index.new_solid_flats(id) {
+                let flats = if operation(plan, id).is_some_and(loft::joins) {
+                    index.joined_flats(id)
+                } else {
+                    index.new_solid_flats(id)
+                };
+                if let Some(flats) = flats {
                     made_flats.insert(id.clone(), flats);
                 }
             }
