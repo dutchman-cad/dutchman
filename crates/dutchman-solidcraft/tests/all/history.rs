@@ -25723,11 +25723,17 @@ fn solidcraft_opens_a_filleted_part_beside_a_part_that_stops() {
         );
         // The second part is placed twice; the fillet is on every placement of its own part.
         let rounded = 1000.0 - 10.0 * (1.0 - std::f64::consts::FRAC_PI_4);
-        let filleted = volumes(&cli, &bytes)
+        let built = volumes(&cli, &bytes);
+        let filleted = built
             .iter()
             .filter(|volume| (**volume - rounded).abs() < 0.05)
             .count();
-        assert_eq!(filleted, if stopped_first { 2 } else { 1 });
+        assert_eq!(
+            filleted,
+            if stopped_first { 2 } else { 1 },
+            "{built:?}: {:?}",
+            report.losses()
+        );
     }
 }
 
@@ -39739,12 +39745,14 @@ fn solidcraft_drills_a_hole_to_both_sides_through_the_part() {
     for height in [5.0, 10.0, 0.0] {
         for (spacing, count) in [(None, 1.0), (Some(3.0), 2.0)] {
             let model = two_sided_cube(height, spacing, |_| {});
-            let got = volumes(&cli, &written_with(&model, &writer).0);
+            let (bytes, report) = written_with(&model, &writer);
+            let got = volumes(&cli, &bytes);
             let want = 1000.0 - count * bore;
             assert_eq!(got.len(), 1, "{got:?}");
             assert!(
                 (got[0] - want).abs() / want < 1e-3,
-                "{height} {spacing:?}: {got:?} vs {want}"
+                "{height} {spacing:?}: {got:?} vs {want}: {}",
+                history_line(&report)
             );
         }
     }
