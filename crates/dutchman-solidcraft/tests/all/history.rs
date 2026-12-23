@@ -47059,6 +47059,54 @@ fn combine_resolves_exact_bodies_in_its_multi_body_input_state() {
     }
 }
 
+/// An extrude makes two bodies at once, one the colored cube the final model holds changed, and
+/// a Combine that fails was to consume both: the written history names neither and says so.
+#[test]
+fn bodies_made_together_lose_their_names_when_the_combine_fails() {
+    let _integration_test = crate::parallel_test();
+    let mut wire = cube_wire_with_history(10.0, first_profile(), None);
+    let made = json!(["synthetic:cube:body#0", "test:made:body#other"]);
+    wire["model"]["features"][1]["outputs"] = json!([]);
+    wire["model"]["feature_result_topologies"] = json!([{
+        "id": "test:made:result", "output_of": "f3d:model:feature#2",
+        "members": [{"kind": "body", "id": made[0]}, {"kind": "body", "id": made[1]}]}]);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+        "id": "f3d:model:feature#4", "ordinal": 2, "name": "Boolean", "suppressed": false,
+        "definition": {"kind": "operation", "value": {"kind": "combine", "value": {
+            "operands": {"target": {"kind": "bodies", "value": ["test:made:body#absent"]},
+                "tools": {"kind": "bodies", "value": made}},
+            "op": "cut", "keep_tools": false, "destination": "target_component"}}},
+        "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    let mut model = cube_model(&wire);
+    // The stored state after the extrude holds the cube as it was before later changes, with no
+    // name for it, so the final body is not one of the extrude's outputs.
+    let mut design = serde_json::to_value(&*model.ir).unwrap();
+    for evaluation in design["design"]["evaluations"].as_array_mut().unwrap() {
+        let delta = &mut evaluation["content"]["delta"];
+        delta["names"] = json!([]);
+        delta["records"]["faces"] = json!([]);
+    }
+    *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let features = document["features"].as_array().unwrap();
+    let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
+    assert!(extrude.get("body_names").is_none(), "{report:?}");
+    assert!(features.iter().all(|f| f["type"] != "combine"));
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| { loss.code.as_deref() == Some("history/shared-body-names-left-out") }),
+        "{report:?}"
+    );
+}
+
 /// One operand with only an opaque native reference refuses the Combine, whichever it is.
 #[test]
 fn combine_keeps_a_named_reason_for_opaque_native_operands() {
