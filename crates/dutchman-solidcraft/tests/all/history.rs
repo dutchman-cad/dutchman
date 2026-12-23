@@ -5263,7 +5263,11 @@ impl Plate {
             let center = json!({"u": 5.0, "v": 5.0});
             return vec![json!({"kind": "circle", "center": center, "radius": 5.0})];
         }
-        let line = |a: [f64; 2], b: [f64; 2]| json!({"kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}});
+        let line = |a: [f64; 2], b: [f64; 2]| {
+            let start = json!({"u": a[0], "v": a[1]});
+            let end = json!({"u": b[0], "v": b[1]});
+            json!({"kind": "line", "start": start, "end": end})
+        };
         let corner = |c: [f64; 2], quarter: f64| {
             json!({"kind": "arc", "center": {"u": c[0], "v": c[1]}, "radius": 2.0,
                 "start_angle": quarter * FRAC_PI_2, "end_angle": (quarter + 1.0) * FRAC_PI_2})
