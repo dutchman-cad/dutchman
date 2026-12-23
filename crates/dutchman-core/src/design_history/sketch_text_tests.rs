@@ -305,7 +305,7 @@ fn letters_the_source_draws_replace_the_text_loop_by_loop() {
 /// The history of one extrude of the first sketch, holding `entities`.
 fn history(entities: Vec<Value>) -> (usize, Value, Report) {
     let (sketch, _) = square_sketch(1, 1);
-    let mut ir = design_only(
+    let ir = design_only(
         vec![feature(
             1,
             "Raised",
@@ -315,7 +315,7 @@ fn history(entities: Vec<Value>) -> (usize, Value, Report) {
         None,
     );
     let mut report = Report::default();
-    let (_, written) = super::super::super::project(&mut ir, &mut report).unwrap();
+    let (_, written) = super::super::super::project(&ir, &mut report).unwrap();
     let wire = crate::ir_wire::to_value(&ir).unwrap();
     (written.unprojected, wire["model"].clone(), report)
 }
