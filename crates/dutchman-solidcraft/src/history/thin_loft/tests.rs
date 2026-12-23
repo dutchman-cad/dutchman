@@ -375,5 +375,5 @@ fn a_third_section_and_an_older_target_keep_the_original() {
         crate::SolidCraftVersion::V0_52_0,
     )
     .unwrap_err();
-    assert!(error.contains("SolidCraft 0.60 or newer"), "{error}");
+    assert!(error.contains("SolidCraft 0.69 or newer"), "{error}");
 }

@@ -139,7 +139,7 @@ pub(super) fn map(
     let refusal = || refusal(operation(feature));
     if !crate::VersionGate::MeasuredSplit.supported(ctx.target_version) {
         return Err(format!(
-            "{} for SolidCraft older than 0.60 (target {})",
+            "{} for SolidCraft older than 0.69 (target {})",
             refusal(),
             ctx.target_version.minor()
         ));
@@ -283,7 +283,7 @@ mod tests {
 
     fn context(model: &Value) -> Context<'_> {
         let mut ctx = Context::testing(model);
-        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         ctx.named_bodies.push(("body".into(), "Block".into()));
         ctx.planes.insert(
             "plane".into(),
@@ -406,7 +406,7 @@ mod tests {
             Some(&cube()),
             &mut Answers(Default::default()),
         );
-        assert!(matches!(result, Err(why) if why.contains("older than 0.60")));
+        assert!(matches!(result, Err(why) if why.contains("older than 0.69")));
     }
 
     #[test]

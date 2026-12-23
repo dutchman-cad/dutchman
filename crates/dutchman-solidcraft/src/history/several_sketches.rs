@@ -481,10 +481,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(why.contains("a join of several sketches"), "{why}");
-        ctx.target_version = "0.59.0".parse().unwrap();
+        ctx.target_version = "0.68.0".parse().unwrap();
         let step = next_step(&both, "cut");
         let why = map(&step, &mut ctx, &mut Report::default(), &seed).unwrap_err();
-        assert!(why.contains("requires SolidCraft 0.60"), "{why}");
+        assert!(why.contains("requires SolidCraft 0.69"), "{why}");
     }
 
     #[test]

@@ -271,7 +271,7 @@ and `transition_radius` fields and retain both in the projected transition.
 Repeated resolved body picks keep a plain-language refusal even when typed
 selection validation rejects the repeated identities first.
 
-A sheet-metal bend along a line (a fold) is written as a SolidCraft sheet fold (0.60 or newer) when
+A sheet-metal bend along a line (a fold) is written as a SolidCraft sheet fold (0.69 or newer) when
 the source states one sketch line, the angle, the radius (or a governing rule's) and the side it is
 measured on, where the bend lies against the line, which face holds the line, and which side stays.
 The base sheet must be otherwise unchanged and the line must lie on one of its two faces. A fold

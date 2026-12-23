@@ -159,6 +159,12 @@ fn generated_names(
         ) else {
             return Err("its generated body reference is malformed".to_owned());
         };
+        if ctx.unnamed_mirror_copies.iter().any(|id| id == feature) {
+            return Err(
+                "it selects a mirrored copy, and naming that copy needs SolidCraft 0.69 or newer"
+                    .to_owned(),
+            );
+        }
         // A decoded input identity can alias an already named final body.
         // Legacy whole-body naming needs no scoped-body feature, but still
         // requires the sole-result proof below and a globally unique name.
@@ -747,7 +753,7 @@ pub(super) fn mirror(
         None
     };
     let names = names.or_else(|| {
-        (ctx.target_version >= crate::SolidCraftVersion::V0_60_0
+        (ctx.target_version >= crate::SolidCraftVersion::V0_69_0
             && !combine
             && bodies.len() == 1
             && source
@@ -757,6 +763,21 @@ pub(super) fn mirror(
         .then(|| super::extrude::body_names(source, ctx, "new_body"))
         .flatten()
     });
+    // Whether only the target's age keeps the copy from being named, for the step that selects it.
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0
+        && names.is_none()
+        && !combine
+        && bodies.len() == 1
+        && source
+            .get("outputs")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+        && super::extrude::body_names(source, &mut ctx.clone(), "new_body").is_some()
+    {
+        if let Some(id) = source.get("id").and_then(Value::as_str) {
+            ctx.unnamed_mirror_copies.push(id.to_owned());
+        }
+    }
     // A copy kept beside its seed is a body the history did not name.
     if names.is_none() && !combine {
         ctx.unnamed_bodies = true;
@@ -796,7 +817,7 @@ pub(super) fn replace_with_mirror(
 ) -> Result<[Value; 2], String> {
     if !crate::VersionGate::MirroredPartCopy.supported(ctx.target_version) {
         return Err(format!(
-            "a mirrored part copy needs SolidCraft 0.60 or newer (target {})",
+            "a mirrored part copy needs SolidCraft 0.69 or newer (target {})",
             ctx.target_version.minor()
         ));
     }
@@ -1628,8 +1649,8 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         None => None,
         Some(kept) if kept.get("kind").and_then(Value::as_str) == Some("all") => None,
         Some(kept) if kept.get("kind").and_then(Value::as_str) == Some("side") => {
-            if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-                return Err("keeping one split side needs SolidCraft 0.60 or newer".into());
+            if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+                return Err("keeping one split side needs SolidCraft 0.69 or newer".into());
             }
             let flag = kept
                 .pointer("/value/side/value")
@@ -2588,6 +2609,41 @@ mod tests {
         assert!(ctx.named_bodies.is_empty());
         assert!(ctx.generated_bodies.is_empty());
     }
+
+    #[test]
+    fn selecting_a_mirrored_copy_names_the_release_below_0_69() {
+        let model = json!({
+            "feature_result_topologies": [{"id": "result", "output_of": "mirror",
+                "members": [{"kind": "body", "id": "copy"}]}]
+        });
+        let definition = json!({
+            "seeds": [{"kind": "bodies", "value": {"kind": "bodies", "value": ["seed"]}}],
+            "pattern": {"plane_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}
+        });
+        let selected = json!({"kind": "generated", "value": {"bodies": [
+            {"feature": "mirror", "local_id": "copy"}]}});
+        for (target, named) in [("0.68.0", false), ("0.69.0", true)] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            ctx.named_bodies.push(("seed".into(), "Block".into()));
+            mirror(
+                &json!({"id": "mirror", "name": "Mirror"}),
+                &definition,
+                &mut ctx,
+            )
+            .unwrap();
+            ctx.feature_names.insert("mirror".into(), "Mirror".into());
+            let found = body_names(&json!({"id": "use"}), &selected, &ctx);
+            if named {
+                assert_eq!(found.unwrap(), ["Body 1"]);
+            } else {
+                assert!(found
+                    .unwrap_err()
+                    .contains("needs SolidCraft 0.69 or newer"));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2692,5 +2748,30 @@ mod kept_split_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn keeping_one_split_side_needs_069() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.68.0".parse().unwrap();
+        ctx.named_bodies.push(("input".into(), "Block".into()));
+        ctx.planes.insert(
+            "datum".into(),
+            super::super::datum::Frame {
+                origin: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        let why = split(
+            &json!({"id":"split","outputs":["result"]}),
+            &json!({"targets":{"kind":"bodies","value":["input"]},
+                "tool":{"kind":"plane","value":{"plane":"datum"}},
+                "kept":{"kind":"side","value":{"side":{"kind":"literal","value":true}}}}),
+            &mut ctx,
+        )
+        .unwrap_err();
+        assert!(why.contains("needs SolidCraft 0.69 or newer"), "{why}");
     }
 }

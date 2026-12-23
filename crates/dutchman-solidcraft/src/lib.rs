@@ -1876,6 +1876,7 @@ impl SolidCraftWriter {
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(&why);
             let whole = mapping.result.as_ref().is_ok_and(|h| h.stop.is_none());
+            let error = &self.listed_only_reason(model, mapping, error);
             // An original that opens as an open shell is no proof against a replay.
             let open = verify::original_is_open(error);
             let identified =
@@ -2280,6 +2281,7 @@ impl SolidCraftWriter {
                 }
                 verify::Outcome::Differs(why) => {
                     finished = None;
+                    let why = self.listed_only_reason(model, mapping, &why);
                     if !self.retry_listed_only(model, mapping, &why, report, &mut before_listed)
                         && !self.stop_replay(mapping, &why, report)
                         && !self.stop_at_listed(mapping, &mut before_listed, report)
@@ -2899,6 +2901,21 @@ impl SolidCraftWriter {
         self.stop_replay(mapping, &before.why, report)
     }
 
+    /// `why`, naming the release it takes where [`Self::retry_listed_only`] would have repaired
+    /// the refused blend on a newer target.
+    fn listed_only_reason(&self, model: &Model, mapping: &history::Mapping, why: &str) -> String {
+        let features = mapping
+            .result
+            .as_ref()
+            .map_or(&[][..], |history| history.features.as_slice());
+        let solid_edge = model
+            .ir
+            .source
+            .as_ref()
+            .is_some_and(|source| source.format() == "solidedge");
+        listed_only_release(solid_edge, self.resolved_version(), features, why)
+    }
+
     fn stop_replay(&self, mapping: &mut history::Mapping, why: &str, report: &mut Report) -> bool {
         let Ok(history) = &mut mapping.result else {
             return false;
@@ -3149,7 +3166,7 @@ impl SolidCraftWriter {
         // The pairing moves a volume and nothing else a check reads. Releases before this one
         // have not been measured with the spline section.
         if matches!(&outcome, verify::Outcome::Differs(why) if volume_differs(why))
-            && self.resolved_version() >= SolidCraftVersion::V0_60_0
+            && self.resolved_version() >= SolidCraftVersion::V0_69_0
         {
             let lofts = history::spline_loft::circle_lofts(history, model);
             if let Some((splined, notes)) = history::spline_loft::as_splines(history, &lofts) {
@@ -3207,7 +3224,7 @@ impl SolidCraftWriter {
             .source
             .as_ref()
             .is_some_and(|source| source.format() == "solidedge");
-        if !solid_edge || self.resolved_version() < SolidCraftVersion::V0_60_0 {
+        if !solid_edge || self.resolved_version() < SolidCraftVersion::V0_69_0 {
             return Vec::new();
         }
         history::blend_listed_edges(&mut history.features, &history.sources, why)
@@ -5183,6 +5200,44 @@ fn parameter_values(
 /// preserve the original beside rebuilt features.
 pub fn restate_step(model: &Model, report: &mut Report) -> Result<String, Error> {
     step::restate(model, report)
+}
+
+/// Below 0.69 a Solid Edge blend that SolidCraft refused for its tangent chains is not retried
+/// with its listed edges, so the reason it is left with says which release does that.
+fn listed_only_release(
+    solid_edge: bool,
+    target: SolidCraftVersion,
+    features: &[serde_json::Value],
+    why: &str,
+) -> String {
+    if solid_edge
+        && target < SolidCraftVersion::V0_69_0
+        && !history::blend_listed_edges(&mut features.to_vec(), &Default::default(), why).is_empty()
+    {
+        return format!("{why}; blending only its listed edges needs SolidCraft 0.69 or newer");
+    }
+    why.to_owned()
+}
+
+#[cfg(test)]
+mod listed_only_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_solid_edge_blend_names_the_release_below_0_69() {
+        let features = [serde_json::json!({"name": "Fillet1", "type": "fillet",
+            "edges": [{}, {}]})];
+        let why = "feature \"Fillet1\" failed: with it off, tangent_chain: false, only the picked \
+                   edges are blended";
+        let older: SolidCraftVersion = "0.68.0".parse().unwrap();
+        assert!(listed_only_release(true, older, &features, why)
+            .ends_with("needs SolidCraft 0.69 or newer"));
+        assert_eq!(listed_only_release(false, older, &features, why), why);
+        assert_eq!(
+            listed_only_release(true, SolidCraftVersion::V0_69_0, &features, why),
+            why
+        );
+    }
 }
 
 #[cfg(test)]

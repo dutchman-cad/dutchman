@@ -117,7 +117,7 @@ The body is used only when all of these hold:
 - Every later feature converts.
 - SolidCraft (0.40 or newer) confirms that the rebuilt part matches the one stored in the file.
   The linked body itself can differ from the stored one because later cuts and holes of the part
-  change it. A mirrored copy needs SolidCraft 0.60 or newer.
+  change it. A mirrored copy needs SolidCraft 0.69 or newer.
 
 A stated scale is applied before the placement or the mirror. A link that no longer updates is
 not a reason to refuse. The Info code `history/linked-body` says that the first body came from

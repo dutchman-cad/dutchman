@@ -248,5 +248,5 @@ fn an_older_target_names_the_release_it_needs() {
     ctx.target_version = crate::SolidCraftVersion::V0_54_0;
     let definition = json!({"targets": body("block"), "tool": plane_at_ten()});
     let why = map(&source(&[]), &definition, &mut ctx).unwrap_err();
-    assert!(why.contains("0.60.0"), "{why}");
+    assert!(why.contains("0.69.0"), "{why}");
 }

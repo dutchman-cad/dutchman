@@ -8616,7 +8616,7 @@ mod timeline_body_tests {
     }
 
     /// A plan of `earlier` steps and `own` after them, with `saved` solids in the source.
-    fn consumer(earlier: Vec<Value>, own: &Value, saved: usize) -> Plan {
+    fn consumer(earlier: Vec<Value>, own: &Value, saved: usize) -> Plan<'_> {
         let mut design = plan(earlier);
         design
             .features
