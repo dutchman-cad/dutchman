@@ -3279,11 +3279,11 @@ schemas are unchanged.
 When a through-all hole's target is unread but one rebuilt entry face contains
 all resolved positions with the required drilling direction, an `info` loss entry
 says "its target face is not stated in the file; Dutchman used the one face at the hole positions".
-A single hole written to point out of the material (SolidCraft 0.54 or newer)
+A single hole written to point out of the material (SolidCraft 0.69 or newer)
 accepts a face that faces along the stated direction and keeps that direction.
-It is compared with the source result only when it is the last feature that
-changes a body. No match or several matches remain feature refusals.
-No match or several matches remain feature refusals.
+It is compared with the source result only when it is the last active feature that
+changes a body and the history was not cut short on request. No match or several
+matches remain feature refusals.
 
 A Creo hole's placed position and direction fix its cut. Where its entry face is named only by
 the feature that made it and the plane it lies on, and every position is on that plane with the

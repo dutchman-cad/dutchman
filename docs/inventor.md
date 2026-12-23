@@ -326,7 +326,7 @@ that direction is not supported yet.
 Through-all bore holes with placed positions and an unread target can use the
 one rebuilt input face containing every resolved position and facing against the
 stated drilling direction. A single hole that points out of the material
-(SolidCraft 0.54 or newer, see below) can use a face that faces along it. Planar
+(SolidCraft 0.69 or newer, see below) can use a face that faces along it. Planar
 faces are considered first; a cylindrical face needs unique matching positions
 and two complete measured rims. Missing or ambiguous matches stop the feature.
 Parameter-bound placements use their stated resolved positions. A successful
@@ -456,14 +456,17 @@ edge role must resolve, and exactly one edge must pass the existing proof on the
 replayed input body. Opaque names, unsupported roles, and qualified picks remain
 unsupported; geometry verification still applies.
 
-An inferred single placed entry can point out of the material. SolidCraft 0.54 or
+An inferred single placed entry can point out of the material. SolidCraft 0.69 or
 newer keeps that side with a one-point helper sketch when the only earlier body
 operation, a box or a blind extrusion, proves where the material lies. Such a hole
-removes nothing and the report says so. Other entries, and older targets, keep the
-signed-entry path. When the outward hole is the last feature that changes a body,
-it must also reproduce the stored source result. If it does not, that hole is
-refused and the prior editable history is retained. An outward hole that a later
-body operation follows is not compared.
+removes nothing and the report says so. Any other entry must face against the
+drilling direction, so an outward hole is refused on older targets, where its side is
+not proven, and with several positions. The rebuilt face at the entry must face the way
+the hole points; a face that faces against it, or several faces there, refuse the hole.
+When the outward hole is the last active feature that changes a body, it must also
+reproduce the stored source result. If it does not, or the result cannot be compared,
+that hole is refused and the prior editable history is retained. An outward hole that a
+later body operation follows is not compared, nor is one in a history cut short on request.
 
 
 A split by an earlier coincident work plane can retain all pieces or one stated
