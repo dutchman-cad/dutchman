@@ -881,6 +881,44 @@ fn a_sketch_that_states_construction_for_every_entity_is_not_reported() {
 }
 
 #[test]
+fn the_end_of_a_line_needs_no_construction_flag_and_a_free_point_does() {
+    for (roles, silent) in [(true, false), (false, true)] {
+        let (sketch, mut entities) = square_sketch(1, 1);
+        for entity in &mut entities {
+            entity["construction"] = json!(false);
+        }
+        let mut point = entities[0].clone();
+        let line = point["id"].clone();
+        point["id"] = json!(format!("{}-start", line.as_str().unwrap()));
+        point.as_object_mut().unwrap().remove("construction");
+        point["definition"] =
+            json!({"kind":"free","value":{"kind":"point","value":{"u":0.0,"v":0.0}}});
+        point["roles"] = if roles {
+            json!([{"of": line, "role": {"kind": "start"}}])
+        } else {
+            json!([])
+        };
+        entities.push(point);
+        let mut ir = with_final_cube(design_only(
+            vec![feature(
+                1,
+                "Block",
+                extrude(1, Some(blind(5.0)), new_body()),
+            )],
+            vec![(sketch, entities)],
+            None,
+        ));
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        assert_eq!(
+            codes(&report).iter().any(|code| code == CODE_CONSTRUCTION),
+            silent,
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
 fn an_input_profile_cannot_read_a_later_owned_sketch() {
     let mut ir = design_only(
         vec![

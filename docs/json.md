@@ -374,6 +374,7 @@ regions that matches the body stored right after it.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
 not state which entities of that sketch are construction geometry and they were read as
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`.
+The end or center of a line or curve doesn't count, because its line or curve states it.
 `design-history/text-as-outline` (Degraded, subject the sketch's name) names the sketch texts
 that are kept as the lines and splines of their letters, so their words and font are not
 editable. This adds no report fields or schema
