@@ -9,6 +9,7 @@
 //! occurrence of the placed component inside the component of the assembly that places it
 //! (the root for the top assembly), at the placement's transform.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most hidden-occurrence paths written: a hidden occurrence deep inside components placed
@@ -596,7 +597,8 @@ pub(crate) fn plan(
     repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
     plan_parts(writer, &parts, report, &mut checks, &mut features);
     if writer.sketches && !writer.import_only {
-        let (kept, _) = history::sketches(model, report);
+        let wire = history::SketchWire::new();
+        let (kept, _) = history::sketches_where(model, &wire, report, &|_| true);
         let mut emitted = BTreeMap::<String, Vec<u64>>::new();
         for feature in &kept.features {
             if let Some((id, source)) = feature
@@ -607,7 +609,7 @@ pub(crate) fn plan(
                 emitted.entry(source.clone()).or_default().push(id);
             }
         }
-        let mut rows = independent_sketch_outcomes(model, &emitted, &features);
+        let mut rows = independent_sketch_outcomes(model, &wire, &emitted, &features);
         if !rows.is_empty() {
             crate::output_links::not_written(&mut rows);
             let check = sketches_check(writer);
@@ -2107,7 +2109,8 @@ impl Builder<'_> {
             self.report.push(Severity::Info, "sketches", detail);
         }
         if !self.writer.import_only {
-            let rows = independent_sketch_outcomes(model, &self.emitted_sketches, &self.outcomes);
+            let rows =
+                independent_sketch_outcomes(model, &wire, &self.emitted_sketches, &self.outcomes);
             if !rows.is_empty() {
                 let check = sketches_check(self.writer);
                 let mut part = part_history(model, &rows, check.clone());
@@ -2156,22 +2159,35 @@ fn snap(frame: &[[f64; 4]; 3]) -> Value {
     json!({"type": "frame", "origin": column(3), "z": column(2), "x": column(0)})
 }
 
+/// The feature rows the design layer projects for `model`: those `wire` holds, else projected
+/// now. A projection reads the whole history, so a source is projected once.
+fn source_features<'w>(model: &Model, wire: &'w history::SketchWire) -> Cow<'w, [Value]> {
+    if let Some(rows) = wire.projected_features(&model.ir) {
+        return Cow::Borrowed(rows);
+    }
+    let rows = dutchman_core::design_history::project(&model.ir, &mut Report::default())
+        .and_then(|(mut rows, _)| rows.get_mut("features").map(Value::take));
+    match rows {
+        Some(Value::Array(rows)) => Cow::Owned(rows),
+        _ => Cow::Owned(Vec::new()),
+    }
+}
+
 /// A source sketch emitted outside a body's timeline is still an editable source feature.
 /// Associate it with the ids recorded during emission, without inferring a link from a name.
 fn independent_sketch_outcomes(
     model: &Model,
+    wire: &history::SketchWire,
     emitted: &BTreeMap<String, Vec<u64>>,
     reported: &[FeatureOutcome],
 ) -> Vec<FeatureOutcome> {
-    let file = model.source_file.as_deref().unwrap_or(&model.name);
-    let Some((rows, _)) = dutchman_core::design_history::project(&model.ir, &mut Report::default())
-    else {
+    // Every outcome names an emitted sketch, so without one there is no history to read.
+    if emitted.values().all(Vec::is_empty) {
         return Vec::new();
-    };
-    rows.get("features")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    }
+    let file = model.source_file.as_deref().unwrap_or(&model.name);
+    source_features(model, wire)
+        .iter()
         .filter_map(|source| {
             if source.get("suppressed").and_then(Value::as_bool) == Some(true) {
                 return None;
@@ -2313,6 +2329,74 @@ fn a_sketch_belongs_to_the_scope_whose_timeline_holds_its_owning_feature() {
             (second.to_owned(), owner_b.to_owned()),
         ])
     );
+}
+
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+fn independent_sketches_reuse_the_history_the_sketch_wire_projected() {
+    const STEPS: usize = 64;
+    let mut wire = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap();
+    let timeline = "test:design:container#1";
+    let feature = |n: usize| format!("test:design:feature#{n}");
+    let sketch = |n: usize| format!("test:design:sketch#{n}");
+    let axis = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    let members: Vec<Value> = (1..=STEPS)
+        .map(|n| json!({"kind": "feature", "value": feature(n)}))
+        .collect();
+    let features: Vec<Value> = (1..=STEPS)
+        .map(|n| {
+            json!({"id": feature(n), "name": format!("Section {n}"),
+                "definition": {"operation": {"kind": "sketch", "value": sketch(n)}}})
+        })
+        .collect();
+    let sketches: Vec<Value> = (1..=STEPS)
+        .map(|n| {
+            json!({"id": sketch(n), "owner": feature(n),
+                "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {},
+                    "resolved": {"origin": axis(0.0, 0.0, 0.0), "x_axis": axis(1.0, 0.0, 0.0),
+                        "y_axis": axis(0.0, 1.0, 0.0), "z_axis": axis(0.0, 0.0, 1.0)}},
+                "solve": {"status": "current"}, "loops": [], "native_options": {}, "source_settings": {}})
+        })
+        .collect();
+    let design = &mut wire["design"];
+    design["scopes"] = json!([{"definition": "test:design:component#1", "roots": [timeline],
+        "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]);
+    design["containers"] = json!([{"kind": "ordered", "value": {"id": timeline, "kind": "timeline",
+        "members": members, "folders": [], "rollback": {"kind": "end"}}}]);
+    design["features"] = json!(features);
+    design["sketches"] = json!(sketches);
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        fidelity: None,
+        name: "synthetic".to_owned(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
+    let empty = history::SketchWire::new();
+    let held = history::SketchWire::new();
+    history::sketches_where(&model, &held, &mut Report::default(), &|_| true);
+    let projected = source_features(&model, &empty);
+    let reused = source_features(&model, &held);
+    assert!(matches!(projected, Cow::Owned(_)));
+    // Borrowed rows are the ones already projected: no second projection ran.
+    assert!(matches!(reused, Cow::Borrowed(_)));
+    assert_eq!(reused.len(), STEPS);
+    assert_eq!(projected, reused);
+
+    let emitted: BTreeMap<String, Vec<u64>> =
+        (1..=STEPS).map(|n| (sketch(n), vec![n as u64])).collect();
+    let first = independent_sketch_outcomes(&model, &empty, &emitted, &[]);
+    let second = independent_sketch_outcomes(&model, &held, &emitted, &[]);
+    assert_eq!(second.len(), STEPS);
+    assert_eq!(format!("{first:?}"), format!("{second:?}"));
+    // A sketch already reported is not reported again, and none written means none reported.
+    assert!(independent_sketch_outcomes(&model, &held, &emitted, &second).is_empty());
+    assert!(independent_sketch_outcomes(&model, &held, &BTreeMap::new(), &[]).is_empty());
 }
 
 /// A component name as a parameter-name prefix: letters, digits and underscores.
