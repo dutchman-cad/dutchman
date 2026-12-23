@@ -64,6 +64,7 @@ use std::collections::BTreeSet;
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Map, Value};
 
+use super::live::Slot;
 use super::sketch::{cross, dot, number, unit, v3, Mapped, V3};
 use super::{describe, name, spatial, Context};
 use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
@@ -951,6 +952,11 @@ fn group(
         match law.get("kind").and_then(Value::as_str) {
             Some("constant") => {
                 out.insert("radius".to_owned(), json!(length(law.get("radius"))?));
+                if let Some(name) = number(law.get("radius")).and_then(|radius| {
+                    super::live::expression(ctx, feature, Slot::FilletRadius, radius)
+                }) {
+                    super::live::offer(&mut out, "radius", name);
+                }
                 out.insert(
                     "style".to_owned(),
                     json!({"type": if curvature { "curvature" } else { "constant" }}),
@@ -1030,6 +1036,17 @@ fn group(
             _ => return Err("its chamfer dimensions are not resolved".to_owned()),
         };
         out.insert("distance".to_owned(), json!(length(distance)?));
+        // Only an equal-distance size: the other forms have two values, and which face
+        // takes which is settled by proof.
+        if let Some(name) = (spec.get("kind").and_then(Value::as_str) == Some("distance"))
+            .then(|| number(distance))
+            .flatten()
+            .and_then(|distance| {
+                super::live::expression(ctx, feature, Slot::ChamferDistance, distance)
+            })
+        {
+            super::live::offer(&mut out, "distance", name);
+        }
         if let Some(second) = second_setback {
             setbacks = Some((number(distance).ok_or(DIMENSION)?, second));
         }
@@ -6497,6 +6514,49 @@ mod tests {
         assert_ne!(first["id"], main["id"]);
         let pending: Vec<_> = ctx.blends.iter().map(|p| (p.extra, p.trimmed)).collect();
         assert_eq!(pending, [(Some(0), false), (None, true)]);
+    }
+
+    #[test]
+    fn only_a_creo_fillet_offers_its_parameters_name() {
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+            "edges": ["a"], "bodies": [], "faces": [], "vertices": [], "edge_geometry": [
+                {"edge": "a", "start": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    "end": {"x": 10.0, "y": 0.0, "z": 0.0},
+                    "interior": {"x": 5.0, "y": 0.0, "z": 0.0},
+                    "tangent": {"x": 10.0, "y": 0.0, "z": 0.0}, "faces": []}]}]});
+        let definition = json!({"kind": "fillet", "value": {"groups": [{
+            "edges": {"kind": "historical",
+                "value": {"state": "st", "edges": ["a"], "native": "n"}},
+            "radius": {"kind": "constant", "radius": 2.0}}]}});
+        let feature = json!({"id": "f", "name": "Fillet",
+            "definition": {"kind": "operation", "value": definition}, "dependencies": [],
+            "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+        let design = json!({
+            "features": [{"id": "f", "definition": {"operation": {"kind": "fillet", "value":
+                {"sets": [{"section": {"size": {"kind": "radius",
+                    "value": {"kind": "parameter", "value": "p"}}}}]}}}}],
+            "parameters": [{"id": "p", "value": {"kind": "number", "value": 2.0},
+                "kind": {"kind": "quantity", "value": {"length": 1}}}]});
+        // Fusion, SolidWorks, and Creo.
+        for (format, offered) in [("f3d", None), ("sldprt", None), ("creo", Some("d5"))] {
+            let source = crate::testing::from_format(format);
+            let mut ctx = Context::testing(&model);
+            ctx.source = Some(&source);
+            ctx.design = &design;
+            ctx.params = [("p".to_owned(), "d5".to_owned())].into();
+            let row = super::map(
+                &feature,
+                super::super::operation(&feature),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            assert_eq!(row["radius"], "2 mm", "{format}");
+            let name = row
+                .get(super::super::live::NAMES)
+                .and_then(|names| names["radius"].as_str());
+            assert_eq!(name, offered, "{format}");
+        }
     }
 
     #[test]

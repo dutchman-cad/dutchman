@@ -107,6 +107,22 @@ pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
     parameters_in(&view)
 }
 
+/// The names of the Creo parameters [`parameters`] leaves out because their kind of value is
+/// not read or cannot be held.
+pub fn unheld_parameters(ir: &CadIr) -> Vec<String> {
+    ir.design
+        .parameters
+        .iter()
+        .filter(|row| parameters::unheld(row.id.as_str(), || row.kind.clone()))
+        .map(|row| {
+            row.name
+                .as_ref()
+                .map_or_else(|| row.id.as_str(), |name| name.as_str())
+                .to_owned()
+        })
+        .collect()
+}
+
 /// The parameters of every scope in `view`.
 pub(crate) fn parameters_in(view: &crate::ir_read::ReadView) -> Vec<Parameter> {
     view.design()
@@ -235,6 +251,9 @@ pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
+
+/// A sweep or loft whose source states no body form was written as a solid.
+pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
 /// A step's target body is taken together with the copies a pattern made of it.
 pub const CODE_TARGET_COPIES: &str = "design-history/target-with-copies";
 /// A sketch entity defined by a form that states no solved curve has no row.
@@ -529,6 +548,12 @@ fn project_planned<'a>(
             .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::General)
             .count();
     }
+    plan.saved_solids_only = !ir.geometry.bodies.is_empty()
+        && ir
+            .geometry
+            .bodies
+            .iter()
+            .all(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid);
     let outputs_index = states::StateIndex::new(ir);
     imported::prepare(&mut plan, ir, &outputs_index);
     if plan.features.keys().any(|id| id.starts_with("onshape:")) {
@@ -1174,6 +1199,8 @@ struct Plan<'a> {
     /// scopes. A feature of a design of one scope that states no component has none, as the
     /// root's history has none.
     owners: BTreeMap<String, Option<String>>,
+    /// Whether the source saved at least one body and every saved body is a solid.
+    saved_solids_only: bool,
     /// The sketch regions of each extrude whose picks name none, or why the stored bodies
     /// settle no single choice.
     stored_regions: BTreeMap<String, Result<Vec<Value>, String>>,
@@ -1557,6 +1584,7 @@ impl<'a> Plan<'a> {
             owned,
             borrowed,
             owners,
+            saved_solids_only: false,
             stored_regions: BTreeMap::new(),
         })
     }
@@ -2222,10 +2250,15 @@ impl<'a> Plan<'a> {
                     format!("the parameter {name} was worked out from its neutral expression"),
                 );
             }
-            if let Some(note) = (kind(operation) == Some("hole"))
-                .then(|| hole::settled_target(operation, id, self))
-                .flatten()
-            {
+            let inferred_target = match kind(operation) {
+                Some("hole") => hole::settled_target(operation, id, self),
+                Some("extrude" | "revolve" | "sweep" | "loft") => operation
+                    .pointer("/value/output")
+                    .is_some_and(|output| ops::takes_sole_body(output, id, self))
+                    .then_some("its target body is not stated in the file; Dutchman used the only body that exists at this point in the history"),
+                _ => None,
+            };
+            if let Some(note) = inferred_target {
                 report.push_coded(Severity::Info, &header.name, CODE_INFERRED_TARGET, note);
             }
             if self.body_targets.counts_copies(id) {
@@ -2840,6 +2873,18 @@ impl Rows {
                     .pointer("/value/unread_bend_relief")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                // What a sweep or loft row was written without, from either option map.
+                let option_names: Option<Vec<String>> = definition
+                    .pointer("/value/native_option_names")
+                    .and_then(Value::as_array)
+                    .map(|names| {
+                        names
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    });
+                let unstated_body = definition.pointer("/value/unstated_body").is_some();
                 let assumptions: Vec<String> = definition
                     .pointer("/value/assumptions")
                     .and_then(Value::as_array)
@@ -2889,27 +2934,39 @@ impl Rows {
                                 ),
                             );
                         }
-                    } else if (matches!(label, "helical_sweep" | "loft") && options.is_some())
+                    } else if (label == "helical_sweep" && options.is_some())
+                        || (matches!(label, "sweep" | "loft") && option_names.is_some())
                         || (unread_sheet_options
                             && (options.is_some() || unread_source_settings_count == 0))
                     {
                         let family = match label {
                             "helical_sweep" => "helix",
                             "loft" => "loft",
+                            "sweep" => "sweep",
                             _ => "sheet-metal native",
                         };
-                        let keys = options
-                            .map(|options| {
-                                options
-                                    .keys()
-                                    .filter(|key| !sheet::is_read(&read_options, key))
-                                    .cloned()
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
+                        let keys = option_names
+                            .or_else(|| {
+                                options.map(|options| {
+                                    options
+                                        .keys()
+                                        .filter(|key| !sheet::is_read(&read_options, key))
+                                        .cloned()
+                                        .collect()
+                                })
                             })
+                            .map(|names| names.join(", "))
                             .filter(|keys| !keys.is_empty())
                             .unwrap_or_else(|| "sheet-metal rule options".to_owned());
-                        report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; rebuilt geometry must match the original"));
+                        report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; only a comparison of the rebuilt geometry with the original confirms the result"));
+                    }
+                    if unstated_body {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            CODE_BODY_FORM,
+                            "the source does not state whether this makes a solid or a surface; it was written as a solid because every saved body is one; only a comparison of the rebuilt geometry with the original confirms the result",
+                        );
                     }
                     if let Some(shape) = unread_bend_relief {
                         report.push_coded(
@@ -2924,7 +2981,7 @@ impl Rows {
                             Severity::Info,
                             &header.name,
                             "design-history/native-options-unread",
-                            format!("sheet-metal source settings were not read: {unread_source_settings_count} keys; rebuilt geometry must match the original"),
+                            format!("sheet-metal source settings were not read: {unread_source_settings_count} keys; only a comparison of the rebuilt geometry with the original confirms the result"),
                         );
                     }
                     for note in notes

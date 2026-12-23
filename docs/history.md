@@ -850,6 +850,16 @@ faces is written as the equal outer height, without a link to its parameter. A s
 must be the base sheet's. Partial widths, object-ended heights, adjacent/tangent bend placement,
 flanges flipped to the other side of the sheet, and picks on already modified sheets keep the
 geometry and report the reason. Final-body edges alone never select a flange.
+A flange's height, angle, and radius can be read from a file whose edge for it was not. Dutchman
+then builds the flange along each edge of the base sheet's two faces. It tries every bend
+position the target SolidCraft can write if the position was not read either, and uses the whole edge if the width was not. It keeps a
+flange only when the source's final solid matches exactly one of them, so no later step may
+change the body, the body must be a single solid, and every candidate must be measured. The
+height, angle, radius, and the faces the height is measured from must have been read. The report
+says
+`history/flange-edge-inferred`. A narrower flange, two flanges made in one step, or a base that
+is not one plain rectangle keep the geometry and report the reason.
+
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
 stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's

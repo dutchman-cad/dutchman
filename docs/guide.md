@@ -1197,7 +1197,9 @@ geometry, apart from fillets and chamfers, is a blind extrude of a sketch, one-s
 states for the face fits exactly one of that extrude's faces: its end cap, its start cap, or
 the side made from one line, arc, or circle. The report says the face was found this way. A
 later step other than a hole, fillet, or chamfer, or a surface that fits no face or two
-faces, leaves the shell unrebuilt.
+faces, leaves the shell unrebuilt. A Creo file doesn't say which body a step makes, so such a
+shell states no body when that extrude sweeps one region: SolidCraft then shells the only body
+there is. An extrude of separate outlines makes several bodies, and the shell is not rebuilt.
 
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later

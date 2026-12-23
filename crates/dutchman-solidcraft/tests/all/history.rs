@@ -1466,6 +1466,69 @@ fn solidcraft_native_option_loft_keeps_only_matching_geometry() {
     }
 }
 
+/// `model` with `change` applied to its one `family` operation, before any conversion.
+fn change_design_operation(mut model: Model, family: &str, change: impl Fn(&mut Value)) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["operation"]["kind"] == family)
+        .unwrap();
+    change(&mut feature["definition"]["operation"]["value"]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_sweep_or_loft_with_unread_records_waits_for_the_comparison() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let without_body_form = |operation: &mut Value| {
+        operation["output"].as_object_mut().unwrap().remove("body");
+    };
+    let with_recipe = |operation: &mut Value| {
+        operation["source_settings"] = json!({"creo:recipe":
+            {"kind":"text","value":{"kind":"literal","value":"synthetic"}}});
+    };
+    let cases = [
+        ("sweep", sweep_history(|_| {})),
+        ("loft", loft_history(4.0, |_| {})),
+    ];
+    for (family, model) in cases {
+        let (_, report) = convert(&model, &writer);
+        assert!(
+            !history_line(&report).contains("kept hidden"),
+            "{family}: {}",
+            history_line(&report)
+        );
+        for (changed, code) in [
+            (
+                change_design_operation(model.clone(), family, without_body_form),
+                "design-history/body-form-unstated",
+            ),
+            (
+                change_design_operation(model.clone(), family, with_recipe),
+                "design-history/native-options-unread",
+            ),
+        ] {
+            let (_, report) = convert(&changed, &writer);
+            assert!(
+                history_line(&report).contains("kept hidden beside the original"),
+                "{family} {code}: {}",
+                history_line(&report)
+            );
+            assert!(
+                report
+                    .losses()
+                    .iter()
+                    .any(|loss| loss.code.as_deref() == Some(code)),
+                "{family} {code}"
+            );
+        }
+    }
+}
+
 /// A thin loft between two parallel L sections, 20 by 10 mm and 30 by 16 mm, 10 mm apart. Both
 /// turn left, and the wall is 2 mm thick.
 fn thin_loft(side: &str, corner_round: Value) -> Model {
@@ -14013,6 +14076,73 @@ fn an_edge_flange_takes_its_rules_values_unless_it_states_its_own() {
 }
 
 #[test]
+fn edge_flange_heights_from_the_inner_faces_are_written_from_the_outer_ones() {
+    let _integration_test = crate::parallel_test();
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["height_datum"] =
+        json!("inner_faces");
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    // The sheet is 1 mm thick and the flange stands square to it.
+    assert_eq!(document["features"][2]["height"], "31 mm");
+}
+
+#[test]
+fn a_flange_with_an_unread_edge_waits_for_the_comparison() {
+    let _integration_test = crate::parallel_test();
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["edges"] =
+        json!({"kind":"unread"});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let line = history_line(&report);
+    assert!(line.contains("only by comparing"), "{line}");
+    let parts = SolidCraftWriter::new().verdicts(&model);
+    let verdict = parts[0].features.last().unwrap().verdict;
+    assert!(
+        matches!(verdict, dutchman_solidcraft::Verdict::NeedsCheck(why)
+            if why.starts_with("its edge was not read")),
+        "{verdict:?}"
+    );
+}
+
+#[test]
+fn only_an_outer_face_flange_height_follows_its_parameter() {
+    let _integration_test = crate::parallel_test();
+    for (datum, height) in [("outer_faces", "d1"), ("inner_faces", "31 mm")] {
+        let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["parameters"] = json!([{"id": "f3d:model:parameter#1", "owner": "f3d:model:feature#3", "name": "d1", "expression": "30 mm", "dependencies": [], "value": {"kind": "length", "value": 30.0}, "properties": {}, "ordinal": 0}]);
+        wire["model"]["features"][2]["definition"]["value"]["value"]["height_datum"] = json!(datum);
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        // The design states which parameter sets an operand; a matching value does not.
+        let mut design = serde_json::to_value(&model.ir).unwrap();
+        let flange = design["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == "f3d:model:feature#3")
+            .unwrap();
+        flange["definition"]["operation"]["value"]["kind"]["value"]["height"]["value"] =
+            json!({"kind":"parameter","value":"f3d:model:parameter#1"});
+        model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+        let (document, _) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert_eq!(document["features"][2]["height"], height, "{datum}");
+    }
+}
+
+#[test]
 fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
     let _integration_test = crate::parallel_test();
     let mutations = [
@@ -14054,7 +14184,7 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
         (
             "/model/features/2/definition/value/value/height_datum",
             Value::Null,
-            "measured from are not given",
+            "where its flange height is measured from",
         ),
         (
             "/model/features/2/definition/value/value/bend_position",
@@ -44154,6 +44284,109 @@ fn onshape_variable_assignment_keeps_live_extrude_expression() {
         !history_line(&report).contains("states only its own kind"),
         "{report:?}"
     );
+}
+
+/// A synthetic part laid out as a Creo file states one: a rectangle with its section's points
+/// and two diagonals, one blind extrude, and a shell that names its removed face by the extrude
+/// and the plane at height `top`. No step says which body it makes.
+fn creo_shell(diagonals_are_construction: bool, top: f64) -> Model {
+    let shell = json!({"kind": "shell", "value": {
+        "removed": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "entity", "value": {"kind": "generated",
+                "value": {"kind": "face", "feature": "se:design:feature#1"}}},
+            "native": {"codec": "creo", "value": {"kind": "integers", "value": [7]}},
+            "witness": {"curves": [], "surface": {"kind": "plane",
+                "origin": {"x": 0.0, "y": 0.0, "z": top},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}]}},
+        "thickness": {"kind": "one_side", "value": {
+            "value": {"kind": "literal", "value": 1.0}, "side": {"kind": "inside"}}},
+        "faces": [], "native_options": {}, "source_settings": {}}});
+    let block = design_extrude(
+        1,
+        design_span(json!({"kind": "at_origin"}), design_amount(10.0)),
+        json!({"kind": "new_body"}),
+    );
+    let model = design_cube(
+        vec![
+            design_feature(1, "Block", block),
+            design_feature(2, "Shell", shell),
+        ],
+        &[(1, 1)],
+        None,
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+    for side in entities.iter_mut() {
+        side["construction"] = json!(false);
+    }
+    for (i, start, end) in [(0, [0., 0.], [10., 10.]), (1, [10., 0.], [0., 10.])] {
+        let mut diagonal = entities[0].clone();
+        diagonal["id"] = json!(format!("se:design:sketch-entity#diagonal{i}"));
+        diagonal["construction"] = json!(diagonals_are_construction);
+        diagonal["definition"]["value"]["value"] = json!({
+            "start": {"u": start[0], "v": start[1]}, "end": {"u": end[0], "v": end[1]}});
+        entities.push(diagonal);
+    }
+    entities.push(
+        json!({"id": "se:design:sketch-entity#corner", "sketch": "se:design:sketch#1",
+        "definition": {"kind": "free", "value": {"kind": "point", "value": {"u": 0.0, "v": 0.0}}},
+        "roles": [{"of": "se:design:sketch-entity#10", "role": {"kind": "start"}}],
+        "native_options": {}, "source_settings": {}}),
+    );
+    wire["source"] = json!({"identity": {"kind": "unclassified", "format": "creo"},
+        "attributes": {}});
+    let wire = wire.to_string().replace("se:design:", "creo:model:");
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire).unwrap(),
+        source_file: Some("cube.prt".to_owned()),
+        ..model
+    }
+}
+
+#[test]
+fn a_creo_shell_opens_the_cap_at_the_stated_depth() {
+    let _integration_test = crate::parallel_test();
+    for top in [10.0, 0.0] {
+        let model = creo_shell(true, top);
+        let (document, report) = projected(model.clone());
+        let shell = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "shell")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        assert_eq!(shell["faces"].as_array().unwrap().len(), 1);
+        assert_eq!(shell["faces"][0][2], top);
+        assert_eq!(shell["direction"], "inside");
+        assert_eq!(shell["thickness"], "1 mm");
+        assert!(shell.get("body").is_none(), "{shell}");
+        if let Some(cli) = solidcraft() {
+            let writer = SolidCraftWriter::new().verification(Verification::Off);
+            let got = volumes(&cli, &written_with(&model, &writer).0);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!((got[0] - (1000.0 - 8.0 * 8.0 * 9.0)).abs() < 1.0, "{got:?}");
+        }
+    }
+}
+
+#[test]
+fn a_creo_shell_whose_face_is_not_settled_is_left_out() {
+    let _integration_test = crate::parallel_test();
+    // Diagonals that are part of the profile divide the cap; a plane at half the depth is
+    // no face of the extrude.
+    for model in [creo_shell(false, 10.0), creo_shell(true, 5.0)] {
+        let (document, report) = projected(model);
+        assert!(
+            !document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "shell"),
+            "{}",
+            history_line(&report)
+        );
+    }
 }
 
 /// The example cube reshaped to a block from `x0` to `x1` and 10 mm along Z, whose height along

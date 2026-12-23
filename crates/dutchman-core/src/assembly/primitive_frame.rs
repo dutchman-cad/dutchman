@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::placement::IDENTITY;
 
-/// How far, in millimetres, a point may lie from where the frame puts it.
+/// How far, in millimeters, a point may lie from where the frame puts it.
 const NEAR: f64 = 1e-6;
 
 /// The largest sine of the angle between two directions taken as parallel.
@@ -296,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sphere_and_a_torus_match_their_centre_and_axis() {
+    fn a_sphere_and_a_torus_match_their_center_and_axis() {
         let ball = [(
             "sphere".to_owned(),
             json!({"center": xyz([1.0, 2.0, 3.0]), "axis": xyz([1.0, 0.0, 0.0])}),

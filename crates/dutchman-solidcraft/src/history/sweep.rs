@@ -261,6 +261,9 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         None => (path_sketch, path),
     };
+    // Unread source options or an unstated body form: only a matching replay proves the sweep.
+    ctx.native_loft_replay_required |= definition.get("native_option_names").is_some()
+        || definition.get("unstated_body").is_some();
     let id = ctx.id();
     ctx.builds = true;
     let mut out = plain(

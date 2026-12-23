@@ -33,6 +33,8 @@ mod hole;
 mod hole_sides;
 pub(crate) mod infer;
 mod late_join;
+mod live;
+pub(crate) use live::{drop_names, settle, NAMES};
 mod loft;
 mod modify;
 mod move_body;
@@ -2809,16 +2811,7 @@ fn map_into(
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
     let last_builder = features.iter().take(live).rposition(|feature| {
-        let kind = kind(feature);
-        feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-            && !unchanged_geometry(feature)
-            && !construction_only(feature)
-            && !(is_sketch(feature)
-                || kind.starts_with("datum")
-                || matches!(kind.as_str(), "tree_node" | "reference_image")
-                || is_assembly_feature(feature)
-                || helpers::is_helper(feature)
-                || ctx.refused_reference(feature))
+        !is_sketch(feature) && !ctx.refused_reference(feature) && builds_geometry(feature)
     });
     let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
@@ -3211,6 +3204,8 @@ fn map_into(
             frozen = Some(reason);
             Ok(Mapped::Feature(imported))
         });
+        // Set for a flat sheet whose unstated side the saved body's faces show.
+        let mut side_read = false;
         match mapped {
             Ok(Mapped::Nothing) => {
                 history.mapped += 1;
@@ -3376,6 +3371,21 @@ fn map_into(
                         },
                     );
                 }
+                if !imported_body && unsided_sheet(feature) {
+                    if let Some(against) = sheet::side_from_body(&ctx, &history.features, &mapped) {
+                        side_read = true;
+                        if let (true, Some(fields)) = (against, mapped.as_object_mut()) {
+                            fields.insert("flip".to_owned(), Value::Bool(true));
+                        }
+                        report.push_coded(
+                            Severity::Info,
+                            describe(feature),
+                            "history/sheet-side-from-body",
+                            "The file doesn't state on which side of its sketch the sheet lies; \
+                             the saved body's flat faces show it",
+                        );
+                    }
+                }
                 history.features.push(mapped);
                 if operation(feature).get("both_sides").is_some() {
                     hole_sides::note(&mut history, before);
@@ -3540,7 +3550,7 @@ fn map_into(
                     history.unconfirmed.insert(id);
                     history.only_bodies.insert(id, why);
                 }
-                if !imported_body && unsided_sheet(feature) {
+                if !imported_body && !side_read && unsided_sheet(feature) {
                     let thickness = sketch::number(operation(feature).get("thickness"));
                     history.unsided.insert(id, thickness.unwrap_or(0.0));
                 }
@@ -4607,6 +4617,14 @@ fn prove_blend_inputs(
                         if let Some(angle) = fields.get("angle").and_then(Value::as_str) {
                             let flipped = revolve::negated(angle);
                             fields.insert("angle".to_owned(), json!(flipped));
+                        }
+                        let offered = fields
+                            .get(live::NAMES)
+                            .and_then(|names| names.get("angle"))
+                            .and_then(Value::as_str)
+                            .map(revolve::negated);
+                        if let Some(offered) = offered {
+                            live::offer(fields, "angle", offered);
                         }
                     }
                     let start = pending.face.as_ref().and_then(|face| face.mirrored_start);
@@ -6169,6 +6187,29 @@ fn unchanged_geometry(feature: &Value) -> bool {
         || (kind == "base_feature" && base::holds_none(definition)))
 }
 
+/// Whether `feature` can change the source's bodies, so that no earlier feature's state is
+/// the final one. The caller leaves sketches out: which rows are one depends on the target.
+fn builds_geometry(feature: &Value) -> bool {
+    let kind = kind(feature);
+    feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        && !unchanged_geometry(feature)
+        && !is_flat_pattern(feature)
+        && !construction_only(feature)
+        && !(kind.starts_with("datum")
+            || matches!(kind.as_str(), "tree_node" | "reference_image")
+            || is_assembly_feature(feature)
+            || helpers::is_helper(feature))
+}
+
+/// A flat-pattern record describes the flattened sheet; it changes no solid.
+fn is_flat_pattern(feature: &Value) -> bool {
+    operation_kind(feature) == Some("native")
+        && matches!(
+            operation(feature).get("kind").and_then(Value::as_str),
+            Some("FlatPattern" | "FlatPatternDefinition")
+        )
+}
+
 /// One source feature as a SolidCraft feature, or why it cannot be.
 /// CADIR supplies placed tessellations, rather than a separate mesh transform.
 fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
@@ -6407,7 +6448,7 @@ fn map_feature(
         Some("helical_sweep") => helix::map(feature, definition, ctx, report, preceding).map(Mapped::Feature),
         Some("primitive") => primitive::placed(feature, definition, ctx).map(Mapped::Feature),
         Some("block") => primitive::block(feature, definition, ctx).map(Mapped::Feature),
-        Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("shell") => shell::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
         Some("split_face") => modify::split_face(feature, definition, ctx, preceding).map(Mapped::Feature),
@@ -6512,15 +6553,7 @@ fn map_feature(
         {
             Err("a Fusion body-state change has no resolved timeline position; not supported yet: cadmpeg must associate the trailing body states with their owning feature before this history can continue".to_owned())
         }
-        // A flat-pattern record describes the flattened sheet; it changes no solid.
-        Some("native")
-            if matches!(
-                definition.get("kind").and_then(Value::as_str),
-                Some("FlatPattern" | "FlatPatternDefinition")
-            ) =>
-        {
-            Ok(Mapped::Nothing)
-        }
+        Some("native") if is_flat_pattern(feature) => Ok(Mapped::Nothing),
         Some("native")
             if definition
                 .get("kind")
@@ -8607,6 +8640,17 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_pattern_is_not_a_later_body_step() {
+        let row = |name: &str| {
+            json!({"definition": {"kind": "operation", "value":
+                {"kind": "native", "value": {"kind": name}}}})
+        };
+        assert!(!builds_geometry(&row("FlatPattern")));
+        assert!(!builds_geometry(&row("FlatPatternDefinition")));
+        assert!(builds_geometry(&row("FlatPatternSomethingElse")));
+    }
+
+    #[test]
     fn inventor_flat_patterns_stop_the_history() {
         // Without a proven no-op transition, this synthetic native flat-pattern
         // row stops history and names the feature in its plain-language refusal.
@@ -8846,6 +8890,11 @@ mod tests {
 
     #[test]
     fn a_shell_finds_a_face_of_the_extrude_mapped_before_it() {
+        let design = json!({"features": [{"id": "shell", "definition": {"operation":
+                {"kind": "shell", "value": {"thickness": {"kind": "one_side", "value":
+                    {"value": {"kind": "parameter", "value": "p"}}}}}}}],
+            "parameters": [{"id": "p", "value": {"kind": "number", "value": 1.0},
+                "kind": {"kind": "quantity", "value": {"length": 1}}}]});
         let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let entities: Vec<Value> = corners
             .iter()
@@ -8862,6 +8911,7 @@ mod tests {
             .collect();
         let source = json!({"sketches": [{"id": "a", "profiles": [ring]}],
             "sketch_entities": entities});
+        let creo = crate::testing::from_format("creo");
         let mut ctx = with_sketches(&source, &[("a", 1)]);
         let block = json!({"id": "block", "name": "Block"});
         let definition = json!({"profile": {"kind": "sketch", "value": "a"},
@@ -8881,9 +8931,119 @@ mod tests {
             &json!({"id": "shell", "name": "Shell"}),
             &definition,
             &mut ctx,
+            &[],
         )
         .unwrap();
         assert_eq!(row["faces"][0][2], 4.0);
+        assert_eq!(row["thickness"], "1 mm");
+
+        // The same shell, its thickness bound to a parameter the history writes.
+        ctx.source = Some(&creo);
+        ctx.design = &design;
+        ctx.params = BTreeMap::from([("p".to_owned(), "wall".to_owned())]);
+        let row = shell::map(
+            &json!({"id": "shell", "name": "Shell"}),
+            &definition,
+            &mut ctx,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(row["thickness"], "1 mm");
+        assert_eq!(row[live::NAMES]["thickness"], "wall");
+    }
+
+    /// A shell of a side face of a 10 mm square that a sketch extrudes 4 mm, before any step has
+    /// named a body. `beside` adds a second square, apart from the first, to the sketch, and
+    /// `later` the written steps between the extrude and the shell.
+    fn shell_of_an_unnamed_body(
+        format: &str,
+        beside: bool,
+        later: &[Value],
+    ) -> Result<Value, String> {
+        let mut entities = Vec::new();
+        let mut profiles = Vec::new();
+        for (square, left) in [0.0, 20.0]
+            .into_iter()
+            .take(1 + usize::from(beside))
+            .enumerate()
+        {
+            let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+            let mut ring = Vec::new();
+            for (i, (a, b)) in corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .enumerate()
+            {
+                let id = format!("side{square}{i}");
+                ring.push(json!({"entity": id}));
+                entities.push(json!({"id": id, "sketch": "a", "construction": false,
+                    "geometry": {"kind": "line", "start": {"u": a[0] + left, "v": a[1]},
+                        "end": {"u": b[0] + left, "v": b[1]}}}));
+            }
+            profiles.push(json!(ring));
+        }
+        let source = json!({"sketches": [{"id": "a", "profiles": profiles}],
+            "sketch_entities": entities});
+        let model = crate::testing::from_format(format);
+        let mut ctx = with_sketches(&source, &[("a", 1)]);
+        let definition = json!({"profile": {"kind": "sketch", "value": "a"},
+            "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+            "extent": {"kind": "one_sided",
+                "side": {"termination": {"kind": "blind", "length": 4.0}}},
+            "op": "new_body"});
+        let block = extrude::map(
+            &json!({"id": "block", "name": "Block"}),
+            &definition,
+            &mut ctx,
+            &[],
+        )
+        .unwrap();
+        assert!(ctx.unnamed_bodies && ctx.named_bodies.is_empty());
+        ctx.feature_ids
+            .insert("block".to_owned(), block["id"].as_u64().unwrap());
+        ctx.source = Some(&model);
+        let mut preceding = vec![json!({"id": 1, "type": "sketch"}), block];
+        preceding.extend(later.iter().cloned());
+        let side = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let definition = json!({"thickness": 1.0, "outward": false,
+            "removed_faces": {"kind": "produced", "value": {"feature": "block",
+                "surfaces": [side], "reach": 0.0, "square_only": false}}});
+        shell::map(
+            &json!({"id": "shell", "name": "Shell"}),
+            &definition,
+            &mut ctx,
+            &preceding,
+        )
+    }
+
+    #[test]
+    fn a_creo_shell_after_one_extrude_needs_no_body_name() {
+        let edge = json!({"id": 90, "type": "fillet"});
+        for later in [vec![], vec![json!({"id": 91, "type": "sketch"}), edge]] {
+            let row = shell_of_an_unnamed_body("creo", false, &later).unwrap();
+            assert_eq!(row["faces"], json!([[0.0, 5.0, 2.0]]));
+            assert_eq!(row["direction"], "inside");
+            // SolidCraft takes the only body there is.
+            assert!(row.get("body").is_none());
+        }
+    }
+
+    #[test]
+    fn a_shell_that_could_mean_another_body_is_refused() {
+        let refused = Err("its shell target is not a unique earlier named body".to_owned());
+        // Another format states the bodies its steps make; one it leaves out stays unread.
+        assert_eq!(shell_of_an_unnamed_body("f3d", false, &[]), refused);
+        // Two squares apart make two bodies.
+        assert_eq!(shell_of_an_unnamed_body("creo", true, &[]), refused);
+        for step in [
+            json!({"id": 90, "type": "extrude", "operation": "new_body"}),
+            json!({"id": 90, "type": "extrude", "operation": "cut"}),
+            json!({"id": 90, "type": "import"}),
+            json!({"id": 90, "type": "mirror"}),
+        ] {
+            assert_eq!(shell_of_an_unnamed_body("creo", false, &[step]), refused);
+        }
     }
 
     #[test]

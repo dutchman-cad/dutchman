@@ -626,6 +626,11 @@ through the axis, because SolidCraft 0.51 needs that. The loss `history/coil-pro
 `Info`, names the helical sweep in `subject`, and says the sketch's dimensions were not kept. A profile
 already on a plane through the axis keeps its sketch and gets no such loss.
 
+`history/flange-edge-inferred` has level `Degraded` and names the flange in `subject`: its
+edge was not read from the file, and exactly one candidate on the base sheet rebuilt the
+original shape. The message says what was inferred: the edge, and the bend position and width
+when those were not read either. Its `inferred` object uses `selection: "edges"` and `measured_against: "original_shape"`.
+
 An unresolved `sketch_selection` may retain a candidate built from selected neutral curve ids or
 its carrier sketch only after the same source body comparison confirms it. The loss
 `history/profile-region-inferred` has level `Degraded`, names the consuming feature in `subject`,
@@ -3260,6 +3265,16 @@ A single hole written to point out of the material (SolidCraft 0.54 or newer)
 accepts a face that faces along the stated direction and keeps that direction.
 It is compared with the source result only when it is the last feature that
 changes a body. No match or several matches remain feature refusals.
+No match or several matches remain feature refusals.
+
+A Creo hole's placed position and direction fix its cut. Where its entry face is named only by
+the feature that made it and the plane it lies on, and every position is on that plane with the
+direction into it, the hole is rebuilt from the positions without binding the face. The Creo
+reader takes the direction of a hole with no entry face from the sign of its stored axis, which
+the file does not confirm. If that sense points away from the only body and would remove
+nothing, the feature reports `blocked`. A hole whose file states its direction is kept as
+stated. A Creo hole with no entry face is shown as the model only when its rebuilt geometry was
+compared with the original; otherwise the original stays visible beside the history.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
 When the stored states leave bodies out and one stored body has the hole's walls after the step,
@@ -3274,17 +3289,21 @@ It also records a Solid Edge reference plane that names how it was made (its con
 method, the object that selects the method, or its parent objects): the plane keeps its
 stored position, and the link to what it was made from is not kept.
 
-When a hole's target body isn't stated and the source stores no bodies for that point in the
-history, the hole takes the only body that the earlier steps leave. `losses[]` then holds an
-`Info` note with code `design-history/target-body-inferred` and the hole's name in `subject`.
-The schema is unchanged. The hole stops with a reason when the earlier steps leave several
-bodies, when one of them doesn't say whether it is active, or when another component builds a
-body. A step that states a surface result ends the proof. So does a saved sheet body after a
-possible split, unless every step that starts a body states a solid. A saved body that is not
-proven to be a solid or a sheet counts as a possible solid, and after a possible split it keeps
-the target unread. A later hole also keeps the target unread when a join, cut, or intersection
-could have split the body. Where only holes could have split it, Dutchman assumes that no later
-hole removes one of the pieces completely.
+A hole, or an extrude, revolution, sweep, or loft that joins, cuts, or intersects, can lack a
+stated target body. If the source also stores no bodies for that point in the history, the step
+takes the only body that the earlier steps leave. `losses[]` then holds an
+`Info` note with code `design-history/target-body-inferred` and the step's name in `subject`.
+The schema is unchanged. The step stops with a reason when the earlier steps leave several
+bodies or a sheet, when one of them doesn't say whether it is active, or when another component
+builds a body. After a join, cut, or hole that may have left separate pieces, the saved bodies
+must show that one piece is left, and a cut or intersection stays unread. The target also
+stays unread there when several steps start a body and one of them states no solid, since a
+surface could then make up the count of saved bodies. When the source saves a sheet body, one
+such step is enough to keep it unread. A
+saved body that is not proven to be a solid or a sheet counts as a possible solid, and after a
+possible split it keeps the target unread. A later hole also keeps it unread when a join, cut,
+or intersection could have split the body. Where only holes could have split it, Dutchman
+assumes that no later hole removes one of the pieces completely.
 
 The Info code `design-history/plane-limit-fixed`, with the feature name as subject, says
 that an extrude ends at a plane made from other geometry or placement steps. The plane
@@ -3312,6 +3331,16 @@ Loft native-option maps also emit `design-history/native-options-unread` at info
 The subject names the loft, and the detail lists the option keys and states that rebuilt
 geometry requires verification. This note does not assert that verification succeeded;
 consult the conversion outcome. Without verification, the original remains visible.
+
+A Creo sweep or loft also reports this code. Its record classes, parent features, generated
+entities, held sketches, and recipe name record the rows it was read from, so the feature is
+rebuilt without them and needs the same verification. A sweep that holds a sketch which
+neither its section nor its path names stays unprojected.
+
+A sweep or loft whose source states neither a solid nor a surface is written as a solid when
+every saved body is a solid, and reports the Info code
+`design-history/body-form-unstated`, with the feature name as subject. It needs the same
+verification.
 
 The `design-history/construction-unstated` informational note also applies to 3D
 sketches. Its detail is "the source did not state which sketch entities are

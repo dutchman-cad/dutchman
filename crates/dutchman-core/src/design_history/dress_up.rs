@@ -75,9 +75,30 @@ pub(super) fn project(
     if states.next().is_some() {
         return Err("its historical input topology is ambiguous".into());
     }
+    // A Creo pick states its plane and no boundary. A point on the face of the extrude that
+    // made it needs no rebuilt body, so it is tried first, with the plane kept for where no
+    // such point can be picked.
+    let preferred = sole_extrude
+        .filter(|_| by_plane && family == "shell" && feature.starts_with("creo:"))
+        .zip(op.get("removed"))
+        .and_then(|(producer, removed)| {
+            let faces = produced_faces(removed, producer).ok()?;
+            Some((producer, faces))
+        });
+    let producer = producer.or(preferred.as_ref().map(|(producer, _)| *producer));
     let select = |selection: Option<&Value>| {
         if let Some(faces) = by_plane.then(|| carried(selection)).flatten() {
-            return faces;
+            let Some((_, produced)) = &preferred else {
+                return faces;
+            };
+            let mut produced = produced.clone();
+            if let (Ok(carrier), Some(fields)) = (
+                faces,
+                produced.get_mut("value").and_then(Value::as_object_mut),
+            ) {
+                fields.insert("carrier".to_owned(), carrier);
+            }
+            return Ok(produced);
         }
         if family == "shell"
             && producer.is_none()

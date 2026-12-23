@@ -396,6 +396,21 @@ mod budget_tests {
     }
 
     #[test]
+    fn one_original_is_evaluated_once() {
+        let host = Arc::new(Recording::default());
+        let budget = Duration::from_millis(1500);
+        let limited = Arc::new(Budgeted::new(host.clone(), budget));
+        let shared = OneOriginal::new(limited.clone());
+        for candidate in [b"a", b"b"] {
+            shared.measure(candidate, budget, "original").unwrap();
+            shared.measure(candidate, budget, "history").unwrap();
+        }
+        // The original once and each history: a kept answer costs no work.
+        assert_eq!(host.0.lock().unwrap().len(), 3);
+        assert_eq!(limited.refusal(), None);
+    }
+
+    #[test]
     fn engine_calls_share_counted_work_independent_of_delay() {
         for delay in [Duration::ZERO, Duration::from_millis(2)] {
             for _ in 0..4 {
@@ -415,6 +430,58 @@ mod budget_tests {
                 assert_eq!(*host.0.lock().unwrap(), vec![budget; 3]);
             }
         }
+    }
+}
+
+/// The evaluator of one search whose candidates share an original: the first answer to a
+/// measurement labeled `original` answers the later ones, whose archives differ only in the
+/// candidate they carry suppressed.
+#[derive(Debug)]
+pub(crate) struct OneOriginal {
+    evaluator: std::sync::Arc<dyn SolidCraftEvaluator>,
+    original: std::sync::Mutex<Option<Value>>,
+}
+
+impl OneOriginal {
+    pub(crate) fn new(evaluator: std::sync::Arc<dyn SolidCraftEvaluator>) -> Self {
+        Self {
+            evaluator,
+            original: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl SolidCraftEvaluator for OneOriginal {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.evaluator.supports_measured_rollbacks()
+    }
+
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.evaluator.evaluate(design, timeout, label)
+    }
+
+    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        if label != "original" {
+            return self.evaluator.measure(design, timeout, label);
+        }
+        if let Some(kept) = self.original.lock().ok().and_then(|kept| kept.clone()) {
+            return Ok(kept);
+        }
+        let answer = self.evaluator.measure(design, timeout, label)?;
+        if let Ok(mut kept) = self.original.lock() {
+            *kept = Some(answer.clone());
+        }
+        Ok(answer)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.evaluator.run(design, commands, timeout, label)
     }
 }
 

@@ -105,6 +105,16 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/flange-edge-inferred",
+        "Dutchman worked out which edge a flange is on, and its bend position or width where those weren't read, and the result matched the source; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/sheet-side-from-body",
+        "Dutchman read on which side of its sketch a flat sheet lies from the faces of the saved body, because the file doesn't state it; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
         "history/modeled-thread-retained",
         "A modeled thread was kept in the shape but is not an editable thread feature yet.",
         Shown::Yes,
@@ -217,6 +227,38 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "part positions",
         "rest on a stored pose",
         "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/body-form-unstated",
+        "The file doesn't say whether a feature makes a solid or a surface, so Dutchman made a solid, as every saved body is one; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/target-body-inferred",
+        "The file doesn't say which body a feature changes, so Dutchman used the only body there was at that point; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/face-from-producer",
+        "Dutchman worked out which face a shell removes from the feature that made the face, because the file doesn't store the model before that step; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/native-options-unread",
+        "Some of a feature's settings weren't read; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    uncoded(
+        "parameters",
+        "left out, because their kind of value",
+        "Some of the file's parameters weren't carried over, because their kind of value couldn't be read or can't be written; check the formulas that used them.",
+        Shown::Yes,
+    ),
+    uncoded(
+        "history",
+        "kept as numbers",
+        "A value that a parameter drives in the source was written as a plain number, because Dutchman couldn't confirm that the parameter rebuilds the same shape; editing the parameter won't change it.",
         Shown::Yes,
     ),
 ];
@@ -411,6 +453,14 @@ mod tests {
             "1 record",
         );
         assert!(note.shown);
+    }
+
+    #[test]
+    fn a_value_kept_as_a_number_gets_a_sentence() {
+        let message = "2 feature value(s) kept as numbers: not confirmed to rebuild the same \
+                       with the parameter's name";
+        let row = row_for(None, "history", message).map(|row| row.sentence);
+        assert!(row.is_some_and(|sentence| sentence.starts_with("A value that a parameter")));
     }
 
     #[test]

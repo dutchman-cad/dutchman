@@ -77,8 +77,14 @@ pub(super) fn typed(
                 _ => return Err("its flange bend position is not supported yet".into()),
             };
             fields.insert("bend_position".into(), json!(position));
-            if value.get("height_datum").and_then(Value::as_str) == Some("outer_sharp") {
-                fields.insert("height_datum".into(), json!("outer_faces"));
+            match value.get("height_datum").and_then(Value::as_str) {
+                Some("outer_sharp") => {
+                    fields.insert("height_datum".into(), json!("outer_faces"));
+                }
+                Some("inner_sharp") => {
+                    fields.insert("height_datum".into(), json!("inner_faces"));
+                }
+                _ => {}
             }
             let radius = number(value.pointer("/bend/radius"))
                 .or_else(|| defaults.as_ref().and_then(|v| v.1))
@@ -1028,8 +1034,53 @@ fn solidcraft_position(
     }
 }
 
+/// The selection kind of a flange whose edge was not read from the source.
+pub(super) const UNSTATED_EDGE: &str = "unread";
+/// What such a flange's refusals start with. The source may well state the edge.
+pub(super) const UNREAD_EDGE: &str = "its edge was not read from the file";
+/// An edge of the rebuilt base sheet tried for such a flange. Only [`edge_candidates`]
+/// writes it.
+const BASE_EDGE: &str = "rebuilt_base_edge";
+
+/// Every way a flange with an unread edge could stand on the base sheet: along each edge
+/// of its two faces, with each bend position when that is unstated too. Nothing here chooses
+/// among them; the inference measures each.
+pub(super) fn edge_candidates(
+    definition: &Value,
+    ctx: &Context,
+    preceding: &[Value],
+) -> Result<Vec<Value>, String> {
+    let base = base_edges(ctx, preceding, false)?;
+    let positions = match definition.get("bend_position") {
+        Some(position) if !position.is_null() => vec![position.clone()],
+        // A target that can't place the material outside the edge isn't tried with it.
+        _ => ["inside", "at_edge", "material_outside"]
+            .into_iter()
+            .filter(|position| solidcraft_position(Some(position), ctx.target_version).is_ok())
+            .map(|position| json!(position))
+            .collect(),
+    };
+    let mut candidates = Vec::new();
+    for index in 0..2 * base.perimeter {
+        for position in &positions {
+            let mut candidate = definition.clone();
+            let fields = candidate
+                .as_object_mut()
+                .ok_or("its flange construction is malformed")?;
+            fields.insert("edges".into(), json!({"kind": BASE_EDGE, "value": index}));
+            fields.insert("bend_position".into(), position.clone());
+            // An unstated width is tried as the whole edge; a narrower one won't match.
+            fields
+                .entry("width")
+                .or_insert_with(|| json!({"kind": "full_edge"}));
+            candidates.push(candidate);
+        }
+    }
+    Ok(candidates)
+}
+
 /// A flange on a proven perimeter edge of the sole, unchanged rectangular base sheet.
-/// Selection reads only this feature's input state; the final B-rep is never consulted.
+/// Selection reads only this feature's input state, or is a candidate the inference measures.
 pub(super) fn edge_flange(
     feature: &Value,
     definition: &Value,
@@ -1042,24 +1093,45 @@ pub(super) fn edge_flange(
     let stored = (selection.get("kind").and_then(Value::as_str) == Some("stored_edges"))
         .then(|| stored_state(selection))
         .transpose()?;
-    let (state, selected) = match &stored {
-        Some(state) => (
-            state,
-            state
-                .get("edges")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .ok_or("a flange needs one to four resolved input edges")?,
+    let (input, candidate) = match (&stored, selection.get("kind").and_then(Value::as_str)) {
+        (Some(state), _) => (
+            Some((
+                state,
+                state
+                    .get("edges")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .ok_or("a flange needs one to four resolved input edges")?,
+            )),
+            None,
         ),
-        None => selected_edges(feature, selection, ctx)?,
+        // Only the inference picks an edge for such a flange.
+        (None, Some(UNSTATED_EDGE)) => return Err(UNREAD_EDGE.to_owned()),
+        (None, Some(BASE_EDGE)) => (
+            None,
+            selection
+                .get("value")
+                .and_then(Value::as_u64)
+                .and_then(|index| usize::try_from(index).ok()),
+        ),
+        _ => (Some(selected_edges(feature, selection, ctx)?), None),
     };
+    if definition.get("height").is_none_or(Value::is_null) {
+        return Err("its flange height is not given".to_owned());
+    }
     if definition.pointer("/height/kind").and_then(Value::as_str) != Some("distance") {
         return Err("a flange height ending at an object is not supported yet".to_owned());
     }
     let inner = match definition.get("height_datum").and_then(Value::as_str) {
         Some("outer_faces") => false,
         Some("inner_faces") => true,
-        _ => return Err("the faces its flange height is measured from are not given".to_owned()),
+        Some(_) => return Err("its flange height datum is not supported yet".to_owned()),
+        None => {
+            return Err(
+                "the source doesn't state where its flange height is measured from; this is not supported yet"
+                    .to_owned(),
+            )
+        }
     };
     if definition.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
         return Err("a flange spanning only part of its edge is not supported yet".to_owned());
@@ -1108,10 +1180,23 @@ pub(super) fn edge_flange(
     if !outer_height.is_finite() {
         return Err("its flange height is not given".to_owned());
     }
-    let picks: Vec<V3> = prove_picks(&ctx.whole(state), selected, &base)?
-        .into_iter()
-        .map(|pick| pick.point)
-        .collect();
+    let picks: Vec<V3> = match (input, candidate) {
+        (Some((state, selected)), _) => prove_picks(&ctx.whole(state), selected, &base)?
+            .into_iter()
+            .map(|pick| pick.point)
+            .collect(),
+        (None, index) => {
+            let (a, b) = index
+                .filter(|&index| index < 2 * base.perimeter)
+                .and_then(|index| base.edges.get(index))
+                .ok_or("its candidate edge is not on the base sheet")?;
+            let mut middle = *a;
+            for (middle, end) in middle.iter_mut().zip(b) {
+                *middle = (*middle + end) / 2.0;
+            }
+            vec![middle]
+        }
+    };
     if stored.is_some() {
         ctx.topological_replay_required = true;
     }
@@ -1461,6 +1546,128 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
     })
 }
 
+/// Whether the source of the history under way is a Creo file.
+pub(super) fn from_creo(ctx: &Context) -> bool {
+    ctx.source
+        .and_then(|model| model.ir.source.as_ref())
+        .is_some_and(|source| source.format() == "creo")
+}
+
+/// Which side of its sketch a Creo flat sheet that states none lies on, read from the saved
+/// body: `Some(true)` is against the sketch's normal. The sheet must be the first shape, and
+/// the sole saved solid must hold, within the profile's extent, a flat face on the sketch
+/// plane and one a thickness from it, both facing out of the same slab. `None` when the
+/// faces show neither side or both, or anything needed is missing.
+pub(super) fn side_from_body(ctx: &Context, preceding: &[Value], wall: &Value) -> Option<bool> {
+    if !from_creo(ctx) || !preceding.iter().all(super::keeps_bodies) {
+        return None;
+    }
+    let [body] = ctx.arena("bodies") else {
+        return None;
+    };
+    if body.get("kind").and_then(Value::as_str) != Some("solid")
+        || body.get("transform").is_some_and(|t| !t.is_null())
+    {
+        return None;
+    }
+    let sketch_id = wall.get("sketch").and_then(Value::as_u64)?;
+    let sketch = ctx
+        .sketches
+        .values()
+        .find(|sketch| sketch.feature == sketch_id)?;
+    let curves = preceding
+        .iter()
+        .find(|f| f.get("id").and_then(Value::as_u64) == Some(sketch_id))?
+        .pointer("/sketch/curves")?
+        .as_array()?;
+    let ring = profile_ring(sketch, curves, wall.get("profiles")?)?;
+    let rule = wall.get("rule").and_then(Value::as_str)?;
+    let thickness = ctx
+        .sheet_rules
+        .iter()
+        .find(|known| known.name == rule)?
+        .thickness;
+    let mut min = [f64::INFINITY; 2];
+    let mut max = [f64::NEG_INFINITY; 2];
+    for (start, _) in &ring {
+        for ((lo, hi), value) in min.iter_mut().zip(max.iter_mut()).zip(start) {
+            *lo = lo.min(*value);
+            *hi = hi.max(*value);
+        }
+    }
+    let flat: Vec<(f64, f64)> = ctx
+        .arena("faces")
+        .iter()
+        .filter_map(|face| face_over(ctx, face, sketch, (min, max)))
+        .collect();
+    let holds = |height: f64, facing: f64| {
+        flat.iter()
+            .any(|&(at, toward)| (at - height).abs() <= ON_FACE && toward * facing > 0.0)
+    };
+    let along = holds(0.0, -1.0) && holds(thickness, 1.0);
+    let against = holds(0.0, 1.0) && holds(-thickness, -1.0);
+    (along != against).then_some(against)
+}
+
+/// Distance (mm) within which a saved vertex or face lies where the sheet puts it.
+const ON_FACE: f64 = 1e-6;
+
+/// A flat face parallel to `sketch` whose every vertex lies within the extent of the
+/// profile: its height over the sketch plane, and whether it faces along the normal (1) or
+/// against it (-1).
+fn face_over(
+    ctx: &Context,
+    face: &Value,
+    sketch: &super::sketch::Mapped,
+    (min, max): (P2, P2),
+) -> Option<(f64, f64)> {
+    let surface = ctx.row("surfaces", face.get("surface")?.as_str()?)?;
+    let geometry = surface.pointer("/geometry/value")?;
+    if geometry.get("kind")?.as_str()? != "plane" {
+        return None;
+    }
+    let normal = super::sketch::unit(v3(geometry.get("normal"))?)?;
+    let parallel = dot(normal, sketch.normal);
+    if (parallel.abs() - 1.0).abs() > 1e-9 {
+        return None;
+    }
+    let toward = match face.get("sense")?.as_str()? {
+        "forward" => parallel.signum(),
+        "reversed" => -parallel.signum(),
+        _ => return None,
+    };
+    let height = dot(
+        difference(v3(geometry.get("origin"))?, sketch.origin),
+        sketch.normal,
+    );
+    let [u_min, v_min] = min;
+    let [u_max, v_max] = max;
+    let mut vertices = 0usize;
+    for lp in super::cap::face_loops(face) {
+        let coedges = ctx.row("loops", lp)?.pointer("/boundary/coedges")?;
+        for coedge in coedges.as_array()? {
+            let coedge = ctx.row("coedges", coedge.as_str()?)?;
+            let edge = ctx.row("edges", coedge.get("edge")?.as_str()?)?;
+            for end in ["start", "end"] {
+                let vertex = ctx.row("vertices", edge.get("ends")?.get(end)?.as_str()?)?;
+                let point = ctx.row("points", vertex.get("point")?.as_str()?)?;
+                let at = difference(v3(point.get("position"))?, sketch.origin);
+                let (u, v) = (dot(at, sketch.x_dir), dot(at, sketch.y_dir));
+                if u < u_min - ON_FACE
+                    || u > u_max + ON_FACE
+                    || v < v_min - ON_FACE
+                    || v > v_max + ON_FACE
+                    || (dot(at, sketch.normal) - height).abs() > ON_FACE
+                {
+                    return None;
+                }
+                vertices = vertices.saturating_add(1);
+            }
+        }
+    }
+    (vertices >= 3).then_some((height, toward))
+}
+
 /// The far edges of the edge flanges earlier mapped features built: a next flange
 /// may attach to one of these tips when the source history stacks flanges.
 fn tip_edges(
@@ -1545,11 +1752,9 @@ fn rectangular_ring(
     curves: &[Value],
     reason: &str,
 ) -> Result<Vec<(P2, P2)>, String> {
-    if curves.len() != 4
-        || curves
-            .iter()
-            .any(|c| c.get("construction").and_then(Value::as_bool) == Some(true))
-    {
+    let construction =
+        |curve: &Value| curve.get("construction").and_then(Value::as_bool) == Some(true);
+    if curves.iter().filter(|curve| !construction(curve)).count() != 4 {
         return Err(reason.to_owned());
     }
     let mut lines = Vec::new();
@@ -1557,6 +1762,9 @@ fn rectangular_ring(
         let Shape::Curve(curve) = shape else {
             continue;
         };
+        if curves.get(curve.index).is_some_and(construction) {
+            continue;
+        }
         if curve.kind != "line" {
             return Err(reason.to_owned());
         }
@@ -2386,6 +2594,125 @@ mod tests {
             .unwrap_err()
             .contains("closed profile"));
     }
+
+    /// A saved solid of square faces parallel to XY, each `(height, sense, corner)` with
+    /// its lowest corner at `corner` and 5 mm sides.
+    fn saved_body(faces: &[(f64, &str, f64)]) -> Value {
+        let mut arenas: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        for (f, &(height, sense, corner)) in faces.iter().enumerate() {
+            let mut coedges = Vec::new();
+            let square = [[0.0, 0.0], [5.0, 0.0], [5.0, 5.0], [0.0, 5.0]];
+            for (i, [u, v]) in square.into_iter().enumerate() {
+                let id = format!("{f}.{i}");
+                let next = format!("{f}.{}", (i + 1) % 4);
+                arenas.entry("points").or_default().push(json!({"id": id,
+                    "position": {"x": corner + u, "y": corner + v, "z": height}}));
+                arenas
+                    .entry("vertices")
+                    .or_default()
+                    .push(json!({"id": id, "point": id}));
+                arenas
+                    .entry("edges")
+                    .or_default()
+                    .push(json!({"id": id, "ends": {"start": id, "end": next}}));
+                arenas
+                    .entry("coedges")
+                    .or_default()
+                    .push(json!({"id": id, "edge": id}));
+                coedges.push(id);
+            }
+            let id = f.to_string();
+            arenas
+                .entry("loops")
+                .or_default()
+                .push(json!({"id": id, "boundary": {"coedges": coedges}}));
+            arenas
+                .entry("surfaces")
+                .or_default()
+                .push(json!({"id": id, "geometry": {
+                "kind": "solved", "value": {"kind": "plane",
+                "origin": {"x": 0.0, "y": 0.0, "z": height},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0}}}}));
+            arenas
+                .entry("faces")
+                .or_default()
+                .push(json!({"id": id, "surface": id,
+                "sense": sense, "loops": {"kind": "classified", "outer": id}}));
+        }
+        arenas.insert("bodies", vec![json!({"id": "b", "kind": "solid"})]);
+        json!(arenas)
+    }
+
+    /// The side read for a 2 mm sheet on a 20 by 15 rectangle, from `body`.
+    fn side(format: &str, body: &Value, before: Option<Value>) -> Option<bool> {
+        let source = crate::testing::from_format(format);
+        let mut ctx = Context::testing(body);
+        ctx.source = Some(&source);
+        let mut mapped = sketch();
+        mapped.points = [[0.0, 0.0], [20.0, 0.0], [20.0, 15.0], [0.0, 15.0]]
+            .into_iter()
+            .enumerate()
+            .map(|(index, point)| (format!("p{index}"), point))
+            .collect();
+        mapped.shapes = [(0, 1), (1, 2), (2, 3), (3, 0)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (a, b))| (format!("e{index}"), line(index, a, b)))
+            .collect();
+        ctx.sketches.insert("s".to_owned(), mapped);
+        let rule = ctx.sheet_rule(2.0);
+        let curves: Vec<_> = (1..5)
+            .map(|i| json!({"id": format!("l{i}"), "construction": false}))
+            .collect();
+        let mut preceding = vec![json!({"id": 7, "type": "sketch", "sketch": {"curves": curves}})];
+        preceding.extend(before);
+        let wall = json!({"type": "sheet_base", "sketch": 7, "profiles": {"type": "all"},
+            "rule": rule});
+        side_from_body(&ctx, &preceding, &wall)
+    }
+
+    #[test]
+    fn a_creo_sheet_takes_its_side_from_the_saved_faces() {
+        let along = saved_body(&[(0.0, "reversed", 0.0), (2.0, "forward", 0.0)]);
+        assert_eq!(side("creo", &along, None), Some(false));
+        let against = saved_body(&[(0.0, "forward", 0.0), (-2.0, "reversed", 0.0)]);
+        assert_eq!(side("creo", &against, None), Some(true));
+        // A flange's tip, higher up, changes nothing.
+        let flanged = saved_body(&[
+            (0.0, "reversed", 0.0),
+            (2.0, "forward", 0.0),
+            (20.0, "forward", 0.0),
+        ]);
+        assert_eq!(side("creo", &flanged, None), Some(false));
+    }
+
+    #[test]
+    fn a_sheet_whose_saved_faces_do_not_show_one_side_keeps_it_unread() {
+        let along = saved_body(&[(0.0, "reversed", 0.0), (2.0, "forward", 0.0)]);
+        assert_eq!(side("sldprt", &along, None), None);
+        let earlier = json!({"id": 8, "type": "extrude"});
+        assert_eq!(side("creo", &along, Some(earlier)), None);
+        let mut two = along.clone();
+        two["bodies"] = json!([{"id": "a", "kind": "solid"}, {"id": "b", "kind": "solid"}]);
+        assert_eq!(side("creo", &two, None), None);
+        for faces in [
+            // One face alone.
+            vec![(0.0, "reversed", 0.0)],
+            // The other face is not a thickness away.
+            vec![(0.0, "reversed", 0.0), (3.0, "forward", 0.0)],
+            // It reaches past the profile.
+            vec![(0.0, "reversed", 0.0), (2.0, "forward", 18.0)],
+            // Both sides hold a slab.
+            vec![
+                (0.0, "reversed", 0.0),
+                (2.0, "forward", 0.0),
+                (0.0, "forward", 0.0),
+                (-2.0, "reversed", 0.0),
+            ],
+        ] {
+            assert_eq!(side("creo", &saved_body(&faces), None), None, "{faces:?}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2577,6 +2904,22 @@ mod typed_tests {
                 .unwrap_err()
                 .contains("relief")
         );
+    }
+
+    #[test]
+    fn a_typed_flange_names_both_height_datums() {
+        let model = json!({});
+        for datum in ["inner_sharp", "outer_sharp"] {
+            let mut ctx = Context::new(&model);
+            let flange = json!({"kind": {"kind": "flange", "value": {
+                "edges": {"kind": BASE_EDGE, "value": 0},
+                "height": {"kind": "distance"}, "height_datum": datum,
+                "position": "material_inside",
+                "bend": {"radius": 2.0, "radius_side": "inside"}}}});
+            // The refusal after the datum's: no width is stated.
+            let refused = typed(&json!({}), &flange, &mut ctx, &[]).err().unwrap();
+            assert!(refused.contains("part of its edge"), "{datum}: {refused}");
+        }
     }
 
     #[test]
