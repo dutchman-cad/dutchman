@@ -20296,6 +20296,69 @@ fn a_revolve_of_a_historical_face_waits_for_the_replay_that_proves_the_face() {
     }
 }
 
+/// Cuts round holes of 1 mm radius at `centers` into the picked top face of `model`.
+fn with_face_holes(model: Model, centers: &[(f64, f64)]) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let state = &mut wire["model"]["feature_input_topologies"][0];
+    for (k, (x, y)) in centers.iter().enumerate() {
+        let edge = format!("test:face:historical-edge#hole{k}");
+        let wall = format!("test:face:historical-face#hole{k}");
+        let point = |dx: f64| json!({"x": x + dx, "y": y, "z": 10.0});
+        state["edges"].as_array_mut().unwrap().push(json!(edge));
+        state["faces"].as_array_mut().unwrap().push(json!(wall));
+        state["edge_geometry"].as_array_mut().unwrap().push(json!({
+            "edge": edge, "interior": point(-1.0), "start": point(1.0), "end": point(1.0),
+            "supports": [], "tangent": {"x": 0.0, "y": -1.0, "z": 0.0},
+            "faces": ["test:face:historical-face#target", wall],
+        }));
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_face_with_holes_is_refused_as_a_profile() {
+    let full = json!({"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::TAU}});
+    let one = [(5.0, 5.0)];
+    let two = [(3.0, 5.0), (7.0, 5.0)];
+    for op in ["new_body", "join", "cut"] {
+        let extrude = || face_extrude(true, |definition| definition["op"] = json!(op));
+        let revolve = || {
+            face_extrude(true, |definition| {
+                let profile = definition["profile"]["value"].clone();
+                *definition = json!({"kind": "revolve", "value": {"construction": {"kind": "resolved", "value": {
+                    "profile": profile,
+                    "axis": {"origin": {"x": 0.0, "y": -5.0, "z": 10.0}, "direction": {"x": 1.0, "y": 0.0, "z": 0.0}},
+                    "extent": full,
+                }}, "op": op}});
+            })
+        };
+        for (model, holes) in [
+            (extrude(), &one[..]),
+            (extrude(), &two[..]),
+            (revolve(), &one[..]),
+            (revolve(), &two[..]),
+        ] {
+            let (document, report) = convert(
+                &with_face_holes(model, holes),
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            let line = history_line(&report);
+            assert!(
+                line.contains("its profile is a face with a hole"),
+                "{op}: {line}"
+            );
+            assert!(!document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature["name"] == "Face extrude"));
+        }
+    }
+}
+
 #[test]
 fn a_one_sided_partial_revolve_of_a_face_across_its_axis_is_refused() {
     let partial = json!({"kind": "one_sided", "termination": {"kind": "angle", "angle": 1.0}});
