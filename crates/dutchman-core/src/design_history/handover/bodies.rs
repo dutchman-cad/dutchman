@@ -118,9 +118,14 @@ pub(super) fn move_bodies(
                 .flatten()
                 .find(|step| kind(step) == Some("rotate"))
                 .and_then(|step| payload(step).get("angle"));
+            let (Some(through), Some(direction)) = (
+                turn.get("origin").and_then(vector),
+                turn.get("direction").and_then(vector),
+            ) else {
+                return Err("the axis it turns about is not resolved".to_owned());
+            };
             json!({"kind": "rotate",
-                "axis": {"through": turn.get("origin").and_then(vector),
-                    "direction": turn.get("direction").and_then(vector)},
+                "axis": {"through": through, "direction": direction},
                 "angle": source.dimension(angle, "rad", stated)})
         }
         None => json!({"kind": "translate", "by": by}),
@@ -162,6 +167,7 @@ pub(super) fn delete_bodies(source: &Source<'_>, id: &str, raw: &Value) -> Resul
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::super::super::Plan;
     use super::*;
@@ -316,6 +322,10 @@ mod tests {
         let why =
             with_source(&plan, |source| move_bodies(source, "step", &shifted, &raw)).unwrap_err();
         assert!(why.contains("turns and shifts"), "{why}");
+        let row = json!({"copies":0,"translation":{"x":0.0,"y":0.0,"z":0.0},
+            "rotation":{"angle":1.5,"origin":{"x":0.0,"y":0.0,"z":0.0}}});
+        let why = with_source(&plan, |source| move_bodies(source, "step", &row, &raw)).unwrap_err();
+        assert!(why.contains("axis"), "{why}");
     }
 
     fn deleting(retain: Option<Value>) -> (Plan, Value) {
