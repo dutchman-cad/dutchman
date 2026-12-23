@@ -121,15 +121,36 @@ fn a_step_that_can_change_a_solid_still_stops() {
     for operation in [
         native("test:surface"),
         native_construction(false),
-        offset(json!({"kind": "move"})),
         offset(json!({"kind": "copy", "solid": "if_closed"})),
         offset(json!({"kind": "copy", "boolean": {"kind": "apply", "op": {"kind": "join"}}})),
     ] {
         let ir = part(vec![feature(2, "Surface", operation.clone())], blind(2.0));
         let (_, _, report) = projected(&ir);
         assert!(notes(&report).is_empty(), "{operation}");
-        assert_eq!(stops(&report)[0].0, "Surface", "{operation}");
+        assert_eq!(
+            stops(&report).first().map(|stop| stop.0.as_str()),
+            Some("Surface"),
+            "{operation}"
+        );
     }
+}
+
+/// An offset of the solid's own faces keeps its type. With faces that are not resolved, its row
+/// says so, and the writer stops there.
+#[test]
+fn an_offset_of_unread_faces_is_handed_on_as_unresolved() {
+    let ir = part(
+        vec![feature(2, "Surface", offset(json!({"kind": "move"})))],
+        blind(2.0),
+    );
+    let (kinds, rows, report) = projected(&ir);
+    assert!(notes(&report).is_empty());
+    assert_eq!(kind_of(&kinds, "Surface"), "move_face");
+    let surface = rows.iter().find(|row| row["name"] == "Surface").unwrap();
+    assert_eq!(
+        surface["definition"]["value"]["value"]["faces"]["kind"],
+        "unresolved"
+    );
 }
 
 #[test]
