@@ -592,7 +592,7 @@ its wires; one given by native selection records is reported and keeps the origi
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
 sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
 may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.45
-or newer. Guide rails, surface sweeps and 3D sketches across several sketches keep the original geometry.
+or newer. Guide rails, surface sweeps, and 3D sketches across several sketches keep the original geometry.
 Taper, explicit right or round corners,
 changing sections, tangent-path extension, and post-sweep simplification keep the original
 geometry and report the unsupported option. Twist, end scale, and the supported orientations
@@ -606,7 +606,7 @@ setting, also when it cuts or scales.
 
 Loft settings that state the plain loft keep the loft editable: trimming at the end sections,
 a position-only or default section condition, and smoothing that is off. A surface style,
-rebuild, reversed or chosen section start, condition that shapes the surface at a section,
+rebuild, reversed section start, chosen section start, condition that shapes the surface at a section,
 point end, or guide rail, chosen section coupling, and spine are not mapped yet; each is
 named in the report.
 

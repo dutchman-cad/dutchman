@@ -193,7 +193,7 @@ fn unchanged_final(
             && op.get("value").is_some_and(super::ops::is_imported_solid);
         if !adds_only(op) && !is_imported(op) && !stored {
             return Err(refuse(
-                "a later feature may modify, consume, split or pattern the imported body",
+                "a later feature may modify, consume, split, or pattern the imported body",
             ));
         }
         let mut made = outputs(states, next);

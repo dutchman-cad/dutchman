@@ -7,7 +7,7 @@ The legacy reader also reads a Part Studio bundle whose history states an option
 leaves out of a step that changes its shape: a flat-pattern extrude, smooth fillet corners, or a revolve end
 that isn’t blind. The codec’s typed source history remains available for diagnosis and inspection
 while the legacy history drives conversion.
-In a Part Studio bundle, incomplete rollback evidence and unsupported history operands keep the
+A Part Studio bundle with incomplete rollback evidence or unsupported history operands keeps the
 codec's history.
 A feature with a named missing-evidence diagnostic stops editable replay at that feature;
 earlier features remain editable. An unscoped diagnostic alone does not stop history.

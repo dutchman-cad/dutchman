@@ -405,7 +405,7 @@ fn parameter_step(feature: &str, plan: &Plan) -> Projection {
         .iter()
         .position(|id| id == feature)
         .and_then(|position| u64::try_from(position).ok());
-    let parameters: Vec<_> = super::json::rows(&plan.design, "parameters")
+    let parameters: Vec<_> = super::json::rows(plan.design, "parameters")
         .filter(|row| text(row, "scope") == Some(scope.definition.as_str()))
         .collect();
     // A variable of the scope carries the assigning feature's id and no owner. Its position is
