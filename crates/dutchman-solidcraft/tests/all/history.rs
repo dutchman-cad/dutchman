@@ -44089,7 +44089,23 @@ fn unstated_shell() -> Model {
 struct ShellDirectionEvaluator {
     matching: Vec<&'static str>,
     unavailable: bool,
+    /// Matches in volume, area, and box, with its surface 1 mm off the source's.
+    off_surface: Option<&'static str>,
     directions: std::sync::Mutex<Vec<String>>,
+}
+
+/// The direction of the live shell in a written design.
+fn live_shell_direction(design: &[u8]) -> Option<String> {
+    let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "shell" && f["suppressed"] != true)
+        .and_then(|f| f["direction"].as_str())
+        .map(str::to_owned)
 }
 
 impl dutchman_solidcraft::SolidCraftEvaluator for ShellDirectionEvaluator {
@@ -44099,15 +44115,8 @@ impl dutchman_solidcraft::SolidCraftEvaluator for ShellDirectionEvaluator {
         timeout: std::time::Duration,
         label: &str,
     ) -> Result<Value, String> {
-        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
-        let document: Value =
-            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
-        let direction = document["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|f| f["type"] == "shell" && f["suppressed"] != true)
-            .and_then(|f| f["direction"].as_str());
+        let direction = live_shell_direction(design);
+        let direction = direction.as_deref();
         if let Some(direction) = direction {
             self.directions.lock().unwrap().push(direction.to_owned());
             if self.unavailable && direction == "outside" {
@@ -44132,7 +44141,18 @@ impl dutchman_solidcraft::SolidCraftEvaluator for ShellDirectionEvaluator {
             .iter()
             .any(|c| c["command"] == "inspect.compare" || c["command"] == "timeline.suppress")
         {
-            MeasuringEvaluator::default().run(design, commands, timeout, label)
+            let mut results =
+                MeasuringEvaluator::default().run(design, commands, timeout, label)?;
+            if self.off_surface.is_some()
+                && live_shell_direction(design).as_deref() == self.off_surface
+            {
+                for result in &mut results {
+                    if let Some(max) = result.pointer_mut("/deviation/max_mm") {
+                        *max = json!(1.0);
+                    }
+                }
+            }
+            Ok(results)
         } else {
             RecordedEvaluator::default().run(design, commands, timeout, label)
         }
@@ -44151,6 +44171,7 @@ fn shells_infer_only_a_unique_measured_direction() {
         let host = std::sync::Arc::new(ShellDirectionEvaluator {
             matching: matching.clone(),
             unavailable: false,
+            off_surface: None,
             directions: Default::default(),
         });
         let (document, report) = convert(
@@ -44216,6 +44237,7 @@ fn shells_stop_when_direction_cannot_be_checked() {
         SolidCraftWriter::new().evaluator(std::sync::Arc::new(ShellDirectionEvaluator {
             matching: vec!["inside"],
             unavailable: true,
+            off_surface: None,
             directions: Default::default(),
         })),
     ] {
@@ -44239,6 +44261,116 @@ fn shells_stop_when_direction_cannot_be_checked() {
             .iter()
             .all(|f| f.inferred.is_none()));
     }
+}
+
+/// Both directions match in volume, area, and box; only the surfaces tell them apart.
+#[test]
+fn a_shell_direction_whose_surface_differs_is_not_a_match() {
+    let _integration_test = crate::parallel_test();
+    for (matching, off, kept) in [
+        (vec!["inside", "outside"], "outside", Some("inside")),
+        (vec!["inside", "outside"], "inside", Some("outside")),
+        (vec!["inside"], "inside", None),
+    ] {
+        let (document, report) = convert(
+            &unstated_shell(),
+            &SolidCraftWriter::new()
+                .target_version(Some("0.69.0".parse().unwrap()))
+                .evaluator(std::sync::Arc::new(ShellDirectionEvaluator {
+                    matching,
+                    unavailable: false,
+                    off_surface: Some(off),
+                    directions: Default::default(),
+                })),
+        );
+        let written = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "shell")
+            .map(|f| f["direction"].as_str().unwrap());
+        assert_eq!(written, kept, "{report:?}");
+    }
+}
+
+#[test]
+fn an_older_target_names_the_release_an_unstated_shell_direction_needs() {
+    let _integration_test = crate::parallel_test();
+    let host = std::sync::Arc::new(ShellDirectionEvaluator {
+        matching: vec!["inside"],
+        unavailable: false,
+        off_surface: None,
+        directions: Default::default(),
+    });
+    let (document, report) = convert(
+        &unstated_shell(),
+        &SolidCraftWriter::new()
+            .target_version(Some("0.54.0".parse().unwrap()))
+            .evaluator(host.clone()),
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "shell"));
+    assert!(
+        history_line(&report).contains("needs SolidCraft 0.69 or newer"),
+        "{report:?}"
+    );
+    assert!(host.directions.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_unstated_shell_direction_is_listed_as_needing_solidcrafts_check() {
+    let _integration_test = crate::parallel_test();
+    let verdict = |model: &Model| {
+        SolidCraftWriter::new().verdicts(model)[0]
+            .features
+            .iter()
+            .find(|f| f.outcome.kind == "shell")
+            .unwrap()
+            .verdict
+    };
+    let unstated = verdict(&unstated_shell());
+    assert!(
+        matches!(unstated, dutchman_solidcraft::Verdict::NeedsCheck(why)
+            if why.contains("direction is not stated")),
+        "{unstated:?}"
+    );
+    assert_eq!(
+        verdict(&historical_shell(false)),
+        dutchman_solidcraft::Verdict::Mapped
+    );
+}
+
+#[test]
+fn an_unstated_shell_that_does_not_map_keeps_its_own_reason() {
+    let _integration_test = crate::parallel_test();
+    let model = unstated_shell();
+    let mut wire = unshared_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["thickness"] = json!(0.0);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..model
+    };
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .target_version(Some("0.69.0".parse().unwrap()))
+            .evaluator(std::sync::Arc::new(ShellDirectionEvaluator {
+                matching: vec!["inside"],
+                unavailable: false,
+                off_surface: None,
+                directions: Default::default(),
+            })),
+    );
+    let outcome = report.outcome().unwrap();
+    let shell = outcome.features.iter().find(|f| f.kind == "shell").unwrap();
+    assert_eq!(
+        shell.reason.as_deref(),
+        Some("its shell thickness is not resolved"),
+        "{report:?}"
+    );
 }
 
 // Synthetic boxes from cadmpeg's public cube example, placed by body transforms.

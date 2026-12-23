@@ -23,6 +23,8 @@ const BLEND: &str = "its input edges are found on SolidCraft's replay of the his
                      while converting";
 const NEXT_END: &str = "it ends at the next face and is written as a cut through everything; \
                         SolidCraft's check confirms the result while converting";
+const SHELL_DIRECTION: &str = "its direction is not stated in the file; SolidCraft's check picks \
+                               it while converting";
 const PROFILE: &str = "its profile region is not checked against the source; SolidCraft's check \
                        of the converted history compares the result";
 
@@ -71,6 +73,7 @@ pub struct PartVerdicts<'a> {
 #[derive(Default)]
 struct AcceptEvery {
     inferred: Vec<u64>,
+    shells: Vec<u64>,
 }
 
 impl history::infer::Host for AcceptEvery {
@@ -85,13 +88,17 @@ impl history::infer::Host for AcceptEvery {
         _: bool,
         _: bool,
     ) -> history::infer::Fit {
-        if let Some(id) = prefix
-            .features
-            .last()
-            .and_then(|feature| feature.get("id"))
-            .and_then(Value::as_u64)
-        {
-            self.inferred.push(id);
+        let last = prefix.features.last();
+        let text = |key: &str| last.and_then(|f| f.get(key)).and_then(Value::as_str);
+        let id = last.and_then(|f| f.get("id")).and_then(Value::as_u64);
+        if text("type") == Some("shell") && text("direction").is_some() {
+            // Only one direction may match, so stand in for it with inward.
+            if text("direction") == Some("outside") {
+                return history::infer::Fit::Differs("planned as inward".to_owned());
+            }
+            self.shells.extend(id);
+        } else {
+            self.inferred.extend(id);
         }
         history::infer::Fit::Matches(history::infer::Measure {
             against: dutchman_core::InferredAgainst::OriginalShape,
@@ -239,6 +246,7 @@ impl SolidCraftWriter {
             None,
         );
         let inferred = host.inferred;
+        let shells = host.shells;
         let mut checks: BTreeMap<usize, &'static str> = BTreeMap::new();
         if let Ok(history) = &mapping.result {
             for pending in &history.blends {
@@ -257,6 +265,11 @@ impl SolidCraftWriter {
             for id in history.next_ends.keys() {
                 if let Some(&row) = history.sources.get(id) {
                     checks.insert(row, NEXT_END);
+                }
+            }
+            for id in &shells {
+                if let Some(&row) = history.sources.get(id) {
+                    checks.insert(row, SHELL_DIRECTION);
                 }
             }
             for id in &inferred {
