@@ -1187,6 +1187,92 @@ fn an_unread_join_takes_the_only_body_and_says_so() {
     assert!(inferred(&report));
 }
 
+#[test]
+fn a_creo_history_with_unread_targets_keeps_every_step() {
+    let active = |key: u32, name: &str, operation: Value| {
+        let mut row = feature(key, name, operation);
+        row["suppressed"] = lit(json!(false));
+        row
+    };
+    let unread =
+        || json!({"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "unread"}});
+    let built = |sketch: u32, length: f64, reversed: bool, boolean: Value| {
+        let mut row = extrude(sketch, Some(blind(length)), boolean);
+        row["value"]["direction"]["reversed"] = lit(json!(reversed));
+        // No Creo step says whether it makes a solid.
+        row["value"]["output"]
+            .as_object_mut()
+            .unwrap()
+            .remove("body");
+        row
+    };
+    let apply = |op: &str| json!({"kind": "apply", "op": {"kind": op}, "targets": unread()});
+    let drilled = |at: [f64; 3]| {
+        hole(bore(1.5), |hole| {
+            hole["positions"] = json!({"kind": "placed", "value": [{"inputs": [], "after": [],
+                "resolved_in": {}, "resolved": xyz(at)}]});
+            hole["targets"] = unread();
+        })
+    };
+    let ir = design_only(
+        vec![
+            active(1, "Plate", built(1, 7.0, true, new_body())),
+            active(2, "Boss", built(2, 3.0, false, apply("join"))),
+            active(3, "First", drilled([2.0, 3.0, 3.0])),
+            active(4, "Second", drilled([8.0, 3.0, 3.0])),
+            active(5, "Slot", built(5, 2.0, true, apply("cut"))),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(5, 5),
+        ],
+        None,
+    );
+    let steps = |source: &str| {
+        let wire = crate::ir_wire::to_value(&ir).unwrap().to_string();
+        let wire = wire.replace("test:design:feature#", source);
+        let ir = crate::ir_wire::from_str(&wire).unwrap();
+        let mut report = Report::default();
+        let (rows, _) = super::super::project(&ir, &mut report).unwrap();
+        let steps: Vec<_> = ["Plate", "Boss", "First", "Second", "Slot"]
+            .iter()
+            .map(|name| {
+                let rows = rows["features"].as_array().unwrap();
+                let row = rows.iter().find(|row| row["name"] == *name).unwrap();
+                row["definition"]["value"].clone()
+            })
+            .collect();
+        (steps, report)
+    };
+    let (creo, report) = steps("creo:model:feature#");
+    let kinds: Vec<_> = creo
+        .iter()
+        .map(|row| row["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["extrude", "extrude", "hole", "hole", "extrude"],
+        "{:?}",
+        report.losses()
+    );
+    let reversed = json!({"kind": "reversed_profile_normal"});
+    assert_eq!(creo[0]["value"]["direction"], reversed);
+    assert_eq!(creo[1]["value"]["op"], "join");
+    assert_eq!(creo[4]["value"]["op"], "cut");
+    assert_eq!(creo[4]["value"]["direction"], reversed);
+    for name in ["Boss", "First", "Second", "Slot"] {
+        assert!(
+            report.losses().iter().any(|loss| loss.subject == name
+                && loss.code.as_deref() == Some(super::super::CODE_INFERRED_TARGET)),
+            "{name}"
+        );
+    }
+    // Another source's cut can meet two bodies there.
+    let (other, _) = steps("synthetic:model:feature#");
+    assert_eq!(other[4]["kind"], "native");
+}
+
 /// A Creo entry pick: a generated face with the plane it lies on.
 fn entry_start(normal: [f64; 3]) -> Value {
     json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
