@@ -323,6 +323,61 @@ fn a_native_face_pick_is_a_loft_face_section() {
 }
 
 #[test]
+fn face_sections_require_input_membership_and_preserve_the_checkpoint() {
+    let doc = document();
+    let mut plan = Plan::new(&doc["design"]).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"checkpoint","input_of":"loft","faces":["test:brep:face#1"]})];
+    let projected = Sketches::new(&doc["design"]);
+    let faces = |selection: &Value| super::super::body::historical(Some(selection), "loft", &plan);
+    let selections = Selections {
+        input_after: None,
+        own: &[],
+        profile: &|_| Err("this document has no mapped profile".to_owned()),
+        faces: &faces,
+        projected: &projected,
+        sketches: &BTreeMap::new(),
+        entities: &BTreeMap::new(),
+        positions: &BTreeMap::new(),
+        consumer: 2,
+    };
+    // The target names the producer; the resolved identity is the face.
+    let mut pick = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"entity","value":{"kind":"generated","value":{
+            "kind":"face","feature":"test:design:feature#1","index":0}}},
+        "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+    let section = selections.selection(&pick, false).unwrap();
+    assert_eq!(section["kind"], "historical_faces");
+    assert_eq!(section["value"]["state"], "checkpoint");
+    assert_eq!(section["value"]["faces"], json!(["test:brep:face#1"]));
+    pick["picks"]["value"][0]["resolved"][0]["value"] = json!("test:brep:face#2");
+    let refusal = selections.selection(&pick, false).unwrap_err();
+    assert!(
+        refusal.contains("not resolved in its input topology"),
+        "{refusal}"
+    );
+    // A held face is still refused when it is picked in another state.
+    pick["picks"]["value"][0]["resolved"][0]["value"] = json!("test:brep:face#1");
+    pick["at"]["kind"] = json!("output");
+    let refusal = selections.selection(&pick, false).unwrap_err();
+    assert!(
+        refusal.contains("not selected in its input state"),
+        "{refusal}"
+    );
+    // The design has no pick target that is a face itself, so one is refused, held or not.
+    for face in ["test:brep:face#1", "test:brep:face#2"] {
+        let bare = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"face","value":face}}]}});
+        assert!(
+            serde_json::from_value::<cadmpeg_ir::design::selection::OrderedSelection>(bare.clone())
+                .is_err()
+        );
+        let refusal = selections.selection(&bare, false).unwrap_err();
+        assert!(refusal.contains("pick of kind face"), "{refusal}");
+    }
+}
+
+#[test]
 fn unresolved_selection_kinds_have_distinct_stops() {
     let cases = [
         (
