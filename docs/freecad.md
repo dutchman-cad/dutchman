@@ -64,18 +64,22 @@ container.
   feature of a Body cannot be told from another Body's (a Boolean or a sketch used by two
   Bodies), the report names it as a warning and that Body stays as stored, without its
   history. Sketches and datums no feature uses are named in the report too.
-- **Assembly3 and Assembly4 files** keep their component tree: each part is one component,
-  used wherever the file places it, with its nesting, name, and position. An Assembly3
-  assembly becomes a component that holds the parts it lists, and its own list of visible parts
-  decides which are hidden. Both add-ons hide the original of a part and show links to it; a
-  hidden original that a link places isn't placed a second time. Folders and settings objects
-  hold no shape, so they aren't written as components. A linked file that isn't there is
-  named, as above. If Assembly3 containers can't be followed (one holds itself, has a
-  placement we can't read, lists too much, or stores a shape of its own beside its parts), the report says
-  why, and the parts convert without the containers' placements.
+- **Assembly3 and Assembly4 files** can keep their component tree: each part is one component,
+  used wherever the file places it, with its nesting, name, and position. We have no file saved
+  by either add-on: this support is tested on documents we made ourselves. An Assembly3 assembly
+  is recognized when it lists only its lists of parts, constraints, and elements, at least two of
+  them. It becomes a component that holds its parts, and its own list of visible parts decides
+  which are hidden. A hidden original that a link places isn't placed a second time. Folders and
+  settings objects hold no shape, so they aren't written as components. A linked file that isn't
+  there is named, as above.
+  The document converts as it would without this support, and the report names the object and
+  why, when an assembly or something in it can't be followed: an object lists others as a
+  container does but isn't recognized, a container holds itself, has a placement we can't read,
+  or lists too much, or a container stores a shape of its own beside its parts. Ordinary
+  documents, such as one with a Draft link array, aren't affected.
   An Assembly4 attachment becomes a rigid joint when both coordinate systems are in the file
-  and they put the part exactly where it is stored. Any other attachment is named, and the
-  part stays where it is stored.
+  and they put the part exactly where it is stored. Any other attachment is named, as is one
+  whose part isn't written as a component, and the part stays where it is stored.
 - **Grounded joints** hold their part fixed to the design where it is stored, as a rigid
   joint to the design; the assembly's revolute and slider joints keep their motion.
   Grounding recorded on an occurrence's CADIR v11 design state uses that same mapping.

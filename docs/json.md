@@ -3217,7 +3217,7 @@ the subject. They describe omitted relationships, even when stored geometry conv
 | `freecad/sketch-reference` | Associative external geometry or carbon-copy sketch references. |
 | `freecad/spreadsheet-layout` | Spreadsheet grid, formatting, and text cells; numeric parameters can still convert. |
 | `freecad/expression-binding` | Source bindings the decoder does not resolve; supported formulas and saved scalar values can still convert. |
-| `freecad/assembly-workbench` | An Assembly3 constraint, solver data, or an Assembly4 attachment that isn't written as a rigid joint, once per object; the parts keep their stored placements. With severity `Degraded` and subject `assembly`: Assembly3 containers that could not be followed, and why. |
+| `freecad/assembly-workbench` | An Assembly3 constraint, solver data, or an Assembly4 attachment that isn't written as a rigid joint, once per object; the parts keep their stored placements. With severity `Degraded`: an object that lists others as a container does but isn't recognized, or, with subject `assembly`, why the add-on's structure was not applied. |
 
 Reports retain these rows even when a document has no convertible geometry. The failure
 message then includes the named omissions rather than only a generic geometry error.
