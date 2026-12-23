@@ -573,9 +573,10 @@ through the axis, because SolidCraft 0.51 needs that. The loss `history/coil-pro
 `Info`, names the helical sweep in `subject`, and says the sketch's dimensions were not kept. A profile
 already on a plane through the axis keeps its sketch and gets no such loss.
 
-`history/flange-edge-inferred` has level `Degraded` and names the flange in `subject`: the
-source states no edge for it, and exactly one edge of the base sheet rebuilt the original
-shape. Its `inferred` object uses `selection: "edges"` and `measured_against: "original_shape"`.
+`history/flange-edge-inferred` has level `Degraded` and names the flange in `subject`: its
+edge was not read from the file, and exactly one candidate on the base sheet rebuilt the
+original shape. The message says what was inferred: the edge, and the bend position and width
+when those were not read either. Its `inferred` object uses `selection: "edges"` and `measured_against: "original_shape"`.
 
 An unresolved `sketch_selection` may retain a candidate built from selected neutral curve ids or
 its carrier sketch only after the same source body comparison confirms it. The loss

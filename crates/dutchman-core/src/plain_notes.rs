@@ -106,7 +106,7 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     ),
     coded(
         "history/flange-edge-inferred",
-        "Dutchman worked out which edge a flange is on and the result matched the source; check it if the shape looks wrong.",
+        "Dutchman worked out which edge a flange is on, and its bend position or width where those weren't read, and the result matched the source; check it if the shape looks wrong.",
         Shown::Yes,
     ),
     coded(

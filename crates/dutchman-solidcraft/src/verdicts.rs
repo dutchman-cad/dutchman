@@ -17,8 +17,8 @@ const WHOLE_SKETCH: &str = "it takes the whole of a sketch with several profiles
                             check confirms the result while converting";
 const UNSIDED: &str = "the file does not state on which side of its sketch the sheet lies; \
                        SolidCraft's check confirms the result while converting";
-const FLANGE_EDGE: &str = "the file does not state which edge its flange is on; it is found by \
-                           comparing with the original shape while converting";
+const FLANGE_EDGE: &str = "its edge was not read from the file; it is found by comparing with \
+                           the original shape while converting";
 const BLEND: &str = "its input edges are found on SolidCraft's replay of the history before it, \
                      while converting";
 const PROFILE: &str = "its profile region is not checked against the source; SolidCraft's check \

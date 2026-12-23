@@ -629,7 +629,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         &[],
     )?;
     let selection = data.get("edges").ok_or("its flange edges are missing")?;
-    // A source that states no edge at all leaves it to the mapper, which keeps one only when
+    // An edge pick not read at all is left to the mapper, which keeps an edge only when
     // the rebuilt body matches the original. A partial or native selection is refused.
     let edges = if unstated(selection) {
         json!({"kind":"unread"})

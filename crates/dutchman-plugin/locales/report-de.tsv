@@ -76,3 +76,4 @@ technical note from the file reader	technischer Hinweis des Dateilesers
 approximate curve carrier	angenäherter Kurventräger
 sketch relation not read	nicht gelesene Skizzenbeziehung
 appearance scope not resolved	nicht zugeordneter Darstellungsbereich
+Dutchman worked out which edge a flange is on, and its bend position or width where those weren't read, and the result matched the source; check it if the shape looks wrong.	Dutchman hat ermittelt, an welcher Kante eine Lasche sitzt, sowie Biegeposition oder Breite, falls diese nicht gelesen wurden. Das Ergebnis stimmt mit der Quelle überein. Prüfen Sie es, falls die Form falsch aussieht.

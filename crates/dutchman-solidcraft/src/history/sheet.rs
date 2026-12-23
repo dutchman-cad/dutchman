@@ -74,8 +74,14 @@ pub(super) fn typed(
                 _ => return Err("its flange bend position is not supported yet".into()),
             };
             fields.insert("bend_position".into(), json!(position));
-            if value.get("height_datum").and_then(Value::as_str) == Some("outer_sharp") {
-                fields.insert("height_datum".into(), json!("outer_faces"));
+            match value.get("height_datum").and_then(Value::as_str) {
+                Some("outer_sharp") => {
+                    fields.insert("height_datum".into(), json!("outer_faces"));
+                }
+                Some("inner_sharp") => {
+                    fields.insert("height_datum".into(), json!("inner_faces"));
+                }
+                _ => {}
             }
             let radius = number(value.pointer("/bend/radius"))
                 .or_else(|| defaults.as_ref().and_then(|v| v.1))
@@ -403,13 +409,15 @@ fn open_chain(sketch: &super::sketch::Mapped, entities: &[Value]) -> Result<Vec<
     Ok(ids)
 }
 
-/// The selection kind of a flange whose source states no edge.
+/// The selection kind of a flange whose edge was not read from the source.
 pub(super) const UNSTATED_EDGE: &str = "unread";
+/// What such a flange's refusals start with. The source may well state the edge.
+pub(super) const UNREAD_EDGE: &str = "its edge was not read from the file";
 /// An edge of the rebuilt base sheet tried for such a flange. Only [`edge_candidates`]
 /// writes it.
 const BASE_EDGE: &str = "rebuilt_base_edge";
 
-/// Every way a flange with an unstated edge could stand on the base sheet: along each edge
+/// Every way a flange with an unread edge could stand on the base sheet: along each edge
 /// of its two faces, with each bend position when that is unstated too. Nothing here chooses
 /// among them; the inference measures each.
 pub(super) fn edge_candidates(
@@ -453,9 +461,8 @@ pub(super) fn edge_flange(
         .get("edges")
         .ok_or("its edge selection is missing")?;
     let (input, candidate) = match selection.get("kind").and_then(Value::as_str) {
-        Some(UNSTATED_EDGE) => {
-            return Err("the file does not state which edge its flange is on".to_owned())
-        }
+        // Only the inference picks an edge for such a flange.
+        Some(UNSTATED_EDGE) => return Err(UNREAD_EDGE.to_owned()),
         Some(BASE_EDGE) => (
             None,
             selection
@@ -465,6 +472,9 @@ pub(super) fn edge_flange(
         ),
         _ => (Some(selected_edges(feature, selection, ctx)?), None),
     };
+    if definition.get("height").is_none_or(Value::is_null) {
+        return Err("its flange height is not given".to_owned());
+    }
     if definition.pointer("/height/kind").and_then(Value::as_str) != Some("distance") {
         return Err("a flange height ending at an object is not supported yet".to_owned());
     }

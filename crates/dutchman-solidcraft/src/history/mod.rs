@@ -2269,16 +2269,10 @@ fn map_into(
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
-    let last_builder = features.iter().take(live).rposition(|feature| {
-        let kind = kind(feature);
-        feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-            && !unchanged_geometry(feature)
-            && !(is_sketch(feature)
-                || kind.starts_with("datum")
-                || matches!(kind.as_str(), "tree_node" | "reference_image")
-                || is_assembly_feature(feature)
-                || helpers::is_helper(feature))
-    });
+    let last_builder = features
+        .iter()
+        .take(live)
+        .rposition(|feature| builds_geometry(feature));
     let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
@@ -4710,6 +4704,29 @@ fn unchanged_geometry(feature: &Value) -> bool {
         || (kind == "base_feature" && base::holds_none(definition)))
 }
 
+/// Whether `feature` can change the source's bodies, so that no earlier feature's state is
+/// the final one.
+fn builds_geometry(feature: &Value) -> bool {
+    let kind = kind(feature);
+    feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        && !unchanged_geometry(feature)
+        && !is_flat_pattern(feature)
+        && !(is_sketch(feature)
+            || kind.starts_with("datum")
+            || matches!(kind.as_str(), "tree_node" | "reference_image")
+            || is_assembly_feature(feature)
+            || helpers::is_helper(feature))
+}
+
+/// A flat-pattern record describes the flattened sheet; it changes no solid.
+fn is_flat_pattern(feature: &Value) -> bool {
+    operation_kind(feature) == Some("native")
+        && matches!(
+            operation(feature).get("kind").and_then(Value::as_str),
+            Some("FlatPattern" | "FlatPatternDefinition")
+        )
+}
+
 /// One source feature as a SolidCraft feature, or why it cannot be.
 /// CADIR supplies placed tessellations, rather than a separate mesh transform.
 fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
@@ -5006,15 +5023,7 @@ fn map_feature(
         {
             Err("a Fusion body-state change has no resolved timeline position; not supported yet: cadmpeg must associate the trailing body states with their owning feature before this history can continue".to_owned())
         }
-        // A flat-pattern record describes the flattened sheet; it changes no solid.
-        Some("native")
-            if matches!(
-                definition.get("kind").and_then(Value::as_str),
-                Some("FlatPattern" | "FlatPatternDefinition")
-            ) =>
-        {
-            Ok(Mapped::Nothing)
-        }
+        Some("native") if is_flat_pattern(feature) => Ok(Mapped::Nothing),
         Some("native")
             if definition
                 .get("kind")
@@ -6495,6 +6504,17 @@ mod tests {
         .result
         .unwrap_err();
         assert!(reason.ends_with("the source states only its own kind (\"test:Mystery\")"));
+    }
+
+    #[test]
+    fn a_flat_pattern_is_not_a_later_body_step() {
+        let row = |name: &str| {
+            json!({"definition": {"kind": "operation", "value":
+                {"kind": "native", "value": {"kind": name}}}})
+        };
+        assert!(!builds_geometry(&row("FlatPattern")));
+        assert!(!builds_geometry(&row("FlatPatternDefinition")));
+        assert!(builds_geometry(&row("FlatPatternSomethingElse")));
     }
 
     #[test]

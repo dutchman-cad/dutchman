@@ -935,6 +935,7 @@ fn prepare_history(
             model: part,
             step,
             progress,
+            search: None,
         },
         progress,
         &own_losses(&part.name, source_losses),

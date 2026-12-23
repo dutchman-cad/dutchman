@@ -11585,6 +11585,57 @@ fn edge_flange_heights_from_the_inner_faces_are_written_from_the_outer_ones() {
 }
 
 #[test]
+fn a_flange_with_an_unread_edge_waits_for_the_comparison() {
+    let _integration_test = crate::parallel_test();
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["edges"] =
+        json!({"kind":"unread"});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let line = history_line(&report);
+    assert!(line.contains("only by comparing"), "{line}");
+    let parts = SolidCraftWriter::new().verdicts(&model);
+    let verdict = parts[0].features.last().unwrap().verdict;
+    assert!(
+        matches!(verdict, dutchman_solidcraft::Verdict::NeedsCheck(why)
+            if why.starts_with("its edge was not read")),
+        "{verdict:?}"
+    );
+}
+
+#[test]
+fn only_an_outer_face_flange_height_follows_its_parameter() {
+    let _integration_test = crate::parallel_test();
+    for (datum, height) in [("outer_faces", "d1"), ("inner_faces", "31 mm")] {
+        let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["parameters"] = json!([{"id": "f3d:model:parameter#1", "owner": "f3d:model:feature#3", "name": "d1", "expression": "30 mm", "dependencies": [], "value": {"kind": "length", "value": 30.0}, "properties": {}, "ordinal": 0}]);
+        wire["model"]["features"][2]["definition"]["value"]["value"]["height_datum"] = json!(datum);
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        // The design states which parameter sets an operand; a matching value does not.
+        let mut design = serde_json::to_value(&model.ir).unwrap();
+        let flange = design["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == "f3d:model:feature#3")
+            .unwrap();
+        flange["definition"]["operation"]["value"]["kind"]["value"]["height"]["value"] =
+            json!({"kind":"parameter","value":"f3d:model:parameter#1"});
+        model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+        let (document, _) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert_eq!(document["features"][2]["height"], height, "{datum}");
+    }
+}
+
+#[test]
 fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
     let _integration_test = crate::parallel_test();
     let mutations = [

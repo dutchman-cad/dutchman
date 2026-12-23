@@ -1993,9 +1993,49 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) model: &'a Model,
     pub(crate) step: &'a str,
     pub(crate) progress: Option<&'a dutchman_core::Progress<'p>>,
+    /// The search under way: a writer whose evaluator counts its calls and evaluates the
+    /// original once, and that count.
+    pub(crate) search: Option<(SolidCraftWriter, std::sync::Arc<evaluator::Budgeted>)>,
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
+    fn start_search(&mut self, budget: Duration) -> bool {
+        self.search = None;
+        if self.writer.memory_refusal().is_some() {
+            return false;
+        }
+        let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
+            return false;
+        };
+        let mut writer = self.writer.clone();
+        writer.timeout = writer.timeout.min(budget);
+        let bounded = std::sync::Arc::new(evaluator::Budgeted::new(cli, budget));
+        writer.evaluator = Some(std::sync::Arc::new(evaluator::OneOriginal::new(
+            bounded.clone(),
+        )));
+        self.search = Some((writer, bounded));
+        true
+    }
+
+    fn search_fit(&mut self, prefix: &history::History) -> history::infer::Fit {
+        let Some((writer, bounded)) = &self.search else {
+            return history::infer::Fit::Unknown;
+        };
+        let fit = writer.profile_check(
+            self.model,
+            prefix,
+            self.step,
+            None,
+            true,
+            true,
+            self.progress,
+        );
+        bounded
+            .refusal()
+            .map(history::infer::Fit::Exhausted)
+            .unwrap_or(fit)
+    }
+
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
         use history::infer::{Fit, Measure};
         let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
@@ -2838,6 +2878,7 @@ impl SolidCraftWriter {
                     model,
                     step: &step,
                     progress,
+                    search: None,
                 },
                 progress,
                 report.losses(),
