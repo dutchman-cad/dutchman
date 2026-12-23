@@ -815,6 +815,7 @@ mod history_tests {
     fn history() -> History {
         History {
             split_names: Vec::new(),
+            group_names: Vec::new(),
             sketch_sources: Default::default(),
             frames: Default::default(),
             default_bodies: Default::default(),
@@ -834,6 +835,7 @@ mod history_tests {
             next_id: 3,
             pattern_replay_required: false,
             topological_replay_required: false,
+            tool_imports: Default::default(),
             native_loft_replay_required: false,
             mapped: 2,
             not_needed: 0,
@@ -855,6 +857,7 @@ mod history_tests {
             unsided: Default::default(),
             holes_unknown: Default::default(),
             copies_unknown: Default::default(),
+            wall_sides_unknown: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,

@@ -42,6 +42,7 @@ mod carrier;
 mod coil;
 pub(crate) mod configuration;
 mod construction;
+mod consumed_picks;
 pub(crate) mod datum;
 mod dress_up;
 mod emboss;
@@ -65,6 +66,7 @@ mod pattern;
 mod pattern_compute;
 mod pick;
 pub(crate) use hole_controls::unstored_control;
+mod picked_face;
 pub(crate) use pattern::restates_note;
 pub(crate) use sweep::unread_control;
 mod plane;
@@ -583,6 +585,9 @@ fn project_planned<'a>(
     }
 
     plan.split_out = ir.fragment;
+    plan.placed_components = ir.model.occurrences.iter().any(|occurrence| {
+        occurrence.transform != Some(cadmpeg_ir::transform::Transform::identity())
+    });
     plan.left_out = left_out::reasons(ir);
     plan.final_solids = ir
         .geometry
@@ -629,6 +634,8 @@ fn project_planned<'a>(
         .filter(|id| plan.may_make_no_geometry(id, &referenced, &sketch_owners))
         .cloned()
         .collect();
+    // Before the pass, which releases the stored states it has read.
+    plan.collect_filled_lofts(&outputs_index);
     let state_pass::Answers {
         steps,
         result_topologies,
@@ -908,6 +915,9 @@ struct Plan<'a> {
     /// The bodies each step that removes bodies took out of the model, as the states around it
     /// show, for the steps that pick a body the source does not resolve.
     removed_bodies: BTreeMap<String, Vec<String>>,
+    /// For each Boolean or combine with a pick the source does not resolve, what the states
+    /// around it show it did to its input bodies, or why they do not show it.
+    touched_bodies: BTreeMap<String, Result<states::Touched, String>>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
     /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
@@ -915,6 +925,8 @@ struct Plan<'a> {
     hole_changes: BTreeMap<String, Result<states::HoleChange, states::NoChange>>,
     /// The bodies of saved free edges in the input states of those holes.
     hole_wires: BTreeMap<String, BTreeSet<String>>,
+    /// The lofts whose stored result shows that they fill the holes of their sections.
+    filled_lofts: BTreeSet<String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
     /// The bodies each extrude or revolve changed, for one whose target names a feature that made
@@ -938,6 +950,9 @@ struct Plan<'a> {
     saved_general_count: usize,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
     split_out: bool,
+    /// Whether an occurrence places its component away from the design's frame, or nothing
+    /// says that it does not.
+    placed_components: bool,
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
     /// The source saves a sheet body.
@@ -949,8 +964,8 @@ struct Plan<'a> {
     /// The target lists that name bodies by the steps that made them.
     body_targets: body_targets::BodyTargets,
     result_topologies: Vec<Value>,
-    /// The flat faces of the one new solid each loft made, for lofts with a section whose
-    /// source names its sketch and not the region.
+    /// The flat faces of the one new solid each loft made, or those a joining loft added, for
+    /// lofts with a section whose source names its sketch and not the region.
     made_flats: BTreeMap<String, Vec<states::FlatFace>>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -988,6 +1003,23 @@ impl<'a> Plan<'a> {
                         "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
                     }))
         })
+    }
+
+    /// Reads the stored result of every loft that has a hole in a section.
+    fn collect_filled_lofts(&mut self, index: &states::StateIndex<'_>) {
+        self.filled_lofts = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features
+                    .get(*id)
+                    .and_then(|feature| feature.pointer("/definition/operation"))
+                    .is_some_and(loft::has_ring_section)
+            })
+            .filter(|id| index.made_without_holes(id))
+            .cloned()
+            .collect();
     }
 
     /// Whether the feature is a join whose target picks the source does not state.
@@ -1340,9 +1372,11 @@ impl<'a> Plan<'a> {
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
             removed_bodies: BTreeMap::new(),
+            touched_bodies: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             hole_changes: BTreeMap::new(),
             hole_wires: BTreeMap::new(),
+            filled_lofts: BTreeSet::new(),
             target_producers: BTreeMap::new(),
             step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),
@@ -1356,6 +1390,7 @@ impl<'a> Plan<'a> {
             final_solids: 0,
             saved_general_count: 0,
             split_out: false,
+            placed_components: false,
             final_body_count: None,
             saves_sheet: false,
             constructions: BTreeSet::new(),
@@ -1605,6 +1640,7 @@ impl<'a> Plan<'a> {
                             | "transform_bodies"
                             | "delete_bodies"
                             | "combine"
+                            | "extract"
                     )
                 )
             })
@@ -1813,6 +1849,17 @@ impl<'a> Plan<'a> {
                     return;
                 }
                 Some("f3d:Position") => return,
+                // A grounding, a moved occurrence and the like build nothing: the row stays,
+                // under its own kind, without a reason to stop the history at it.
+                Some(item)
+                    if crate::is_native_occurrence_item(item)
+                        && ops::body_free_marker(operation).is_none() =>
+                {
+                    let mut row = out.row(&header);
+                    set_operation(&mut row, native_operation(item));
+                    out.features.push(row);
+                    return;
+                }
                 _ => {}
             }
         }
@@ -2944,6 +2991,14 @@ impl Rows {
                             "it is a copy of a body from another file; the stored solid comes over, and the link to that file is severed, so later changes of that file are not followed",
                         );
                     }
+                    if let Some(note) = body::new_component_note(operation) {
+                        report.push_coded(
+                            Severity::Degraded,
+                            &header.name,
+                            "design-history/combine-new-component",
+                            note,
+                        );
+                    }
                     let options = payload(operation)
                         .get("native_options")
                         .and_then(Value::as_object)
@@ -3096,7 +3151,7 @@ impl Rows {
             unprojected: self.unprojected,
             stated: self.stated,
         };
-        // What a shell's side was proved from isn't part of the written design.
+        // What a shell's side or a blend's picks were proved from isn't part of the written design.
         for fields in plan
             .input_topologies
             .iter_mut()
@@ -3104,6 +3159,7 @@ impl Rows {
         {
             fields.remove("shell_complete");
             fields.remove("shell_result");
+            fields.remove("blend_result");
             fields.remove("corner_changes");
         }
         let admitted: BTreeSet<_> = self

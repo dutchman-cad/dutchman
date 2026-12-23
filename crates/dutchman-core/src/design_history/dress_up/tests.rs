@@ -248,6 +248,38 @@ fn a_thin_ring_sketch_stays_a_whole_sketch_and_no_loop_becomes_a_hole() {
 }
 
 #[test]
+fn thin_region_profile_is_resolved_as_a_solid_extrusion_resolves_it() {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, feature_id, new_body, square_sketch,
+    };
+    let mut operation = extrude(1, Some(blind(5.0)), new_body());
+    let edges: Vec<_> = (10..14)
+        .map(|i| json!({"entity": format!("test:design:sketch-entity#{i}")}))
+        .collect();
+    operation["value"]["profile"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":edges,"holes":[]}}}}]}});
+    let mut thin = operation.clone();
+    thin["value"]["output"]["body"] = json!({"kind":"thin","thickness":{"kind":"symmetric","value":{"kind":"literal","value":1.0}}});
+    let ir = design_only(
+        vec![feature(1, "Thin", thin.clone())],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let plan = super::super::Plan::new(&design).unwrap();
+    let sketches = super::super::sketch::Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let project = |operation: &serde_json::Value| {
+        super::super::ops::project(operation, &feature_id(1), &plan, &sketches, &binder)
+            .unwrap()
+            .0
+    };
+    assert_eq!(
+        project(&thin)["value"]["profile"],
+        project(&operation)["value"]["profile"]
+    );
+}
+
+#[test]
 fn independently_stated_pull_is_not_an_implicit_neutral_normal() {
     let mut op = operands("draft");
     op["pull"] =

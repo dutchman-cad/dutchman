@@ -1,5 +1,7 @@
 //! Bounded region inference from the complete geometry of a native pick's sketch.
 //! No native text is interpreted, and cached selections from other consumers are unused.
+use super::super::stored_solid as space;
+use super::cells::{Cell, Cells};
 use super::*;
 const EPS: f64 = 1e-7;
 type Point = [f64; 2];
@@ -127,7 +129,10 @@ impl Sketches<'_> {
             return Err(REFUSAL.into());
         }
         let [outer] = candidates.as_slice() else {
-            return Err("the native sketch profile has multiple possible regions or no selected region; this is not supported yet".into());
+            return Err(match candidates.len() {
+                0 => "the native sketch profile has no selected region; this is not supported yet".into(),
+                count => format!("the native sketch profile has multiple possible regions ({count} fit); this is not supported yet"),
+            });
         };
         Ok(json!({"outer":outer,"holes":[]}))
     }
@@ -187,7 +192,7 @@ impl Sketches<'_> {
             let d = [x - ox, y - oy, z - oz];
             [dot(d, u), dot(d, v), dot(d, n)]
         };
-        let mut ends = flats
+        let ends: Vec<_> = flats
             .iter()
             .map(|face| {
                 face.iter()
@@ -198,15 +203,92 @@ impl Sketches<'_> {
                 face.iter()
                     .flatten()
                     .all(|[_, _, height]| height.abs() <= END_PLANE)
-            });
-        let end = ends
-            .next()
-            .ok_or("the solid it made has no end face in the sketch's plane")?;
-        if ends.next().is_some() {
-            return Err("the solid it made has several end faces in the sketch's plane".into());
+            })
+            .collect();
+        if ends.is_empty() {
+            return Err(
+                "the step left no end face in the sketch's plane; the section can lie inside the body"
+                    .into(),
+            );
         }
-        let outer = fragments::follow(&closed_outline(end)?, &curves)?;
+        let several = ends.len() > 1;
+        let mut found: Vec<Result<Value, String>> = Vec::new();
+        for end in ends {
+            let outer = closed_outline(end).and_then(|end| fragments::follow(&end, &curves));
+            if !found.contains(&outer) {
+                found.push(outer);
+            }
+        }
+        if several {
+            let count = found.iter().filter(|outer| outer.is_ok()).count();
+            return Err(format!(
+                "the step left several end faces in the sketch's plane, and {count} closed outlines of the sketch fit them"
+            ));
+        }
+        let outer = found.pop().ok_or(REFUSAL)??;
         Ok(json!({"outer":outer,"holes":[]}))
+    }
+
+    /// How many closed regions the curves of a sketch bound, where that is proven.
+    pub(in super::super) fn closed_regions(&self, sketch: &str) -> Option<usize> {
+        let curves = self.native_curves(sketch).ok()?;
+        Some(Cells::read(&curves).ok()?.cells.len())
+    }
+
+    /// The one closed region of `sketch` whose whole boundary runs along the lines and circles
+    /// `witness` states, each of them used. `None` when the witness states no curves.
+    pub(in super::super) fn witnessed_region(
+        &self,
+        sketch: &str,
+        witness: &Value,
+    ) -> Result<Option<Value>, String> {
+        let stated: Vec<&Value> = rows(witness, "curves").collect();
+        if stated.is_empty() {
+            return Ok(None);
+        }
+        let carriers = stated
+            .into_iter()
+            .map(Carrier::read)
+            .collect::<Option<Vec<_>>>()
+            .ok_or("the boundary curves its native sketch profile states are not all lines and circles; this is not supported yet")?;
+        let mut points = Vec::new();
+        for (key, value) in witness.as_object().into_iter().flatten() {
+            if key != "curves" {
+                let mut one = serde_json::Map::new();
+                one.insert(key.clone(), value.clone());
+                points.extend(self.native_point(sketch, &Value::Object(one))?);
+            }
+        }
+        let [o, u, v, _] = self.frame_axes(sketch)?;
+        let place = |p: (f64, f64)| space::along(space::along(o, u, p.0), v, p.1);
+        let fits = |cell: &Cell| {
+            let mut used = vec![false; carriers.len()];
+            let bounded = cell.runs().into_iter().all(|run| {
+                let mut met = false;
+                for (carrier, used) in carriers.iter().zip(&mut used) {
+                    if run.iter().all(|p| carrier.holds(place(*p))) {
+                        *used = true;
+                        met = true;
+                    }
+                }
+                met
+            });
+            bounded
+                && used.into_iter().all(|used| used)
+                && points
+                    .iter()
+                    .all(|[u, v]| cell.contains((*u, *v)) == Some(true))
+        };
+        let cells = Cells::read(&self.native_curves(sketch)?)?.cells;
+        let fitting: Vec<&Cell> = cells.iter().filter(|cell| fits(cell)).collect();
+        match fitting.as_slice() {
+            [cell] => Ok(Some(cell.region())),
+            [] => Err("the boundary curves its native sketch profile states fit no closed region of the sketch; this is not supported yet".into()),
+            several => Err(format!(
+                "the boundary curves its native sketch profile states fit {} closed regions of the sketch; this is not supported yet",
+                several.len()
+            )),
+        }
     }
 
     /// A sketch's origin, its two axes and its normal, all of them finite and square.
@@ -398,6 +480,56 @@ fn simple_closed_spline(geometry: &Value) -> Result<(), String> {
         return Err(UNPROVEN.into());
     }
     Ok(())
+}
+
+/// How far (mm) a region's boundary may lie from the curves a pick states around it.
+const ON_CARRIER: f64 = 1e-4;
+
+/// The endless line or whole circle a boundary curve of a witness runs along.
+enum Carrier {
+    /// A point and the unit direction.
+    Line(space::V, space::V),
+    /// Center, unit axis and radius.
+    Circle(space::V, space::V, f64),
+}
+
+impl Carrier {
+    fn read(row: &Value) -> Option<Self> {
+        let stated = row.get("value").unwrap_or(row);
+        let read = |key: &str| {
+            stated
+                .get(key)
+                .and_then(vector)
+                .filter(|v| v.iter().all(|x| x.is_finite() && x.abs() <= 1e12))
+        };
+        let unit = |key: &str| read(key).filter(|v| (space::dot(*v, *v) - 1.0).abs() <= EPS);
+        match kind(row)? {
+            "line" => Some(Self::Line(read("origin")?, unit("direction")?)),
+            "circle" => {
+                let radius = stated.get("radius")?.as_f64()?;
+                (radius.is_finite() && radius > ON_CARRIER).then_some(Self::Circle(
+                    read("center")?,
+                    unit("axis")?,
+                    radius,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn holds(&self, p: space::V) -> bool {
+        match self {
+            Self::Line(origin, way) => {
+                space::norm(space::cross(space::sub(p, *origin), *way)) <= ON_CARRIER
+            }
+            Self::Circle(center, axis, radius) => {
+                let from = space::sub(p, *center);
+                let height = space::dot(from, *axis);
+                let wide = space::norm(space::along(from, *axis, -height));
+                height.abs() <= ON_CARRIER && (wide - radius).abs() <= ON_CARRIER
+            }
+        }
+    }
 }
 
 /// How far (mm) a stored end face may lie from the plane of the sketch it was made from.

@@ -238,7 +238,7 @@ a curve. Which of them Dutchman receives depends on what the Onshape reader stat
 | Symmetric | Points, lines, circles (with equal radii), and arcs mirrored about a sketch line, a sketch axis, or a default plane seen edge-on (a fixed construction line). A pair a pattern or coincidence already holds is not constrained again | A pair that does not mirror in the solved sketch, a mirror about a point, or other curve kinds |
 | Any other relation to a construction plane, another sketch, model geometry, or a default plane | Not written: SolidCraft has no link to it from the sketch | Always, as `<relation> to <what>` |
 
-A construction line with no length (both ends at one point, as in a sketch chamfer's helper lines) or a construction arc with no sweep is left out with a loss that names it, and a constraint on one of its ends moves to the point where it sits; a profile line with no length is still refused.
+A construction line with no length (both ends at one point, as in a sketch chamfer's helper lines) or a construction arc with no sweep is left out with a loss that names it, and a point constraint on one of its ends moves to the point where it sits. Any other constraint on it, such as a dimension between its ends, is dropped and counted. A solid line with no length is left out the same way only when no profile, constraint, dimension, or feature uses it, and is refused otherwise. The same holds for sketches from the other CAD programs.
 
 Custom features from a Feature Studio are identified by their non-empty `namespace`,
 even when their feature type has the same name as a built-in feature. The bundle does not say

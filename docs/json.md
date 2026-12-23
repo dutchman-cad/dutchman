@@ -663,7 +663,8 @@ separate from an extrude's end-cap area proof, which `profile_unverified` contin
 A failed or unavailable check blocks the feature with `its inferred profile region could not be confirmed by
 the source body check`. Trimmed regions select interior points from their directed boundary
 intervals; an unclosed or ambiguous boundary blocks with `its trimmed profile boundary does not
-close unambiguously or has no unambiguous interior point`. These add no report fields.
+close unambiguously or has no unambiguous interior point`, followed by a colon and the case that
+stopped it. These add no report fields.
 
 Retained sketch loops beside a historical-face fallback are candidate regions, not an exact
 selection. When the fallback cannot map or its replay differs, a unique loop subset may be kept
@@ -753,7 +754,9 @@ requirements apply to new measured inference; the earlier two-reading comparison
 Offset faces targeting SolidCraft 0.45 or newer bind their historical face points to the
 unique earlier named body in the part's history. Circular boundaries use points clear of
 both outer trims and holes. An offset-face body blocker means ownership is not proven;
-selecting among several input bodies is not supported yet. The original geometry is kept.
+when the input holds several bodies, the owner of the faces is named by the one earlier step
+that made it, or as the only body left when every other one is named. Two possible bodies are
+refused. The original geometry is kept.
 Older targets keep the previous point-only representation.
 
 
@@ -909,7 +912,8 @@ that names the unsupported form, such as `its sweep target selection rule is not
 
 For a blocked sweep, `history.features[].reason` names the unsupported option, such as
 `sweeps with round corner transitions are not mapped yet` or
-`sweeps with linear section interpolation are not mapped yet`. Tangent-path extension and
+`sweeps with linear section interpolation are not mapped yet`. A profile that is not square to the
+start of a path with a sharp corner is named the same way. Tangent-path extension and
 post-sweep simplification also block history. These are messages within the existing schema;
 no report fields change.
 
@@ -3256,6 +3260,10 @@ A helical sweep that states native options is projected with them unread, and re
 the Info code `design-history/native-options-unread`; the subject names the feature and
 the detail lists the option keys.
 
+A Fusion Combine that puts its result into a new component is projected with the result in
+its target's component, and reports the Degraded code `design-history/combine-new-component`;
+the subject names the feature.
+
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.
@@ -3714,10 +3722,13 @@ A loss may have a null code when only a human-readable explanation is available.
 | `camtools/tool.note` | Additional information about a converted tool. |
 | `camtools/tool.renamed` | A duplicate tool name receives a unique name. |
 | `history/cut-off-by-custom-feature` | An earlier feature stays editable, but a custom feature's fixed body replaces what it built, so editing it no longer changes the shape after that. |
+| `history/combine-tool-imported` | A tool body that a Combine uses up is the shape the file stores for it, imported just before the Combine; it can't be edited. |
 | `history/frozen-step` | A feature that can't be rebuilt is kept as the body the file stores right after it; later features build on that body. |
 | `history/omitted-solid` | A feature that makes a solid left out of the design (for example, one whose void can't be written as a closed shell) is left out of editable history. |
 | `history/point-end-fixed` | An extrude that ends at a point in the source ends at a fixed distance in the design, and no longer follows the point. |
 | `history/faceless-body-left-out` | Stored geometry with no solid or surface is left out of editable history; a later step that uses it stops. A stored mesh or subdivision cage, or a body whose faces were not read, still stops the history. |
+| `history/shared-body-colors-left-out` | Bodies one step made together have different source colors, so the colors of those a Combine consumes are not written: the source does not say which is which. |
+| `history/shared-body-names-left-out` | Bodies one step made together keep no source names or colors, because the source does not say which is which and the Combine that takes them all is not in the editable history. |
 | `history/split-face-left-out` | The split-face feature is left out of editable history. |
 | `history/split-options-unread` | A body split's native options were not read; exactly one rebuilt result matched the bodies recorded after it. |
 | `history/thread-face-resize-unproven` | An equivalent resize of the threaded face has not been proven; editable thread mapping is not supported yet for this selection. |

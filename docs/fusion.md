@@ -14,8 +14,11 @@ placements resolve. Mapping still depends on the resolved operands each feature 
 A loft section reported as a native profile has no resolved boundary or point for the writer
 to use. When the loft makes a new solid and the file keeps the model right after it, the solid's
 flat end face in the section's sketch plane shows which outline was lofted: Dutchman takes the
-whole lines, arcs, and circles of the sketch that run along that face's one edge loop. Otherwise the
-section remains a named loss, with the original shape retained. Resolved historical face
+whole lines, arcs, and circles of the sketch that run along that face's one edge loop. A loft that
+joins a body is read the same way when the file also keeps the model right before it: only a face
+the loft itself added counts, not one in a plane where that model already had a face, nor one that
+meets an earlier face. A section that lies inside the joined body leaves no end face and stays
+refused. Otherwise the section remains a named loss, with the original shape retained. Resolved historical face
 boundaries and terminal points already have editable sketch representations; Dutchman does
 not interpret native selection identifiers. A profile picked inside a sketch that does not name
 its boundary curves converts only when the whole sketch proves one region; otherwise the
@@ -94,14 +97,26 @@ partial chamfers, mesh removals, combinations and plane cuts, surface untrim set
 timelines with empty slots also come through as neutral history. A Combine whose tools are
 generated in another component binds them to the feature that made them. A Combine also maps
 when its input holds several bodies, as long as each body it selects is one an earlier feature
-named. Selecting the same body twice, or a native body reference that resolves to no body, is
+named. The first body feature of a component is read against the bodies the model already held,
+so its new body keeps a name that a later cut or join of only some bodies can pick. An extrude
+or revolve that made several bodies at once does not say which is which, so picking one of them
+stays unsupported, and the reason names that step. A later Combine that takes all of them needs
+no such answer and maps: a join of all of them, or a cut, join, or intersection that uses all of
+them as tools, in each case without keeping tools, and as the first Combine to select any of
+them. When the history does not reach that Combine, those bodies keep no source names or colors,
+and a `history/shared-body-names-left-out` loss says so if the source states any. When their
+colors differ, the colors of the bodies the Combine consumes are not written, with a
+`history/shared-body-colors-left-out` loss. Selecting the same body twice, or a native body reference that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.
 
 Shell, Draft, Offset Face, Move Face, Replace Face, and Delete Face steps accept a picked face that
 the design states together with its source record. The face must be resolved in the step's input state, or be the only face there on
-the stated surface; otherwise the step stops with that reason.
+the stated surface; otherwise the step stops with that reason. When a Split Body, Split Face, Move
+Face, Replace Face, or Delete Face pick states its surface and the picked point, and several input
+faces lie on that surface, the one face whose boundary holds the point is taken. A point in no face
+or in two, or a face whose boundary is not read, stops the step with the same reason.
 
 The reader also retains more box, Pipe, unequal-wall Shell, and UnStitch definitions in
 neutral history. These still need the operands and feature forms Dutchman supports;
@@ -131,12 +146,34 @@ the history with "its target bodies are not resolved" and the reason. Older targ
 the final geometry with "an extrude that combines with only some bodies needs SolidCraft
 0.69 or newer". A pick that also carries the resolved identity of its input body is listed
 from the input state instead where the older rule reaches it, from SolidCraft 0.69. A native
-pick with no resolved identity names nothing: unless the picks are proven to be every input
-body, the extrude stops the history.
+pick with no resolved identity names nothing by itself: unless the states around the step settle
+it, as below, the extrude stops the history.
 
 A step that removes bodies can pick one only by a number of the source. It is then the body that
 the state before the step holds and the state after it does not. The step stops the history when
-the number of such bodies is not the number of different picks.
+the number of such bodies is not the number of different picks. After the last step of a part,
+the current model is the state after it.
+
+A join, cut or intersection can pick its targets the same way. A step changes only its targets,
+so they are the input bodies that the states on each side of it show changed or gone, when there
+are as many of those as different picks. When there are as many picks as input bodies, the picks
+name all of them. For a Combine the target is the one input body that changed and stayed, and
+the tools are the bodies that went, or with kept tools all the other bodies. The order of the
+picks is not used. A count that does not fit, a resolved pick of a body that the step did not
+change, or a missing state stops the history, and the reason says which.
+
+When a Combine uses up a tool, the file can give the tool the id of the target, because that is
+the body left at the end. If the file names the two picks differently, the stored states tell
+them apart in the same way: the target is the body that changed and stayed, and the tool is the
+one that went. A Cut also needs the stored shapes: the result lies inside the box of the target
+as it was and is smaller than it, and does not fit a tool in the same way. A Cut that the shapes
+don't settle stays refused, as does a Combine that picks one body as both its target and a tool.
+
+A tool can come from a step of another component. When the stored states show the Combine using
+it up, it is imported just before the Combine, with the shape it had there. The rebuilt history
+is then used only if a replay in SolidCraft matches, and a `history/combine-tool-imported` loss
+says that the tool is a stored shape. A tool the Combine keeps is not imported, and no tool is
+imported while this part holds a body without a name.
 
 A target body keeps the name of the step that made it. The bodies a step makes are those its
 stored end state holds and the state before it does not. After a sketch or a work plane, which
@@ -373,6 +410,16 @@ available only as final geometry also require a captured pre-move body: a pasted
 that a later move shifts is imported as the source stored it right before that move. Older
 targets keep the original final geometry with a named version refusal.
 
+A Combine that puts its result into a new component converts as the same Boolean, with the result
+kept in the component of its target; the report says so.
+
+A Paste of one whole body becomes a copying move that moves nothing, on SolidCraft 0.45 or newer,
+when cadmpeg resolves the body it copies and the stored state before the step holds that body. A
+Paste whose source is not resolved, one that copies faces, edges, or several bodies, and one that
+reverses the copy are blockers. So is a Paste in a design where several components build bodies
+and an occurrence places a component away from the design's origin, because the source does not
+state where the copy goes.
+
 A face extrusion on an imported base needs a matching source result as well as a
 proved input face. Matching a boundary and its outward side cannot establish that
 the historical base and the final body use the same frame. The writer checks a
@@ -420,7 +467,7 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | A design saved while Fusion was offline, which records no cloud lineage. | Reads it like any other design. |
 | A Base Feature that holds a stored solid (no recipe), typed as a base body. | Writes it as a SolidCraft Import at its place in the timeline; later features keep their history. When cadmpeg keeps the Base Feature's own body (a history body, as it stood when the Base Feature ended, kept when a later feature changes it), that body is imported and the later features rebuild on it; the replay right after it is compared with the bodies the source stores there. When the file stores several bodies for one Base Feature, only a stored state that belongs to its own body is used; a state of another body never stands in for it. If no later active feature changes the body, its final stored geometry is imported at the Base Feature's position. Otherwise cadmpeg gives a base body only as the design ends: later joins and cuts on it re-apply without changing the shape, so they are kept but counted as re-applied, not rebuilt; a Base Feature whose body any other later feature changes (a Move, a blend, a deleted face) is refused, naming that feature. We require a unique stored state of each body for this replay; several matching states of one body are not supported yet, unless the Base Feature's own captured result settles which one it is. For a Base Feature that holds several bodies, see [history](history.md). When it is unavailable, the refusal explains that we need the body from the end of the Base Feature. A Base Feature proven to hold no bodies is not needed. |
 | A Copy/Paste Bodies that pastes copies into another component (`insert_bodies`). | Writes the copies as a SolidCraft Import at the paste's place in the timeline, using their final bodies. Later joins and cuts re-apply without changing the shape and are counted as re-applied; other later changes are refused, naming the feature. |
-| A thin extrude with a decoded typed wall definition. | On SolidCraft 0.44 and newer, writes a thin-wall Extrude with its symmetric, one-sided, or two-sided wall thickness. Supported spans, starts, and joins come from that typed record. Unsupported options and unresolved selections still stop the history with a named reason; older targets keep the final geometry. |
+| A thin extrude with a decoded typed wall definition. | On SolidCraft 0.44 and newer, writes a thin-wall Extrude with its symmetric, one-sided, or two-sided wall thickness. Supported spans and joins come from that typed record; a start away from the profile plane maps as it does for a solid extrude. A wall along a picked sketch region follows every boundary of the region, holes included, on the side the source states. A one-sided or uneven wall around a hole is kept only when the stored bodies prove the result, because the source states one side for all boundaries. Regions that share an edge (the source doesn't say how their walls join), a boundary that uses only part of a curve, an unstated side, unsupported options and unresolved selections stop the history with a named reason; older targets keep the final geometry. |
 | A thin extrude whose wall thickness is still undecoded (its loss `f3d/feature.extrude-wall-thickness-native` names the extrude). | Stops the history at that extrude with "its wall thickness is not decoded yet, so this thin extrude is not supported yet", keeping the final geometry. |
 | A Canvas: a reference image placed in the design, including a native `Canvas` operation retained by older decoders. | Needs no feature: it builds no geometry, so it is counted as not needed and doesn't stop the history. |
 | Stored geometry from any format (`stored_geometry`) with output bodies, solids, and sheets. | The same Import, holding exactly the bodies it outputs. |
@@ -535,6 +582,11 @@ rebuild exactly that face before the hole.
 
 Sketch ends that miss each other by no more than 0.0001 mm, such as an arc's end computed
 from its angles and the line that meets it, are written as one point, so the profile closes.
+
+A sketch line whose own two ends are that close has zero length. When no profile, constraint,
+dimension, or feature names it, it is left out with a note, and the curves on both sides of it
+meet at the point where it sat. When something names it, the sketch is still refused: give the
+line a length or remove it in Fusion.
 
 When every active feature using a sketch selects explicit whole-loop regions, unused lines
 crossing selected whole circles are kept as construction geometry. This preserves
@@ -818,11 +870,19 @@ sketches is not projected yet, and the design keeps its final geometry with a na
 
 ## Sketches on construction planes
 
-A Fusion sketch starts at the model origin projected onto its plane. When the decoder gives a
-sketch on a construction plane that plane's own anchor point as its origin, it is written at the
-projected origin instead, so a cut sketched on it removes material where Fusion does. A sketch moved
-in Fusion keeps its own origin. This rule is for Fusion only: a sketch of any other source keeps the
-origin that the source states.
+A Fusion sketch on a construction plane can start at the plane's own anchor point or at the model
+origin projected onto the plane. When the file says which, the sketch is written there. When it does
+not, and the sketch's origin is the anchor point of an earlier construction plane, the sketch is
+written at the projected origin with a note to check its placement. A sketch moved in Fusion keeps its
+own origin. This rule is for Fusion only: a sketch of any other source keeps the origin that the
+source states.
+
+## Lofts between ring-shaped profiles
+
+Fusion can loft between two rings along their outer outlines alone, so the lofted solid has no hole.
+The body that the design stores right after the loft decides. A new-body loft that is not closed is
+rebuilt along the outer outlines when that body is one solid with no hole in any flat face. Without
+that proof the loft keeps the holes of its sections, under the conditions for loft sections with holes.
 
 ## A design whose timeline did not decode
 
@@ -1097,6 +1157,11 @@ transform, and each component as a product definition.
   this component's coordinates. A component placed more than once also takes the sketch when
   exactly one of its instances puts the selected profile on the part. If none or several do,
   the history stops at the feature that uses it.
+  When this component moved after the feature was made, for example through a later joint, the
+  sketch stays where it was drawn. The stored states decide this where they show the place.
+  Without them, the feature has to add material, the sketch as drawn has to put the whole profile
+  on the part, and the component's current place has to put it beside the part, seen along the
+  sketch's normal.
   A step owned by a component without bodies goes to the part whose body it changed when the
   stored result shows where the step was made: a fillet, chamfer, shell, face offset, or face
   removal works on the body's own faces, an extrude must have a face on its sketch plane and
@@ -1117,6 +1182,13 @@ transform, and each component as a product definition.
   Steps of a design inserted more than once go to the part whose body they change when every
   insertion holds that part at the same place inside the design. Where the insertions differ, the
   steps are in no part.
+  A step can have shaped a body that the finished design no longer has. When the stored states show
+  that the body is gone at the end and no other step used it, the report lists the step as not
+  needed ("its body was removed later"), and it doesn't stop the history. When a step of a part
+  used the body up as a tool, the steps that made the tool go into that part with it if their
+  component is at the same place. Otherwise the step stays refused, and the report names the step
+  that uses its body. A step also stays refused when its body is still in the design but no part
+  owns it, or when the stored states don't show what became of the body.
 - **When it does not,** the design converts as stored and the report says so (Degraded,
   `components`): the geometry is written once, so a placement whose geometry the file does
   not store separately is not shown.
@@ -1543,6 +1615,16 @@ interior point, with direction and curve kind checked when supplied. Final-body
 edge identities alone do not establish input geometry; missing or mismatched
 witnesses leave the feature blocked with a reason.
 
+Fusion can leave a fillet or chamfer pick with several candidate edges, or with none. Dutchman
+then compares the stored states before and after the feature. A candidate is one the feature
+replaced when no edge afterward runs through its middle and one new face lies along it, with an
+edge beside it on each of the two faces the old edge was between. Picks that list the same
+candidates take the replaced ones when their number matches, within one set of equal size. One
+pick takes several when they are every candidate and meet end to end on one line or circle. A
+pick with no candidate takes what is left of the input edges. Otherwise the feature stays blocked,
+and the reason gives the number of candidates. Lines and circles are compared; other curves prove
+nothing, and nothing is read without both states.
+
 When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
 come from an earlier stored state. Every state in between must record that nothing changed; a
 changed body, name, or placement ends the search, and an ambiguous match is still refused.
@@ -1608,6 +1690,13 @@ parameter with no resolved value stops the history and is named. A sweep along o
 path is still not mapped. That includes a Fusion sweep that runs forward from a profile partway
 along its path: it stops where the ends of the path's sketch curves are on different sides of
 the profile's plane.
+
+A sweep whose profile follows its path, or whose source does not state how the profile turns, stops
+the history when the profile is not square to the start of the path and the path has a sharp
+corner. When both ends of a path lie in the profile's plane, the profile has to be square to both.
+After such a corner SolidCraft builds the walls and the end face at another angle
+than Fusion does. Drawing the profile square to the path, or rounding the corner in the path,
+keeps the step editable.
 
 Design-history projection indexes stored evaluations once per projection and resolves states
 only when needed for input topology or body bindings. Tool evaluations whose result is not
@@ -1708,6 +1797,11 @@ topology their stored states share. Neither a name, nor timeline order, nor a si
 A step after a sketch is compared with the last stored state before that sketch, so it isn't
 credited with bodies that were already there.
 
+A grounding, a motion link, a geometric relationship, and a cut or copy of a component change
+no body's shape. Dutchman reports such a step as not needed, and it doesn't count it between two
+stored states, so the difference can still belong to the one step that builds something there.
+A cut or copy of bodies is a different kind of step and is not treated this way.
+
 A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
 several times. Every face of the one body it made must then lie exactly where the step's own
 position puts it. A cone that ends in a point states no direction this way and isn't given to
@@ -1720,7 +1814,9 @@ When a step of that timeline changes a part's body but can't be given to the par
 history stops at that step and the report names it with the reason. The steps before it stay.
 
 Every other step gets a row in the report with its reason: no stored state shows what it
-changes, it changes bodies of several parts, or its part sits elsewhere. Rebuilt and named
+changes, it changes bodies of several parts, or its part sits elsewhere. Where the step belongs
+to a component that holds no body in the finished design, the reason says that too: its bodies
+may have been removed or moved, and nothing stored shows which. Rebuilt and named
 rows add up to the source's steps; placements and joints are stated with the assembly.
 
 Open circular blend edges can match a complete measured partition on one rebuilt
@@ -1824,6 +1920,13 @@ either the body that reference resolves to, or one face or edge that belongs to 
 in the stored shape before the step. A pick of a body inside a component instance, a pick
 that fits no body or several, and a body missing from that stored shape are not supported
 yet. Dutchman never chooses a body by its name, order, or position.
+
+A Move of whole bodies needs only the bodies of that shape, not its faces. When the shape is
+too large to read face by face, Dutchman uses its list of bodies, also when only sketches and
+construction planes, axes, or points stand between the stored shape and the Move. If a step
+in between can change a body, or several shapes are stored at that place, that list is not
+used. A Move whose direction, distance, points, or axis is not stated is refused, and the
+reason names the missing part.
 
 An extrude that ends at an offset from a flat face keeps that offset. A positive offset ends
 farther along the extrude's own direction and a negative one ends short of the face, whichever

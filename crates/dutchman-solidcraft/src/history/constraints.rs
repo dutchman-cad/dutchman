@@ -1588,6 +1588,9 @@ impl Mapper<'_, '_> {
             return self.circle_distance(first, second, definition);
         }
         let (p, q) = (self.point(first), self.point(second));
+        if p.is_some() && p == q {
+            return None;
+        }
         let constraint = match (kind, p, q) {
             ("distance_loci", Some(p), Some(q)) => {
                 let value = distance(self.position(p)?, self.position(q)?);
@@ -2237,6 +2240,44 @@ mod tests {
         let losses = report.losses();
         assert_eq!(losses.len(), 2, "{losses:?}");
         assert!(losses[1].detail.contains("#3"), "{:?}", losses[1].detail);
+    }
+
+    #[test]
+    fn the_ends_of_a_left_out_line_on_the_end_of_its_mirror_line_need_no_constraint() {
+        let (mut builder, mut report, _) = zero_line_sketch(true);
+        let model = json!({"sketch_constraints": [
+            {"id": "f3d:model:sketch-constraint#0", "sketch": SKETCH, "definition": {
+                "kind": "symmetric", "first": locus("start", "z"), "second": locus("end", "z"),
+                "axis": "b"}}
+        ]});
+        let ctx = Context::testing(&model);
+        let out = map(SKETCH, "sketch \"S\"", &ctx, &mut builder, &mut report);
+        // Both ends are the point where `b` ends, which is its own mirror image.
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(report.losses().len(), 1, "{:?}", report.losses());
+    }
+
+    #[test]
+    fn a_dimension_across_a_left_out_line_is_dropped_and_named() {
+        for definition in [
+            json!({"kind": "distance_loci", "first": locus("start", "z"), "second": locus("end", "z")}),
+            json!({"kind": "horizontal_distance", "first": locus("start", "z"), "second": locus("end", "z")}),
+            json!({"kind": "vertical_distance", "first": locus("start", "z"), "second": locus("end", "z")}),
+        ] {
+            let (mut builder, mut report, _) = zero_line_sketch(true);
+            let model = json!({"sketch_constraints": [
+                {"id": "f3d:model:sketch-constraint#0", "sketch": SKETCH, "definition": definition}
+            ]});
+            let ctx = Context::testing(&model);
+            let out = map(SKETCH, "sketch \"S\"", &ctx, &mut builder, &mut report);
+            assert!(out.is_empty(), "{definition}: {out:?}");
+            assert_eq!(
+                report.losses().len(),
+                2,
+                "{definition}: {:?}",
+                report.losses()
+            );
+        }
     }
 
     #[test]

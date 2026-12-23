@@ -42,6 +42,40 @@ fn unresolved_motion_is_refused() {
     assert!(motion(&json!({"steps":[{"kind":"scale","value":{}}]})).is_err());
 }
 #[test]
+fn an_incomplete_motion_names_the_missing_part() {
+    let known = json!({"resolved":{"x":0.0,"y":0.0,"z":0.0}});
+    let up = json!({"resolved":{"x":0.0,"y":0.0,"z":1.0}});
+    for (step, missing) in [
+        (
+            json!({"kind":"translate","value":{"distance":{"kind":"literal","value":7}}}),
+            "the direction",
+        ),
+        (
+            json!({"kind":"translate","value":{"direction":up}}),
+            "distance",
+        ),
+        (
+            json!({"kind":"point_to_point","value":{"from":{},"to":known}}),
+            "the start point",
+        ),
+        (
+            json!({"kind":"point_to_point","value":{"from":known}}),
+            "the end point",
+        ),
+        (
+            json!({"kind":"components","value":{"delta":[]}}),
+            "the frame",
+        ),
+        (
+            json!({"kind":"rotate","value":{"angle":{"kind":"literal","value":1}}}),
+            "the axis",
+        ),
+    ] {
+        let reason = motion(&json!({"steps":[step]})).unwrap_err();
+        assert!(reason.contains(missing), "{reason}");
+    }
+}
+#[test]
 fn translation_preserves_coordinates() {
     let (delta, rotation) = motion(&json!({"steps":[{"kind":"translate","value":{"direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]})).unwrap();
     assert_eq!(delta, [0.0, 7.0, 0.0]);
@@ -2157,6 +2191,315 @@ fn only_recorded_dependencies_are_no_boolean_option() {
     assert!(op("native_options").is_err());
 }
 
+fn unread_pick(id: u32) -> Value {
+    json!({"target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[id]}}})
+}
+
+/// A plan whose step `consumer` is `operation`, with `held` input bodies of which the states
+/// show `changed` changed and `gone` gone.
+fn touched_plan(operation: Value, held: &[&str], changed: &[&str], gone: &[&str]) -> Plan<'static> {
+    let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let mut plan = input_plan();
+    plan.input_topologies[0]["bodies"] = json!(held);
+    plan.features.insert(
+        "consumer".to_owned(),
+        Box::leak(Box::new(json!({"definition":{"operation":operation}}))),
+    );
+    plan.touched_bodies.insert(
+        "consumer".to_owned(),
+        Ok(crate::design_history::states::Touched {
+            held: owned(held),
+            changed: owned(changed),
+            gone: owned(gone),
+            made: false,
+            before: Default::default(),
+            after: Default::default(),
+        }),
+    );
+    plan
+}
+
+#[test]
+fn the_states_around_a_join_settle_the_targets_only_the_source_reads() {
+    let targets = named_picks(&[unread_pick(7), unread_pick(8)]);
+    let join = json!({"kind":"extrude","value":{"output":{"boolean":
+        {"kind":"apply","op":{"kind":"join"},"targets":targets}}}});
+    assert!(reads_touched_bodies(&join));
+    let held = ["a", "b", "c"];
+    let plan = touched_plan(join.clone(), &held, &["a"], &["c"]);
+    assert_eq!(
+        input_body_list(&targets, "consumer", &plan).unwrap(),
+        ["a", "c"]
+    );
+    // Three bodies changed for two picks: any two of them could be meant.
+    let plan = touched_plan(join.clone(), &held, &["a", "b"], &["c"]);
+    assert!(input_body_list(&targets, "consumer", &plan)
+        .unwrap_err()
+        .contains("where it picks 2"));
+    // A resolved pick of a body the step left alone is contradicted.
+    let mixed = named_picks(&[
+        json!({"target":{"kind":"body","value":"b"}}),
+        unread_pick(8),
+    ]);
+    let mut operation = join;
+    operation["value"]["output"]["boolean"]["targets"] = mixed.clone();
+    let plan = touched_plan(operation, &held, &["a"], &["c"]);
+    assert!(input_body_list(&mixed, "consumer", &plan)
+        .unwrap_err()
+        .contains("no change to a body"));
+}
+
+#[test]
+fn the_only_input_body_is_the_target_unless_the_step_made_another_beside_it() {
+    let targets = named_picks(&[unread_pick(7)]);
+    let join = json!({"kind":"extrude","value":{"output":{"boolean":
+        {"kind":"apply","op":{"kind":"join"},"targets":targets}}}});
+    let mut plan = touched_plan(join, &["a"], &[], &[]);
+    assert_eq!(input_bodies(&targets, "consumer", &plan).unwrap(), ["a"]);
+    if let Some(Ok(touched)) = plan.touched_bodies.get_mut("consumer") {
+        touched.made = true;
+    }
+    assert!(input_bodies(&targets, "consumer", &plan)
+        .unwrap_err()
+        .contains("a new body beside"));
+}
+
+#[test]
+fn a_combine_takes_the_changed_body_as_target_and_the_consumed_one_as_tool() {
+    let target = named_picks(&[unread_pick(7)]);
+    let tools = named_picks(&[unread_pick(8)]);
+    let combine = json!({"kind":"combine","value":{"target":target,"tools":tools,
+        "tools_after":"consumed"}});
+    assert!(reads_touched_bodies(&combine));
+    let held = ["a", "b", "c"];
+    let plan = touched_plan(combine.clone(), &held, &["b"], &["a"]);
+    assert_eq!(input_bodies(&target, "consumer", &plan).unwrap(), ["b"]);
+    assert_eq!(input_body_list(&tools, "consumer", &plan).unwrap(), ["a"]);
+    // Two bodies went for one tool, and two changed for one target.
+    for (changed, gone) in [
+        (["b"].as_slice(), ["a", "c"].as_slice()),
+        (["b", "c"].as_slice(), ["a"].as_slice()),
+    ] {
+        let plan = touched_plan(combine.clone(), &held, changed, gone);
+        assert!(input_bodies(&target, "consumer", &plan).is_err());
+        assert!(input_body_list(&tools, "consumer", &plan).is_err());
+    }
+}
+
+/// A pick of the source's own record `id` that the reader resolves to `body`.
+fn followed_pick(id: u32, body: &str) -> Value {
+    let mut pick = unread_pick(id);
+    pick["resolved"] = json!([{"kind":"body","value":body}]);
+    pick
+}
+
+fn combine_of(target: Value, tools: &[Value], after: &str) -> Value {
+    json!({"kind":"combine","value":{"target":named_picks(&[target]),"tools":named_picks(tools),
+        "op":{"kind":"join"},"tools_after":after,"native_options":{},"source_settings":{}}})
+}
+
+#[test]
+fn a_consumed_tool_that_shares_the_targets_id_is_the_body_that_went() {
+    let design = json!({});
+    let (sketches, binder) = (Sketches::new(&design), Binder::new(&design));
+    let run = |operation: &Value, plan: &Plan| {
+        project(operation, "consumer", plan, &sketches, &binder)
+            .map(|(row, _)| row["value"]["operands"].clone())
+    };
+    let bodies = |operands: &Value| {
+        ["target", "tools"].map(|side| {
+            assert_eq!(operands[side]["kind"], "historical");
+            operands[side]["value"]["bodies"].clone()
+        })
+    };
+    let held = ["a", "b", "c"];
+    let shared = combine_of(followed_pick(7, "a"), &[followed_pick(8, "a")], "consumed");
+    assert!(reads_touched_bodies(&shared));
+    let plan = touched_plan(shared.clone(), &held, &["a"], &["b"]);
+    assert_eq!(
+        bodies(&run(&shared, &plan).unwrap()),
+        [json!(["a"]), json!(["b"])]
+    );
+    // A second tool with an id of its own keeps it.
+    let two = combine_of(
+        followed_pick(7, "a"),
+        &[followed_pick(8, "a"), followed_pick(9, "c")],
+        "consumed",
+    );
+    let plan = touched_plan(two.clone(), &held, &["a"], &["b", "c"]);
+    assert_eq!(
+        bodies(&run(&two, &plan).unwrap()),
+        [json!(["a"]), json!(["b", "c"])]
+    );
+    // States that leave the tool or the target open prove nothing.
+    for (changed, gone) in [
+        (["a"].as_slice(), [].as_slice()),
+        (["a"].as_slice(), ["b", "c"].as_slice()),
+        (["c"].as_slice(), ["b"].as_slice()),
+        ([].as_slice(), ["b"].as_slice()),
+    ] {
+        let plan = touched_plan(shared.clone(), &held, changed, gone);
+        let why = run(&shared, &plan).unwrap_err();
+        assert!(why.contains("two different picks"), "{why}");
+    }
+    let mut plan = touched_plan(shared.clone(), &held, &["a"], &["b"]);
+    plan.touched_bodies.clear();
+    assert!(run(&shared, &plan).is_err());
+}
+
+/// A solid filling the box from the origin to `size` on each axis.
+fn solid(size: f64, volume: f64) -> crate::design_history::states::Shape {
+    let bounds = ([0.0; 3], [size; 3]);
+    crate::design_history::states::Shape {
+        bounds: Some(crate::design_history::states::measures::StoredBox {
+            outer: bounds,
+            inner: Some(bounds),
+        }),
+        volume: Some((volume, 1e-9)),
+    }
+}
+
+#[test]
+fn a_cut_told_apart_takes_its_target_only_where_the_shapes_show_it() {
+    let mut cut = combine_of(followed_pick(7, "a"), &[followed_pick(8, "a")], "consumed");
+    assert!(!measures_shapes(&cut));
+    cut["value"]["op"]["kind"] = json!("cut");
+    assert!(measures_shapes(&cut));
+    let design = json!({});
+    let (sketches, binder) = (Sketches::new(&design), Binder::new(&design));
+    // The body `a` and the consumed `b` before the cut, and `a` after it.
+    let run = |a, b, result| {
+        let mut plan = touched_plan(cut.clone(), &["a", "b"], &["a"], &["b"]);
+        if let Some(Ok(touched)) = plan.touched_bodies.get_mut("consumer") {
+            touched.before = [("a".to_owned(), a), ("b".to_owned(), b)].into();
+            touched.after = [("a".to_owned(), result)].into();
+        }
+        project(&cut, "consumer", &plan, &sketches, &binder)
+            .map(|(row, _)| row["value"]["operands"]["target"]["value"]["bodies"].clone())
+    };
+    let (block, pin, notched) = (solid(10.0, 1000.0), solid(2.0, 8.0), solid(10.0, 992.0));
+    assert_eq!(run(block, pin, notched).unwrap(), json!(["a"]));
+    // The survivor carries the tool's id: the result came from `b`.
+    let why = run(pin, block, notched).unwrap_err();
+    assert!(why.contains("inside its target"), "{why}");
+    let why = run(block, block, notched).unwrap_err();
+    assert!(why.contains("as well as its target"), "{why}");
+    let unmeasured = crate::design_history::states::Shape {
+        volume: None,
+        ..block
+    };
+    for (a, b) in [(unmeasured, pin), (block, unmeasured)] {
+        let why = run(a, b, notched).unwrap_err();
+        assert!(why.contains("no box and volume"), "{why}");
+    }
+    let plan = touched_plan(cut.clone(), &["a", "b"], &["a"], &["b"]);
+    assert!(project(&cut, "consumer", &plan, &sketches, &binder).is_err());
+}
+
+#[test]
+fn a_cut_with_unread_picks_takes_its_target_only_where_the_shapes_show_it() {
+    let (target, tools) = (
+        named_picks(&[unread_pick(7)]),
+        named_picks(&[unread_pick(8)]),
+    );
+    let mut cut = combine_of(unread_pick(7), &[unread_pick(8)], "consumed");
+    // A join makes the same shape whichever of the two is its target.
+    assert!(!measures_shapes(&cut));
+    cut["value"]["op"]["kind"] = json!("cut");
+    assert!(measures_shapes(&cut));
+    let run = |operation: &Value, a, b, result| {
+        let mut plan = touched_plan(operation.clone(), &["a", "b"], &["a"], &["b"]);
+        if let Some(Ok(touched)) = plan.touched_bodies.get_mut("consumer") {
+            touched.before = [("a".to_owned(), a), ("b".to_owned(), b)].into();
+            touched.after = [("a".to_owned(), result)].into();
+        }
+        Ok::<_, String>((
+            input_bodies(&target, "consumer", &plan)?,
+            input_body_list(&tools, "consumer", &plan)?,
+        ))
+    };
+    let (block, pin, notched) = (solid(10.0, 1000.0), solid(2.0, 8.0), solid(10.0, 992.0));
+    let found = run(&cut, block, pin, notched).unwrap();
+    assert_eq!(json!([found.0, found.1]), json!([["a"], ["b"]]));
+    // The body that is left carries the tool's id: the result was cut out of `b`.
+    let why = run(&cut, pin, block, notched).unwrap_err();
+    assert!(why.contains("inside its target"), "{why}");
+    let plan = touched_plan(cut.clone(), &["a", "b"], &["a"], &["b"]);
+    assert!(input_bodies(&target, "consumer", &plan).is_err());
+    assert!(input_body_list(&tools, "consumer", &plan).is_err());
+    // A tool that names the body that went, or one that stays, needs no shapes.
+    let named = combine_of(unread_pick(7), &[followed_pick(8, "b")], "consumed");
+    let kept = combine_of(unread_pick(7), &[unread_pick(8)], "kept");
+    for mut other in [named, kept] {
+        other["value"]["op"]["kind"] = json!("cut");
+        assert!(!measures_shapes(&other));
+    }
+}
+
+#[test]
+fn one_pick_as_target_and_tool_stays_one_body() {
+    let own = combine_of(followed_pick(7, "a"), &[followed_pick(7, "a")], "consumed");
+    assert!(!reads_touched_bodies(&own));
+    // Even where another body went, both operands are the picked body, which the writer refuses.
+    let plan = touched_plan(own.clone(), &["a", "b"], &["a"], &["b"]);
+    let design = json!({});
+    let (row, _) = project(
+        &own,
+        "consumer",
+        &plan,
+        &Sketches::new(&design),
+        &Binder::new(&design),
+    )
+    .unwrap();
+    let operands = &row["value"]["operands"];
+    assert_eq!(operands["target"], operands["tools"]);
+}
+
+#[test]
+fn a_split_by_a_face_takes_the_one_face_on_the_surface_that_holds_the_picked_point() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let at = |x: f64, y: f64| json!({"x":x,"y":y,"z":7.0});
+    let plane = json!({"kind":"plane","origin":at(-50.0, 0.0),"normal":{"x":0.0,"y":0.0,"z":1.0},
+        "u_axis":{"x":1.0,"y":0.0,"z":0.0}});
+    let mut edges = Vec::new();
+    for (face, low) in [("left", 0.0), ("right", 20.0)] {
+        let corners = [
+            (low, 0.0),
+            (low + 9.0, 0.0),
+            (low + 9.0, 9.0),
+            (low, 9.0),
+            (low, 0.0),
+        ];
+        for (side, ends) in corners.windows(2).enumerate() {
+            edges.push(
+                json!({"edge":format!("{face}{side}"),"curve_kind":"line","faces":[face],
+                "start":at(ends[0].0, ends[0].1),"end":at(ends[1].0, ends[1].1)}),
+            );
+        }
+    }
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "bodies":["body"],"faces":["left","right"],"edge_geometry":edges,"face_geometry":[
+            {"face":"left","surface":plane,"reversed":false},
+            {"face":"right","surface":plane,"reversed":false}]})];
+    let faces = |witness: Value| {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}},"witness":witness}]}});
+        historical(Some(&selection), "consumer", &plan).map(|row| row["value"]["faces"].clone())
+    };
+    let picked = |x: f64| faces(json!({"curves":[],"surface":plane,"point":at(x, 4.0)}));
+    assert_eq!(picked(3.0).unwrap(), json!(["left"]));
+    assert_eq!(picked(24.0).unwrap(), json!(["right"]));
+    // Between the faces, or with the shared surface alone, no face is proven.
+    for refused in [picked(15.0), faces(json!({"curves":[],"surface":plane}))] {
+        assert!(refused
+            .unwrap_err()
+            .contains("neither a resolved input face"));
+    }
+}
+
 /// The split feature's id: only a SolidWorks split is read from its stored result.
 const SOLIDWORKS_SPLIT: &str = "sldprt:design:feature#split";
 
@@ -2437,4 +2780,113 @@ fn another_programs_projected_split_line_is_not_read_as_a_split_face() {
             assert_ne!(row["kind"], "split_face", "{id}: {row}");
         }
     }
+}
+
+/// A copy of what `picks` name, at its input.
+fn copy_of(picks: &Value) -> Value {
+    json!({"source":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
+        "native_options":{},"source_settings":{}})
+}
+
+/// A pick the source resolves to the topology `kind` names.
+fn resolved_pick(kind: &str, id: &str) -> Value {
+    json!({"target":{"kind":"native","value":{}},"resolved":[{"kind":kind,"value":id}]})
+}
+
+#[test]
+fn a_copy_of_one_input_body_is_a_copying_move_that_moves_nothing() {
+    let value = copy_of(&json!([resolved_pick("body", "test:model:body#1")]));
+    let row = extracted(&value, "consumer", &input_plan()).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"move_body","value":{
+            "bodies":{"kind":"historical",
+                "value":{"state":"input","bodies":["test:model:body#1"]}},
+            "copies":1,"translation":{"x":0.0,"y":0.0,"z":0.0}}})
+    );
+}
+
+#[test]
+fn a_copy_that_is_not_one_resolved_input_body_is_refused_by_name() {
+    let body = resolved_pick("body", "test:model:body#1");
+    let mut reversed = copy_of(&json!([body]));
+    reversed["reversed"] = json!(true);
+    let mut current = copy_of(&json!([body]));
+    current["source"]["at"] = json!({"kind":"current"});
+    for (value, reason) in [
+        (
+            copy_of(&json!([{"target":{"kind":"native","value":{}}}])),
+            "not resolved",
+        ),
+        (copy_of(&json!([])), "not resolved"),
+        (
+            copy_of(&json!([resolved_pick("face", "test:brep:face#1")])),
+            "faces into a new surface body",
+        ),
+        (
+            copy_of(&json!([resolved_pick("edge", "test:brep:edge#1")])),
+            "wire body",
+        ),
+        (
+            copy_of(&json!([resolved_pick("vertex", "test:brep:vertex#1")])),
+            "anything but a body",
+        ),
+        (
+            copy_of(&json!([body, resolved_pick("body", "test:model:body#2")])),
+            "several bodies",
+        ),
+        (reversed, "reversed faces"),
+        (current, "at its input"),
+    ] {
+        let why = extracted(&value, "consumer", &input_plan()).unwrap_err();
+        assert!(why.contains(reason), "{why}");
+    }
+    // A body the step's input does not hold could stand anywhere. The refusal speaks of the
+    // copy, not of a move.
+    let outside = copy_of(&json!([resolved_pick("body", "test:model:body#9")]));
+    let why = extracted(&outside, "consumer", &input_plan()).unwrap_err();
+    assert!(!why.contains("moved"), "{why}");
+}
+
+#[test]
+fn a_copy_between_components_that_may_stand_apart_is_refused() {
+    let value = copy_of(&json!([resolved_pick("body", "test:model:body#1")]));
+    let mut plan = input_plan();
+    plan.owners = [("maker", "first"), ("consumer", "second")]
+        .map(|(id, owner)| (id.to_owned(), Some(owner.to_owned())))
+        .into();
+    // With every occurrence unmoved, the copy stands where its source does.
+    assert!(extracted(&value, "consumer", &plan).is_ok());
+    plan.placed_components = true;
+    let why = extracted(&value, "consumer", &plan).unwrap_err();
+    assert!(why.contains("stands elsewhere"), "{why}");
+    // Within one component, its placement moves source and copy alike.
+    plan.owners
+        .insert("maker".to_owned(), Some("second".to_owned()));
+    assert!(extracted(&value, "consumer", &plan).is_ok());
+}
+
+#[test]
+fn a_boolean_into_a_new_component_keeps_its_shape_and_says_so() {
+    let flag = |on: bool| json!({"kind":"bool","value":{"kind":"literal","value":on}});
+    let mut op = json!({"kind":"combine","value":{"tools_after":"kept","op":{"kind":"join"},
+        "native_options":{"f3d:combine_new_component":flag(true)},"source_settings":{}}});
+    assert_eq!(
+        normalize(&op).unwrap().pointer("/value/op"),
+        Some(&json!("join"))
+    );
+    assert!(new_component_note(&op).unwrap().contains("new component"));
+
+    op["value"]["native_options"]["unknown"] = json!(true);
+    assert!(normalize(&op)
+        .unwrap_err()
+        .contains("its Boolean native_options"));
+    op["value"]["native_options"] = json!({"f3d:combine_new_component":flag(false)});
+    assert!(normalize(&op).is_err());
+    assert!(new_component_note(&op).is_none());
+    let split = json!({"kind":"split","value":{"mode":{"kind":"mutual"},
+        "native_options":{"f3d:combine_new_component":flag(true)},"source_settings":{}}});
+    assert!(normalize(&split)
+        .unwrap_err()
+        .contains("split native_options"));
 }

@@ -161,6 +161,11 @@ fn add<'s>(
             "no stored states show its changes apart from those of other steps",
         ));
     }
+    if !part.states.settled.contains(id) {
+        return Ok(Err(
+            "the states stored around it are out of date or leave a body out, so they do not show everything it changes",
+        ));
+    }
     let whole = slices.whole(entry.row);
     let row = whole.as_ref();
     // The design's own statement of the step: the part's history is read from it.

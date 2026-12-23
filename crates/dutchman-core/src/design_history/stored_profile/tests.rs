@@ -15,7 +15,7 @@ const TODAY: &str = "it picks a part of a sketch without saying which region, an
 type Corner = [f64; 3];
 
 /// The example cube with its corners moved to `low` and `high`, as the body `name`.
-fn block(name: &str, low: Corner, high: Corner) -> Value {
+pub(in crate::design_history) fn block(name: &str, low: Corner, high: Corner) -> Value {
     let cube = cadmpeg_ir::examples::unit_cube().unwrap();
     let text = serde_json::to_string(&cube.geometry)
         .unwrap()
@@ -64,7 +64,7 @@ fn block(name: &str, low: Corner, high: Corner) -> Value {
     wire
 }
 
-fn together(bodies: &[Value]) -> Value {
+pub(in crate::design_history) fn together(bodies: &[Value]) -> Value {
     let mut out = block("none", [0.; 3], [1.; 3]);
     for (arena, rows) in out.as_object_mut().unwrap() {
         *rows = json!(bodies

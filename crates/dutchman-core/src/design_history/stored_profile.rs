@@ -440,4 +440,4 @@ impl Ground {
 
 #[cfg(test)]
 #[path = "stored_profile/tests.rs"]
-mod tests;
+pub(super) mod tests;

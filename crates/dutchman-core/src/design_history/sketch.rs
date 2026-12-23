@@ -1242,7 +1242,9 @@ fn divided_convex_outline(points: &[[f64; 2]], part: &[(&Value, usize, usize)]) 
 }
 
 /// The resolved frame of a placed sketch. A plane the design does not resolve stays
-/// unresolved, and the mapper refuses it with its own reason.
+/// unresolved, and the mapper refuses it with its own reason. Where the design states which
+/// point of the plane the sketch's coordinates start from, `starts_at` carries that statement:
+/// the frame's origin is that point already, so nothing may move it.
 fn placement(sketch: &Value) -> Value {
     let unresolved = json!({"kind": "unresolved"});
     let Some(plane) = sketch.get("plane").filter(|p| kind(p) == Some("placed")) else {
@@ -1259,9 +1261,13 @@ fn placement(sketch: &Value) -> Value {
     let (Some(origin), Some(u_axis), Some(normal)) = axes else {
         return unresolved;
     };
-    json!({"kind": "resolved", "frame": {
+    let mut placed = json!({"kind": "resolved", "frame": {
         "origin": xyz(origin), "normal": xyz(normal), "u_axis": xyz(u_axis),
-    }})
+    }});
+    if let (Some(stated), Some(fields)) = (text(sketch, "origin"), placed.as_object_mut()) {
+        fields.insert("starts_at".to_owned(), json!(stated));
+    }
+    placed
 }
 
 /// What a defined entity's form is, for the reason it carries no row.
@@ -4129,6 +4135,18 @@ mod principal_placement_tests {
                 row["placement"]["frame"]["origin"],
                 json!({"x":2.,"y":3.,"z":4.})
             );
+            assert!(row["placement"].get("starts_at").is_none());
+
+            // Where the design states the point the coordinates start from, the row does too.
+            for stated in ["stored", "design_origin_foot"] {
+                transformed["sketches"][0]["origin"] = json!(stated);
+                let (row, _, _) = Sketches::new(&transformed).build("s").unwrap();
+                assert_eq!(row["placement"]["starts_at"], stated);
+                assert_eq!(
+                    row["placement"]["frame"]["origin"],
+                    json!({"x":2.,"y":3.,"z":4.})
+                );
+            }
         }
     }
 }

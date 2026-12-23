@@ -1467,6 +1467,7 @@ fn map_ends(
         }
     }
     if let Some(thin) = thin {
+        ctx.wall_sides_unknown = thin.prove_sides;
         if let Some(fields) = out.as_object_mut() {
             fields.insert("thin".to_owned(), thin.thin);
         }
@@ -3024,7 +3025,7 @@ fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>
         .filter_map(|member| member.get("id").and_then(Value::as_str))
         .collect();
     let [local] = bodies.as_slice() else {
-        return None;
+        return super::body_groups::form(feature, &bodies, ctx);
     };
     // A later step changes this body, and the final model still holds it: it is that body from
     // here on, with its name and color.

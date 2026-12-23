@@ -190,6 +190,28 @@ impl Edge {
         }))
     }
 
+    /// An edge as the samples of an input state give it.
+    fn sampled(sample: &Value) -> Option<Self> {
+        let (start, end) = (vector(sample.get("start")?)?, vector(sample.get("end")?)?);
+        let mut row = serde_json::json!({"ends": {"start": "start", "end": "end"},
+            "carrier": {"curve": "curve"}});
+        let curve = if sample.get("curve_kind").and_then(Value::as_str) == Some("line") {
+            serde_json::json!({"kind": "line", "origin": start, "direction": sub(end, start)})
+        } else {
+            let carrier = sample.get("carrier")?;
+            row.get_mut("carrier")?
+                .as_object_mut()?
+                .insert("param_range".to_owned(), carrier.get("range")?.clone());
+            carrier.get("curve")?.clone()
+        };
+        let curve = serde_json::json!({"kind": "solved", "value": curve});
+        Some(Self::read(
+            &row,
+            &BTreeMap::from([("curve", curve)]),
+            &BTreeMap::from([("start", start), ("end", end)]),
+        ))
+    }
+
     /// The point at `part` of the way along an exact edge.
     pub(super) fn at(&self, part: f64) -> Option<V> {
         match &self.0 {
@@ -370,6 +392,45 @@ impl Face {
         }
     }
 
+    /// A face of a sampled input state, with the edges its samples give in full. `None` when
+    /// the state does not state its surface or an edge once.
+    pub(super) fn sampled(state: &Value, id: &str) -> Option<Self> {
+        let rows = |key: &str| {
+            state
+                .get(key)
+                .and_then(Value::as_array)
+                .filter(|rows| rows.len() <= MAX_FACES)
+        };
+        let of_face = |row: &&Value| row.get("face").and_then(Value::as_str) == Some(id);
+        let mut geometry = rows("face_geometry")?.iter().filter(of_face);
+        let row = geometry.next().filter(|_| geometry.next().is_none())?;
+        let mut edges = Vec::new();
+        for sample in rows("edge_geometry")? {
+            // An edge that two sides of one face share is listed, and bounds it, twice.
+            let sides = sample
+                .get("faces")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|face| face.as_str() == Some(id))
+                .count();
+            if sides > 0 {
+                let edge = Edge::sampled(sample)?;
+                edges.extend(std::iter::repeat_n(edge, sides));
+            }
+        }
+        if edges.is_empty() {
+            return None;
+        }
+        let geometry = serde_json::json!({"kind": "solved", "value": row.get("surface")?});
+        Some(Self::read(
+            Some(&geometry),
+            row.get("reversed").and_then(Value::as_bool)?,
+            edges,
+            true,
+        ))
+    }
+
     /// The boundary of a planar face in its own coordinates.
     fn outline(&self) -> Option<Outline> {
         let Surface::Plane(origin, u, v, normal) = &self.surface else {
@@ -427,7 +488,7 @@ impl Face {
     }
 
     /// Whether `p` lies on this face, within `tolerance`.
-    fn touches(&self, p: V, tolerance: f64) -> Option<bool> {
+    pub(super) fn touches(&self, p: V, tolerance: f64) -> Option<bool> {
         if self.bounds.is_some_and(|bounds| {
             let Bounds(low, high) = bounds.grown(tolerance);
             p.iter().zip(low).any(|(x, low)| *x < low)

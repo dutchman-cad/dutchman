@@ -16,8 +16,8 @@ use crate::state_parts::Parts;
 use super::json::{kind, payload, state_input_after, text};
 use super::states::StateIndex;
 use super::{
-    body, construction, extent, hole, imported, ops, pattern, pinned_selections, Plan,
-    EXTRUDE_FACE_SELECTIONS,
+    body, construction, consumed_picks, extent, hole, imported, loft, ops, pattern,
+    pinned_selections, Plan, EXTRUDE_FACE_SELECTIONS,
 };
 
 /// What the states around one step say of it.
@@ -60,6 +60,7 @@ enum Read<'r> {
     Pinned(usize),
     Extent(usize),
     ShellResult(usize),
+    BlendResult(usize),
     Result(usize, &'r Evaluation),
     Flats(usize),
     Hole(usize),
@@ -126,6 +127,9 @@ pub(super) fn read(
         if operation(plan, id).and_then(kind) == Some("shell") {
             reads.push((index.after_visit(id), Read::ShellResult(at)));
         }
+        if operation(plan, id).is_some_and(consumed_picks::needed) {
+            reads.push((index.after_visit(id), Read::BlendResult(at)));
+        }
     }
     reads.extend(holes);
     if members.iter().any(|id| id.starts_with("onshape:")) {
@@ -178,6 +182,7 @@ pub(super) fn read(
     let mut pinned: BTreeMap<usize, Value> = BTreeMap::new();
     let mut extent_faces = BTreeMap::new();
     let mut shell_results = BTreeMap::new();
+    let mut blend_results = BTreeMap::new();
     let mut corner_changes = BTreeSet::new();
     let mut result_samples = BTreeMap::new();
     let mut result_bodies: BTreeMap<usize, Vec<String>> = BTreeMap::new();
@@ -185,6 +190,7 @@ pub(super) fn read(
     let mut stored_inputs = BTreeSet::new();
     let mut proven_joins = BTreeMap::new();
     let mut removed_bodies = BTreeMap::new();
+    let mut touched_bodies = BTreeMap::new();
     let mut hole_targets = BTreeMap::new();
     let mut hole_changes = BTreeMap::new();
     let mut hole_wires = BTreeMap::new();
@@ -243,6 +249,12 @@ pub(super) fn read(
                     shell_results.insert(at, result);
                 }
             }
+            Read::BlendResult(at) => {
+                if let Some(mut result) = members.get(at).and_then(|id| index.blend_result(id)) {
+                    parts.share(&mut result);
+                    blend_results.insert(at, result);
+                }
+            }
             Read::Result(at, evaluation) => {
                 if let Some(mut sample) = members
                     .get(at)
@@ -254,7 +266,12 @@ pub(super) fn read(
             }
             Read::Flats(at) => {
                 let Some(id) = members.get(at) else { continue };
-                if let Some(flats) = index.new_solid_flats(id) {
+                let flats = if operation(plan, id).is_some_and(loft::joins) {
+                    index.joined_flats(id)
+                } else {
+                    index.new_solid_flats(id)
+                };
+                if let Some(flats) = flats {
                     made_flats.insert(id.clone(), flats);
                 }
             }
@@ -317,6 +334,17 @@ pub(super) fn read(
                         removed_bodies.insert(id.clone(), bodies);
                     }
                 }
+                if let Some(operation) = operation(plan, id) {
+                    if super::body::reads_touched_bodies(operation) {
+                        let mut touched = index.touched_bodies(id);
+                        if let Ok(touched) = &mut touched {
+                            if super::body::measures_shapes(operation) {
+                                index.measure_touched(id, touched);
+                            }
+                        }
+                        touched_bodies.insert(id.clone(), touched);
+                    }
+                }
                 if changes_a_corner(plan, id) && index.changes_topology(id) {
                     corner_changes.insert(at);
                 }
@@ -343,6 +371,9 @@ pub(super) fn read(
         };
         if let Some(result) = shell_results.remove(at) {
             fields.insert("shell_result".into(), result);
+        }
+        if let Some(result) = blend_results.remove(at) {
+            fields.insert(consumed_picks::RESULT.into(), result);
         }
         if corner_changes.contains(at) {
             fields.insert("corner_changes".into(), json!(true));
@@ -404,6 +435,7 @@ pub(super) fn read(
     plan.stored_inputs = stored_inputs;
     plan.proven_joins = proven_joins;
     plan.removed_bodies = removed_bodies;
+    plan.touched_bodies = touched_bodies;
     plan.hole_targets = hole_targets;
     plan.hole_changes = hole_changes;
     plan.hole_wires = hole_wires;
@@ -499,8 +531,20 @@ fn input(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> Option<Value> {
         .or_else(|| {
             operation(plan, id)
                 .and_then(kind)
-                .filter(|kind| matches!(*kind, "pattern" | "transform_bodies" | "delete_bodies"))
-                .and_then(|_| index.input_bodies(id))
+                .filter(|kind| {
+                    matches!(
+                        *kind,
+                        "pattern" | "transform_bodies" | "delete_bodies" | "extract"
+                    )
+                })
+                .and_then(|kind| {
+                    // A move or copy of whole bodies needs none of their faces or edges.
+                    if matches!(kind, "transform_bodies" | "extract") {
+                        index.moved_input(id)
+                    } else {
+                        index.input_bodies(id)
+                    }
+                })
         })
         .or_else(|| empty_input(index, id))?;
     if let Some(operation) =
