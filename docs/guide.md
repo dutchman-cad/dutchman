@@ -386,12 +386,23 @@ Unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
 If no referenced part can be read, the stop message names up to three distinct part files to find.
 
+eDrawings support is new and experimental: compare the result with the original.
+eDrawings parts (`.eprt`) and assemblies (`.easm`) convert as flat-faceted solids, with
+no feature history. An `.easm` holds all its parts, so it needs no other files. See
+[eDrawings](edrawings.md).
+
 Before a history is built, Dutchman checks each extrude's profile region against the
 source. When the design's only geometry-building feature is a blind one-sided extrude whose
 end face survives in the stored model, the area of the region the extrude sweeps must match
 that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polygons); a mismatch blocks the extrude, and the history stops
 there. An extrude whose region cannot be checked this way stays kept and is marked
 `profile_unverified` in the JSON report (see [json.md](json.md)).
+
+When a history stops early, Dutchman compares the kept features with the bodies the source
+stores at that point, and in a Fusion design also with those stored right after each feature.
+Many files store only the final shape, so the kept features can't be confirmed. The report then
+says for how many rebuilt features that holds: they replay, but could be in the wrong place or
+have the wrong shape. The imported final shape is not affected.
 
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
@@ -720,6 +731,8 @@ what can be read; **Converts** describes what the output can keep.
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Alibre Design assembly | `.AD_ASM` | Reads geometry | L4 | Placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet |
+| eDrawings part | `.eprt` | Reads geometry | L2 | Flat-faceted solids rebuilt from the display mesh; no exact curved surfaces, no feature history |
+| eDrawings assembly | `.easm` | Reads geometry | L2 | Flat-faceted solids rebuilt from the display mesh, with part placements and names from the one file; no exact curved surfaces, no feature history |
 | Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
@@ -1946,6 +1959,10 @@ Changed notes naming only internal face, edge, or decoder identities are collect
 as **Developer details (N)**. This group starts collapsed in the desktop app and HTML;
 text reports and CLI summaries show one count line. Expand the group for the individual
 notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
+
+When only some bodies of a design fail the model checks, Dutchman leaves those bodies out and
+converts the rest. The report names each body left out and the check it failed. When every body
+fails, or a check doesn't say which body it means, the conversion still stops.
 
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
 

@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// many times can be reached many ways.
 const MAX_HIDDEN_PATHS: usize = 4096;
 
+use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::placement::{compose, rigid, IDENTITY};
 use dutchman_core::{Assembly, Joint, Motion};
 use dutchman_core::{
@@ -197,12 +198,22 @@ pub(crate) fn write(
     if let Some(p) = progress {
         p.begin_assembly_for(0, &model.name, assembly.parts.len() as u64);
     }
-    let prepared =
-        prepare_parts(writer, assembly, &repeats, &source_losses, report, progress).into_iter();
+    let stored = DesignStates::new(model, &source_losses, true);
+    let prepared = prepare_parts(
+        writer,
+        &stored,
+        assembly,
+        &repeats,
+        &source_losses,
+        report,
+        progress,
+    )
+    .into_iter();
     let mut builder = Builder {
         progress,
         source_losses,
         writer,
+        design: &stored,
         prepared,
         container: Container::empty(),
         report,
@@ -749,6 +760,10 @@ fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> Part
             .clone()
             .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
             .count(),
+        unchecked: counted
+            .clone()
+            .filter(|f| f.status == FeatureStatus::Mapped && f.body_unchecked && !f.reapplied)
+            .count(),
         needing: counted
             .clone()
             .filter(|f| f.status != FeatureStatus::NotNeeded)
@@ -915,12 +930,22 @@ fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::
 
 fn prepare_history(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     part: &Model,
     step: &str,
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedHistory, Error> {
     let mut part_report = Report::default();
+    // A slice of the design shares the design's states with every other slice. A part read from
+    // a file of its own has its own.
+    let own;
+    let stored = if part.ir.fragment {
+        design
+    } else {
+        own = DesignStates::new(part, source_losses, false);
+        &own
+    };
     let mut mapping = history::map_with_source_profile_check(
         part,
         &mut part_report,
@@ -931,6 +956,7 @@ fn prepare_history(
             model: part,
             step,
             progress,
+            stored,
         },
         progress,
         &own_losses(&part.name, source_losses),
@@ -963,6 +989,7 @@ fn prepare_history(
             checked = Some(verify::Outcome::Matches);
         }
     }
+    writer.measure_states(&mut mapping, checked.as_ref(), stored, part);
     let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
         Some(writer.partial(
             part,
@@ -995,6 +1022,7 @@ fn prepare_history(
 
 fn prepare_part(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     part: &Model,
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
@@ -1011,6 +1039,7 @@ fn prepare_part(
     let history = match &step {
         Some(step) if !writer.import_only => Some(prepare_history(
             writer,
+            design,
             part,
             step,
             source_losses,
@@ -1035,6 +1064,7 @@ fn prepare_part(
 
 fn prepare_parts(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     assembly: &Assembly,
     repeats: &BTreeMap<PartPath, PartPath>,
     source_losses: &[dutchman_core::Loss],
@@ -1104,7 +1134,7 @@ fn prepare_parts(
         if let Some(hook) = writer.prepare_hook {
             hook(part);
         }
-        let result = prepare_part(writer, part, source_losses, progress);
+        let result = prepare_part(writer, design, part, source_losses, progress);
         if result.is_ok() {
             if let Some(p) = progress {
                 p.finish_work_for(part, (part.ir.design.features.len() as u64).max(1));
@@ -1121,6 +1151,8 @@ struct Builder<'r> {
     source_losses: Vec<dutchman_core::Loss>,
     prepared: std::vec::IntoIter<Option<PreparedPart>>,
     writer: &'r SolidCraftWriter,
+    /// The states the design stores, which describe all of its components.
+    design: &'r DesignStates<'r>,
     container: Container,
     report: &'r mut Report,
     next_id: u64,
@@ -1328,6 +1360,8 @@ impl Builder<'_> {
     /// SolidCraft solver closes A * motion * facing = B at those placements.
     fn joints(&mut self, joints: &[Joint], top: &[Option<u64>]) -> Vec<Value> {
         let mut out = Vec::new();
+        // The joints the source suppresses. They hold nothing.
+        let mut off = BTreeSet::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for (index, joint) in joints.iter().enumerate() {
             let (Some((a, _)), Some((b, _))) =
@@ -1372,6 +1406,9 @@ impl Builder<'_> {
             if let (true, Some(fields)) = (joint.suppressed, row.as_object_mut()) {
                 fields.insert("suppressed".to_owned(), json!(true));
             }
+            if joint.suppressed && !joint.conflicting {
+                off.insert(out.len());
+            }
             out.push(row);
         }
         self.report.set_joints(
@@ -1380,7 +1417,13 @@ impl Builder<'_> {
                 .map(|(kind, n)| ((*kind).to_owned(), u64::try_from(*n).unwrap_or(u64::MAX)))
                 .collect(),
         );
-        self.ground(&out);
+        let holding: Vec<&Value> = out
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !off.contains(index))
+            .map(|(_, row)| row)
+            .collect();
+        self.ground(&holding);
         if !out.is_empty() {
             let kinds: Vec<String> = counts
                 .iter()
@@ -1390,9 +1433,17 @@ impl Builder<'_> {
                 Severity::Info,
                 "joints",
                 format!(
-                    "{} {word_joint} written as built ({}), holding their parts as placed",
+                    "{} {word_joint} written as built ({}), holding their parts as placed{}",
                     out.len(),
                     kinds.join(", "),
+                    if off.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "; {} suppressed in the original file, holding nothing",
+                            off.len()
+                        )
+                    },
                     word_joint = if out.len() == 1 { "joint" } else { "joints" }
                 ),
             );
@@ -1418,10 +1469,12 @@ impl Builder<'_> {
     }
 
     /// Grounds one occurrence in each set of occurrences the joints tie together but none
-    /// ties to the design: the second side of the set's first joint, the side a joint moves
-    /// the other towards. A source that grounds nothing leaves SolidCraft's solver free to
-    /// move the whole set; holding that side keeps every part where the source places it.
-    fn ground(&mut self, joints: &[Value]) {
+    /// ties to the design and none of which is held already: the second side of the set's
+    /// first joint, the side a joint moves the other towards. A source that grounds nothing
+    /// leaves SolidCraft's solver free to move the whole set; holding that side keeps every
+    /// part where the source places it. `joints` leaves out those the source suppresses,
+    /// which tie nothing together.
+    fn ground(&mut self, joints: &[&Value]) {
         let side = |row: &Value, key: &str| row.pointer(&format!("/{key}/occurrence"))?.as_u64();
         // Union-find over the occurrences the joints name, 0 being the design.
         let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
@@ -1449,7 +1502,15 @@ impl Builder<'_> {
                 parent.insert(join, keep);
             }
         }
-        let mut grounded = BTreeSet::new();
+        // A set the source holds a part of already is held.
+        let mut grounded: BTreeSet<u64> = self
+            .occurrences
+            .iter()
+            .filter(|row| row.get("grounded").and_then(Value::as_bool) == Some(true))
+            .filter_map(|row| row.get("id").and_then(Value::as_u64))
+            .filter(|id| parent.contains_key(id))
+            .map(|id| root(&parent, id))
+            .collect();
         for row in joints {
             let (Some(a), Some(b)) = (side(row, "a"), side(row, "b")) else {
                 continue;
@@ -1693,7 +1754,14 @@ impl Builder<'_> {
             partial_check,
         } = match prepared {
             Some(prepared) => prepared,
-            None => prepare_history(self.writer, part, step, &self.source_losses, self.progress)?,
+            None => prepare_history(
+                self.writer,
+                self.design,
+                part,
+                step,
+                &self.source_losses,
+                self.progress,
+            )?,
         };
         let outcome_start = self.outcomes.len();
         self.outcomes
@@ -2185,6 +2253,7 @@ fn independent_sketch_outcomes(
                 ordinal: Some(ordinal),
                 variant: None,
                 profile_unverified: false,
+                body_unchecked: false,
                 reapplied: false,
                 final_body: false,
                 inferred: None,

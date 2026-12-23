@@ -8,6 +8,7 @@ use crate::SolidCraftEvaluator;
 pub(crate) mod checkpoints;
 mod evidence;
 mod regions;
+pub(crate) mod states;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
 #[cfg(not(target_family = "wasm"))]
@@ -793,6 +794,10 @@ pub enum VersionGate {
     /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
     /// 0.51.0; the gate starts at the default target, which is inside the support window.
     CornerJoin,
+    /// A coil of hollow section, written as an outer coil and a coil cut along it. SolidCraft
+    /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
+    /// window.
+    HollowCoil,
 }
 
 impl VersionGate {
@@ -830,6 +835,7 @@ impl VersionGate {
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::HollowCoil => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -2615,6 +2621,24 @@ pub(crate) fn outside_bodies_match(
         free.remove(slot);
     }
     Ok(())
+}
+
+/// Whether every stored body states a volume and a face count, and the replay holds exactly
+/// those bodies, in the same places and with the same measures.
+pub(crate) fn whole_shape_matches(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+) -> bool {
+    stored.zip(replayed).is_some_and(|(stored, replayed)| {
+        stored.len() == replayed.len()
+            && stored
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+            && replayed
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+    }) && bodies_match(stored, replayed)
+        && profile_bodies_differ(stored, replayed).is_none()
 }
 
 /// What is wrong with a design's body `volumes` in SolidCraft, for a design with

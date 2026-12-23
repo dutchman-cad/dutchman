@@ -26,6 +26,9 @@ use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+pub mod measures;
+mod qualified;
+
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateBody {
@@ -720,6 +723,22 @@ impl<'a> StateIndex<'a> {
             (Some(before), Some(after)) => before.state == after.state,
             _ => false,
         }
+    }
+
+    /// The bodies that exist right after `feature` and not right before it, final or not.
+    /// Without a readable state before it, every body after it counts as new.
+    pub(super) fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, after, _) = bodies(self, place.scope, &place.after)?;
+        let before = bodies(self, place.scope, &place.before)
+            .map(|(_, bodies, _)| bodies)
+            .unwrap_or_default();
+        Some(
+            after
+                .into_keys()
+                .filter(|id| !before.contains_key(id))
+                .collect(),
+        )
     }
 
     /// Counts of the stored model bodies immediately before and after a feature.
