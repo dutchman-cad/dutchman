@@ -6,6 +6,9 @@
 //! when no later step changes them. One solid has to match, and every trial has to be measured;
 //! anything else keeps the refusal the check gave.
 
+use std::time::Duration;
+
+use dutchman_core::time::Instant;
 use serde_json::{json, Value};
 
 use super::super::{cap, crossing, describe, operation, operation_kind, profile};
@@ -16,6 +19,32 @@ use dutchman_core::{Inferred, InferredAgainst, InferredSelection, Report, Severi
 
 /// Trials of one step, at most. Each costs one SolidCraft replay of the history up to it.
 pub(crate) const MAX_TRIALS: usize = 32;
+
+/// The time all of one design's profile measurements and the rebuilds between them share,
+/// counted from the first of them. Without it the trials of each step, and the steps, would
+/// only be bounded one by one.
+#[derive(Debug)]
+pub(crate) struct Clock {
+    pub(crate) budget: Duration,
+    since: Option<Instant>,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            budget: super::MEASURE_BUDGET,
+            since: None,
+        }
+    }
+}
+
+impl Clock {
+    /// The time left, starting the clock when this is the first call.
+    pub(crate) fn left(&mut self) -> Duration {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        self.budget.saturating_sub(since.elapsed())
+    }
+}
 
 /// What to do with an extrude whose whole sketch the check has rejected.
 #[derive(Clone, Debug)]
@@ -133,6 +162,11 @@ fn measure(
     let mut matches = 0usize;
     let mut found: Option<(Candidate, Trial, Measure)> = None;
     for candidate in candidates {
+        // A trial that there is no time for is one not measured.
+        let left = check.sketch_time();
+        if left.is_zero() {
+            return None;
+        }
         let row = candidate.select(feature, &sketch)?;
         let mut failure = None;
         let Some(mut trial) = Trial::map(&row, None, ctx, history, params, &mut failure) else {
@@ -147,7 +181,7 @@ fn measure(
         }
         let fit = match &evidence {
             Evidence::Stored(bodies) => check.state_fit(&trial.prefix, bodies),
-            Evidence::Final => complete(check.extent_fit(&trial.prefix, super::MEASURE_BUDGET)),
+            Evidence::Final => complete(check.extent_fit(&trial.prefix, left)),
         };
         let measure = match fit {
             Fit::Matches(measure) => measure,
@@ -420,6 +454,16 @@ mod tests {
         let separate = |count: usize| (0..count).map(|index| vec![index]).collect::<Vec<_>>();
         assert_eq!(candidates(&separate(15)).unwrap().len(), 31);
         assert!(candidates(&separate(16)).is_none());
+    }
+
+    #[test]
+    fn the_clock_runs_from_the_first_call() {
+        let mut clock = Clock::default();
+        let first = clock.left();
+        assert!(first <= super::super::MEASURE_BUDGET);
+        assert!(clock.left() <= first);
+        clock.budget = Duration::ZERO;
+        assert!(clock.left().is_zero());
     }
 
     #[test]

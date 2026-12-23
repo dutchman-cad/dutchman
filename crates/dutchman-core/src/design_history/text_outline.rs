@@ -439,7 +439,7 @@ fn nest(rings: &[Ring], budget: &mut Budget) -> Option<Vec<(usize, Vec<usize>)>>
         around
             .iter()
             .enumerate()
-            .filter(|(_, containing)| containing.len() % 2 == 0)
+            .filter(|(_, containing)| containing.len().is_multiple_of(2))
             .map(|(index, containing)| {
                 let holes = around
                     .iter()
@@ -526,7 +526,7 @@ impl<'a> Sketches<'a> {
         let mut texts = BTreeMap::new();
         for entity in self.entities.get(sketch).into_iter().flatten() {
             for (of, _) in outline_roles(entity) {
-                let Some((id, owner)) = self.entity_by_id.get_key_value(of) else {
+                let Some((id, Some(owner))) = self.entity_by_id.get_key_value(of) else {
                     continue;
                 };
                 if text(owner, "sketch") == Some(sketch) && is_text(owner) {
@@ -569,6 +569,8 @@ impl<'a> Sketches<'a> {
             let owner = self
                 .entity_by_id
                 .get(*of)
+                .copied()
+                .flatten()
                 .filter(|owner| text(owner, "sketch") == Some(sketch) && is_text(owner))
                 .ok_or("a curve of a text outline names no text of its sketch")?;
             let (label, loops) = texts

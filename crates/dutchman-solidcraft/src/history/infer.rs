@@ -124,6 +124,11 @@ pub(crate) trait Host {
         None
     }
 
+    /// The time left for measuring which profiles the extrudes of this design take.
+    fn sketch_time(&mut self) -> Duration {
+        MEASURE_BUDGET
+    }
+
     /// Remembers the profiles measured for the extrude of this source feature id.
     fn chosen(&mut self, _feature: &str, _choice: whole_sketch::Choice) {}
 

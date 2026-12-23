@@ -1119,7 +1119,9 @@ with each profile alone (with its holes) and with all but one, in at most 32 tri
 each with the exact bodies the source stores right after the step, or with the final shape when no
 later step changes the geometry. Exactly one matching solid keeps the step editable, and the note
 `history/sketch-profiles-measured` names the sketch and how many profiles were taken. No match,
-several, an unmeasured trial, or nothing to compare with keeps the refusal.
+several, an unmeasured trial, or nothing to compare with keeps the refusal. All such steps of one
+design, or of one part in an assembly, share two minutes from the first one measured; nothing new
+is started after that, and a step still unmeasured keeps the refusal.
 
 A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
 region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a

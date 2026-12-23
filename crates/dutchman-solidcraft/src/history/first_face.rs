@@ -293,7 +293,7 @@ fn first_of(sheets: &[Sheet], inside: &[usize], cut: bool) -> Option<First> {
     let mut bent: Option<(f64, Stop)> = None;
     let mut hole = false;
     for (sheet, &rings) in sheets.iter().zip(inside) {
-        if rings % 2 == 0 {
+        if rings.is_multiple_of(2) {
             hole |= rings > 0;
             continue;
         }

@@ -3743,9 +3743,14 @@ mod tests {
                 placements: Vec::new(),
                 cylindrical_terminal: false,
                 transform_refusal: None,
+                mirrored_start: None,
+                world_side: false,
                 input_faces: Vec::new(),
                 inferred_target: false,
                 inferred_body: false,
+                inferred_point_side: false,
+                datum_entry: false,
+                carried: None,
             },
         };
         (Value::Null, face)

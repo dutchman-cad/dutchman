@@ -1187,6 +1187,7 @@ impl SolidCraftWriter {
             search: None,
             rejected: None,
             choices: Default::default(),
+            clock: Default::default(),
         };
         Ok(measuring.extent_fit(
             prefix.as_ref().unwrap_or(history),
@@ -3179,7 +3180,9 @@ impl SolidCraftWriter {
     /// Maps, proves and checks `model`'s history. An extrude that names only its sketch is
     /// written with every profile of it; when the check rejects that step, the profiles it takes
     /// are measured ([`history::infer::whole_sketch`]) and the history is built again with them.
-    /// A design whose check passes, and one that stops elsewhere, is built once.
+    /// A design whose check passes, and one that stops elsewhere, is built once. The measuring
+    /// and the rebuilds share one [`history::infer::whole_sketch::Clock`]; when it runs out, the
+    /// result so far, with its refusal, stands.
     /// `part`: the design is one part of an assembly, so a history that is nothing but stored
     /// bodies is checked too, and no stopped history is continued from a stored body.
     #[allow(clippy::too_many_arguments)]
@@ -3202,6 +3205,7 @@ impl SolidCraftWriter {
             search: None,
             rejected: None,
             choices: Default::default(),
+            clock: Default::default(),
         };
         let Some((mut built, mut rejected)) =
             self.build_history_once(&mut host, None, losses, part, evaluator)?
@@ -3210,6 +3214,9 @@ impl SolidCraftWriter {
         };
         for _ in 0..MAX_MEASURED_SKETCHES {
             let Some(step) = rejected.take() else { break };
+            if history::infer::Host::sketch_time(&mut host).is_zero() {
+                break;
+            }
             let row = step.row;
             let Some((again, next)) =
                 self.build_history_once(&mut host, Some(step), losses, part, evaluator)?
@@ -3568,6 +3575,8 @@ pub(crate) struct Measuring<'a, 'p> {
     rejected: Option<RejectedStep>,
     /// The profiles measured so far, by source feature id.
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
+    /// The time that measuring them has left.
+    clock: history::infer::whole_sketch::Clock,
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
@@ -3582,6 +3591,10 @@ impl history::infer::Host for Measuring<'_, '_> {
             .map(|step| Retry::Measure(Box::new(step.before.clone())))
     }
 
+    fn sketch_time(&mut self) -> Duration {
+        self.clock.left()
+    }
+
     fn chosen(&mut self, feature: &str, choice: history::infer::whole_sketch::Choice) {
         self.choices.insert(feature.to_owned(), choice);
     }
@@ -3592,7 +3605,8 @@ impl history::infer::Host for Measuring<'_, '_> {
         stored: &[verify::StoredBody],
     ) -> history::infer::Fit {
         use history::infer::{Fit, Measure};
-        if self.writer.memory_refusal().is_some() {
+        let left = self.clock.left();
+        if left.is_zero() || self.writer.memory_refusal().is_some() {
             return Fit::Unknown;
         }
         let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
@@ -3605,7 +3619,7 @@ impl history::infer::Host for Measuring<'_, '_> {
         else {
             return Fit::Unknown;
         };
-        match verify::replay(cli.as_ref(), self.writer.timeout, &design) {
+        match verify::replay(cli.as_ref(), self.writer.timeout.min(left), &design) {
             (verify::Outcome::Matches, Some(bodies)) => {
                 match verify::same_as_stored(stored, &bodies) {
                     Some(Ok(())) => Fit::Matches(Measure {
@@ -3622,7 +3636,8 @@ impl history::infer::Host for Measuring<'_, '_> {
     }
 
     fn same_solids(&mut self, one: &history::History, other: &history::History) -> Option<bool> {
-        if self.writer.memory_refusal().is_some() {
+        let left = self.clock.left();
+        if left.is_zero() || self.writer.memory_refusal().is_some() {
             return None;
         }
         let cli = self
@@ -3636,7 +3651,7 @@ impl history::infer::Host for Measuring<'_, '_> {
         };
         verify::same_solids(
             cli.as_ref(),
-            self.writer.timeout,
+            self.writer.timeout.min(left),
             &design(one)?,
             &design(other)?,
         )
