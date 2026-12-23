@@ -28362,6 +28362,13 @@ fn each_step_is_compared_with_the_solid_stored_after_it() {
         }
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    // The third edit stores no state at all.
+    model.ir.design.evaluations.retain(|evaluation| {
+        !matches!(&evaluation.of,
+            cadmpeg_ir::design::refs::Evaluated::State(cadmpeg_ir::design::refs::Position::After(
+                cadmpeg_ir::design::refs::Member::Feature(feature),
+            )) if feature.as_str() == "f3d:model:feature#22")
+    });
     // Only a SolidWorks state is known to hold every body.
     let unnamed = model.ir.source.clone();
     model.ir.source = serde_json::from_value(

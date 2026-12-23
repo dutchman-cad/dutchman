@@ -688,9 +688,10 @@ whether or not a later feature stops it too and whether or not the finished shap
 reason gives the measures of both.
 
 Each row says how it compared in `shape_check`, and why in `shape_check_reason` when it was not
-compared (see [json.md](json.md)). Not compared is not a fault and stops nothing. The summary
-counts those features when the file stores solids to compare with, and the report has the
-note `history/steps-not-compared`. A feature is not compared when:
+compared (see [json.md](json.md)). Not compared is not a fault and stops nothing. Where some
+step of a file was or could have been compared, the summary counts the features that were not,
+and the report has the note `history/steps-not-compared`. Fusion, FreeCAD, and Inventor rows
+are left out of both, since none of them can be compared yet. A feature is not compared when:
 
 - the file stores no solid for it, or one that cannot be measured;
 - the file is a Fusion, FreeCAD, or Inventor file. They store states too, but the reader does not
@@ -698,7 +699,8 @@ note `history/steps-not-compared`. A feature is not compared when:
 - a base feature holds its body as the design ends, so no earlier state matches the rebuilt part;
 - the step is an imported body, re-applies to a body that already holds its result, or is past the
   rollback bar;
-- SolidCraft is not there, is older than 0.52.0, or gives no measure of the step;
+- SolidCraft is not there, cannot measure each step (the plugin, and versions before 0.52.0), or
+  gives no measure of the step;
 - the time allowed for comparing a part's steps (the SolidCraft time limit, once per part) ran
   out.
 

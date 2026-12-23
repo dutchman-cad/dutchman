@@ -2867,7 +2867,6 @@ impl SolidCraftWriter {
 
             report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
-            step_check::note_uncompared(&mapping, model, report);
             let flat = |reason: String| Outcome {
                 mode: Mode::Import,
                 check: Check::Flattened(reason),
@@ -3046,6 +3045,9 @@ impl SolidCraftWriter {
                 );
             } else if let Ok(history) = &mapping.result {
                 output_links::history(&mut outcome.features, history, 0);
+            }
+            if outcome.mode != Mode::Import {
+                step_check::note_uncompared(&outcome.features, model, report);
             }
             (bytes, outcome)
         };

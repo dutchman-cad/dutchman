@@ -986,7 +986,6 @@ fn prepare_history(
     };
 
     crate::report_sketches(&mapping.features, &mut part_report);
-    crate::step_check::note_uncompared(&mapping, part, &mut part_report);
     if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
             let original = writer.history_design(part, history, step, Live::Original, false)?;
@@ -1832,6 +1831,10 @@ impl Builder<'_> {
             }
         };
         let partial = history.stop.is_some();
+        // Not where the part stays as its import.
+        if !(partial && history::base::only_stored(&history)) {
+            crate::step_check::note_uncompared(&mapping.features, part, &mut part_report);
+        }
         self.report.append_prefixed(part_report, &file);
         if partial && history::base::only_stored(&history) {
             // Nothing in it could be edited: the visible Import already is the part.

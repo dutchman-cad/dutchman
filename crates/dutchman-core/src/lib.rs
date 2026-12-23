@@ -208,13 +208,13 @@ impl Model {
 }
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::ShapeCheck;
-pub use report::NO_STORED_SOLID;
 pub use report::{
     AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
     Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry, Mode,
     Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
     HISTORY_CUT,
 };
+pub use report::{NO_STORED_SOLID, UNPROVEN_STORED_STATE};
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
 /// type recognition in the core, so writers need only handle the neutral helper role.

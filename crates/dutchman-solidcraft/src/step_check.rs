@@ -11,21 +11,20 @@ use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
 use dutchman_core::time::Instant;
 use dutchman_core::{
     FeatureOutcome, FeatureStatus, Model, Report, Severity, ShapeCheck, NO_STORED_SOLID,
+    UNPROVEN_STORED_STATE,
 };
 use serde_json::Value;
 
 use crate::verify::steps::{self, Measures, StepShape};
 use crate::{history, through_last, Live, SolidCraftWriter};
 
-const UNPROVEN: &str =
-    "it is not proven that the stored state of this kind of file holds every body";
 const NO_SINGLE_STATE: &str = "the file stores no single current solid for this step";
 const BASE_FINAL: &str = "a base feature holds its body as the design ends";
 const REAPPLIED: &str = "the feature re-applies to a body that already holds its result";
 const IMPORTED: &str = "the step is an imported body";
 const ROLLED_BACK: &str = "the step is past the rollback bar";
-const NOT_REBUILT: &str = "the step was not rebuilt in SolidCraft";
-const NO_ROLLBACKS: &str = "this SolidCraft version cannot measure each step";
+const NO_CLI: &str = "SolidCraft was not available to check the step";
+const NO_ROLLBACKS: &str = "this SolidCraft cannot measure each step here";
 const NO_MEMORY: &str = "there is not enough memory to compare the steps";
 const NOT_WRITTEN: &str = "the steps could not be written for SolidCraft";
 
@@ -85,15 +84,17 @@ fn plan(
             body.then_some((row, feature, emitted, state))
         })
         .collect();
-    // A file that stores no solid for any step says only that.
-    let stores = rows.iter().any(|row| row.3 != Err(NO_STORED_SOLID));
+    // A file with no state that could ever be compared says only that, row by row.
+    let comparable = rows.iter().any(
+        |row| !matches!(row.3, Err(why) if why == NO_STORED_SOLID || why == UNPROVEN_STORED_STATE),
+    );
     // A base body written as the design ends, and all built on it, hold later changes that
     // a state stored before them does not.
     let base_final = features.iter().any(|feature| feature.final_body);
     rows.into_iter()
         .map(|(row, feature, (live, last), state)| {
-            let step = if !stores {
-                Err(NO_STORED_SOLID)
+            let step = if let (false, Err(why)) = (comparable, &state) {
+                Err(*why)
             } else if base_final {
                 Err(BASE_FINAL)
             } else if !live {
@@ -136,7 +137,7 @@ fn stored_state(ir: &cadmpeg_ir::CadIr, source_id: &str) -> Result<EvaluationId,
         .as_ref()
         .is_some_and(|source| source.format() == "sldprt");
     if !whole || evaluation.native_ref.is_some() {
-        return Err(UNPROVEN);
+        return Err(UNPROVEN_STORED_STATE);
     }
     Ok(evaluation.id.clone())
 }
@@ -147,26 +148,24 @@ fn mark(mapping: &mut history::Mapping, row: usize, check: ShapeCheck) {
     }
 }
 
-/// Says how many kept features of `mapping` were not compared, when the file stores solids
-/// to compare with.
-pub(crate) fn note_uncompared(mapping: &history::Mapping, model: &Model, report: &mut Report) {
-    if mapping.result.is_err() {
-        return;
-    }
-    let stores = mapping.features.iter().any(|feature| {
-        feature
-            .shape_check
-            .is_some_and(|check| check != ShapeCheck::NotCompared(NO_STORED_SOLID))
+/// Says how many of the kept `features` were not compared, when some step of the file was
+/// or could have been. A step whose stored state is not proven whole is not counted.
+pub(crate) fn note_uncompared(features: &[FeatureOutcome], model: &Model, report: &mut Report) {
+    let could = features.iter().any(|feature| {
+        feature.shape_check.is_some_and(|check| {
+            !matches!(check, ShapeCheck::NotCompared(why)
+                if why == NO_STORED_SOLID || why == UNPROVEN_STORED_STATE)
+        })
     });
-    let count = mapping
-        .features
+    let count = features
         .iter()
         .filter(|feature| {
             feature.status == FeatureStatus::Mapped
-                && matches!(feature.shape_check, Some(ShapeCheck::NotCompared(_)))
+                && matches!(feature.shape_check, Some(ShapeCheck::NotCompared(why))
+                    if why != UNPROVEN_STORED_STATE)
         })
         .count();
-    if stores && count > 0 {
+    if could && count > 0 {
         report.push_coded(
             Severity::Info,
             model.name.as_str(),
@@ -214,7 +213,7 @@ impl SolidCraftWriter {
                 mark(mapping, row, ShapeCheck::NotCompared(why));
             }
         };
-        all(mapping, NOT_REBUILT);
+        all(mapping, NO_CLI);
         // Without SolidCraft there is no rebuilt solid to measure.
         let Ok(cli) = self.selected_evaluator(&self.verification) else {
             return false;
@@ -230,11 +229,13 @@ impl SolidCraftWriter {
         let _measuring = progress.map(|p| p.measuring());
         // One allowance for all the steps: the stored solids and the rebuilt ones.
         let deadline = Instant::now() + self.timeout;
+        // The stored solids take at most half, so that there is time to rebuild the steps.
+        let measure_by = Instant::now() + self.timeout / 2;
         let limits = cadmpeg_core::decode::ResourceLimits::default();
-        let mut memo = Measures::new();
+        let mut memo = Measures::default();
         let mut stored = Vec::new();
         for (row, id, state) in wanted {
-            let solids = if Instant::now() >= deadline {
+            let solids = if Instant::now() >= measure_by {
                 Err(steps::OUT_OF_TIME)
             } else {
                 match model.ir.resolved_evaluation_state(&state, &limits) {
@@ -373,6 +374,50 @@ mod tests {
             reasons(plan(&history, &held, |_| Err(NO_STORED_SOLID))),
             [Some(NO_STORED_SOLID), Some(NO_STORED_SOLID)]
         );
+    }
+
+    #[test]
+    fn a_file_with_no_provable_state_says_so_on_every_row() {
+        let history = history(&["import", "extrude"]);
+        let rows = [row("1", true), row("2", false)];
+        assert_eq!(
+            reasons(plan(&history, &rows, |_| Err(UNPROVEN_STORED_STATE))),
+            [Some(UNPROVEN_STORED_STATE), Some(UNPROVEN_STORED_STATE)]
+        );
+    }
+
+    #[test]
+    fn the_note_counts_only_steps_that_could_be_compared() {
+        let model = Model {
+            ir: cadmpeg_ir::CadIr::empty(),
+            name: "part".to_owned(),
+            fidelity: None,
+            source_file: None,
+            assembly: None,
+            source_step: None,
+            merge_bodies: false,
+            openscad: None,
+            configuration_geometry: Default::default(),
+        };
+        let noted = |checks: &[ShapeCheck]| {
+            let rows: Vec<_> = checks
+                .iter()
+                .map(|&check| {
+                    let mut row = row("1", false);
+                    row.shape_check = Some(check);
+                    row
+                })
+                .collect();
+            let mut report = Report::default();
+            note_uncompared(&rows, &model, &mut report);
+            report.losses().first().map(|loss| loss.detail.clone())
+        };
+        let unproven = ShapeCheck::NotCompared(UNPROVEN_STORED_STATE);
+        let none = ShapeCheck::NotCompared(NO_STORED_SOLID);
+        assert_eq!(noted(&[unproven, none]), None);
+        assert_eq!(noted(&[ShapeCheck::Equal, unproven]), None);
+        let detail = noted(&[ShapeCheck::Equal, unproven, none]).unwrap();
+        assert!(detail.starts_with("1 kept feature was"), "{detail}");
     }
 
     #[test]
