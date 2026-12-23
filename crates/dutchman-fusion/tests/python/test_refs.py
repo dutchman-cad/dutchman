@@ -4,6 +4,7 @@ python3 -m unittest discover -s this folder.
 The expected frames are what SolidCraft 0.69.1 built on a box 40 x 30 x 10 mm centered on the
 Z axis, its bottom on the XY plane: each was read back from a small block drawn on the plane."""
 import math
+import types
 import unittest
 
 import test_core
@@ -77,8 +78,10 @@ class Solid(Run):
     def ctx(self):
         app = fake_adsk.Application.current
         app.documents.add(None)
-        design = app.activeProduct
+        design = self.design = app.activeProduct
         root = design.rootComponent
+        if not root.bRepBodies:
+            root.bRepBodies.append(fake_adsk.body())
         return self.core['Ctx'](fake_adsk.sys.modules['adsk'], app, design, root)
 
     def frame(self, ref, origin, x, y, ctx=None):
@@ -126,11 +129,10 @@ class FaceSketches(Solid):
         self.built([dot_sketch(TOP)])
         self.near(self.drawn(), [3, 2, 16])
 
-    def test_no_single_face_leaves_the_sketch_on_the_saved_plane(self):
-        gone = on_face([0, 0, 25], [1, 0, 0], [0, 1, 0], [50, 50, 25])
-        result = self.built([dot_sketch(gone)])
-        self.near(self.drawn(), [3, 2, 25])
-        self.assertTrue([n for n in result['notes'] if 'not on its face' in n])
+    def test_no_face_that_way_is_refused(self):
+        self.world.solid = ([fake_adsk.flat_face((0.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+                                                 (0.0, 0.0, 1.0))], [])
+        self.assertIn('the face "F1" was not found', self.stopped([dot_sketch(TOP)])['why'])
 
     def test_a_tilted_face_of_any_turn(self):
         self.world.solid = ([fake_adsk.flat_face((0.0, 0.0, 0.0), (3.0, 0.0, 0.0),
@@ -432,6 +434,87 @@ class Points(Solid):
         self.setUp()
         rows[1]['def']['a'] = {'type': 'sketch_point', 'sketch': 2, 'point': 'p1'}
         self.built(rows)
+
+
+
+# A base 60 x 40 and a boss 10 x 10 on it. SolidCraft 0.69.1 saved this face reference with the
+# base 5 mm high and the boss top at 15, and kept it when the base went to 15, the boss top to
+# 22, and the boss 20 mm along X: the pick now lies on the base top.
+BOSS_TOP = {'type': 'face', 'at': [5, 7, 15], 'name': 'F2:+z',
+            'plane': saved([0, 0, 15], [1, 0, 0], [0, 1, 0])}
+
+# The same release: a plane 5 mm over the top of a box, saved when the box was 10 mm high. With
+# the box at 16 the design still says 10 here, and a sketch on the plane is at 21.
+OVER_TOP = {'type': 'offset', 'distance': '5', 'base': {
+    'type': 'face', 'at': [-10, -10, 10], 'centred': True, 'name': 'F1:+z',
+    'plane': saved([0, 0, 10], [1, 0, 0], [0, 1, 0])}}
+
+
+class MovedFaces(Solid):
+    def stepped(self):
+        """The changed base and boss, and which step made which face."""
+        base = fake_adsk.flat_face((-3.0, -2.0, 1.5), (6.0, 0.0, 0.0), (0.0, 4.0, 0.0))
+        boss = fake_adsk.flat_face((2.0, 0.2, 2.2), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+        self.world.solid = ([base, boss], [])
+        ctx = self.ctx()
+        ctx.objects[1] = types.SimpleNamespace(faces=[base])
+        ctx.objects[2] = types.SimpleNamespace(faces=[boss])
+        return ctx, base, boss
+
+    def test_a_sketch_step_takes_the_face_its_name_says(self):
+        ctx, _, boss = self.stepped()
+        self.core['HANDLERS']['sketch'](ctx, dot_sketch(BOSS_TOP))
+        self.assertEqual(self.world.named('sketches.addWithoutEdges'), [(boss,)])
+        self.near(self.drawn(), [3, 2, 22])
+
+    def test_without_the_name_two_heights_are_refused(self):
+        for name in (None, 'F9:+z'):
+            with self.subTest(name):
+                ctx = self.stepped()[0]
+                ref = dict(BOSS_TOP, name=name)
+                with self.assertRaisesRegex(self.core['Unsupported'], 'cannot be told'):
+                    self.core['HANDLERS']['sketch'](ctx, dot_sketch(ref))
+                self.assertEqual(self.world.named('sketches.addWithoutEdges'), [])
+
+    def test_a_step_with_faces_at_two_heights_is_refused(self):
+        ctx, base, boss = self.stepped()
+        ctx.objects[2] = types.SimpleNamespace(faces=[base, boss])
+        with self.assertRaisesRegex(self.core['Unsupported'], 'F2:\\+z" cannot be told'):
+            ctx.frame(BOSS_TOP)
+
+    def test_a_side_face_is_told_by_its_sketch_line(self):
+        near = fake_adsk.flat_face((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+        far = fake_adsk.flat_face((3.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+        self.world.solid = ([near, far], [])
+        ctx = self.ctx()
+        ctx.objects[3] = types.SimpleNamespace(faces=[near, far])
+        ctx.rows[3] = {'sketch': 2}
+        points = {'a': [30, 0, 0], 'b': [30, 10, 0]}
+        ctx.sketches[2] = types.SimpleNamespace(
+            row={'sketch': {'points': [{'pos': 'a'}, {'pos': 'b'}],
+                            'curves': [{'id': 'l1', 'type': 'line', 'a': 0, 'b': 1}]}},
+            model=points.get)
+        ref = {'type': 'face', 'at': [10, 5, 5], 'name': 'F3:side:l1',
+               'plane': saved([10, 0, 0], [0, 1, 0], [0, 0, 1])}
+        self.frame(ref, [30, 0, 0], [0, 1, 0], [0, 0, 1], ctx)
+
+    def test_an_offset_from_a_face_is_measured_from_the_face_there_now(self):
+        self.world.solid = fake_adsk.box_solid((-2.0, -1.5, 0.0), (2.0, 1.5, 1.6))
+        self.frame(OVER_TOP, [0, 0, 21], [1, 0, 0], [0, 1, 0])
+        self.setUp()
+        self.world.solid = fake_adsk.box_solid((-2.0, -1.5, 0.0), (2.0, 1.5, 1.6))
+        self.built([plane_step(OVER_TOP),
+                    dot_sketch({'type': 'construction', 'feature': 3})])
+        self.near(self.drawn(), [3, 2, 21])
+
+    def test_two_steps_with_one_reference_measure_twice(self):
+        ctx = self.ctx()
+        for height in (1.0, 1.6):
+            ctx.root.bRepBodies[:] = []
+            self.world.solid = fake_adsk.box_solid((-2.0, -1.5, 0.0), (2.0, 1.5, height))
+            ctx.root.bRepBodies.append(fake_adsk.body())
+            made = ctx.plane(OVER_TOP)
+            self.near([made.geometry.origin.z], [height + 0.5])
 
 
 if __name__ == '__main__':

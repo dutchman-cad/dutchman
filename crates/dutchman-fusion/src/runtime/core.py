@@ -1073,11 +1073,10 @@ class Ctx:
         if kind == 'origin' and ref.get('name') in ORIGIN_FRAMES:
             x, y = ORIGIN_FRAMES[ref['name']]
             return [0.0, 0.0, 0.0], x, y
-        if kind in ('custom', 'face'):
-            plane = ref['plane']
-            return (self.numbers(plane['origin']),
-                    unit(self.numbers(plane.get('x_dir', plane.get('x')), '')),
-                    unit(self.numbers(plane.get('y_dir', plane.get('y')), '')))
+        if kind == 'face':
+            return stated_face(self, ref, self.saved_frame(ref))[1]
+        if kind == 'custom':
+            return self.saved_frame(ref)
         if kind == 'placed':
             return (self.numbers(ref['origin']), unit(self.numbers(ref['x_dir'], '')),
                     unit(self.numbers(ref['y_dir'], '')))
@@ -1088,6 +1087,13 @@ class Ctx:
         if kind == 'construction' and ref.get('feature') in self.frames and not ref.get('placement'):
             return self.frames[ref['feature']]
         return derived_frame(self, ref, depth)
+
+    def saved_frame(self, ref):
+        """The plane a reference stores."""
+        plane = ref['plane']
+        return (self.numbers(plane['origin']),
+                unit(self.numbers(plane.get('x_dir', plane.get('x')), '')),
+                unit(self.numbers(plane.get('y_dir', plane.get('y')), '')))
 
     def origin_plane(self, name):
         return {'XY': self.root.xYConstructionPlane, 'XZ': self.root.xZConstructionPlane,
@@ -1119,7 +1125,8 @@ class Ctx:
         if kind == 'construction':
             self.frame(ref)
             return self.objects[ref['feature']]
-        key = json.dumps(ref, sort_keys=True)
+        # A face may have moved since a plane was made for the same reference.
+        key = json.dumps([ref, self.frame(ref)], sort_keys=True)
         if key in self.planes:
             return self.planes[key]
         if kind in DERIVED_PLANES:
@@ -1369,48 +1376,80 @@ def on_face(ctx, face, at):
     return bool(ok) and actual.distanceTo(point) <= ON_GEOMETRY
 
 
-def face_under_sketch(ctx, ref):
-    """The face a sketch was made on and the sketch's frame where that face is now, or None.
-    The saved plane and pick are from when the sketch was made: a later change moves the face
-    along its normal, so the one face that faces the same way under the pick is taken."""
-    if ref.get('type') != 'face' or ref.get('at') is None:
-        return None
-    origin, x, y = ctx.frame(ref)
+def curve_ends(ctx, feature, curve_id):
+    """Where the sketch line a side face was swept from is now, or None."""
+    row = ctx.rows.get(feature)
+    info = ctx.sketches.get(row.get('sketch')) if row else None
+    for curve in info.row['sketch']['curves'] if info else []:
+        if curve['id'] == curve_id and curve['type'] == 'line':
+            return [sketch_position(info, curve[end]) for end in ('a', 'b')]
+    return None
+
+
+def stated_face(ctx, ref, saved):
+    """The face a reference means, as it is now, and the reference's frame on it.
+
+    The saved plane and pick are from when the reference was made, and a later change may have
+    moved the face, even to where another one was. So they only give the way the face faces and
+    the sketch directions. The face's name gives the step that made it: of that step's faces
+    that face that way, all must lie in one plane. Without such a step, all faces of the part
+    that face that way must. The frame's origin moves along the normal onto that plane, as
+    SolidCraft's does. Anything else is refused."""
+    origin, x, y = saved
     normal = unit(cross(x, y))
-    at = ctx.numbers(ref['at'])
-    same = []
-    for body in ctx.root.bRepBodies:
-        for face in body.faces:
+    name = ref.get('name') or ''
+    named = re.match(r'F(\d+):([^|@()]+)$', name)
+    what = 'the face "%s"' % name if name else 'the face'
+
+    def facing(faces):
+        found = []
+        for face in faces:
             flat = flat_face(ctx, face)
             if flat and dot(flat[1], normal) > 1 - PARALLEL:
-                same.append((face, flat[0]))
-    found = [pair for pair in same if on_face(ctx, pair[0], at)]
+                found.append((face, flat[0]))
+        return found
+
+    found = []
+    if named:
+        # unverified: that Feature.faces still holds a face after later steps changed it
+        made = ctx.objects.get(int(named.group(1)))
+        found = facing(getattr(made, 'faces', None) or [])
     if not found:
-        found = [pair for pair in same if on_face(
-            ctx, pair[0], add(at, scale(normal, dot(sub(pair[1], at), normal))))]
-    if len(found) != 1:
-        return None
-    face, point = found[0]
-    return face, (add(origin, scale(normal, dot(sub(point, origin), normal))), x, y)
+        found = facing([face for body in ctx.root.bRepBodies for face in body.faces])
+    if not found:
+        raise Unsupported(what + ' was not found')
 
+    def height(pair):
+        return dot(sub(pair[1], origin), normal)
 
-def base_frame(ctx, ref, depth=0):
-    """The frame of the plane another plane is built from: a face's is where the face is now."""
-    found = face_under_sketch(ctx, ref) if ref.get('type') == 'face' else None
-    return found[1] if found else ctx.frame(ref, depth)
+    def one_plane(pairs):
+        return all(abs(height(pair) - height(pairs[0])) <= PLANE_TOLERANCE for pair in pairs)
+
+    if not one_plane(found) and named and named.group(2).startswith('side:'):
+        ends = curve_ends(ctx, int(named.group(1)), named.group(2)[5:])
+        if ends:
+            found = [pair for pair in found if all(
+                abs(dot(sub(end, pair[1]), normal)) <= PLANE_TOLERANCE for end in ends)]
+    if not found or not one_plane(found):
+        raise Unsupported('which face is %s cannot be told' % (what if name else 'meant'))
+    moved = add(origin, scale(normal, height(found[0])))
+    face = found[0][0]
+    if ref.get('at') is not None and len(found) > 1:
+        at = ctx.numbers(ref['at'])
+        at = add(at, scale(normal, dot(sub(found[0][1], at), normal)))
+        face = next((pair[0] for pair in found if on_face(ctx, pair[0], at)), face)
+    return face, (moved, x, y)
 
 
 def sketch_support(ctx, ref, label):
     """What a sketch is made on, its frame, and whether that is a face."""
-    found = face_under_sketch(ctx, ref)
-    if found:
-        return found[0], found[1], True
+    if ref.get('type') == 'face':
+        face, frame = stated_face(ctx, ref, ctx.saved_frame(ref))
+        return face, frame, True
     plane = ctx.plane(ref, label)
     frame = ctx.frame(ref)
     if is_loose(ctx, ref):
         raise Unsupported('which way the sketch is turned on this plane cannot be told')
-    if ref.get('type') == 'face':
-        ctx.notes.append('"%s" is on a fixed plane where it was saved, not on its face' % label)
     return plane, frame, False
 
 
@@ -1597,7 +1636,7 @@ def midplane(ctx, ref):
 
 
 def at_angle(ctx, ref):
-    origin, x, y = base_frame(ctx, ref['base'])
+    origin, x, y = ctx.frame(ref['base'])
     loose = is_loose(ctx, ref['base'])
     normal = unit(cross(x, y))
     degrees = ctx.number(ref['angle'], 'deg')
@@ -1738,12 +1777,12 @@ def derived_frame(ctx, ref, depth):
     ctx.resolving.append(kind)
     try:
         if kind == 'flipped':
-            origin, x, y = base_frame(ctx, ref['base'], depth + 1)
+            origin, x, y = ctx.frame(ref['base'], depth + 1)
             if ref.get('about_y'):
                 return origin, scale(x, -1), y
             return origin, x, scale(y, -1)
         if kind == 'through_point':
-            origin, x, y = base_frame(ctx, ref['base'], depth + 1)
+            origin, x, y = ctx.frame(ref['base'], depth + 1)
             normal = unit(cross(x, y))
             height = dot(sub(geo_point(ctx, ref['point']), origin), normal)
             return add(origin, scale(normal, height)), x, y
