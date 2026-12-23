@@ -654,7 +654,7 @@ its wires; one given by native selection records is reported and keeps the origi
 
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
 sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
-may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.45
+may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.60
 or newer. Guide rails, surface sweeps, and 3D sketches across several sketches keep the original geometry.
 Taper, explicit right or round corners,
 changing sections, tangent-path extension, and post-sweep simplification keep the original
@@ -731,6 +731,21 @@ A whole-sketch selection needs a curve that can bound a profile. When a sketch h
 points and helper curves, the history stops and says so. An outline is not closed with a side
 the source does not state.
 
+An extrude, revolve, sweep, coil, or base flange that takes a whole sketch must not fill a hole.
+Where the sketch states no loops, or not all of them, Dutchman follows its own solid curves: when
+they close into loops that do not touch or cross, each hole is written as a hole, and an island
+inside a hole as material again. Loops that touch beside each other (two rectangles with a common
+side, two circles touching from outside) enclose no hole and stay as they are. Where the curves
+can enclose a hole that they don't settle (a loop touching the one around it from inside, curves
+that cross or end partway along another), the step is kept only when the source's bodies prove the
+result: the final shape of a complete history, or the state stored right after the step, with the
+same number of bodies, the same volumes and the same face counts, all of them known. Otherwise it
+is refused with `its sketch doesn't say which of its loops are holes, and nothing stored proves
+the result`. A sketch whose curves bound one region has no hole to fill.
+
+Selected faces of two bodies that meet along an edge each of them lists on its own (two half
+rings around one hole) are refused: neither face's loops show the hole they surround together.
+
 A cut or intersection that comes before any feature builds a body has nothing to cut, so it is
 not mapped: the report says so ("it cuts or intersects a body, and no earlier feature in the
 history builds one") instead of SolidCraft refusing the history when it replays it.
@@ -793,6 +808,10 @@ Bézier spline pieces, up to 200 pieces, sharing their endpoints. Uniform spline
 spline. Profiles and sweep paths select the entire chain; constraints that cannot apply to
 a chain are left out with an Info message. A loft whose section or guide rail uses such a
 chain is not mapped yet: more edges in a section would make a different lofted surface.
+A ruled solid loft through more than two sections is written as one two-section loft for each
+pair of neighboring sections, named "... segment N" but for the last, which keeps the feature's
+name. A later mirror or pattern of the loft repeats all of them. A FreeCAD solid loft section
+stored as one edge of a sketch is read as that sketch's one closed outline.
 A loft section that takes several loops of one sketch (the whole sketch, or a list of its
 profiles) is not mapped yet either: the source can loft the filled outer loop where the loops
 read as a ring, so whether an inner loop is a hole is not known.
@@ -858,7 +877,8 @@ is at the selected edge. It needs SolidCraft 0.60 or newer; older targets keep t
 report the reason, because their other placements put the wall somewhere else. SolidCraft
 measures a flange height from where the outer faces meet, so a height measured from the inner
 faces is written as the equal outer height, without a link to its parameter. A stated K-factor
-must be the base sheet's. Partial widths, object-ended heights, adjacent/tangent bend placement,
+must be the base sheet's. Partial widths and tangent bend placement (except the FreeCAD walls
+below), object-ended heights, adjacent bend placement,
 flanges flipped to the other side of the sheet, and flanges after a cut or another shape change keep the
 geometry and report the reason. Final-body edges alone never select a flange.
 On a base that is not one plain rectangle, the whole outline must stay on the sheet's side of
@@ -905,7 +925,20 @@ inside bend radius, and any supplied K-factor become a separate sheet rule. A fl
 own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
-with SolidCraft's own bend radius in its rule. A symmetric
+with SolidCraft's own bend radius in its rule.
+
+A wall FreeCAD's sheet metal add-on made stands on an ordinary pad. When cadmpeg states such a
+wall as a flange and the target is SolidCraft 0.60 or newer, the pad is written as a base flange
+with the same profile and thickness, and the wall as an edge flange on it. This happens only when
+the pad is the one body so far, a plain rectangle with a one-way fixed or parameter-driven depth,
+and the wall's edge is proven to lie between its cap and its side. A pad depth driven by a
+parameter keeps it. The rebuilt shape must match the original. A wall that stops short of its
+edge's ends keeps both gaps and its rectangular relief; round reliefs that are cut, gaps narrower
+than the relief, and gaps on several edges are not supported yet. Walls mitered at a corner map at
+90 degrees inside the sheet's edges. The K-factor, a cut relief, and the miter gap become fixed
+numbers in the sheet's rule, and the report says so.
+
+A symmetric
 width is one sweep to both sides of the profile, on SolidCraft 0.60.0 or newer. A width that differs
 to each side is one sweep from a copy of the profile at the far side; editing the original profile
 sketch doesn't change the copy, and such a flange stays editable only when it rebuilds the

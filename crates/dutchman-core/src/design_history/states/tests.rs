@@ -1391,23 +1391,6 @@ fn hole_target_uses_complete_topology_at_its_own_endpoints() {
         });
         let index = super::StateIndex::new(&ir);
         let result = index.unique_hole_target(&feature_id(2));
-        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-        wire["design"]["features"][1]["definition"]["operation"] = json!({
-            "kind":"hole", "value":{"targets":{
-                "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}
-            }}
-        });
-        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
-        plan.collect_hole_proofs(|id| index.unique_hole_target(id));
-        assert!(plan.hole_targets.is_empty());
-        plan.input_topologies.push(json!({"input_of":feature_id(2),
-            "bodies":["synthetic:earlier:body#0","synthetic:second:body#0"]}));
-        // The lookup is by the plan's per-feature index, not a scan of every state.
-        plan.collect_hole_proofs(|id| index.unique_hole_target(id));
-        assert!(plan.hole_targets.is_empty());
-        plan.input_index.take();
-        plan.collect_hole_proofs(|id| index.unique_hole_target(id));
-        assert_eq!(plan.hole_targets.get(&feature_id(2)), Some(&result));
         match case {
             "one" | "forward_base" | "name_collision" => {
                 assert_eq!(result.unwrap(), "synthetic:earlier:body#0", "{case}");

@@ -393,13 +393,16 @@ revolves about a line in the sketch plane (a line of the profile's sketch stays 
 that are symmetric, equal-angle two-sided or a full turn, including unequal sides that add up
 to one, as solids or, short of a full turn, as surfaces; one-sided partial solid revolves
 follow the oriented CADIR axis when bounds on the selected lines, circles, ellipses, or whole
-arc carriers prove the profile lies on one side of it. SolidCraft 0.18.2 and 0.26.0 both
+arc carriers prove the profile lies on one side of it, and unequal partial two-sided solid
+revolves do the same under the same proof (`angle` toward the sketch normal, `angle2` away from
+it; SolidCraft 0.60.0 and newer). SolidCraft 0.18.2 and 0.26.0 both
 sweep toward the sketch normal for a positive angle, independently of the axis direction;
-the writer signs the angle to preserve the source's right-hand sweep. Unproven sides and
-unequal partial two-sided revolves remain blockers;
+the writer signs the angle to preserve the source's right-hand sweep. Unproven sides remain
+blockers;
 lofts through two to fifty profile or terminal point sections (a section may be one face of
 the model as it was earlier, rebuilt as a sketch of its boundary and proven on the replay),
-open, smooth (or ruled through two sections without rails), solid or surface (a surface loft
+open, smooth (or ruled without rails; a solid ruled loft through more than two sections becomes
+one loft per pair of neighbors), solid or surface (a surface loft
 becomes a new surface body, without point ends), guided by up to two rails of sketch curves or
 one-curve whole sketches (sections can select separate regions of one sketch; resolved point and
 vertex ends become sketch points; closed, centerline, and degree-limited lofts and rails of
@@ -568,6 +571,7 @@ flange, and other input bodies are refused. Fixed
 outer-face heights, full-edge widths, material-inside placement, material-outside placement, angles, and
 bend radii map. Material outside is SolidCraft's `material_outside` (the inner faces meet at the
 edge), not its `outside` (the bend starts at the edge), and needs a 0.60 or newer target.
+A plain FreeCAD pad under a wall is replaced by a base sheet only after the wall on it is proven.
 Hems are refused because their developed lengths cannot be passed as SolidCraft outer-face lengths,
 and rolled, teardrop, and unresolved hems have no SolidCraft form.
 

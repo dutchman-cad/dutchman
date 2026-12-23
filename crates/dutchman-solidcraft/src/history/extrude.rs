@@ -240,6 +240,11 @@ fn map_ends(
             }
         })?
     };
+    // An outside or open cut states its own region and proves its own result.
+    let cuts_region = cuts_a_region(definition);
+    if !(surface || face_profile || spatial_profile || cuts_region || thin.is_some()) {
+        super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
+    }
     let profile_sketch = if surface || face_profile || thin.is_some() {
         None
     } else {
@@ -432,7 +437,7 @@ fn map_ends(
             definition.pointer("/start/kind").and_then(Value::as_str),
             None | Some("profile_plane" | "offset_profile_plane")
         )
-        && crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version)
+        && ctx.target_version >= crate::SolidCraftVersion::V0_60_0
     {
         let termination = definition.pointer("/extent/side/termination");
         if let Some(termination) = termination.filter(|t| {
@@ -635,8 +640,8 @@ fn map_ends(
                 .to_owned(),
         );
     }
-    if object_ends && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
-        return Err("an extrude of a face to or from an object is not mapped yet on this target; choose SolidCraft 0.52 or newer".to_owned());
+    if object_ends && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("an extrude of a face to or from an object is not mapped yet on this target; choose SolidCraft 0.60 or newer".to_owned());
     }
     // The blind distance of the first side keeps the parameter that sets it, so editing the
     // parameter lengthens that side.
@@ -999,27 +1004,22 @@ fn map_ends(
             return Err("its end offset leaves no length on the selected extrude side".to_owned());
         }
     }
+    // How inner loops taper is written only where there are none.
+    let inner_wire_taper = definition.get("inner_wire_taper").and_then(Value::as_str);
     if extent.contains_key("taper")
-        && definition.get("inner_wire_taper").and_then(Value::as_str) == Some("same_as_outer")
-    {
-        return Err(
-            "extrude draft with inner wires tapering as the outer wire is not supported yet"
-                .to_owned(),
-        );
-    }
-    // A taper that says nothing about inner loops is written only where there are none.
-    if extent.contains_key("taper")
-        && definition.get("inner_wire_taper").and_then(Value::as_str) == Some("unstated")
+        && matches!(inner_wire_taper, Some("same_as_outer" | "unstated"))
         && (thin.is_some()
             || face_profile
             || spatial_profile
             || outside_proof
             || !super::profile::without_inner_loops(ctx, &sketch_id))
     {
-        return Err(
+        return Err(if inner_wire_taper == Some("unstated") {
             "its taper does not state how inner loops taper, and its profile is not proven to have none; this is not supported yet"
-                .to_owned(),
-        );
+        } else {
+            "extrude draft with inner wires tapering as the outer wire is not supported yet"
+        }
+        .to_owned());
     }
     if surface && (thin.is_some() || extent.contains_key("taper") || face_profile) {
         return Err(
@@ -1086,7 +1086,7 @@ fn map_ends(
             if targets.is_some()
                 && !crate::VersionGate::StoredBodyTargets.supported(ctx.target_version)
             {
-                return Err("an extrude that combines with only some bodies needs SolidCraft 0.57 or newer to name them; kept the final geometry".to_owned());
+                return Err("an extrude that combines with only some bodies needs SolidCraft 0.60 or newer to name them; kept the final geometry".to_owned());
             }
             // One Boolean has one target list: the typed one, else the projected one.
             match targets {
@@ -2583,9 +2583,9 @@ fn plane_end(point: V3, offset: f64, ctx: &Context) -> Result<Side, String> {
     if !ctx.builds {
         return Ok(Side::ToPlane(point, offset));
     }
-    if !crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version) {
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
         return Err(
-            "a normal-offset plane extent requires SolidCraft 0.46 or newer; choose a newer target"
+            "a normal-offset plane extent requires SolidCraft 0.60 or newer; choose a newer target"
                 .into(),
         );
     }

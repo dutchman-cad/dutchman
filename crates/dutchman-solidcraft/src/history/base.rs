@@ -940,7 +940,12 @@ fn nested_model(
         .states()
         .and_then(|states| states.topology(nest))
         .ok_or("its stored state does not resolve")?;
-    Ok(records_model(model, records, name))
+    let mut part = records_model(model, records, name);
+    // A reader marks the shape of an inner step hidden. Imported to be built on, it is shown.
+    for body in &mut part.ir.geometry.bodies {
+        body.visible = None;
+    }
+    Ok(part)
 }
 
 /// A model holding only `records`, with `model`'s source and tolerances.
@@ -1483,8 +1488,8 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
 
 /// Replace an exactly resolved input inventory with the retained Adjust result.
 pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_58_0 {
-        return Err("Adjust pattern result imports need SolidCraft 0.58 or newer; keep the original geometry for this target".into());
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("Adjust pattern result imports need SolidCraft 0.60 or newer; keep the original geometry for this target".into());
     }
     require_history_version(ctx)?;
     let feature_id = feature

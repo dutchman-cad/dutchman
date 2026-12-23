@@ -114,6 +114,10 @@ impl FreeCadWriter {
                     }
                 })
         };
+        let left_behind = rows
+            .as_ref()
+            .map(|rows| generate::left_behind(rows))
+            .unwrap_or_default();
         let partial = if generated.is_err() && !self.import_only && !multi {
             prefix::recover(
                 model,
@@ -128,6 +132,9 @@ impl FreeCadWriter {
         let rebuilt = generated.is_ok() || partial.is_some();
         if rebuilt {
             report.append(mapping_report);
+            for (name, note) in left_behind {
+                report.push(Severity::Degraded, &name, note);
+            }
         } else {
             let reason = generated.as_ref().err().cloned().unwrap_or_default();
             for feature in &mut features {

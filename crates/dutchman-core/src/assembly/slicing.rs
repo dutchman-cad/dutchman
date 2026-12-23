@@ -151,9 +151,9 @@ pub(super) struct Entry<'a> {
 /// A component whose history could not be sliced out of the design. Ordered by name for the report.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Refused {
-    /// The component's name, as the report shows it.
+    /// The component's name, as the report shows it; empty until the note names a definition.
     pub name: String,
-    /// What tells components of the same name apart.
+    /// The definition id; empty for the design's own bodies.
     pub id: String,
     pub why: String,
 }

@@ -2982,6 +2982,44 @@ fn independent_groups_keep_structural_nodes_beside_the_body_timeline() {
 }
 
 #[test]
+fn a_spreadsheet_in_a_group_beside_the_body_timeline_builds_nothing_and_keeps_the_history() {
+    const SHEET: &str = "test:design:spreadsheet#1";
+    let ir = timeline_beside_section_group(Vec::new());
+    let mut wire = serde_json::to_value(ir).unwrap();
+    let design = &mut wire["design"];
+    design["spreadsheets"] = json!([{"id": SHEET, "cells": [], "column_widths": [],
+        "row_heights": [], "merged_ranges": []}]);
+    design["features"].as_array_mut().unwrap().push(feature(
+        3,
+        "Sheet rules",
+        json!({"kind": "spreadsheet", "value": SHEET}),
+    ));
+    let group = design["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == SECTIONS)
+        .unwrap();
+    group["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "feature", "value": feature_id(3)}));
+    design["scopes"][0]["roots"] = json!([SECTIONS, TIMELINE]);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+    let rows = rows["features"].as_array().unwrap();
+    let find = |n: u32| rows.iter().find(|row| row["id"] == feature_id(n)).unwrap();
+    assert_eq!(operation(find(3))["kind"], "tree_node");
+    assert_eq!(operation(find(1))["kind"], "extrude");
+    for row in rows {
+        assert!(
+            operation(row)["value"]["projection_reason"].is_null(),
+            "{row}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_datum_keeps_its_helper_dependencies() {
     let ir = block(Some(blind(3.0)));
     let mut design = serde_json::to_value(&ir.design).unwrap();
@@ -3917,6 +3955,35 @@ fn each_remaining_taper_refusal_names_what_is_missing() {
         let stated = row["value"]["projection_reason"].as_str().unwrap();
         assert!(stated.contains(reason), "{stated}");
     }
+}
+
+#[test]
+fn a_datum_plane_limit_ends_the_extrude_on_its_frame() {
+    let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    let plane = json!({"kind":"datum","value":{"element":{"kind":"plane","value":{
+        "inputs":[],"after":[],"resolved_in":{},"resolved":{"origin":xyz([0.0,0.0,12.0]),
+        "normal":xyz([0.0,0.0,1.0]),"x_axis":xyz([1.0,0.0,0.0])}}},
+        "native_options":{},"source_settings":{}}});
+    let target = json!({"at":{"kind":"input"},"native":["UpToFace"],
+        "picks":{"kind":"named","value":[{"target":{"kind":"datum",
+        "value":{"feature":feature_id(2)}}}]}});
+    let span = json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"to_geometry","value":{"target":target}}});
+    let ir = design_only(
+        vec![
+            feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Limit", plane),
+            feature(3, "Pad", extrude(1, Some(span), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let rows = rows(&ir);
+    let pad = rows.iter().find(|row| row["id"] == feature_id(3)).unwrap();
+    assert_eq!(operation(pad)["kind"], "extrude", "{pad}");
+    let termination = &operation(pad)["value"]["extent"]["side"]["termination"];
+    assert_eq!(termination["kind"], "to_plane");
+    assert_eq!(termination["plane"]["origin"]["z"], 12.0);
 }
 
 #[test]
@@ -4908,6 +4975,16 @@ fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers(
                 "source_settings":{"f3d:item_kind":{"kind":"text","value":{"kind":"literal","value":"CutPaste"}}}}}),
         ),
         (
+            "an inserted part whose stored matrix is also stated as a frame",
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
+                "placement":{"inputs":[],"after":[{"kind":"fixed","value":[
+                    [1.0,0.0,0.0,70.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}],
+                    "resolved":{"origin":{"x":70.0,"y":0.0,"z":0.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0},
+                        "y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}},
+                    "resolved_in":{}},
+                "constraints":[],"native_options":{},"source_settings":{}}}),
+        ),
+        (
             "an insert with members that join no occurrence",
             json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1","test:model:occ#2"],
                 "native_options":{"f3d:insert_members":{"kind":"list","value":[
@@ -4986,6 +5063,13 @@ fn placements_it_cannot_map_are_refused_by_name() {
         (
             json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
                 "placement":{"resolved_in":{},"inputs":[],"after":[{"kind":"flip","value":{"kind":"literal","value":true}}]}}}),
+            "not a stored matrix",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
+                "placement":{"resolved_in":{},"inputs":[],"after":[],
+                    "resolved":{"origin":{"x":70.0,"y":0.0,"z":0.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0},
+                        "y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}}}}}),
             "not a stored matrix",
         ),
         (

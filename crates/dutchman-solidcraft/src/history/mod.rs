@@ -194,6 +194,10 @@ pub(crate) struct History {
     /// sketch's normal. A partial history keeps one only when the replayed box proves the side
     /// ([`History::first_unproven_side`]).
     pub(crate) unsided: BTreeMap<u64, f64>,
+    /// Ids of solid features that take a whole sketch whose holes aren't known. SolidCraft
+    /// would fill them, so each is kept only when the source's bodies prove the result
+    /// ([`History::first_unproven_holes`]).
+    pub(crate) holes_unknown: BTreeSet<u64>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -972,6 +976,27 @@ impl History {
             .map(Vec::as_slice)
     }
 
+    /// The source row of the first kept feature that may fill a hole of its sketch, and why it
+    /// is refused. `proven`: the rows after which the source's stored bodies agree with the
+    /// replay in number, volume and face count.
+    pub(crate) fn first_unproven_holes(&self, proven: &BTreeSet<usize>) -> Option<(usize, String)> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            let row = *self.sources.get(&id)?;
+            if !self.holes_unknown.contains(&id) || proven.contains(&row) {
+                return None;
+            }
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            Some((
+                row,
+                format!(
+                    "feature \"{name}\": its sketch doesn't say which of its loops are holes, \
+                     and nothing stored proves the result"
+                ),
+            ))
+        })
+    }
+
     /// The source row of the first kept feature whose selection needs confirmation,
     /// and why it cannot stay unconfirmed. The bodies after the rows in `confirmed` were
     /// themselves found to match the source's.
@@ -1296,11 +1321,40 @@ impl History {
                 }
             }
         }
+        // A sheet rule whose thickness names a renamed parameter follows it, under a name of its
+        // own: the parts of a design share rules by name.
+        let mut rules = BTreeMap::new();
+        for rule in &mut self.sheet_rules {
+            let Some(fields) = rule.as_object_mut() else {
+                continue;
+            };
+            let (Some(name), Some(thickness)) = (
+                fields.get("name").and_then(Value::as_str),
+                fields.get("thickness").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let new = params::rename_in(thickness, &renamed);
+            if new == thickness {
+                continue;
+            }
+            let own = name.replace(&format!("({thickness})"), &format!("({new})"));
+            rules.insert(name.to_owned(), own.clone());
+            fields.insert("name".to_owned(), Value::String(own));
+            fields.insert("thickness".to_owned(), Value::String(new));
+        }
         for feature in &mut self.features {
             order::shift_sketches(feature, offset);
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
+            if let Some(own) = fields
+                .get("rule")
+                .and_then(Value::as_str)
+                .and_then(|name| rules.get(name))
+            {
+                fields.insert("rule".to_owned(), Value::String(own.clone()));
+            }
             if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                 fields.insert("id".to_owned(), Value::from(id.saturating_add(offset)));
             }
@@ -1314,6 +1368,10 @@ impl History {
                 ("", "angle"),
                 ("", "pitch"),
                 ("", "turns"),
+                ("", "height"),
+                ("", "radius"),
+                ("", "start_setback"),
+                ("", "end_setback"),
             ] {
                 let slot = if parent.is_empty() {
                     fields.get_mut(key)
@@ -1691,6 +1749,9 @@ pub(crate) struct Context<'a> {
     cap_results: std::rc::Rc<cap::Results>,
     /// Set by the feature being mapped: its profile region disagrees with the source.
     profile_mismatch: bool,
+    /// Set by the feature being mapped: it takes a whole sketch that may hold a hole nothing
+    /// states.
+    holes_unknown: bool,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
@@ -1831,6 +1892,7 @@ impl<'a> Context<'a> {
             profile_exact: false,
             cap_results: Default::default(),
             profile_mismatch: false,
+            holes_unknown: false,
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
@@ -2110,7 +2172,9 @@ impl<'a> Context<'a> {
         let relief_width = self.source_length("BendReliefWidth");
         let gap = self.source_length("GapSize");
         if let Some(known) = self.sheet_rules.iter().find(|known| {
-            (known.thickness - thickness).abs() < 1e-9
+            known.thickness_expression.is_none()
+                && known.relief_depth.is_none()
+                && (known.thickness - thickness).abs() < 1e-9
                 && same(known.radius, radius)
                 && same(known.k_factor, k_factor)
                 && same(known.relief_width, relief_width)
@@ -2127,9 +2191,11 @@ impl<'a> Context<'a> {
         }
         self.sheet_rules.push(sheet::SheetRule {
             thickness,
+            thickness_expression: None,
             radius,
             k_factor,
             relief_width,
+            relief_depth: None,
             gap,
             tear_corner: false,
             name: name.clone(),
@@ -3770,6 +3836,7 @@ fn map_into(
             }
         }
         let measured = ctx.measured.take();
+        let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
         // the feature then splits) are not checkpoints.
@@ -3783,6 +3850,14 @@ fn map_into(
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {
                     history.measured.insert(id, kind);
+                }
+                if holes_unknown
+                    && matches!(
+                        emitted.get("type").and_then(Value::as_str),
+                        Some("extrude" | "revolve" | "sweep" | "coil" | "sheet_base")
+                    )
+                {
+                    history.holes_unknown.insert(id);
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
@@ -6776,7 +6851,7 @@ fn map_feature(
             hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
-        Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding),
+        Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding, report),
         Some("sheet_metal_base_flange") => {
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
         }
@@ -6784,7 +6859,7 @@ fn map_feature(
             sheet::contour_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
         }
         Some("sheet_metal_edge_flange") => {
-            sheet::edge_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
+            sheet::edge_flange(feature, definition, ctx, preceding, report).map(Mapped::Feature)
         }
         Some("sheet_fold") => {
             sheet::fold(feature, definition, ctx, preceding).map(Mapped::Feature)
@@ -7869,6 +7944,26 @@ mod tests {
         assert_eq!(equations[1]["y"], "Part_pitch");
         assert_eq!(history.features[1]["pitch"], "Part_pitch");
         assert_eq!(history.features[1]["turns"], "Part_pitch / 1 mm");
+    }
+
+    #[test]
+    fn a_sheet_rules_thickness_parameter_follows_assembly_renaming() {
+        let mut history = History {
+            params: vec![json!({"name":"gauge", "expr":"2 mm", "unit":"mm"})],
+            sheet_rules: vec![json!({"name":"Sheet 2 mm (gauge)", "thickness":"gauge"})],
+            features: vec![
+                json!({"id":1, "type":"sheet_base", "rule":"Sheet 2 mm (gauge)"}),
+                json!({"id":2, "type":"sheet_flange", "height":"gauge", "radius":"1 mm"}),
+            ],
+            ..History::default()
+        };
+        let mut taken = ["gauge".to_owned()].into_iter().collect();
+        history.relocate(10, 2, "Part", &mut taken);
+        assert_eq!(history.sheet_rules[0]["thickness"], "Part_gauge");
+        assert_eq!(history.sheet_rules[0]["name"], "Sheet 2 mm (Part_gauge)");
+        assert_eq!(history.features[0]["rule"], "Sheet 2 mm (Part_gauge)");
+        assert_eq!(history.features[1]["height"], "Part_gauge");
+        assert_eq!(history.features[1]["radius"], "1 mm");
     }
 
     #[test]

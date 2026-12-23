@@ -751,7 +751,8 @@ fn a_combine_body_of_the_input_state_without_a_stored_result_keeps_that_state() 
         plan.positions.insert(feature.into(), 2);
         plan.input_topologies =
             vec![json!({"id":"input","input_of":feature,"bodies":["test:model:body#import"]})];
-        let (selection, dependencies) = combine_selection(Some(&pick), feature, &plan).unwrap();
+        let (selection, dependencies) =
+            combine_selection(Some(&pick), feature, &plan, input_bodies).unwrap();
         assert_eq!(
             selection,
             json!({"kind":"historical","value":{"state":"input","bodies":["test:model:body#import"]}})
@@ -762,7 +763,7 @@ fn a_combine_body_of_the_input_state_without_a_stored_result_keeps_that_state() 
         plan.result_topologies = vec![
             json!({"output_of":"maker","members":[{"kind":"body","id":"test:model:body#import"}]}),
         ];
-        let (selection, _) = combine_selection(Some(&pick), feature, &plan).unwrap();
+        let (selection, _) = combine_selection(Some(&pick), feature, &plan, input_bodies).unwrap();
         assert_eq!(selection["kind"], "historical");
     }
 }

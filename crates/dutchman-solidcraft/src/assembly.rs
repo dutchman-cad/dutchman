@@ -1081,6 +1081,9 @@ pub(crate) fn prepare_history(
             checked = Some(verify::Outcome::Matches);
         }
     }
+    if writer.stop_unverified_holes(part, &mut mapping, checked.as_ref(), stored, step) {
+        checked = None;
+    }
     writer.measure_states(&mut mapping, checked.as_ref(), stored, part);
     // The check of the kept steps and the import check share an evaluation of the same bytes.
     let evaluator = writer.final_evaluator();

@@ -625,9 +625,9 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
         return;
     }
     let detail = if format == Format::SolidEdgeAssembly {
-        "the bodies the assembly file holds are written as geometry; Solid Edge feature history and component placements are not read yet, so neither is written"
+        "the bodies the assembly file holds are written as geometry; no feature history could be read from it, so none is written"
     } else {
-        "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches, or parameters are written"
+        "the bodies are written as geometry; no feature history could be read from this file, so no history, sketches, or parameters are written"
     };
     report.push_at(Stage::Decode, Severity::Degraded, "feature history", detail);
 }
@@ -681,7 +681,7 @@ pub(crate) fn no_geometry_message(format: Format) -> String {
     }
     if format == Format::SolidEdgeAssembly {
         message.push_str(
-            "; an assembly holds its parts in their own files and Dutchman does not read Solid Edge component placements yet. Convert the part files (.par, .psm) instead",
+            "; an assembly holds its parts in their own files. Keep the part files (.par, .psm) in the folder of the assembly, or convert them instead",
         );
     } else if solid_edge(format) {
         message.push_str(
@@ -2798,6 +2798,12 @@ fn omit_inconsistent_history_states(
     });
 }
 
+/// The checks a decoded design goes through, for the writers' tests.
+#[doc(hidden)]
+pub fn check_design(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) -> Result<(), Error> {
+    validate_decoded(ir, DecodeDepth::Design, &policy(), 0, report)
+}
+
 pub(crate) fn validate_decoded(
     ir: &mut cadmpeg_ir::CadIr,
     depth: DecodeDepth,
@@ -2879,16 +2885,31 @@ fn validate_decoded_inner(
     if recover && !validation.is_ok() && depth == DecodeDepth::Design {
         if let Some((candidate, demoted)) = demote_parameter_expressions(ir, &validation.findings) {
             *ir = candidate;
-            for (name, why) in demoted {
-                report.push_coded_at(
-                    Stage::Project,
-                    Severity::Degraded,
-                    format!("parameter {name}"),
-                    "history/parameter-expression-kept-as-value",
-                    format!("kept as its stored value without its expression: {why}"),
-                );
+            let checked = validate_decoded_inner(ir, depth, policy, input_bytes, report, recover);
+            // Only a design that keeps its history keeps these parameters. When it still
+            // fails, the parameters are left out with the rest, or the file is refused; and
+            // a parameter that recovery then left out by itself is not kept either.
+            if checked.is_ok() {
+                let held: std::collections::BTreeSet<&str> = ir
+                    .design
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.id.as_str())
+                    .collect();
+                for (name, why, id) in demoted {
+                    if !held.contains(id.as_str()) {
+                        continue;
+                    }
+                    report.push_coded_at(
+                        Stage::Project,
+                        Severity::Degraded,
+                        format!("parameter {name}"),
+                        "history/parameter-expression-kept-as-value",
+                        format!("kept as its stored value without its expression: {why}"),
+                    );
+                }
             }
-            return validate_decoded_inner(ir, depth, policy, input_bytes, report, recover);
+            return checked;
         }
     }
     // An edge with one wrong copy is repaired before anything is given up.
@@ -3765,6 +3786,30 @@ fn attribute_validation<'a>(
         .collect()
 }
 
+/// A stored number as source text: a length is in millimeters and an angle in radians, and
+/// each says its unit. Empty for a quantity with no spelling here.
+fn stored_number_text(row: &serde_json::Value, number: f64) -> String {
+    use cadmpeg_ir::design::units::{Quantity, ValueKind};
+    let declared = row
+        .get("kind")
+        .and_then(|kind| serde_json::from_value::<ValueKind>(kind.clone()).ok());
+    match declared {
+        Some(ValueKind::Quantity(quantity)) if quantity == Quantity::LENGTH => {
+            format!("{number} mm")
+        }
+        Some(ValueKind::Quantity(quantity)) if quantity == Quantity::ANGLE => {
+            // Rounded so that 30 degrees does not read as 30.000000000000004.
+            format!("{} deg", (number.to_degrees() * 1e9).round() / 1e9)
+        }
+        Some(ValueKind::Quantity(quantity)) if quantity != Quantity::REAL => String::new(),
+        _ => number.to_string(),
+    }
+}
+
+/// Each parameter [`demote_parameter_expressions`] changed: its name, the check's reason, and
+/// its id.
+type Demoted = Vec<(String, String, String)>;
+
 /// The design with each parameter whose neutral expression fails the type check restated as the
 /// source text of its stored value, and the names of the parameters it changed with the check's
 /// reason. `None` when no parameter qualifies, or when no source dialect is stated to restate
@@ -3772,7 +3817,7 @@ fn attribute_validation<'a>(
 fn demote_parameter_expressions(
     ir: &cadmpeg_ir::CadIr,
     findings: &[cadmpeg_ir::report::check::Finding],
-) -> Option<(cadmpeg_ir::CadIr, Vec<(String, String)>)> {
+) -> Option<(cadmpeg_ir::CadIr, Demoted)> {
     use serde_json::{json, Value};
     const RULE: &str = "expression does not type-check";
     let mut why: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
@@ -3816,7 +3861,7 @@ fn demote_parameter_expressions(
                     Some("number" | "integer")
                 ) =>
             {
-                number.to_string()
+                stored_number_text(row, number)
             }
             _ => String::new(),
         };
@@ -3837,7 +3882,7 @@ fn demote_parameter_expressions(
             .and_then(Value::as_str)
             .unwrap_or(id.as_str())
             .to_owned();
-        changed.push((name, (*reason).to_owned()));
+        changed.push((name, (*reason).to_owned(), id));
     }
     if changed.is_empty() {
         return None;
@@ -5503,7 +5548,7 @@ mod tests {
                 "onshape/history.parameter-not-projected",
                 format!("parameter {parameter} has no projected design field; subject: Groove"),
             );
-            preserve_onshape_refusals(&mut ir, &report).unwrap();
+            preserve_onshape_refusals(&mut ir, &mut report).unwrap();
             let design = serde_json::to_value(&ir.design).unwrap();
             let row = design["features"]
                 .as_array()
@@ -7188,6 +7233,106 @@ mod parameter_expression_recovery_tests {
         assert!(demote_parameter_expressions(&ir, &[other]).is_none());
         // A parameter already stated as source text has no expression left to cut.
         assert!(demote_parameter_expressions(&ir, &[error("base")]).is_none());
+    }
+
+    /// A one-feature design that passes the checks, with `parameters` in its scope.
+    fn checked_design(mut parameters: Vec<Value>) -> cadmpeg_ir::CadIr {
+        use crate::design_history::tests::{
+            blind, design_with_parameters, extrude, feature, new_body, square_sketch,
+        };
+        for row in &mut parameters {
+            row["scope"] = json!("test:design:product-definition#1");
+        }
+        let boss = feature(1, "Boss", extrude(1, Some(blind(2.0)), new_body()));
+        design_with_parameters(vec![boss], vec![square_sketch(1, 1)], None, parameters)
+    }
+
+    /// An expression that adds a length to an angle.
+    fn mistyped(name: &str) -> Value {
+        let mut row = neutral(name, "base", 6);
+        row["definition"]["value"]["value"] =
+            json!({"text": "1[mm] + 1[deg]", "refs": [], "measures": []});
+        row
+    }
+
+    fn kept_as_value(report: &Report) -> Vec<&str> {
+        report
+            .losses()
+            .iter()
+            .filter(|loss| {
+                loss.code.as_deref() == Some("history/parameter-expression-kept-as-value")
+            })
+            .map(|loss| loss.subject.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_design_that_keeps_its_history_names_each_demoted_parameter_once() {
+        let mut ir = checked_design(vec![source("base", 3), mistyped("bad")]);
+        let mut report = Report::default();
+        with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
+        assert_eq!(kept_as_value(&report), ["parameter bad"]);
+        assert_eq!(definition_kind(&ir, "bad"), "source");
+        assert_eq!(ir.design.features.len(), 1);
+    }
+
+    #[test]
+    fn a_design_that_falls_back_to_geometry_claims_no_kept_parameter() {
+        let mut ir = checked_design(vec![source("base", 3), mistyped("bad")]);
+        // A second error that nothing smaller than the history answers: a repeated identity.
+        ir.design.sketches.push(ir.design.sketches[0].clone());
+        let mut report = Report::default();
+        with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(crate::report::HISTORY_LEFT_OUT)));
+        assert!(kept_as_value(&report).is_empty(), "{:?}", report.losses());
+        assert!(ir.design.parameters.is_empty());
+    }
+
+    #[test]
+    fn a_parameter_recovery_then_leaves_out_is_not_reported_as_kept() {
+        // A second fault beside the expression, an unset definition with a value, which
+        // recovery can answer by leaving parameters out: only one still held is reported.
+        let mut unset = source("unset", 4);
+        unset["definition"] = json!({"kind": "unset"});
+        let mut ir = checked_design(vec![source("base", 3), mistyped("bad"), unset]);
+        let mut report = Report::default();
+        with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
+        let held = |name: &str| {
+            let id = format!("f3d:model:parameter#{name}");
+            ir.design.parameters.iter().any(|p| p.id.as_str() == id)
+        };
+        assert_eq!(
+            kept_as_value(&report).contains(&"parameter bad"),
+            held("bad"),
+            "{:?}",
+            report.losses()
+        );
+    }
+
+    #[test]
+    fn a_demoted_length_or_angle_states_its_unit() {
+        let quantity = |name: &str, length: i64, angle: i64, value: f64| {
+            let mut row = neutral(name, "base", 0);
+            row["kind"] = json!({"kind": "quantity",
+                "value": {"length": length, "mass": 0, "angle": angle, "time": 0}});
+            row["value"] = json!({"kind": "number", "value": value});
+            row
+        };
+        let ir = design(vec![
+            source("base", 3),
+            quantity("turn", 0, 1, std::f64::consts::FRAC_PI_2),
+            quantity("width", 1, 0, 6.0),
+        ]);
+        let (kept, _) =
+            demote_parameter_expressions(&ir, &[error("turn"), error("width")]).unwrap();
+        let rows = serde_json::to_value(&kept.design.parameters).unwrap();
+        let text =
+            |at: usize| rows[at]["definition"]["value"]["value"]["tokens"][0]["value"].clone();
+        assert_eq!(text(1), "90 deg");
+        assert_eq!(text(2), "6 mm");
     }
 
     #[test]

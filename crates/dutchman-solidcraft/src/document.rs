@@ -850,6 +850,7 @@ mod history_tests {
             unconfirmed: Default::default(),
             only_bodies: Default::default(),
             unsided: Default::default(),
+            holes_unknown: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,

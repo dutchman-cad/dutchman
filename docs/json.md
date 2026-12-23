@@ -677,6 +677,14 @@ surface comparisons confirm the unique replacement. Unknown measurements and
 ties keep a named blocker. This code identifies the inferred start; it adds no
 report fields and does not use the profile/edge `inferred` object.
 
+`history/parameter-expression-kept-as-value` has level `Degraded` and names the parameter in
+`subject`. The parameter's expression failed cadmpeg's checks, so the parameter keeps its stored
+value without it. The rest of the design's history is kept.
+
+`history/component-slice-refused` has level `Degraded` and subject `components`. It says how many
+components have their geometry written alone because their history could not be separated from the
+design, names up to three of them, and gives the first reason.
+
 `history/body-scope-confirmed` has level `Info`, names the extrude in `subject`,
 and says that the source body check confirmed its selected target bodies. It is
 emitted only for SolidCraft targets from 0.44, at the final body-building feature
@@ -3095,7 +3103,7 @@ that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. On
-SolidCraft 0.52 and newer a face profile can also start at another face and end
+SolidCraft 0.60 and newer a face profile can also start at another face and end
 at a face or a parallel work plane. Older targets keep the original geometry
 and report `history/face-extrude-object`. So does an object end after a starting
 face with an offset.

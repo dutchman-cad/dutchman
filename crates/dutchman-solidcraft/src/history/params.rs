@@ -1155,6 +1155,43 @@ mod map_tests {
     }
 
     #[test]
+    fn a_demoted_angle_is_written_in_degrees() {
+        let base = design_parameter(1, Some("base"), "3 mm", Amount::Length(3.0), None);
+        let mut turn = design_parameter(2, Some("turn"), "", Amount::Angle(90.0), None);
+        turn["definition"] = json!({"kind": "expression", "value": {"kind": "neutral",
+            "value": {"text": "1[mm] + 1[deg]", "refs": [], "measures": []}}});
+        let cube_with_history = dutchman_core::Model {
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
+            ..cube()
+        };
+        let mut model = designed(cube_with_history, vec![], vec![base, turn], vec![]);
+        // No step makes the cube, and a complete model says so.
+        let bodies: Vec<_> = model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|body| body.id.clone())
+            .collect();
+        for scope in &mut model.ir.design.scopes {
+            scope.unproduced.extend(bodies.iter().cloned());
+        }
+        let mut checks = Report::default();
+        dutchman_core::check_design(&mut model.ir, &mut checks).unwrap();
+        assert!(checks.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("history/parameter-expression-kept-as-value")
+                && loss.subject == "parameter turn"
+        }));
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        assert_eq!(
+            params.iter().find(|param| param["name"] == "turn"),
+            Some(&json!({"name": "turn", "expr": "90 deg", "unit": "deg", "model": false}))
+        );
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+    }
+
+    #[test]
     fn unused_unbounded_parameter_is_reported_and_design_saves() {
         for expr in ["1.7976931348623157e308", "9.999999999999999e308"] {
             let model = with(

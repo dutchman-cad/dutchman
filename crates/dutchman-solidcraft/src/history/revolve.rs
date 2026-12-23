@@ -2,7 +2,9 @@
 //!
 //! One-sided solid sweeps follow the oriented CADIR axis. SolidCraft instead sweeps toward
 //! the sketch normal, so their angle sign is proven from the selected profile placement.
-//! Symmetric, equal two-sided, and full turns need no direction proof.
+//! Symmetric, equal two-sided, and full turns need no direction proof. Unequal two-sided
+//! solid sweeps need the same proof, which says which angle goes toward the sketch normal
+//! (`angle`) and which the other way (`angle2`).
 
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
@@ -105,7 +107,18 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 None,
             )?
         }
-        (None, None) => profile(construction.get("profile"), ctx)?,
+        (None, None) => {
+            let (sketch, mut selection) = profile(construction.get("profile"), ctx)?;
+            if !surface {
+                super::profile::keep_holes(
+                    construction.get("profile").map(super::profile::planar),
+                    &sketch,
+                    &mut selection,
+                    ctx,
+                );
+            }
+            (sketch, selection)
+        }
     };
     let sketch = ctx
         .sketches
@@ -115,10 +128,32 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let placed = axis(construction.get("axis"), sketch.normal, sketch.origin)?;
     let axis =
         sketch_line(construction.get("axis"), &sketch_id, sketch).unwrap_or_else(|| placed.clone());
-    let (mut angle, symmetric) = turn(construction.get("extent"), ctx)?;
+    let (mut angle, symmetric, mut other_side) = turn(construction.get("extent"), ctx)?;
     let mut bound = None;
     let mut face_side = false;
-    if !symmetric && TAU - angle.abs() > FULL_TURN {
+    if let Some(second) = other_side {
+        if !crate::VersionGate::UnequalRevolve.supported(ctx.target_version) {
+            return Err("unequal two-sided revolves are not supported yet on targets before SolidCraft 0.60.0; kept the final geometry".to_owned());
+        }
+        if surface || face_profile.is_some() {
+            return Err("unequal two-sided revolves of a surface or a face are not mapped yet (their sweep side is not proven)".to_owned());
+        }
+        // The source turns the first angle by the right-hand rule about its axis and the
+        // second against it; SolidCraft turns `angle` toward the sketch normal and `angle2`
+        // away from it.
+        let sign = sweep_sign(
+            &placed,
+            sketch,
+            &sketch_id,
+            &profiles,
+            construction.get("profile"),
+            ctx,
+        )
+        .map_err(|reason| reason.replacen("one-sided", "two-sided", 1))?;
+        if sign < 0.0 {
+            other_side = Some(std::mem::replace(&mut angle, second));
+        }
+    } else if !symmetric && TAU - angle.abs() > FULL_TURN {
         if surface {
             return Err("one-sided partial surface revolves are not mapped yet (their sweep side is not proven)".to_owned());
         }
@@ -142,7 +177,8 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     // Where names are compared before they are written, a binding found above is offered
     // like any other. The stored angle's own comes first: it covers symmetric turns, and
     // does not rest on two numbers being equal.
-    let offered = if super::live::follows_parameters(ctx) {
+    // Neither angle of an unequal revolve is known to be the parameter's.
+    let offered = if other_side.is_none() && super::live::follows_parameters(ctx) {
         let found = bound.take();
         super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()).or(found)
     } else {
@@ -187,6 +223,12 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         if symmetric {
             fields.insert("symmetric".to_owned(), json!(true));
         }
+        if let Some(second) = other_side {
+            fields.insert(
+                "angle2".to_owned(),
+                json!(format!("{} deg", second.to_degrees())),
+            );
+        }
         if face_side {
             fields.insert(FACE_SIDE.to_owned(), json!(true));
         }
@@ -210,8 +252,8 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     Ok(out)
 }
 
-/// The angle of the revolve `extent` states, and whether it is split evenly either side.
-fn turn(extent: Option<&Value>, ctx: &Context) -> Result<(f64, bool), String> {
+/// The angles of the revolve `extent` states, as [`sweep`] gives them.
+fn turn(extent: Option<&Value>, ctx: &Context) -> Result<(f64, bool, Option<f64>), String> {
     if extent.is_some_and(|extent| {
         ["termination", "first", "second"].iter().any(|key| {
             extent
@@ -460,8 +502,10 @@ fn axis(axis: Option<&Value>, normal: [f64; 3], plane_origin: [f64; 3]) -> Resul
     Ok(json!({"type": "line", "origin": origin, "dir": direction}))
 }
 
-/// The total angle (radians) and whether it is split evenly either side of the sketch.
-fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
+/// The angle (radians), whether it is the total split evenly either side of the sketch, and,
+/// for unequal sides short of a full turn, the angle turned against the axis (the first
+/// value is then the angle turned along it).
+fn sweep(extent: Option<&Value>) -> Result<(f64, bool, Option<f64>), String> {
     let extent = extent.ok_or("it has no extent")?;
     let angle = |termination: Option<&Value>| -> Result<f64, String> {
         let termination = termination.unwrap_or(&Value::Null);
@@ -511,16 +555,16 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
         .into_iter()
         .any(through_all)
     {
-        return Ok((TAU, false));
+        return Ok((TAU, false, None));
     }
     match extent.get("kind").and_then(Value::as_str) {
-        Some("symmetric") => Ok((angle(extent.get("termination"))?.abs(), true)),
+        Some("symmetric") => Ok((angle(extent.get("termination"))?.abs(), true, None)),
         Some("one_sided") => {
             let turn = angle(extent.get("termination"))?;
             if TAU - turn.abs() <= FULL_TURN {
-                Ok((TAU, false))
+                Ok((TAU, false, None))
             } else {
-                Ok((turn, false))
+                Ok((turn, false, None))
             }
         }
         Some("two_sided") => {
@@ -535,16 +579,12 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
                 );
             }
             if first == second {
-                Ok(((first + second).min(TAU), true))
+                Ok(((first + second).min(TAU), true, None))
             } else if TAU - (first + second) <= FULL_TURN {
                 // The angular start is immaterial once the two sides cover a full turn.
-                Ok((TAU, false))
+                Ok((TAU, false, None))
             } else {
-                Err(
-                    "unequal two-sided revolves are not mapped yet (CADIR does not state \
-                     which way each side turns)"
-                        .to_owned(),
-                )
+                Ok((first, false, Some(second)))
             }
         }
         Some(other) => Err(format!("its extent is {other}")),
@@ -573,9 +613,9 @@ mod tests {
     #[test]
     fn symmetric_and_full_turns_map() {
         let symmetric = json!({"kind": "symmetric", "termination": angle(PI / 2.0)});
-        assert_eq!(sweep(Some(&symmetric)), Ok((PI / 2.0, true)));
+        assert_eq!(sweep(Some(&symmetric)), Ok((PI / 2.0, true, None)));
         let full = json!({"kind": "one_sided", "termination": angle(TAU)});
-        assert_eq!(sweep(Some(&full)), Ok((TAU, false)));
+        assert_eq!(sweep(Some(&full)), Ok((TAU, false, None)));
     }
 
     #[test]
@@ -587,7 +627,7 @@ mod tests {
             json!({"kind": "two_sided", "first": through_all, "second": through_all}),
             json!({"kind": "two_sided", "first": angle(1.0), "second": through_all}),
         ] {
-            assert_eq!(sweep(Some(&extent)), Ok((TAU, false)), "{extent}");
+            assert_eq!(sweep(Some(&extent)), Ok((TAU, false, None)), "{extent}");
         }
         for kind in ["through_next", "to_first", "to_last"] {
             let extent = json!({"kind": "one_sided", "termination": {"kind": kind}});
@@ -600,9 +640,9 @@ mod tests {
     #[test]
     fn partial_angles_map_and_unproven_ends_stop_the_history() {
         let partial = json!({"kind": "one_sided", "termination": angle(PI)});
-        assert_eq!(sweep(Some(&partial)), Ok((PI, false)));
+        assert_eq!(sweep(Some(&partial)), Ok((PI, false, None)));
         let two = json!({"kind": "two_sided", "first": angle(1.0), "second": angle(2.0)});
-        assert!(sweep(Some(&two)).is_err());
+        assert_eq!(sweep(Some(&two)), Ok((1.0, false, Some(2.0))));
         let to_face = json!({"kind": "symmetric", "termination": {"kind": "to_face"}});
         assert!(sweep(Some(&to_face))
             .unwrap_err()
@@ -616,20 +656,20 @@ mod tests {
                 sweep(Some(
                     &json!({"kind":"one_sided", "termination":angle(turn)})
                 )),
-                Ok((turn, false))
+                Ok((turn, false, None))
             );
             assert_eq!(
                 sweep(Some(
                     &json!({"kind":"symmetric", "termination":angle(turn)})
                 )),
-                Ok((PI, true))
+                Ok((PI, true, None))
             );
         }
         assert_eq!(
             sweep(Some(
                 &json!({"kind":"one_sided", "termination":angle(-TAU)})
             )),
-            Ok((TAU, false))
+            Ok((TAU, false, None))
         );
         for turn in [0.0, TAU + 0.01, -TAU - 0.01] {
             assert!(sweep(Some(

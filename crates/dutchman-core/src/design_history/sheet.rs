@@ -1255,10 +1255,14 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         row.insert("angle".into(), json!(binder.angle(angle)?));
     }
     if let Some(width) = data.get("width") {
-        if kind(width) != Some("full") {
-            return Err("a flange spanning only part of its edge is not supported yet".into());
-        }
-        row.insert("width".into(), json!({"kind":"full_edge"}));
+        let width = match kind(width) {
+            Some("full") => json!({"kind":"full_edge"}),
+            Some("from_ends") => json!({"kind":"from_ends",
+                "start":setback(payload(width), "first", binder)?,
+                "end":setback(payload(width), "second", binder)?}),
+            _ => return Err("a flange spanning only part of its edge is not supported yet".into()),
+        };
+        row.insert("width".into(), width);
     } else if feature.starts_with("onshape:") {
         // cadmpeg types only an Onshape flange its source states is not partial, and states no
         // width for it.
@@ -1282,6 +1286,8 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
                 // The wall's inner face is at the edge. A bend that starts at the edge is another
                 // place, one inside radius (times the tangent of half the angle) further out.
                 "material_outside" => "material_outside",
+                "at_edge" => "at_edge",
+                "tangent_to_side" => "tangent_to_side",
                 _ => return Err("its flange bend position is not supported yet".into()),
             }),
         );
@@ -1290,7 +1296,11 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let mut assumed = Vec::new();
     // The notches lie past the ends of the flange, so past the sheet for a whole edge.
     let whole = data.get("width").and_then(kind) == Some("full");
-    if whole && bend.get("relief").is_some_and(super::ops::stated) {
+    if let Some(relief) = bend.get("relief").filter(|relief| freecad_relief(relief)) {
+        // The writer cuts it or reports it, so its shape and size have to be known.
+        super::ops::refuse_stated(bend, &["radius", "radius_side", "relief"], &[])?;
+        row.insert("relief".into(), bend_relief(relief, binder)?);
+    } else if whole && bend.get("relief").is_some_and(super::ops::stated) {
         super::ops::refuse_stated(bend, &["radius", "radius_side", "relief"], &[])?;
         assumed.push(RELIEF_DROPPED);
     } else {
@@ -1307,6 +1317,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     }
     let mut row = Value::Object(row);
     assumed.extend(rule(data, feature, &mut row, plan, binder)?);
+    freecad_wall_options(sheet, &mut row, binder)?;
     let mut row = json!({"kind":"sheet_metal_edge_flange","value":row});
     assume(&mut row, &assumed);
     Ok(row)
@@ -1458,6 +1469,90 @@ fn fold(
         }
     }
     Ok(json!({"kind":"sheet_fold","value":row}))
+}
+
+/// How far a flange stops short of one end of its edge.
+fn setback(ends: &Value, end: &str, binder: &Binder<'_>) -> Result<f64, String> {
+    let value = ends
+        .get(end)
+        .filter(|v| !v.is_null())
+        .ok_or("its flange states no distance from an end of its edge")?;
+    Some(binder.number(value)?)
+        .filter(|distance| *distance >= 0.0)
+        .ok_or_else(|| "its flange runs past an end of its edge; this is not supported yet".into())
+}
+
+/// Whether a bend relief names its shape in FreeCAD's own words.
+fn freecad_relief(relief: &Value) -> bool {
+    relief
+        .get("shape")
+        .filter(|shape| kind(shape) == Some("native"))
+        .and_then(|shape| payload(shape).as_str())
+        .is_some_and(|shape| shape.starts_with("fcstd:"))
+}
+
+/// The bend relief a FreeCAD wall states. It is cut only where the wall stops short of its
+/// edge's end, which the writer decides. Other relief shapes keep their refusal.
+fn bend_relief(relief: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    super::ops::refuse_stated(relief, &["shape", "width", "depth"], &[])
+        .map_err(|why| format!("its bend relief: {why}"))?;
+    let shape = relief
+        .get("shape")
+        .filter(|shape| kind(shape) == Some("native"))
+        .and_then(|shape| payload(shape).as_str());
+    let shape = match shape {
+        Some("fcstd:Rectangle") => "rectangle",
+        Some("fcstd:Round") => "round",
+        _ => return Err("its bend relief shape is not supported yet".into()),
+    };
+    let mut row = json!({"shape":shape});
+    for key in ["width", "depth"] {
+        if let (Some(value), Some(fields)) = (
+            relief.get(key).filter(|v| !v.is_null()),
+            row.as_object_mut(),
+        ) {
+            fields.insert(key.into(), json!(binder.number(value)?));
+        }
+    }
+    Ok(row)
+}
+
+/// Reads the settings a FreeCAD wall keeps as native options and SolidCraft has a field for:
+/// the K-factor, and the gap of walls mitered at a common corner. The options read are listed,
+/// so the report names only the others.
+fn freecad_wall_options(sheet: &Value, row: &mut Value, binder: &Binder<'_>) -> Result<(), String> {
+    let Some(options) = sheet.get("native_options").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    let Some(fields) = row.as_object_mut() else {
+        return Ok(());
+    };
+    let mut read = Vec::new();
+    if let Some(option) = options
+        .get("fcstd:kfactor")
+        .filter(|option| kind(option) == Some("real"))
+    {
+        let factor = binder.number(payload(option))?;
+        if (0.0..=1.0).contains(&factor) && !fields.contains_key("neutral_factor") {
+            fields.insert("neutral_factor".into(), json!(factor));
+            read.push("fcstd:kfactor");
+        }
+    }
+    let mitered = options
+        .get("fcstd:AutoMiter")
+        .filter(|option| kind(option) == Some("bool"))
+        .is_some_and(|option| payload(payload(option)) == &json!(true));
+    if let Some(gap) = options
+        .get("fcstd:minGap")
+        .filter(|option| mitered && kind(option) == Some("length"))
+    {
+        fields.insert("miter_gap".into(), json!(binder.number(payload(gap))?));
+        read.extend(["fcstd:AutoMiter", "fcstd:minGap"]);
+    }
+    if !read.is_empty() {
+        fields.insert(READ_OPTIONS.into(), json!(read));
+    }
+    Ok(())
 }
 
 // This variant proves geometry and topology unchanged. The bend is provenance,
