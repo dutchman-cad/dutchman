@@ -1275,8 +1275,12 @@ fn row_ui(
             Text::ModulesRepositoryAccessible,
             &[("name", &entry.display_name)],
         );
-        link.ctx
-            .accesskit_node_builder(link.id, |node| node.set_label(words.clone()));
+        // Selectable text turns the link's node into a plain label that is read by its value.
+        link.ctx.accesskit_node_builder(link.id, |node| {
+            node.set_role(egui::accesskit::Role::Link);
+            node.clear_value();
+            node.set_label(words.clone());
+        });
         // The button that opened a question gives way to its row when it is gone.
         let target = wants.map(|act| {
             if offered.acts.contains(&act) {
@@ -2821,7 +2825,7 @@ mod tests {
         h.get_by_label("Reads: .exv");
         h.get_by_label("Writes: .step");
         h.get_by_label("Reads invented viewer files.");
-        h.get_by_label("Repository of Example Viewer");
+        h.get_by_role_and_label(egui::accesskit::Role::Link, "Repository of Example Viewer");
         h.get_by_label("Install Example Viewer");
         assert!(h.query_by_label("Remove Example Viewer").is_none());
         // Search narrows the list, and says when nothing is left.
