@@ -44,6 +44,7 @@ pub(crate) mod configuration;
 mod construction;
 pub(crate) mod datum;
 mod dress_up;
+mod emboss;
 mod end_body;
 mod extent;
 mod face_edges;
@@ -1574,6 +1575,7 @@ impl<'a> Plan<'a> {
                             | "chamfer"
                             | "shell"
                             | "draft"
+                            | "emboss"
                             | "offset"
                             | "sheet_metal"
                             | "move_faces"
@@ -2402,7 +2404,7 @@ fn after_possible_body(
 }
 
 /// The sketch a feature of the `sketch` operation names.
-fn sketch_of(feature: &Value) -> Option<&str> {
+pub(crate) fn sketch_of(feature: &Value) -> Option<&str> {
     let operation = feature.pointer("/definition/operation")?;
     (kind(operation) == Some("sketch")).then(|| payload(operation).as_str())?
 }

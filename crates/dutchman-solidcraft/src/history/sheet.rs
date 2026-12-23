@@ -4325,6 +4325,59 @@ mod stacked_tests {
     }
 
     #[test]
+    fn a_flange_reads_a_base_whose_boundary_is_listed() {
+        let model = inputs(&[&[FRONT]]);
+        let run = |profiles: Value, extra: bool| {
+            let mut ctx = Context::testing(&model);
+            let mut features = sheet(&mut ctx);
+            features[1]["profiles"] = profiles;
+            if extra {
+                features[0]["sketch"]["curves"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id": "l4"}));
+            }
+            let definition = json!({"edges": picks(0, 1),
+                "height": {"kind": "distance", "value": 20.0},
+                "height_datum": "outer_faces", "width": {"kind": "full_edge"},
+                "angle": 90_f64.to_radians(), "bend_radius": 3.0,
+                "bend_position": "inside"});
+            edge_flange(
+                &json!({"id": "step0"}),
+                &definition,
+                &mut ctx,
+                &mut features,
+                &mut Report::default(),
+            )
+        };
+        let ring = json!(["l2", "l3", "l0", "l1"]);
+        let curves = json!({"type": "curves", "loops": [ring]});
+        for listed in [
+            curves.clone(),
+            json!({"type": "whole_boundaries", "profiles": [{"outer": ring, "holes": []}]}),
+        ] {
+            let built = run(listed, false).unwrap();
+            assert_eq!(built["edges"], json!([[20.0, 0.0, 2.0]]));
+        }
+        // A boundary that leaves a solid curve out, or names one twice, isn't one ring of every curve.
+        for (listed, extra) in [
+            (curves, true),
+            (
+                json!({"type": "curves", "loops": [["l0", "l1", "l2"]]}),
+                false,
+            ),
+            (
+                json!({"type": "curves", "loops": [["l0", "l1", "l2", "l2"]]}),
+                false,
+            ),
+            (json!({"type": "curves", "loops": [ring, ring]}), false),
+        ] {
+            let why = run(listed, extra).unwrap_err();
+            assert!(why.contains("not one simple closed ring"), "{why}");
+        }
+    }
+
+    #[test]
     fn a_second_step_flanges_an_edge_the_first_one_shortened() {
         // The first flange is flush with the front side, so its bend takes the inside radius and
         // the thickness, 5 mm, from the front end of the right edge.

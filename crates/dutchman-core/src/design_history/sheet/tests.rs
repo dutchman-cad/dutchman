@@ -1648,6 +1648,35 @@ fn a_corner_break_that_names_no_single_corner_says_why() {
 }
 
 #[test]
+fn a_corner_break_takes_the_edge_its_pick_states_beside_the_name() {
+    let stated = |resolved: Value| {
+        corner_break(&["C"], "round", |input| {
+            input["operation"]["kind"]["value"]["corners"]["picks"]["value"][0]["resolved"] =
+                resolved;
+        })
+    };
+    let (row, _) = stated(json!([{"kind":"edge","value":"corner"}])).unwrap();
+    assert_eq!(
+        row["value"]["groups"][0]["edges"]["value"]["edges"],
+        json!(["corner"])
+    );
+    // The name and the entity beside it must be the same edge of the model before it.
+    let other = stated(json!([{"kind":"edge","value":"long"}])).unwrap_err();
+    assert!(other.contains("disagree"), "{other}");
+    let several = stated(json!([{"kind":"edge","value":"corner"},{"kind":"edge","value":"long"}]));
+    assert!(several.unwrap_err().contains("no single entity"));
+    let unnamed = |edge: &str| {
+        corner_break(&["C"], "round", |input| {
+            input["state"]["entity_names"] = json!([]);
+            input["operation"]["kind"]["value"]["corners"]["picks"]["value"][0]["resolved"] =
+                json!([{"kind":"edge","value":edge}]);
+        })
+    };
+    assert!(unnamed("corner").is_ok());
+    assert!(unnamed("gone").unwrap_err().contains("not an edge"));
+}
+
+#[test]
 fn a_corner_break_without_a_known_shape_or_size_is_not_guessed() {
     let native = corner_break(&["C"], "round", |input| {
         input["operation"]["kind"]["value"]["shape"] = json!({"kind":"native","value":"conic"});

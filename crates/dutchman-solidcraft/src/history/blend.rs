@@ -1073,6 +1073,8 @@ fn group(
                 second_setback = Some(Second::Distance(second));
                 spec.get("first")
             }
+            // Where offset faces meet square, the distance runs along the first face and the angle
+            // opens from it, as SolidCraft's do. `prove` refuses other faces.
             Some("distance_angle") => {
                 let angle = number(spec.get("angle"))
                     .filter(|a| *a > 0.0 && *a < std::f64::consts::FRAC_PI_2)
@@ -5754,7 +5756,7 @@ mod tests {
     }
 
     #[test]
-    fn only_offset_face_chamfers_are_read_from_a_chamfer_measure() {
+    fn only_offset_faces_are_read_from_a_chamfer_measure() {
         let groups = |measure: &str| {
             [json!({"edges": picks(&["e"]), "measure": measure,
                 "spec": {"kind": "distance", "distance": 1.0}})]
@@ -5773,17 +5775,26 @@ mod tests {
         let edges = json!({"kind": "carrier_edge", "value": {"edges": [{"curve": {
             "kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
             "direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}]}});
-        let (mapped, pending) = super::group(
-            &json!({"id": "f"}),
-            "chamfer",
-            &json!({"edges": edges, "measure": "offset_faces",
-                "spec": {"kind": "distance", "distance": 1.0}}),
-            &mut Context::testing(&document),
-            &mut dutchman_core::Report::default(),
-            false,
-        )
-        .unwrap();
+        let chamfer = |spec: Value| {
+            super::group(
+                &json!({"id": "f"}),
+                "chamfer",
+                &json!({"edges": edges, "measure": "offset_faces", "spec": spec}),
+                &mut Context::testing(&document),
+                &mut dutchman_core::Report::default(),
+                false,
+            )
+            .unwrap()
+        };
+        let (mapped, equal) = chamfer(json!({"kind": "distance", "distance": 1.0}));
         assert_eq!(mapped["distance"], "1 mm");
+        // The angle opens from the face that takes the distance; which one that is waits for the
+        // final body, as for every chamfer with two sizes.
+        let (mapped, angled) = chamfer(json!({"kind": "distance_angle", "distance": 2.0,
+            "angle": std::f64::consts::FRAC_PI_6}));
+        assert_eq!(mapped["distance"], "2 mm");
+        assert_eq!(mapped["angle"], "30 deg");
+        assert!(angled.unequal.is_some());
         // The side faces run down from the edge, straight or leaning by `lean`.
         let prism = |lean: f64| {
             vec![(
@@ -5797,10 +5808,12 @@ mod tests {
                 ],
             )]
         };
-        let square = super::prove(&pending, &prism(0.0), &[]).unwrap();
-        assert_eq!(square[0].points, vec![[5.0, 0.0, 5.0]]);
-        let slanted = super::prove(&pending, &prism(3.0), &[]).unwrap_err();
-        assert_eq!(slanted, super::OFFSET_SQUARE);
+        for pending in [equal, angled] {
+            let square = super::prove(&pending, &prism(0.0), &[]).unwrap();
+            assert_eq!(square[0].points, vec![[5.0, 0.0, 5.0]]);
+            let slanted = super::prove(&pending, &prism(3.0), &[]).unwrap_err();
+            assert_eq!(slanted, super::OFFSET_SQUARE);
+        }
     }
 
     /// Where the faces meet square, an offset face leaves the distance along the other face, and
