@@ -44303,6 +44303,30 @@ fn a_base_refuses_a_body_without_evidence_that_a_later_move_selects() {
     }
 }
 
+/// The base feature's own captured result holds the bodies as the design ends, so the move is in
+/// it already.
+#[test]
+fn a_base_whose_own_result_is_the_finished_bodies_refuses_a_later_move() {
+    let _integration_test = crate::parallel_test();
+    for selected in [&[0][..], &[0, 1]] {
+        for silent in [false, true] {
+            let mut model = BaseBodies {
+                selected,
+                silent,
+                ..BASE_BODIES
+            }
+            .model();
+            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let records = wire["geometry"].clone();
+            let result = &mut wire["design"]["evaluations"][0];
+            result["of"] = json!({"kind": "tool", "value": "f3d:model:feature#1"});
+            result["content"]["delta"]["records"] = records;
+            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
+            assert_base_refused_for_the_move(&model, &format!("{selected:?}, silent {silent}"));
+        }
+    }
+}
+
 #[test]
 fn a_base_leaves_out_a_body_an_earlier_step_made() {
     let _integration_test = crate::parallel_test();

@@ -1497,10 +1497,12 @@ impl<'a> StateIndex<'a> {
                     && evaluation.configuration == place.scope.active_configuration
             });
         // A tool's result need not hold every body, so one that lacks this body says nothing.
+        // Neither does one that shows it with its final faces: it can be a copy of the finished
+        // body, which holds the later steps already.
         match self.sole_shape(tools, body) {
-            Shape::Held(held) => return SettledBody::Held(held),
+            Shape::Held(held) if !self.faced_as_final(&held) => return SettledBody::Held(held),
             Shape::Conflicting => return SettledBody::Conflicting,
-            Shape::Absent | Shape::Unstated => {}
+            Shape::Held(_) | Shape::Absent | Shape::Unstated => {}
         }
         let Some(start) = self.outputs.positions.get(&place.after) else {
             return SettledBody::Missing;
@@ -1543,6 +1545,21 @@ impl<'a> StateIndex<'a> {
             }
         }
         SettledBody::Missing
+    }
+
+    /// Whether nothing in the faces of `held` tells it from the body the design ends with: they are
+    /// the same ones, on the same surfaces.
+    fn faced_as_final(&self, held: &StateBody) -> bool {
+        self.evaluations
+            .ids
+            .get(held.evaluation.as_str())
+            .and_then(|evaluation| self.resolve(evaluation))
+            .is_none_or(|state| {
+                let faces = state.faces(&held.id);
+                self.final_faces().same(&held.id, &faces)
+                    && face_surfaces(state.state.records(), &faces)
+                        == face_surfaces(&self.ir.geometry, &faces)
+            })
     }
 
     /// What `evaluations`, all of one position, say of the shape of `body`. States that are not

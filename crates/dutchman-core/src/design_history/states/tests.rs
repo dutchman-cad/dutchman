@@ -4112,6 +4112,41 @@ fn a_body_is_settled_by_the_nearest_state_before_a_step_that_changes_it() {
     assert_eq!(settled(&ir), super::SettledBody::Missing);
 }
 
+/// A step's own captured result can be a copy of the finished body.
+#[test]
+fn a_captured_result_that_looks_like_the_finished_body_settles_nothing() {
+    let with_result = |shift: f64, after: bool| {
+        cut_after_a_sketch(move |ir| {
+            let mut records = cube_at(ir, shift);
+            for surface in records["surfaces"].as_array_mut().unwrap() {
+                let x = &mut surface["geometry"]["value"]["origin"]["x"];
+                *x = json!(x.as_f64().unwrap() + shift);
+            }
+            let mut result = state(1, 1, &records);
+            result["of"] = json!({"kind": "tool", "value": feature_id(1)});
+            let mut states = vec![result];
+            if after {
+                states.push(state(2, 1, &cube_at(ir, 3.0)));
+            }
+            states
+        })
+    };
+    let held_by = |ir: &CadIr| match settled(ir) {
+        super::SettledBody::Held(body) => Some(body.evaluation),
+        _ => None,
+    };
+    assert_eq!(
+        settled(&with_result(0.0, false)),
+        super::SettledBody::Missing
+    );
+    // It does settle the body when the design ends with it elsewhere.
+    let own = Some("test:design:evaluation#1".to_owned());
+    assert_eq!(held_by(&with_result(3.0, false)), own);
+    // And it hides no state stored after the step.
+    let stored = Some("test:design:evaluation#2".to_owned());
+    assert_eq!(held_by(&with_result(0.0, true)), stored);
+}
+
 #[test]
 fn a_body_two_states_of_one_place_show_differently_is_not_settled() {
     let twice = |second: f64| {
