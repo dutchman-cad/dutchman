@@ -2,7 +2,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::profile::profile;
+use super::profile::{profile, profile_beside_text};
 use super::sketch::{dot, number, unit, v3, V3};
 use super::{name, Context};
 
@@ -232,7 +232,7 @@ fn map_ends(
             )?
         }
     } else {
-        profile(reference, ctx).map_err(|why| {
+        profile_beside_text(reference, ctx).map_err(|why| {
             if surface {
                 format!("sheet extrude profile is not supported yet: {why}")
             } else {
@@ -363,6 +363,11 @@ fn map_ends(
             }
             .to_owned());
         }
+        if super::profile::holds_text(ctx, &sketch_id) {
+            return Err(
+                "an outside cut in a sketch that also holds a text is not supported yet".to_owned(),
+            );
+        }
         let mut enclosure_profiles = profiles.clone();
         if let Some(side) = open_side {
             let fields = enclosure_profiles
@@ -415,6 +420,16 @@ fn map_ends(
                  open, which is not supported yet"
             ));
         }
+    }
+    if let Some(copy) = super::profile::without_text(
+        feature,
+        reference,
+        &sketch_id,
+        profile_sketch,
+        ctx,
+        preceding,
+    )? {
+        sketch_feature = copy;
     }
     let mut reduced_definition = definition.clone();
     let mut reduced = false;

@@ -17,9 +17,12 @@ mod loci;
 #[path = "sketch_blocks.rs"]
 mod blocks;
 
+#[path = "sketch_text.rs"]
+mod letters;
+
 use super::json::{kind, payload, rows, text, vector, xyz};
-use super::references::{self, Target};
 use fragments::Loops;
+pub(super) use letters::Fate;
 
 /// Two rings closer than this, in millimeters, may be joined into one when they are built.
 const RING_GAP: f64 = 1e-3;
@@ -107,9 +110,8 @@ pub(super) struct Sketches<'a> {
     entity_by_id: BTreeMap<&'a str, Option<&'a Value>>,
     sketch_ids: Ids<'a>,
     entity_ids: Ids<'a>,
-    /// The sketches with text that a step uses as a whole or for a region. The letters can be
-    /// part of what such a step takes, so its sketch can't do without them.
-    text_used: BTreeSet<String>,
+    /// The numbers of the design's parameters, for a text whose height is bound to one.
+    numbers: BTreeMap<&'a str, Option<f64>>,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -145,7 +147,6 @@ impl<'a> Sketches<'a> {
                 entities.entry(canonical).or_default().push(entity);
             }
         }
-        let text_used = text_used(design, &entities, &sketch_ids);
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for feature in rows(design, "features") {
             let operation = feature
@@ -197,8 +198,8 @@ impl<'a> Sketches<'a> {
             regions,
             entity_ids: Ids::new(entity_by_id.keys().copied()),
             entity_by_id,
-            text_used,
             sketch_ids,
+            numbers: letters::numbers(design),
         }
     }
 
@@ -322,10 +323,12 @@ impl<'a> Sketches<'a> {
         if edges.iter().any(|edge| {
             text(edge, "entity")
                 .and_then(|id| self.entity(id))
-                .and_then(|entity| entity.get("definition"))
-                .is_some_and(|definition| form_name(definition) == "sldprt:text")
+                .is_some_and(letters::is_text)
         }) {
-            return Err("the sketch contains text, which is not projected yet".into());
+            return Err(
+                "its picked boundary names a sketch text, whose letters are not supported there yet"
+                    .into(),
+            );
         }
         let is_point = |edge: &Value| {
             text(edge, "entity")
@@ -396,6 +399,10 @@ impl<'a> Sketches<'a> {
         let entity_picks = picks
             .iter()
             .all(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
+        if entity_picks && self.picks_all_letters(sketch, picks)? {
+            *picks = vec![json!({"target":{"kind":"sketch","value":sketch}})];
+            return Ok(selected);
+        }
         if entity_picks && !picks.is_empty() {
             let boundary = json!(picks
                 .iter()
@@ -426,6 +433,9 @@ impl<'a> Sketches<'a> {
             if let Some(region) = pick.pointer_mut("/target/value/region") {
                 self.clean_region(sketch, region)?;
             } else if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch") {
+                if self.takes_letters(sketch)? {
+                    continue;
+                }
                 let boundary = self.solid_boundary(sketch);
                 // Only exact native helper forms may be omitted from a whole-sketch
                 // pick. An explicit entity pick must retain its stated operand.
@@ -1033,7 +1043,8 @@ impl<'a> Sketches<'a> {
                     return Err("an instanced sketch member has no block instance; expansion is not supported yet".into());
                 }
                 continue;
-            } else if self.leaves_out(entity, sketch) {
+            } else if letters::is_text(entity) {
+                rows.extend(self.text_row(entity, sketch));
                 continue;
             } else if let Some(row) = entity_row(entity, sketch)? {
                 rows.push(row);
@@ -1066,72 +1077,15 @@ impl<'a> Sketches<'a> {
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
         }
-        Ok((row, rows, unstated))
-    }
-
-    /// Whether `entity` is a text the sketch is built without: no letters are stored, and no
-    /// step uses anything they could be part of.
-    fn leaves_out(&self, entity: &Value, sketch: &str) -> bool {
-        is_text(entity) && unsolved(entity) && !self.text_used.contains(sketch)
-    }
-
-    /// Whether `sketch` is built without a text it holds.
-    pub(super) fn leaves_out_text(&self, sketch: &str) -> bool {
-        let sketch = self.resolve(sketch).unwrap_or(sketch);
-        self.entities
-            .get(sketch)
-            .into_iter()
-            .flatten()
-            .any(|entity| self.leaves_out(entity, sketch))
-    }
-}
-
-/// Whether an entity is a text.
-fn is_text(entity: &Value) -> bool {
-    entity
-        .pointer("/definition/value/form/kind")
-        .and_then(Value::as_str)
-        == Some("text")
-}
-
-/// The sketches with text that a step picks as a whole, by a region or the text itself.
-fn text_used(
-    design: &Value,
-    entities: &BTreeMap<&str, Vec<&Value>>,
-    ids: &Ids<'_>,
-) -> BTreeSet<String> {
-    let texts: BTreeMap<&str, &str> = entities
-        .iter()
-        .flat_map(|(sketch, list)| list.iter().map(move |entity| (*sketch, *entity)))
-        .filter(|(_, entity)| is_text(entity))
-        .filter_map(|(sketch, entity)| Some((text(entity, "id")?, sketch)))
-        .collect();
-    let mut used = BTreeSet::new();
-    if texts.is_empty() {
-        return used;
-    }
-    let built: BTreeMap<&str, &str> = rows(design, "features")
-        .filter_map(|feature| {
-            let operation = feature.pointer("/definition/operation")?;
-            let sketch = (kind(operation) == Some("sketch"))
-                .then(|| payload(operation).as_str())
-                .flatten()?;
-            Some((text(feature, "id")?, sketch))
-        })
-        .collect();
-    for feature in rows(design, "features") {
-        for reference in references::of(feature, None, std::iter::empty::<&Value>()) {
-            let sketch = match &reference.target {
-                Target::Sketch(id) | Target::SketchPart(id) => Some(id.as_str()),
-                Target::Feature(id) => built.get(id.as_str()).copied(),
-                Target::SketchEntity(id) => texts.get(id.as_str()).copied(),
-            };
-            if let Some(sketch) = sketch {
-                used.insert(ids.find(sketch, true).unwrap_or(sketch).to_owned());
+        // The profile table holds every loop of the drawn letters, and nothing else is drawn.
+        let letters = self.letter_loops(sketch).map(|loops| json!(loops));
+        if letters.is_some() && letters.as_ref() == row.get("profiles") {
+            if let Some(object) = row.as_object_mut() {
+                object.insert("letter_loops".to_owned(), json!(true));
             }
         }
+        Ok((row, rows, unstated))
     }
-    used
 }
 
 /// The lines grouped by shared corners, each group in the order its lines are stored.
@@ -1255,7 +1209,10 @@ pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Ve
         .get(sketch)
         .into_iter()
         .flatten()
-        .filter(|entity| unsolved(entity) && !blocks::is_instance(entity))
+        // A text is reported by what becomes of its letters.
+        .filter(|entity| {
+            unsolved(entity) && !blocks::is_instance(entity) && !letters::is_text(entity)
+        })
         .filter_map(|entity| {
             let definition = entity.get("definition")?;
             Some(format!(
@@ -1275,12 +1232,16 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
         Some("defined") => {
             let body = payload(definition);
             let form = body.get("form").unwrap_or(&Value::Null);
-            // Text and block instances put more than a curve on the sketch.
-            if matches!(kind(form), Some("text" | "block_instance")) {
+            // A block instance puts more than a curve on the sketch.
+            if kind(form) == Some("block_instance") {
                 return Err(format!(
                     "a sketch entity is defined by a {}, which is not supported yet",
                     kind(form).unwrap_or("form")
                 ));
+            }
+            // A text is no curve: `build` gives it its own row.
+            if letters::is_text(entity) {
+                return Ok(None);
             }
             // A defined entity without a solved curve carries no geometry.
             if unsolved(entity) {
@@ -1779,6 +1740,9 @@ impl Sketches<'_> {
             }
         }
         if boundaries.is_empty() {
+            if let Some(loops) = self.letter_loops(sketch) {
+                return loops;
+            }
             let boundary = self.solid_boundary(sketch);
             let helpers_removed = self.without_helpers(sketch, &boundary);
             let Ok(filtered) = self.curve_boundary(sketch, &helpers_removed) else {
@@ -1980,6 +1944,10 @@ impl Sketches<'_> {
             .filter_map(super::json::native_pick_text)
             .collect();
         if !native.is_empty() {
+            if let Some(reason) = self.unwritten_letters(sketch) {
+                return json!({"kind":"sketch_regions","value":{"sketch":sketch,
+                    "regions":[{"kind":"unresolved","reason":reason}]}});
+            }
             return json!({"kind":"sketch_selection","value":{"sketch":sketch,"selections":native}});
         }
         let entities: Vec<&str> = selection
@@ -3654,10 +3622,9 @@ mod native_helper_tests {
         assert!(selected(with_point.clone(), "creo:unknown")
             .unwrap_err()
             .contains("no solved geometry"));
-        assert_eq!(
-            selected(with_point, "sldprt:text").unwrap_err(),
-            "the sketch contains text, which is not projected yet"
-        );
+        assert!(selected(with_point, "sldprt:text")
+            .unwrap_err()
+            .ends_with("which states no content"));
     }
     #[test]
     fn dividing_lines_and_separate_rings_keep_whole_sketch_selection() {

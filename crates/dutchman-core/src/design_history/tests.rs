@@ -2483,7 +2483,7 @@ fn defined_entity(n: u32, form: Value, solved: Option<Value>) -> Value {
 }
 
 #[test]
-fn a_sketch_without_its_text_is_kept_only_when_no_step_can_use_the_letters() {
+fn a_sketch_whose_text_cannot_be_written_keeps_its_curves() {
     let read = |picks: Option<Value>| {
         let (sketch, mut entities) = square_sketch(1, 1);
         entities.push(sketch_text(9, 1));
@@ -2500,11 +2500,12 @@ fn a_sketch_without_its_text_is_kept_only_when_no_step_can_use_the_letters() {
         let mut ir = design_only(features, vec![(sketch, entities)], None);
         let mut report = Report::default();
         project(&mut ir, &mut report).unwrap();
-        (operation(&rows(&ir)[0]).clone(), ir, report)
+        let steps: Vec<Value> = rows(&ir).iter().map(|row| operation(row).clone()).collect();
+        (steps, ir, report)
     };
     // Nothing uses the sketch: its four lines stay, and the report names the missing text.
-    let (label, ir, report) = read(None);
-    assert_eq!(label["kind"], "sketch");
+    let (steps, ir, report) = read(None);
+    assert_eq!(steps[0]["kind"], "sketch");
     let wire = crate::ir_wire::to_value(&ir).unwrap();
     assert_eq!(
         wire["model"]["sketch_entities"].as_array().unwrap().len(),
@@ -2513,17 +2514,55 @@ fn a_sketch_without_its_text_is_kept_only_when_no_step_can_use_the_letters() {
     assert!(codes(&report).contains(&super::CODE_TEXT_LEFT_OUT.to_owned()));
     assert!(!codes(&report).contains(&super::CODE_NO_GEOMETRY.to_owned()));
 
-    // A step that takes the whole sketch, or the text itself, can take the letters too.
+    // A step that takes the whole sketch, or the text itself, would take the letters: that step
+    // alone is refused.
     for target in [
         json!({"kind": "sketch", "value": sketch_id(1)}),
         json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#text9"}),
     ] {
-        let (label, _, report) = read(Some(target));
-        assert_eq!(label["kind"], "native", "{label}");
-        let reason = label["value"]["projection_reason"].as_str().unwrap();
-        assert!(reason.contains("defined by a text"), "{reason}");
-        assert!(!codes(&report).contains(&super::CODE_TEXT_LEFT_OUT.to_owned()));
+        let (steps, _, report) = read(Some(target));
+        assert_eq!(steps[0]["kind"], "sketch");
+        assert_eq!(steps[1]["kind"], "native", "{}", steps[1]);
+        let reason = steps[1]["value"]["projection_reason"].as_str().unwrap();
+        assert!(
+            reason.contains("the letters of the sketch text"),
+            "{reason}"
+        );
+        assert!(codes(&report).contains(&super::CODE_TEXT_LEFT_OUT.to_owned()));
     }
+}
+
+#[test]
+fn a_text_that_cannot_be_written_leaves_the_other_curves_and_the_later_steps() {
+    let (sketch, mut entities) = square_sketch(1, 1);
+    let boundary: Vec<Value> = entities
+        .iter()
+        .map(|edge| json!({"entity": edge["id"], "reversed": false}))
+        .collect();
+    entities.push(sketch_text(9, 1));
+    // The later step takes the square beside the text.
+    let mut raised = extrude(1, Some(blind(5.0)), new_body());
+    raised["value"]["profile"]["picks"]["value"] = json!([{"target": {"kind": "sketch_region",
+        "value": {"sketch": sketch_id(1), "region": {"outer": boundary, "holes": []}}}}]);
+    let mut ir = design_only(
+        vec![
+            feature(1, "Label", json!({"kind": "sketch", "value": sketch_id(1)})),
+            feature(2, "Raised", raised),
+        ],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let steps: Vec<Value> = rows(&ir).iter().map(|row| operation(row).clone()).collect();
+    assert_eq!(steps[0]["kind"], "sketch");
+    assert_eq!(steps[1]["kind"], "extrude", "{:?}", report.losses());
+    let wire = crate::ir_wire::to_value(&ir).unwrap();
+    assert_eq!(
+        wire["model"]["sketch_entities"].as_array().unwrap().len(),
+        4
+    );
+    assert!(codes(&report).contains(&super::CODE_TEXT_LEFT_OUT.to_owned()));
 }
 
 #[test]
