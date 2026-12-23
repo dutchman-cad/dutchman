@@ -1109,29 +1109,17 @@ fn new_synthetic_sketches_and_inch_parameters_replay_against_the_source() {
     }
 }
 
-// Independently authored neutral thin construction for existing writer checks.
-// The Onshape reader refuses these records until source scope and sides resolve.
+/// State the typed plate's extrusion as a thin wall along its drawn curves.
 fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Model {
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let sketch = wire["model"]["sketches"][0]["id"].clone();
-    let entities: Vec<Value> = wire["model"]["sketch_entities"]
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let picks: Vec<Value> = wire["design"]["sketch_entities"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|e| {
-            e["sketch"] == sketch && e["construction"] != true && e["geometry"]["kind"] != "point"
-        })
-        .map(|e| e["id"].clone())
+        .filter(|e| e["sketch"] == common::sketch_id(1) && e["construction"] == false)
+        .map(|e| json!({"target":{"kind":"sketch_entity","value":e["id"]}}))
         .collect();
-    let feature = &mut wire["model"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|f| f["definition"]["value"]["kind"] == "extrude")
-        .unwrap();
-    feature["definition"]["value"]["value"]["profile"]["value"] =
-        json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}});
-    let literal = |v: f64| json!({"kind":"literal","value":v});
+    let literal = |v: f64| common::lit(json!(v));
     let thickness = if midplane {
         json!({"kind":"symmetric","value":literal(2.0)})
     } else if second == 0.0 {
@@ -1139,25 +1127,17 @@ fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Mo
     } else {
         json!({"kind":"offsets","value":{"outside":literal(if flip {second} else {1.0}),"inside":literal(if flip {1.0} else {second})}})
     };
-    // Translate the edited model rows into a complete typed sketch and timeline,
-    // replacing the reader's native cache before stating the new typed output.
-    let adapted = common::legacy::from_value(wire).unwrap();
-    let mut wire = serde_json::to_value(adapted).unwrap();
-    let feature = wire["design"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|feature| feature["definition"]["operation"]["kind"] == "extrude")
-        .unwrap();
-    feature["definition"]["operation"]["value"]["output"]["body"] =
-        json!({"kind":"thin","thickness":thickness});
+    let extrude = &mut wire["design"]["features"][1]["definition"]["operation"]["value"];
+    // The thin mapping needs the direction's sense stated, not assumed.
+    extrude["direction"]["reversed"] = common::lit(json!(false));
+    extrude["profile"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+    extrude["output"]["body"] = json!({"kind":"thin","thickness":thickness});
     *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
+
 fn thin_bundle(midplane: bool, flip: bool, second: f64) -> (Model, Report) {
-    let (model, report) = synthetic_bundle(|value| {
-        value["features"].as_array_mut().unwrap().truncate(2);
-    });
+    let (model, report) = typed_plate(|_| {});
     (neutral_thin(model, midplane, flip, second), report)
 }
 
@@ -1196,33 +1176,19 @@ fn typed_thin_outputs_write_exact_curves_sides_and_thicknesses() {
 }
 
 #[test]
-fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
+fn typed_one_side_walls_map_every_stated_side_from_the_design_record() {
     let _integration_test = crate::parallel_test();
-    for (side, direction_mismatch) in [
-        ("outside", false),
-        ("inside", false),
-        ("left", false),
-        ("outside", true),
+    // Left and right along the chain are SolidCraft's inside and outside walls.
+    for (side, expected) in [
+        ("outside", "outside"),
+        ("inside", "inside"),
+        ("left", "inside"),
+        ("right", "outside"),
     ] {
         let (mut model, mut report) = thin_bundle(false, false, 0.0);
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let feature = wire["model"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|f| f["definition"]["value"]["kind"] == "extrude")
-            .unwrap();
-        // The planar wrapper contains a sketch-entities profile with its own payload.
-        let sketch = feature["definition"]["value"]["value"]["profile"]["value"]["value"]["sketch"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        feature["definition"]["value"]["value"]["profile"] =
-            json!({"kind":"planar","value":{"kind":"sketch","value":sketch}});
-        if direction_mismatch {
-            feature["definition"]["value"]["value"]["direction"] =
-                json!({"kind":"reversed_profile_normal"});
-        }
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        // The design rows are the only history: no reader's rows supply the wall.
+        assert!(wire.pointer("/native/onshape").is_none());
         wire["design"]["features"][1]["definition"]["operation"]["value"]["output"]["body"]
             ["thickness"]["value"]["side"]["kind"] = json!(side);
         *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
@@ -1232,51 +1198,72 @@ fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
             .unwrap()
             .iter()
             .find(|f| f["type"] == "extrude");
-        // The typed record alone decides: a model row that disagrees on the
-        // direction does not block the thin feature. A left wall along the chain is
-        // SolidCraft's inside wall.
         let thin = &extrude.unwrap()["thin"];
-        assert_eq!(thin["side"], if side == "left" { "inside" } else { side });
+        assert_eq!(thin["side"], expected, "{side}");
         assert_eq!(thin["thickness"], "1 mm");
         assert_eq!(thin["curves"].as_array().unwrap().len(), 4);
     }
 }
 
 #[test]
-fn thin_outputs_refuse_unsupported_typed_pieces_and_preserve_older_targets() {
+fn thin_outputs_without_profile_curves_are_refused_by_name() {
     let _integration_test = crate::parallel_test();
-    let mut report = Report::default();
-    // A selectable whole sketch with only construction geometry projects, but
-    // cannot supply the thin writer with any profile curves.
-    let (model, _) = thin_bundle(false, false, 0.0);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let sketch = wire["design"]["sketch_entities"][0]["sketch"].clone();
-    wire["design"]["features"][1]["definition"]["operation"]["value"]["profile"]["picks"] =
-        json!({"kind":"named","value":[{"target":{"kind":"sketch","value":sketch}}]});
-    for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
-        entity["construction"] = json!(true);
+    // A whole sketch with only construction geometry projects, but cannot supply the
+    // thin writer with any profile curves. An empty pick stops at the projection.
+    for (whole_sketch, projects, expected) in [
+        (
+            true,
+            true,
+            "typed thin extrusion's profile/curves is not supported yet",
+        ),
+        (false, false, "its profile is not a named pick"),
+    ] {
+        let (mut model, mut report) = thin_bundle(false, false, 0.0);
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let profile =
+            &mut wire["design"]["features"][1]["definition"]["operation"]["value"]["profile"];
+        if whole_sketch {
+            *profile = common::whole_sketch(1);
+            for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+                entity["construction"] = json!(true);
+            }
+        } else {
+            profile["picks"]["value"] = json!([]);
+        }
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (projected, _) =
+            dutchman_core::design_history::project(&model.ir, &mut Report::default()).unwrap();
+        assert_eq!(
+            projected["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["definition"]["value"]["kind"] == "extrude"),
+            projects,
+            "{expected}"
+        );
+        let doc = write_synthetic_latest(&model, &mut report);
+        assert!(!doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "extrude"));
+        assert!(
+            report
+                .outcome()
+                .unwrap()
+                .features
+                .iter()
+                .any(|f| f.reason.as_deref().is_some_and(|r| r.contains(expected))),
+            "{expected}: {:?}",
+            report.outcome()
+        );
     }
-    let model = Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
-        ..model
-    };
-    let (projected, _) = dutchman_core::design_history::project(&model.ir, &mut report).unwrap();
-    assert!(projected["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| { f["definition"]["value"]["kind"] == "extrude" }));
-    let doc = write_synthetic_latest(&model, &mut report);
-    assert!(!doc["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["type"] == "extrude"));
-    assert!(report.outcome().unwrap().features.iter().any(|f| {
-        f.reason.as_deref().is_some_and(|r| {
-            r.contains("typed thin extrusion's profile/curves is not supported yet")
-        })
-    }));
+}
+
+#[test]
+fn thin_outputs_keep_the_final_geometry_for_solidcraft_0_18_2() {
+    let _integration_test = crate::parallel_test();
     let (model, mut report) = thin_bundle(false, false, 0.0);
     let mut output = Vec::new();
     SolidCraftWriter::new()
@@ -1288,6 +1275,10 @@ fn thin_outputs_refuse_unsupported_typed_pieces_and_preserve_older_targets() {
         .reason
         .as_deref()
         .is_some_and(|r| r.contains("thin extrudes need SolidCraft"))));
+    let doc = document(&output);
+    let features = doc["features"].as_array().unwrap();
+    assert!(features.iter().any(|f| f["type"] == "import"));
+    assert!(!features.iter().any(|f| f["type"] == "extrude"));
 }
 
 #[test]
@@ -1304,11 +1295,12 @@ fn thin_circle_walls_replay_with_the_stated_side_and_volume() {
         (true, false, 0.0, 20.0),
         (false, false, 2.0, 27.0),
     ] {
-        let (model, mut report) = synthetic_bundle(|value| {
-            value["features"].as_array_mut().unwrap().truncate(2);
-            value["features"][0]["constraints"] = json!([]);
-            value["features"][0]["entities"] = json!([{"btType":"BTMSketchCurve-4","entityId":"ring",
-                "geometry":{"btType":"BTCurveGeometryCircle-115","radius":0.005,"xDir":1.0}}]);
+        let (model, mut report) = typed_plate(|entities| {
+            *entities = vec![common::entity(
+                1,
+                1,
+                json!({"kind":"circle","value":{"center":{"u":0.0,"v":0.0},"radius":5.0}}),
+            )];
         });
         let model = neutral_thin(model, midplane, flip, second);
         let host = Arc::new(Measurements {

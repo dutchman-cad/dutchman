@@ -279,10 +279,15 @@ Regenerate only this fixture with `python3 onshape-derived.py --cli /path/to/sol
 The repeated-carrier tests in `src/onshape/tests.rs` rebuild the default-plane
 bundle in memory with a generic ellipse and two solved chords. They encode
 intersection-order witnesses independently, including ambiguous endpoints and an
-outside region with an unlisted hole. Thin-wall tests in `tests/onshape.rs` and
-`dutchman-solidcraft/tests/onshape.rs` rebuild the synthetic plate bundle in memory;
-the replay test uses a generic circle and checks analytic annulus volumes. No
-private bundle geometry or identifiers enter these tests.
+outside region with an unlisted hole. Thin-wall tests in `tests/all/onshape.rs` rebuild
+the synthetic plate bundle in memory. No private bundle geometry or identifiers enter
+these tests.
+
+The thin-wall writer tests in `dutchman-solidcraft/tests/all/onshape.rs` take only the
+STEP member of that synthetic plate bundle, as the final geometry. Their design records
+are written in code: a 20 by 10 mm rectangle or a circle of radius 5 mm, a 2 mm
+extrusion, and one-sided, symmetric, or unequal wall thicknesses. The circle replay
+compares the kernel volume with the analytic annulus volume.
 
 The `onshape_regions.rs` test helper builds a synthetic 20 mm square frame,
 circular hole and optional divider meeting the interiors of opposite frame edges.
