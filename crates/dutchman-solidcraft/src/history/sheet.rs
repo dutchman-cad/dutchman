@@ -1727,7 +1727,11 @@ fn wall(
             report.push(
                 Severity::Info,
                 super::describe(feature),
-                "its bend relief settings were left out: the wall is as long as its edge, so no relief is cut",
+                if ends.is_some() {
+                    "its bend relief settings were left out: no relief is written beside a wall that stops short by stated set-backs"
+                } else {
+                    "its bend relief settings were left out: the wall is as long as its edge, so no relief is cut"
+                },
             );
         }
     }
