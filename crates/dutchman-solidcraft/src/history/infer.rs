@@ -17,6 +17,8 @@ pub(super) mod line_rings;
 #[path = "infer_split.rs"]
 mod split;
 pub(super) use split::refusal as split_refusal;
+#[path = "infer_whole_sketch.rs"]
+pub(crate) mod whole_sketch;
 
 /// What measuring one candidate's replay against the source found.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +117,31 @@ pub(crate) trait Host {
     fn stored(&mut self, _feature: &str) -> Option<Vec<crate::verify::StoredBody>> {
         None
     }
+
+    /// What to do with the extrude of this source feature id, when the check rejected its
+    /// whole sketch in an earlier pass over the same design.
+    fn retry(&mut self, _feature: &str) -> Option<whole_sketch::Retry> {
+        None
+    }
+
+    /// The time left for measuring which profiles the extrudes of this design take.
+    fn sketch_time(&mut self) -> Duration {
+        MEASURE_BUDGET
+    }
+
+    /// Remembers the profiles measured for the extrude of this source feature id.
+    fn chosen(&mut self, _feature: &str, _choice: whole_sketch::Choice) {}
+
+    /// Compare the replay with exactly the bodies `stored`: as many, with the same boxes,
+    /// volumes and face counts.
+    fn state_fit(&mut self, _prefix: &History, _stored: &[crate::verify::StoredBody]) -> Fit {
+        Fit::Unknown
+    }
+
+    /// Whether the two histories make the same solids. `None` when that was not measured.
+    fn same_solids(&mut self, _one: &History, _other: &History) -> Option<bool> {
+        None
+    }
 }
 
 /// Planning measures nothing: every candidate is unknown, so the refusal stands.
@@ -168,6 +195,11 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    if let Some(mapped) =
+        whole_sketch::map(feature, ctx, report, history, params, final_state, check)
+    {
+        return Some(Ok(mapped));
+    }
     // Datum frames are resolved entirely from source data. In particular a
     // principal plane must never enter candidate replay, even at the end of a
     // long timeline. Leave validation and frame registration to datum::map.
@@ -671,6 +703,10 @@ fn flange_edge(
     let Some((trial, measure)) = found.pop() else {
         let mut none =
             format!("{UNREAD_EDGE}, and none of {total} candidate flanges matches the original");
+        none.push_str(super::sheet::untried_position(
+            definition,
+            ctx.target_version,
+        ));
         // Each candidate is one flange along one whole edge, so none can stand for these.
         if absent("width") && super::sheet::from_creo(ctx) {
             none.push_str(

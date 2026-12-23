@@ -27,6 +27,7 @@ mod edge_path;
 mod extrude;
 mod face_profile;
 pub(crate) mod faces;
+mod first_face;
 mod helix;
 mod helpers;
 mod hole;
@@ -216,6 +217,9 @@ pub(crate) struct History {
     /// What was reported about the frozen steps, as (source row, subject, detail), so it can be
     /// taken back when such a step is not written after all. Kept in [`Mapping::references`].
     pub(crate) frozen_losses: Vec<(usize, String, String)>,
+    /// The row of the last source feature that builds the geometry the source ends with, whose
+    /// result is therefore the source's final shape. `None` when no feature is known to be it.
+    pub(crate) last_builder: Option<usize>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -1769,6 +1773,9 @@ pub(crate) struct Context<'a> {
     /// What the design states about each feature with an operand that was not read, by feature
     /// id. Reported, and asked what the feature does to a body; never a step's operands.
     stated: BTreeMap<String, dutchman_core::design_history::StatedFeature>,
+    /// Set by the feature being mapped: the source names only its sketch, and measuring found
+    /// which of the sketch's profiles it takes, so it doesn't wait for the whole replay.
+    profiles_measured: bool,
 }
 
 impl<'a> Context<'a> {
@@ -1902,6 +1909,7 @@ impl<'a> Context<'a> {
             inferred: None,
             stated: BTreeMap::new(),
             measured: None,
+            profiles_measured: false,
         }
     }
 
@@ -2337,6 +2345,33 @@ pub(crate) fn helper_notes(report: &Report) -> Report {
         );
     }
     kept
+}
+
+/// `why`, a step's refusal, checked against SolidCraft 0.69 when the target is older: the step is
+/// mapped once more for 0.69 on a copy of the state, and nothing of that mapping is written.
+fn older_reason(feature: &Value, ctx: &Context, preceding: &[Value], why: String) -> String {
+    if ctx.target_version >= crate::SolidCraftVersion::V0_69_0 {
+        return why;
+    }
+    let mut newer = ctx.clone();
+    newer.target_version = crate::SolidCraftVersion::V0_69_0;
+    newer.extra.clear();
+    let mut preceding = preceding.to_vec();
+    let mapped = map_feature(feature, &mut newer, &mut Report::default(), &mut preceding);
+    release_reason(why, mapped.map(|_| ()))
+}
+
+/// The reason an older target gives, from its own refusal `why` and what 0.69 makes of the step.
+/// 0.69 is named only where it maps the step; a refusal that promised it for a step 0.69 can't
+/// map either gives way to that release's reason.
+fn release_reason(why: String, newer: Result<(), String>) -> String {
+    match newer {
+        Ok(()) if !why.contains("SolidCraft 0.") => format!(
+            "{why}; Dutchman can write this step for SolidCraft 0.69 or newer, where it is checked against the original"
+        ),
+        Err(reason) if why.contains("SolidCraft 0.69") => reason,
+        _ => why,
+    }
 }
 
 /// Maps the model's history, or says why it cannot be replayed. Losses of a history that is
@@ -3033,6 +3068,7 @@ fn map_into(
         !is_sketch(feature) && !ctx.refused_reference(feature) && builds_geometry(feature)
     });
     let last_builder = last_builder.filter(|_| !cut);
+    history.last_builder = last_builder;
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
     // added after the timeline, below.
@@ -3323,7 +3359,10 @@ fn map_into(
                 last_builder == Some(position),
                 check,
             )
-            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features));
+            .unwrap_or_else(|| {
+                map_feature(feature, &mut ctx, report, &mut history.features)
+                    .map_err(|why| older_reason(feature, &ctx, &history.features, why))
+            });
             match assumed {
                 // The step is kept only if its result is the source's, so a wrong pick
                 // can't pass.
@@ -3344,6 +3383,38 @@ fn map_into(
                 _ => mapped,
             }
         };
+        // The source's own end cap can show that a step doesn't take its whole sketch, before
+        // anything is replayed.
+        let mapped = mapped.or_else(|reason| {
+            if !ctx.profile_mismatch || !whole_of_several(feature, &ctx) {
+                return Err(reason);
+            }
+            ctx.builds = builds;
+            ctx.named_bodies.truncate(named_bodies);
+            ctx.unnamed_bodies = unnamed_bodies;
+            ctx.extra.clear();
+            ctx.blends.truncate(blends);
+            ctx.terminal_faces.truncate(terminal_faces);
+            history.features.truncate(before);
+            ctx.profile_mismatch = false;
+            ctx.profile_unverified = false;
+            ctx.curved_end = false;
+            ctx.inferred = None;
+            ctx.measured = None;
+            infer::whole_sketch::after_mismatch(
+                feature,
+                &mut ctx,
+                report,
+                &mut history,
+                &params,
+                last_builder == Some(position),
+                check,
+            )
+            .ok_or_else(|| {
+                ctx.profile_mismatch = true;
+                reason
+            })
+        });
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
         // refuses the feature when it replays. A hollow coil brings the body it cuts.
         let brings_body = ctx
@@ -3800,6 +3871,7 @@ fn map_into(
         }
         let measured = ctx.measured.take();
         let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
+        let profiles_measured = std::mem::take(&mut ctx.profiles_measured);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
         // the feature then splits) are not checkpoints.
@@ -3852,7 +3924,7 @@ fn map_into(
                         }
                     }
                 }
-                if !imported_body && whole_of_several(feature, &ctx) {
+                if !imported_body && !profiles_measured && whole_of_several(feature, &ctx) {
                     history.unconfirmed.insert(id);
                 }
                 if let Some(why) = only_body(feature) {
@@ -10375,5 +10447,26 @@ mod end_face_chain_tests {
             reason.starts_with(BASE_FACE_UNPROVEN) && reason.ends_with(NO_RESULT_AFTER),
             "{reason}"
         );
+    }
+}
+
+#[cfg(test)]
+mod release_reason_tests {
+    use super::release_reason;
+
+    #[test]
+    fn only_a_step_069_maps_names_it() {
+        let plain = || "not supported yet".to_owned();
+        let promised = || "this target needs SolidCraft 0.69 or newer".to_owned();
+        let other = || Err("no body is stored after the step".to_owned());
+        assert!(release_reason(plain(), Ok(())).contains("SolidCraft 0.69 or newer"));
+        assert_eq!(release_reason(plain(), other()), plain());
+        assert_eq!(release_reason(promised(), Ok(())), promised());
+        assert_eq!(
+            release_reason(promised(), other()),
+            "no body is stored after the step"
+        );
+        let earlier = "requires SolidCraft 0.52 or newer".to_owned();
+        assert_eq!(release_reason(earlier.clone(), Ok(())), earlier);
     }
 }

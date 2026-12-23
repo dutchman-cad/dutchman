@@ -123,25 +123,86 @@ pub(crate) fn map(
     preceding: &[Value],
 ) -> Result<Value, String> {
     let Some(all) = super::next_end::as_through_all(feature, definition, ctx)? else {
-        return map_ends(feature, definition, ctx, preceding);
+        return map_ends(feature, definition, ctx, preceding, None);
     };
-    let mut out = map_ends(feature, &all, ctx, preceding)?;
+    // The stored faces before an outside cut can give its end where through all can't.
+    let mut from_faces = false;
+    let outside = cuts_outside(definition) && definition.get("open_side").is_none();
+    let asked = outside.then_some(&mut from_faces);
+    let mut out = map_ends(feature, &all, ctx, preceding, asked)?;
     // A thin extrusion states its own span, so its ends were not changed.
     if let Some(fields) = out
         .as_object_mut()
-        .filter(|fields| !fields.contains_key("thin"))
+        .filter(|fields| !from_faces && !fields.contains_key("thin"))
     {
         fields.insert(super::next_end::NEXT_RESULT.to_owned(), Value::Bool(true));
     }
     Ok(out)
 }
 
-/// Maps an extrude feature with the ends `definition` states.
+/// The distance to the plane that an outside cut to the next face ends at, with the proof of
+/// the faces before it, when a through all cut would not do the same: the stored faces show
+/// one flat end for the whole region and more of the body past it. `None` leaves the cut as
+/// through all.
+fn outside_next_end(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    sketch: &super::sketch::Mapped,
+    forward: bool,
+    kept: Vec<super::first_face::Curve>,
+) -> Option<(f64, super::blend::Pending)> {
+    if number(definition.pointer("/extent/side/draft")).is_some_and(|draft| draft != 0.0)
+        || definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+        || !matches!(
+            definition.pointer("/start/kind").and_then(Value::as_str),
+            None | Some("profile_plane" | "offset_profile_plane")
+        )
+    {
+        return None;
+    }
+    let mut states = ctx.implicit_input_states(feature);
+    let state = states.next()?;
+    if states.next().is_some() {
+        return None;
+    }
+    let faces = state
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|faces| faces.len() > 1 && faces.len() <= 64)?;
+    let offset = start_offset(definition.get("start")).ok()?.unwrap_or(0.0);
+    let mut origin = sketch.origin;
+    for (coordinate, normal) in origin.iter_mut().zip(sketch.normal) {
+        *coordinate += normal * offset;
+    }
+    let (depth, past, proof) = super::face_profile::outside_next(
+        feature,
+        &json!({"state":state.get("id"), "faces":faces, "native":"through-next input faces"}),
+        ctx,
+        super::face_profile::Sweep {
+            origin,
+            x: sketch.x_dir,
+            y: sketch.y_dir,
+            travel: if forward {
+                sketch.normal
+            } else {
+                sketch.normal.map(|v| -v)
+            },
+        },
+        kept,
+    )
+    .ok()?;
+    past.then_some((depth, proof))
+}
+
+/// Maps an extrude feature with the ends `definition` states. `from_faces` asks for the end of
+/// an outside cut to the next face from the stored faces, and is set when that gave it.
 fn map_ends(
     feature: &Value,
     definition: &Value,
     ctx: &mut Context,
     preceding: &[Value],
+    from_faces: Option<&mut bool>,
 ) -> Result<Value, String> {
     // The projected selection. It applies, errors included, only where the typed record's
     // targets do not.
@@ -338,6 +399,7 @@ fn map_ends(
     let mut outside_proof = false;
     let mut closing_over_removed = false;
     let mut outside_bounds = None;
+    let mut kept = None;
     let open_side = definition.get("open_side");
     if cuts_a_region(definition) {
         if open_side.is_none()
@@ -398,6 +460,12 @@ fn map_ends(
             ),
             None => (None, None),
         };
+        // Without a resolved nesting the cut takes every region of the sketch, so there is no
+        // kept loop to prove anything about.
+        kept = selection.as_ref().and_then(|_| {
+            let entities = bounds.as_ref()?.get("entities")?.as_array()?;
+            super::profile::outside_curves(ctx.row("sketches", &sketch_id)?, entities)
+        });
         outside_bounds = bounds;
         // `all` would take the profile's own islands too; the nesting keeps them.
         profiles = selection.unwrap_or_else(|| json!({"type":"all"}));
@@ -419,6 +487,20 @@ fn map_ends(
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
     let mut axial_reduced = false;
+    let mut next_depth = None;
+    if let (Some(from_faces), Some(kept)) = (from_faces, kept) {
+        if let Some((depth, proof)) =
+            outside_next_end(feature, definition, ctx, &sketch, forward, kept)
+        {
+            if let Some(termination) = reduced_definition.pointer_mut("/extent/side/termination") {
+                *termination = json!({"kind":"blind", "length":depth});
+                ctx.blends.push(proof);
+                next_depth = Some(depth);
+                *from_faces = true;
+                reduced = true;
+            }
+        }
+    }
     if !surface
         && !spatial_profile
         && !outside_proof
@@ -570,7 +652,13 @@ fn map_ends(
                 ctx,
                 &origins,
                 travel,
-                through_next,
+                if through_next {
+                    super::face_profile::Reach::Next {
+                        cut: definition.get("op").and_then(Value::as_str) == Some("cut"),
+                    }
+                } else {
+                    super::face_profile::Reach::Named
+                },
             )?;
             if let Some(fields) = reduced_definition
                 .pointer_mut("/extent/side/termination")
@@ -647,7 +735,9 @@ fn map_ends(
     // parameter lengthens that side.
     let same_side = same_side_span(definition.get("extent"), forward)?;
     // The distance to a point is measured here: a parameter of the same size does not set it.
+    // Nor does one set a distance proven from the body's faces.
     if !point_ends
+        && next_depth.is_none()
         && same_side.is_none()
         && !extent.contains_key("through_all")
         && !extent.contains_key("to")

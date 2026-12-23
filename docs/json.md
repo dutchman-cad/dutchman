@@ -371,7 +371,10 @@ doesn't state which part of the sketch the extrude uses, and Dutchman found the 
 regions that matches the body stored right after it.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
 not state which entities of that sketch are construction geometry and they were read as
-profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema
+profile geometry; the sketch's history row carries `source_properties.construction_stated=false`.
+`design-history/text-as-outline` (Degraded, subject the sketch's name) names the sketch texts
+that are kept as the lines and splines of their letters, so their words and font are not
+editable. This adds no report fields or schema
 version. See [the port audit](cadir-v11.md).
 
 OpenSCAD scripts add the format identifier `openscad` and extension `scad` to the existing
@@ -625,8 +628,13 @@ history stays unverified there.
 
 A feature whose source profile is the whole of a sketch with more than one profile is kept only
 when SolidCraft confirms it: the full history matches the original, or, in a partial history, the
-replay holds the bodies the source stores at that point. Otherwise the history stops before it,
-saying its profile is the whole of a sketch with several profiles. Onshape's whole sketch takes every
+replay holds the bodies the source stores at that point. When an extrude is not confirmed,
+Dutchman measures which of the sketch's profiles it takes. Exactly one matching solid keeps it
+`mapped`, with an `inferred` object (`selection: "profile_region"`) and a loss with code
+`history/sketch-profiles-measured` and level `Info`, which names the feature in `subject` and says
+which sketch it uses and how many of its profiles were taken. `matches` is above 1 when several
+choices of profiles make that same solid. Otherwise the history stops before it, saying its profile
+is the whole of a sketch with several profiles. Onshape's whole sketch takes every
 region, so a sketch whose outlines all lie apart needs no confirmation there.
 
 A helical sweep whose profile sketch is on a plane across the coil's axis is rewritten on a plane
@@ -3532,7 +3540,16 @@ has, or has a solid whose volume clearly differs from the source's. `ok` is then
 | `parts[].checked` | `false` when SolidCraft didn't open the result, so only what we read is known. |
 
 The opened result decides. Faces that SolidCraft merges or splits are not missing when every
-solid is closed and, where the source states a volume, has that volume. Solids and parts that
+solid is closed and, where the source states a volume, has that volume. A surface body can't
+close, so the surface bodies are compared on their own: together they may open with fewer faces
+only by as many as can be merged, that is, neighbouring faces on one surface that share an edge.
+When that is all that is wrong, `faces_missing` counts the surface faces gone beyond that. When
+they can't be compared, the loss `geometry/faces-not-compared` says so. In an assembly, the faces
+of all placed surfaces are first compared together; when too many are gone, the parts with
+surface bodies are opened one by one, within the time of the opening check, and each is reported
+by its own count. When every one of them is whole on its own, the `Degraded` loss
+`geometry/assembly-faces-missing` says how many surface faces the assembly lacks; where closed
+bodies may hold them, `geometry/faces-not-compared` says that instead. Solids and parts that
 are left out by name count in `message` and are listed under `losses`; a part file that was not
 found does not make the result partial.
 

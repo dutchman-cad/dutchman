@@ -79,6 +79,7 @@ those count as above. When that can't be shown, every solid with cavities does.
 | Parameters, with their expressions (`Depth = 12.5mm`). | Mapped to SolidCraft parameters when the history maps. A length the file keeps next to rounded display text (6.35 mm shown as `0.25` in an inch document) is written as its stored value, not the bare display number. An unused parameter whose value is outside the range SolidCraft stores (SolidWorks writes about 1.8e308 for unbounded values) is left out and listed in the report; a referenced one stops the conversion. |
 | Feature history from the Keywords XML: extrusions with their operation, extent, and depth; sketches; suppression state; many features only as `native` records. | Keeps editable features before the first blocker and resolved sketches, hidden beside the imported final shape; the report names the blocker (below). Without a body-building prefix, keeps reference sketches beside the import. |
 | Sketch geometry from the ResolvedFeatures records: lines, arcs, circles, ellipses, splines, coincidences, with a resolved plane. | Mapped as the sketch feature that binds it, and kept for reference when no feature maps. |
+| Sketch text on a path, with the outline of its letters. | The letters stay in the sketch as editable lines and splines, and an extrude or cut of the whole sketch takes them as its profile, without the inside of letters such as "o". The words and the font are not editable. Outlines that do not close or that cross stop the history at that step, and the report names the text. |
 
 A part saved with several configurations converts in the configuration it was saved in.
 Bodies belonging only to the other configurations are left out, and the report says so.
@@ -358,10 +359,34 @@ face with an offset.
 
 Through-next extrudes can use a planar face from the feature's stored input
 geometry on SolidCraft 0.52 or newer. The current search accepts 2 to 64 input
-faces with resolvable planar boundaries and a convex straight-edged end face.
-A conservative enclosure of the sketch's stored lines, arcs, circles, and ellipses
-must reach that face without meeting another input face earlier, including in the
-profile's interior. Ambiguous or overlapping bounds keep the original geometry.
+faces. Each must be flat, with straight and circular edges, or a plain round wall:
+a whole cylinder, or the part of one between two arcs and two straight edges.
+
+One rule says which face ends the step. Seen along the extrude, one flat face
+parallel to the sketch must come first across the whole swept region, and the step
+ends there. That face can have any outline, including inward corners. The swept
+region depends on the step:
+
+- An extrusion that adds material sweeps the rectangle around its profile. Every
+  point of it must meet that depth, and all four corners must meet the same face.
+- A cut sweeps the same rectangle. Where no face lies ahead, it takes nothing away.
+  Several flat faces at one depth count as one end.
+- A cut that removes what lies outside its profile sweeps everything outside its
+  kept loops, on the same terms as other cuts. The loops must be separate closed
+  loops of lines, arcs, and circles, and the cut gets the face's distance.
+
+We keep the original geometry, and give the reason, when flat faces at different
+depths, a slanted face, or a curved face come first in part of the region. A cut
+also keeps it when the end face has a hole there with nothing behind. A round wall
+whose axis runs along the extrude, such as a rounded corner, never stops it.
+Sketch points are ignored. The rectangle is drawn around the sketch's lines, arcs,
+circles, and ellipses, so it can be larger than the profile and refuse a face that
+the profile alone would meet.
+
+A cut outside its profile is first written as through all, as in
+[History](history.md#cuts-to-the-next-face). When the stored input faces show that the body
+goes on past the one flat end, it gets that face's distance instead. That needs SolidCraft
+0.69 or newer.
 
 Replay must match every stored input face to a distinct face before the feature
 and account for all faces there. A separate replay must also match the stored

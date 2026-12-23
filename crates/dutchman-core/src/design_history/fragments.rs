@@ -11,6 +11,7 @@ mod separate;
 #[path = "spline_cuts.rs"]
 mod spline_cuts;
 pub(super) use outlined::follow;
+pub(super) use separate::chains;
 use spline_cuts::{meet, Path, BUDGET};
 const EPS: f64 = 1e-7;
 /// Curves whose carriers overlap by no more than this touch in one point. The root of a

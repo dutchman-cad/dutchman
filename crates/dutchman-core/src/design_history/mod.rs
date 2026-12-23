@@ -283,6 +283,8 @@ pub const UNREAD_JOINT: &str = "this joint can't be read yet. It changes no body
 pub const CODE_CUT_ACROSS_BEND: &str = "design-history/sheet-cut-across-bend";
 /// An Inventor sheet-metal Cut makes its walls square to the flat faces.
 pub const CODE_CUT_NORMAL: &str = "design-history/sheet-cut-normal";
+/// The loss code of sketch texts that are kept as the curves of their outline.
+pub const CODE_TEXT_OUTLINE: &str = "design-history/text-as-outline";
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2291,14 +2293,27 @@ fn report_sheet_cut_options(operation: &Value, name: &str, report: &mut Report) 
     }
 }
 
-/// Says which entities of a sketch the design defines without a curve: they carry no
-/// geometry, so the sketch has no row for them (not needed, rather than lost).
+/// Says which texts of a sketch are kept as curves, and which entities the design defines
+/// without a curve: those carry no geometry, so the sketch has no row for them (not needed,
+/// rather than lost).
 fn report_without_geometry(
     sketches: &sketch::Sketches<'_>,
     sketch: &str,
     subject: &str,
     report: &mut Report,
 ) {
+    let texts = sketches.texts_kept_as_outlines(sketch);
+    if !texts.is_empty() {
+        report.push_coded(
+            Severity::Degraded,
+            subject.to_owned(),
+            CODE_TEXT_OUTLINE,
+            format!(
+                "kept as the lines and splines of the letters, so the words and the font are not editable yet: {}",
+                texts.join(", ")
+            ),
+        );
+    }
     let mut unsolved = sketch::unsolved_entities(sketches, sketch);
     if sketches.leaves_out_text(sketch) {
         unsolved.retain(|entity| !entity.ends_with(" (text)"));

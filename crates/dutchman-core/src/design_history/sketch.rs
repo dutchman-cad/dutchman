@@ -16,6 +16,8 @@ mod loci;
 
 #[path = "sketch_blocks.rs"]
 mod blocks;
+#[path = "text_outline.rs"]
+mod text_outline;
 
 use super::json::{kind, payload, rows, text, vector, xyz};
 use super::references::{self, Target};
@@ -393,6 +395,20 @@ impl<'a> Sketches<'a> {
         else {
             return Ok(selected);
         };
+        let whole =
+            |pick: &Value| pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch");
+        if !picks.is_empty() && picks.iter().all(whole) {
+            if let Some(regions) = self.text_regions(sketch) {
+                *picks = regions?
+                    .into_iter()
+                    .map(|region| {
+                        json!({"target":{"kind":"sketch_region",
+                            "value":{"sketch":sketch,"region":region}}})
+                    })
+                    .collect();
+                return Ok(selected);
+            }
+        }
         let entity_picks = picks
             .iter()
             .all(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
@@ -486,6 +502,43 @@ impl<'a> Sketches<'a> {
             }
         }
         Ok(selected)
+    }
+
+    /// The regions of a whole sketch that holds text outlines: the letters with the sketch's
+    /// other closed curves. `None` for a sketch without a text outline.
+    fn text_regions(&self, sketch: &str) -> Option<Result<Vec<Value>, String>> {
+        let profile = match self.text_profile(sketch)? {
+            Ok(profile) => profile,
+            Err(reason) => return Some(Err(reason)),
+        };
+        let table = self.boundaries(sketch);
+        // The sketch's table can list a loop from another start; name the loop as it does.
+        let ring = |index: &usize| {
+            let (ring, _) = profile.rings.get(*index)?;
+            table
+                .iter()
+                .find(|stated| same_curves(stated, ring))
+                .cloned()
+        };
+        Some(
+            profile
+                .regions
+                .iter()
+                .map(|(outer, holes)| {
+                    Some(json!({"outer": ring(outer)?,
+                        "holes": holes.iter().map(ring).collect::<Option<Vec<_>>>()?}))
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    "a closed loop of its sketch with text has no direction that is proved; this is not supported yet"
+                        .to_owned()
+                }),
+        )
+    }
+
+    /// How messages name the texts of a sketch that are kept as the curves of their outline.
+    pub(super) fn texts_kept_as_outlines(&self, sketch: &str) -> Vec<String> {
+        self.outlined_texts(sketch).into_values().collect()
     }
 
     /// A resolved region stays as stated when the sketch's profile list holds every ring.
@@ -1001,7 +1054,13 @@ impl<'a> Sketches<'a> {
             .ok_or_else(|| "reading an unstated sketch is not supported yet".to_owned())?;
         let mut rows = Vec::new();
         let mut unstated = false;
+        let outlined = self.outlined_texts(sketch);
         for entity in self.entities.get(sketch).into_iter().flatten() {
+            // Its outline is in the sketch as curves. Beside them the text would be a second
+            // solid profile.
+            if text(entity, "id").is_some_and(|id| outlined.contains_key(id)) {
+                continue;
+            }
             unstated |= entity
                 .get("construction")
                 .and_then(Value::as_bool)
@@ -1072,7 +1131,11 @@ impl<'a> Sketches<'a> {
     /// Whether `entity` is a text the sketch is built without: no letters are stored, and no
     /// step uses anything they could be part of.
     fn leaves_out(&self, entity: &Value, sketch: &str) -> bool {
-        is_text(entity) && unsolved(entity) && !self.text_used.contains(sketch)
+        is_text(entity)
+            && unsolved(entity)
+            && !self.text_used.contains(sketch)
+            // Its letters are kept as curves, so nothing of it is left out.
+            && !text(entity, "id").is_some_and(|id| self.outlined_texts(sketch).contains_key(id))
     }
 
     /// Whether `sketch` is built without a text it holds.
@@ -1248,14 +1311,17 @@ fn unsolved(entity: &Value) -> bool {
         && payload(definition).get("solved").is_none_or(Value::is_null)
 }
 
-/// The entities of a sketch that carry no geometry, with the form that defines each.
+/// The entities of a sketch that carry no geometry, with the form that defines each. A text
+/// whose outline the sketch holds has its geometry there.
 pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Vec<String> {
+    let outlined = sketches.outlined_texts(sketch);
     sketches
         .entities
         .get(sketch)
         .into_iter()
         .flatten()
         .filter(|entity| unsolved(entity) && !blocks::is_instance(entity))
+        .filter(|entity| !text(entity, "id").is_some_and(|id| outlined.contains_key(id)))
         .filter_map(|entity| {
             let definition = entity.get("definition")?;
             Some(format!(
@@ -1381,6 +1447,22 @@ fn clamped_ends(geometry: &Value) -> bool {
             .rev()
             .take(order)
             .all(|k| (k - last).abs() <= near)
+}
+
+/// Whether two loops name the same curves, in any order.
+fn same_curves(a: &Value, b: &Value) -> bool {
+    let names = |ring: &Value| {
+        let mut names: Vec<String> = ring
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|edge| text(edge, "entity"))
+            .map(str::to_owned)
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    names(a) == names(b)
 }
 
 /// Whether one projected curve closes on itself.
@@ -1803,6 +1885,15 @@ impl Sketches<'_> {
                     boundaries.push(boundary);
                 }
             }
+        }
+        if let Some(Ok(profile)) = self.text_profile(sketch) {
+            for (ring, hole) in &profile.rings {
+                if boundaries.iter().any(|stated| same_curves(stated, ring)) {
+                    continue;
+                }
+                boundaries.extend(self.whole_boundary(sketch, ring, *hole));
+            }
+            return boundaries;
         }
         if boundaries.is_empty() {
             let boundary = self.solid_boundary(sketch);
