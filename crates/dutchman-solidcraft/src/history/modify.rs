@@ -624,21 +624,67 @@ pub(super) fn mirror(
         .then(|| super::extrude::body_names(source, ctx, "new_body"))
         .flatten()
     });
+    // A copy kept beside its seed is a body the history did not name.
+    if names.is_none() && !combine {
+        ctx.unnamed_bodies = true;
+    }
+    Ok(mirror_feature(source, ctx, &bodies, &plane, combine, names))
+}
+
+/// SolidCraft's mirror of `bodies` about `plane`, its copies named `names`.
+fn mirror_feature(
+    source: &Value,
+    ctx: &mut Context,
+    bodies: &[String],
+    plane: &Value,
+    combine: bool,
+    names: Option<Vec<String>>,
+) -> Value {
     let mut mapped = feature(
         source,
         ctx,
         "mirror",
         json!({"features": [], "bodies": bodies, "plane": plane, "combine": combine}),
     );
-    match (names, mapped.as_object_mut()) {
-        (Some(names), Some(fields)) => {
-            fields.insert("body_names".to_owned(), json!(names));
-        }
-        // A copy kept beside its seed is a body the history did not name.
-        (None, _) if !combine => ctx.unnamed_bodies = true,
-        _ => {}
+    if let (Some(names), Some(fields)) = (names, mapped.as_object_mut()) {
+        fields.insert("body_names".to_owned(), json!(names));
     }
-    Ok(mapped)
+    mapped
+}
+
+/// Replaces the body named `seed` with its mirror image, named `image`, for the step named
+/// `step`: a mirror, then the removal of `seed`, which SolidCraft's mirror keeps.
+pub(super) fn replace_with_mirror(
+    step: &str,
+    ctx: &mut Context,
+    seed: &str,
+    image: &str,
+    mirror: &dutchman_core::MirrorPlane,
+) -> Result<[Value; 2], String> {
+    if !crate::VersionGate::MirroredPartCopy.supported(ctx.target_version) {
+        return Err(format!(
+            "a mirrored part copy needs SolidCraft 0.60 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let plane = plane(mirror.origin, mirror.normal)?;
+    let seeds = [seed.to_owned()];
+    let named = |what: &str| json!({"name": format!("{step} {what}")});
+    let mirrored = mirror_feature(
+        &named("mirror"),
+        ctx,
+        &seeds,
+        &plane,
+        false,
+        Some(vec![image.to_owned()]),
+    );
+    let removed = feature(
+        &named("unmirrored body"),
+        ctx,
+        "remove",
+        json!({"bodies": seeds}),
+    );
+    Ok([mirrored, removed])
 }
 
 /// Whether a body mirror joins its copies to the bodies it mirrors: the bodies it outputs

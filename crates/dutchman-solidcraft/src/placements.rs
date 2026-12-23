@@ -131,6 +131,7 @@ impl Copies<'_> {
                         source_step: part.source_step.clone(),
                         configuration_geometry: Default::default(),
                         preview: None,
+                        linked_copies: Default::default(),
                         merge_bodies: part.merge_bodies,
                         openscad: part.openscad.clone(),
                     };

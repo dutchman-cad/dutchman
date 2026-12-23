@@ -821,6 +821,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -1151,6 +1152,7 @@ mod tests {
                 source_step: None,
                 configuration_geometry: Default::default(),
                 preview: None,
+                linked_copies: Default::default(),
                 merge_bodies: false,
                 openscad: None,
             },
@@ -1174,6 +1176,7 @@ mod tests {
                 source_step: None,
                 configuration_geometry: Default::default(),
                 preview: None,
+                linked_copies: Default::default(),
                 merge_bodies: false,
                 openscad: None,
             },

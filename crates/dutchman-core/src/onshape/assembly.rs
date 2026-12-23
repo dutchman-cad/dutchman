@@ -137,6 +137,7 @@ pub(super) fn read(
         merge_bodies: false,
         openscad: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
     };
     let mut adapter = Adapter {
         ir: &ir,

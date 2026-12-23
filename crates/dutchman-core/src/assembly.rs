@@ -9,6 +9,7 @@
 mod export;
 mod freecad;
 mod history_slice;
+mod linked_copy;
 mod part_list;
 mod poses;
 mod position_bounds;
@@ -31,6 +32,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::Value;
+
+pub use linked_copy::{LinkedBody, LinkedCopy, MirrorPlane};
 
 use crate::locate::Finder;
 #[cfg(test)]
@@ -578,6 +581,9 @@ fn read_cached(
             model
         }
     };
+    if matches!(format, Format::SolidEdgePart | Format::SolidEdgeSheetMetal) {
+        linked_copy::attach(Rc::make_mut(&mut model), input, report, decode, finder);
+    }
     if format.is_assembly() || format == Format::FreeCadDocument {
         if open.contains(&key) {
             return Err(Error::Assembly(
@@ -5264,6 +5270,11 @@ fn slice(
         source_step: None,
         configuration_geometry: Default::default(),
         preview: None,
+        linked_copies: if history {
+            model.linked_copies.clone()
+        } else {
+            Default::default()
+        },
         merge_bodies: false,
         openscad: None,
     })
@@ -5512,6 +5523,7 @@ mod tests {
                     openscad: None,
                     configuration_geometry: BTreeMap::new(),
                     preview: None,
+                    linked_copies: Default::default(),
                 })
             },
             &Finder::new(&PartSearch::default()),
@@ -5842,6 +5854,7 @@ mod tests {
                 source_step: None,
                 configuration_geometry: Default::default(),
                 preview: None,
+                linked_copies: Default::default(),
                 merge_bodies: false,
                 openscad: None,
                 assembly: None,
@@ -6949,6 +6962,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -7872,6 +7886,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }

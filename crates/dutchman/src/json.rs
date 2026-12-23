@@ -3293,6 +3293,7 @@ mod compact_loss_tests {
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             assembly: None,

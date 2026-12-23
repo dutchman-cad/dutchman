@@ -550,6 +550,10 @@ history was cut on request"), and no kept feature is compared with the finished 
 partial history's feature counts are those of the kept history. A cut that leaves out only
 sketches or other features that build nothing is still written as partial.
 
+A part whose first body came from the file it was copied from has an `Info` loss with code
+`history/linked-body`. The rebuilt part matched the stored one, and later edits of the linked
+file are not followed. See [Part copies](solidedge.md#part-copies).
+
 A partial history that replays but whose bodies differ from what the source stores at the same
 point adds a `Degraded` loss with code `history/body-mismatch`, and `verification.reason` says
 so: fewer bodies, or a body the source has with no replayed body whose box center is near
@@ -3242,6 +3246,14 @@ maps on sheet walls, contour flanges, edge flanges, and their referenced sheet r
 Those rebuilt features require a successful geometry comparison with the original;
 an unavailable or differing replay keeps the original geometry visible.
 
+The Info code `design-history/sheet-metal-assumed`, with the feature name as subject, says how
+a base flange, contour flange, or edge flange was read where the source doesn't state a value or
+SolidCraft can't keep it: a bend radius taken as the inside radius, a bend relief or neutral
+factor that isn't kept, a thickness taken from the document's sheet-metal rule, a thickness side code
+read along the profile's lines, or a contour flange with a different width to each side of its
+profile written as one sweep from a copy of the profile. One entry is given per reading. The rebuilt geometry must match the original
+before the feature is kept live.
+
 Loft native-option maps also emit `design-history/native-options-unread` at info severity.
 The subject names the loft, and the detail lists the option keys and states that rebuilt
 geometry requires verification. This note does not assert that verification succeeded;
@@ -3279,6 +3291,11 @@ because it makes construction geometry only and changes no solid. The subject is
 feature name, and the feature's row has the status `left_out`. The rebuilt part must
 match the original before the history is shown. A later step that uses the construction
 geometry has the status `blocked`, and its reason names the construction step.
+
+The `design-history/target-with-copies` informational note, with the feature name as
+subject, says that the design names the target body only by the step that made it, and that
+the copies a pattern or mirror made of that body are taken as part of it. The report fields
+are unchanged.
 
 Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys

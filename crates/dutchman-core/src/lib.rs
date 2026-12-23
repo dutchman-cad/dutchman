@@ -90,7 +90,8 @@ use std::path::Path;
 
 pub use assembly::{
     frame_aligned, local_assembly, local_assembly_with_positions, unclaimed_steps, Assembly, Joint,
-    JointNote, LeftOut, Motion, Parts, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
+    JointNote, LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion, Parts, Placement, MAX_DEPTH,
+    MAX_PARTS, MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
@@ -132,6 +133,9 @@ pub struct Model {
     /// The measures of the part's display mesh, taken before the mesh was released; see
     /// [`Model::display_preview`].
     pub preview: Option<Preview>,
+    /// The body each part copy whose own body the file doesn't store starts from, by the
+    /// copy's feature id: read from the file it is linked to.
+    pub linked_copies: std::collections::BTreeMap<String, LinkedCopy>,
 }
 
 impl Model {

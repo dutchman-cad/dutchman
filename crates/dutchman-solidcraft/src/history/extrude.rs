@@ -6,7 +6,8 @@ use super::profile::profile;
 use super::sketch::{dot, number, unit, v3, V3};
 use super::{name, Context};
 
-mod open_join;
+pub(super) mod open_join;
+mod planes;
 
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
@@ -243,33 +244,66 @@ fn map_ends(
         .ok_or("its sketch is not an earlier mapped sketch")?;
     // Each half of a split extrude maps on its own, with its own region.
     let forward = forward(definition.get("direction"), sketch.normal)?;
-    if split_extent(definition, forward)
-        && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
+    let unfit = if surface || thin.is_some() || face_profile || spatial_profile {
+        Some("for a surface, thin wall, face, or spatial profile")
+    } else if cuts_a_region(definition) {
+        Some("for a cut or join that reaches past its profile")
+    } else if !matches!(
+        definition.pointer("/start/kind").and_then(Value::as_str),
+        None | Some("profile_plane")
+    ) {
+        Some("with a start away from its sketch")
+    } else {
+        None
+    };
+    let slanted = planes::extent(
+        definition.get("extent"),
+        &planes::Base {
+            normal: sketch.normal,
+            forward,
+            unfit,
+        },
+        ctx.target_version,
+        || {
+            super::profile::sweep_samples(reference, ctx)
+                .or_else(|| super::profile::sweep_enclosure(reference, ctx))
+        },
+    )?;
+    // An extrude between slanted planes stays one feature.
     {
-        // The second side would search for the face on the body the first side changed, where
-        // another face may lie on the same plane.
-        if carried {
-            return Err(
-                "a two-sided extrude of a face the source states only by its plane, with an end \
-                 that is not a set distance, is not mapped yet"
-                    .to_owned(),
-            );
-        }
-        // The two halves share one face sketch, whose side the replay proves once.
-        let object_end = ["/extent/first", "/extent/second"].iter().any(|side| {
+        let definition = if slanted.is_some() {
+            &Value::Null
+        } else {
             definition
-                .pointer(side)
-                .and_then(|side| side.pointer("/termination/kind"))
-                .and_then(Value::as_str)
-                .is_some_and(|kind| matches!(kind, "to_face" | "to_shape" | "to_plane"))
-        });
-        if face_profile && object_end {
-            return Err(
-                "an extrude of a face to or from an object on two sides is not supported yet"
-                    .to_owned(),
-            );
+        };
+        if split_extent(definition, forward)
+            && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
+        {
+            // The second side would search for the face on the body the first side changed, where
+            // another face may lie on the same plane.
+            if carried {
+                return Err(
+                    "a two-sided extrude of a face the source states only by its plane, with an end \
+                 that is not a set distance, is not mapped yet"
+                        .to_owned(),
+                );
+            }
+            // The two halves share one face sketch, whose side the replay proves once.
+            let object_end = ["/extent/first", "/extent/second"].iter().any(|side| {
+                definition
+                    .pointer(side)
+                    .and_then(|side| side.pointer("/termination/kind"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| matches!(kind, "to_face" | "to_shape" | "to_plane"))
+            });
+            if face_profile && object_end {
+                return Err(
+                    "an extrude of a face to or from an object on two sides is not supported yet"
+                        .to_owned(),
+                );
+            }
+            return map_split(feature, definition, ctx, preceding);
         }
-        return map_split(feature, definition, ctx, preceding);
     }
     let mut sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let mut outside_proof = false;
@@ -524,13 +558,17 @@ fn map_ends(
             }
         }
     }
-    let mut extent = extent(
-        feature,
-        definition.get("extent"),
-        forward,
-        ctx,
-        sketch.normal,
-    )?;
+    let between_planes = slanted.is_some();
+    let mut extent = match slanted {
+        Some(extent) => extent,
+        None => extent(
+            feature,
+            definition.get("extent"),
+            forward,
+            ctx,
+            sketch.normal,
+        )?,
+    };
     let object_frame = face_profile
         && (extent.contains_key("to")
             || extent.contains_key(PLANE_END)
@@ -822,7 +860,7 @@ fn map_ends(
         }
         extent.insert("distance".to_owned(), json!(mm(length)));
     }
-    if let Some(target) = extent.get("to") {
+    if let Some(target) = extent.get("to").filter(|_| !between_planes) {
         // SolidCraft's To Object chooses a side from the point, whereas CADIR's
         // side is explicit. Do not silently reverse travel to reach the target.
         let height = |pick: &Value| -> Option<f64> {
@@ -892,7 +930,14 @@ fn map_ends(
             && ctx.arena("feature_result_topologies").is_empty()
             && sole_unnamed_seed(preceding))
         {
-            return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
+            // A row that only names a target states no result, so it leaves nothing ambiguous.
+            let results = ctx.arena("feature_result_topologies");
+            let sole_target = ctx.target_version >= crate::SolidCraftVersion::V0_60_0
+                && results.iter().all(only_names_a_target)
+                && sole_unnamed_seed(preceding);
+            if !sole_target {
+                return Err("its through-all cut has no earlier named body; resolve its body-producing feature first".to_owned());
+            }
         }
     }
     let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
@@ -900,26 +945,35 @@ fn map_ends(
     if surface && operation != "new_body" {
         return Err("sheet extrude boolean operations are not supported yet".to_owned());
     }
-    // A typed thin extrusion refuses targets it cannot resolve, as it refused every named
-    // target before. Other extrudes keep combining with the bodies they meet, as before.
-    let targets = match stored_targets(feature, ctx) {
-        // A list proven to be the whole input is the join's mapping, without names.
-        _ if operation == "new_body" || every_input_body => None,
-        Ok(targets) => targets,
-        Err(_) if matches!(scoped_targets, Ok(Some(_))) => None,
-        Err(why) => {
-            return Err(format!(
-                "its target bodies are not resolved: {why}; an extrude that combines with only some bodies needs them, so it is not supported yet"
-            ))
+    // A list of the steps that made the bodies was followed through the timeline by the
+    // projection; the record's own list is not read again.
+    let targets = match named_step_targets(feature, definition, ctx, operation)? {
+        Some(named) => Some(named),
+        None => {
+            // A typed thin extrusion refuses targets it cannot resolve, as it refused every named
+            // target before. Other extrudes keep combining with the bodies they meet, as before.
+            let targets = match stored_targets(feature, ctx) {
+                // A list proven to be the whole input is the join's mapping, without names.
+                _ if operation == "new_body" || every_input_body => None,
+                Ok(targets) => targets,
+                Err(_) if matches!(scoped_targets, Ok(Some(_))) => None,
+                Err(why) => {
+                    return Err(format!(
+                        "its target bodies are not resolved: {why}; an extrude that combines with only some bodies needs them, so it is not supported yet"
+                    ))
+                }
+            };
+            if targets.is_some()
+                && !crate::VersionGate::StoredBodyTargets.supported(ctx.target_version)
+            {
+                return Err("an extrude that combines with only some bodies needs SolidCraft 0.57 or newer to name them; kept the final geometry".to_owned());
+            }
+            // One Boolean has one target list: the typed one, else the projected one.
+            match targets {
+                Some(typed) => Some(typed),
+                None => scoped_targets?,
+            }
         }
-    };
-    if targets.is_some() && !crate::VersionGate::StoredBodyTargets.supported(ctx.target_version) {
-        return Err("an extrude that combines with only some bodies needs SolidCraft 0.57 or newer to name them; kept the final geometry".to_owned());
-    }
-    // One Boolean has one target list: the typed one, else the projected one.
-    let targets = match targets {
-        Some(typed) => Some(typed),
-        None => scoped_targets?,
     };
     let body_names = body_names(feature, ctx, operation);
     if !surface && !face_profile && thin.is_none() {
@@ -1252,6 +1306,38 @@ fn target_body(pick: &Value, ctx: &Context) -> Result<String, String> {
     }
 }
 
+/// Whether a result row states no stored result, only that a later step names the body of
+/// this one as its target.
+fn only_names_a_target(row: &Value) -> bool {
+    row.get("named_by_target").and_then(Value::as_bool) == Some(true)
+}
+
+/// The names of the bodies an extrude changes, when the design states that it changes only
+/// some of the bodies before it.
+fn named_step_targets(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    operation: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(selection) = definition.get("scoped_targets") else {
+        return Ok(None);
+    };
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("it changes only some of the bodies before it, which needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".into());
+    }
+    if operation == "new_body" {
+        return Err("a new body with target bodies is not supported yet".into());
+    }
+    // The checks of these cuts compare a region with every body before the cut.
+    if cuts_a_region(definition) {
+        return Err("an open profile or outside cut of only some of the bodies before it is not supported yet".into());
+    }
+    super::modify::body_names(feature, selection, ctx)
+        .map(Some)
+        .map_err(|reason| format!("its target bodies could not be mapped: {reason}"))
+}
+
 /// Only split cases the single-feature writer previously refused. Keep all existing
 /// one-feature extents byte-for-byte unchanged.
 fn split_extent(definition: &Value, forward: bool) -> bool {
@@ -1457,6 +1543,8 @@ fn sole_unnamed_seed(preceding: &[Value]) -> bool {
                 Some("join" | "cut" | "intersect") if seeded => {}
                 _ => return false,
             },
+            // A contour flange always makes a body of its own.
+            Some("sheet_contour") if !seeded => seeded = true,
             Some("hole" | "fillet" | "chamfer") if seeded => {}
             Some("pattern" | "mirror") if seeded => {
                 // Body patterns and patterns of a new-body feature add bodies.
@@ -2616,6 +2704,10 @@ mod tests {
             json!({"type":"revolve", "operation":"new_body"}),
             join.clone()
         ]));
+        let sheet = json!({"type":"sheet_contour", "name":"Sheet"});
+        assert!(sole_unnamed_seed(&[sheet.clone(), cut.clone()]));
+        assert!(!sole_unnamed_seed(&[sheet.clone(), sheet.clone()]));
+        assert!(!sole_unnamed_seed(&[seed.clone(), sheet]));
         assert!(!sole_unnamed_seed(&[join, seed.clone()]));
         assert!(!sole_unnamed_seed(&[seed.clone(), seed.clone()]));
         for kind in [
@@ -3387,6 +3479,10 @@ pub(crate) fn rebuild_outside(
     if bodies.is_empty() || bodies.len() > 10_000 {
         return Err(refused.to_owned());
     }
+    if super::revolve::open::is_region(cut) {
+        let copy = super::revolve::open::rebuilt(sketch, frame, &entities, bounds, bodies)?;
+        return replace_region(history, at, sketch, copy);
+    }
     let mut points = Vec::new();
     if bounds.get("open_side").is_some() {
         let (origin, x, y) = frame;
@@ -3427,7 +3523,9 @@ pub(crate) fn rebuild_outside(
 
 /// Whether the feature cuts with a region closed around an open profile.
 pub(crate) fn is_open_cut(cut: &Value) -> bool {
+    // A revolved region has no first exit along an extension to end at.
     cut.get("operation").and_then(Value::as_str) == Some("cut")
+        && !super::revolve::open::is_region(cut)
         && cut
             .get(OUTSIDE_BOUNDS)
             .is_some_and(|bounds| bounds.get("open_side").is_some())

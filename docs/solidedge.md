@@ -83,10 +83,47 @@ to what it was made from is not kept. Any other source option on a plane is refu
 ## Construction surfaces
 
 Solid Edge lists construction surfaces between the solid features. An offset surface that no
-later step uses is left out with an Info note, and the history goes on after it. A step that
+later step uses is left out with an Info note, and the history goes on after it. So is a mirror
+or pattern of offset surfaces only. A step that
 uses the surface stops the history, and its reason names the surface. Other construction steps
 still stop the history until cadmpeg states that they make a construction body only. See
 [Feature history](history.md) for the full rule.
+
+## Part copies
+
+A part copy brings in the body of another part and keeps a link to that part's file. When later
+features change the body, the part no longer stores it as it was copied, so Dutchman looks for
+the linked file the way it looks for the parts of an assembly: beside the part first, then at the
+stored path and in the search folders. The body found there becomes an Import named after the
+copy, and the later features rebuild on it.
+
+A mirrored copy is written as three steps: the Import of the linked body, a Mirror about the
+plane the copy states, and a Remove of the unmirrored body, because a SolidCraft Mirror keeps the
+body it mirrors. Two copies of one file with different placements are two bodies.
+
+The body is used only when all of these hold:
+
+- The linked file is a Solid Edge part or sheet-metal part with one design body, and that body is
+  a solid, or the link names the body. Bodies the file marks as construction geometry do not
+  count. Only that mark does: a body is not chosen because it is the only solid or the only one
+  shown, and a hidden design body can still be the copied one.
+- The part states where the copy goes, even when that is the place it has in the linked file.
+  Without that, the body is never kept in place, because the copy could be mirrored. A mirrored
+  copy that is also moved or turned is not supported yet.
+- Every later feature converts.
+- SolidCraft (0.40 or newer) confirms that the rebuilt part matches the one stored in the file.
+  The linked body itself can differ from the stored one because later cuts and holes of the part
+  change it. A mirrored copy needs SolidCraft 0.60 or newer.
+
+A stated scale is applied before the placement or the mirror. A link that no longer updates is
+not a reason to refuse. The Info code `history/linked-body` says that the first body came from
+the linked file and that later edits of that file are not followed.
+
+Otherwise the result stays as it is without the linked file, and the copy's reason in the history
+report says why: for example, the file was not found, it holds several design bodies, or it
+changed since the copy. The reason never gives the file's name. Each linked file is read once, and its
+own links are not followed. It counts against the input size limit together with the part, and is
+not read when there is not enough free memory.
 
 ## Resolved hole history
 
@@ -100,6 +137,12 @@ apply, including those for entry-recess drill points and thread details.
 An unresolved entry form, counterbore dimensions, or countersink dimensions leaves
 the source geometry in place with a specific reason. A missing extent is refused
 rather than guessed to mean through all, and the bore diameter must be positive.
+A hole that drills to both sides of its sketch plane carries the option `solidedge:hole-side`
+with the text `both`. Dutchman writes it as two holes; see
+[Holes and open profiles](history.md#holes-and-open-profiles). Any other value of this option
+is refused, and so is a fixed depth to both sides, because the file does not settle how the
+depth divides.
+
 Native hole tables are not interpreted by Dutchman. Design-only hole operations
 still require projection into shared model history; these tests do not establish
 native Solid Edge hole decoding or comparison against a STEP export.
@@ -152,7 +195,18 @@ read and requires the rebuilt geometry to match the original before showing it.
 Opaque source settings on these constructions and their referenced rules use the
 same check, with an Info note that counts unread keys without exposing values.
 Typed thickness, bend radius, neutral factor, relief, and side operands still must
-be supported and unambiguous. Constructions without this check retain their named refusals;
+be supported and unambiguous. These gaps are read the most likely way instead, each with an Info
+note and the same check:
+
+- A rule's bend radius without a side is the inside radius.
+- A bend relief is left out where the bend runs over a whole edge.
+- A contour flange attached to edges unfolds by the rule of its sheet, not by a neutral factor of
+  its own. Any other contour flange keeps its neutral factor.
+
+A contour flange can name a whole open sketch, can run to both sides of it, and can be attached to
+whole edges of the base tab. A flange can name its edge by the two stored end points. Hems, partial-width flanges, closed
+corners, and unfold/refold steps are not supported yet.
+Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
 
 An extrusion that ends at a vertex becomes a fixed length, measured from the

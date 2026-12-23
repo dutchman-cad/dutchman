@@ -30,16 +30,21 @@ pub(super) struct Constructions {
 fn makes_construction_only(operation: &Value) -> bool {
     let value = payload(operation);
     match kind(operation) {
-        // A copied offset is a new body, and without a combination it touches no other body. A
-        // result that is asked to close can be a solid of the finished part.
+        // A copied offset is a new body, and without a combination it touches no other body.
+        // One that is a solid only where its faces close must state that it is a body of its
+        // own. If it is a solid of the finished part, the rebuilt part lacks that body, and the
+        // comparison with the original finds it.
         Some("offset") => value.get("result").is_some_and(|result| {
+            let boolean = result.get("boolean").filter(|boolean| !boolean.is_null());
+            let new_body = boolean.is_some_and(|boolean| kind(boolean) == Some("new_body"));
+            let solid = result.get("solid").filter(|solid| !solid.is_null());
             kind(result) == Some("copy")
-                && result
-                    .get("boolean")
-                    .is_none_or(|boolean| boolean.is_null() || kind(boolean) == Some("new_body"))
-                && result
-                    .get("solid")
-                    .is_none_or(|solid| solid.is_null() || solid.as_str() == Some("sheet"))
+                && (boolean.is_none() || new_body)
+                && match solid.map(Value::as_str) {
+                    None | Some(Some("sheet")) => true,
+                    Some(Some("if_closed")) => new_body,
+                    Some(_) => false,
+                }
         }),
         Some("native") => value
             .get("native_options")
@@ -151,24 +156,31 @@ fn sketch_carriers<'p>(plan: &'p Plan) -> BTreeMap<&'p str, &'p str> {
     carriers
 }
 
+/// Whether the operation repeats construction steps and nothing else.
+fn repeats_only(operation: &Value, steps: &BTreeSet<&str>) -> bool {
+    kind(operation) == Some("pattern")
+        && super::body_targets::seeds(operation)
+            .is_some_and(|seeds| seeds.iter().all(|seed| steps.contains(seed.as_str())))
+}
+
 /// Finds the construction steps of the timeline and the later active steps that use one. A
+/// pattern or mirror of construction steps only is a construction step too. A
 /// construction step made from another one is left out as well, so it does not count as a use.
 pub(super) fn find(plan: &Plan, index: &states::StateIndex<'_>) -> Constructions {
-    let steps: BTreeSet<&str> = plan
-        .order
-        .members
-        .iter()
-        .filter(|id| !plan.order.refusals.contains_key(*id))
-        .filter(|id| {
-            plan.features.get(*id).is_some_and(|feature| {
-                feature
-                    .pointer("/definition/operation")
-                    .is_some_and(makes_construction_only)
-                    && stands_alone(feature)
-            })
-        })
-        .map(String::as_str)
-        .collect();
+    let mut steps: BTreeSet<&str> = BTreeSet::new();
+    for id in &plan.order.members {
+        let makes_only = plan.features.get(id).is_some_and(|feature| {
+            feature
+                .pointer("/definition/operation")
+                .is_some_and(|operation| {
+                    makes_construction_only(operation) || repeats_only(operation, &steps)
+                })
+                && stands_alone(feature)
+        });
+        if makes_only && !plan.order.refusals.contains_key(id) {
+            steps.insert(id);
+        }
+    }
     if steps.is_empty() {
         return Constructions::default();
     }

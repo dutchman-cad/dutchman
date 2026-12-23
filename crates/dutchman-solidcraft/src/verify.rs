@@ -806,6 +806,21 @@ pub enum VersionGate {
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
     MeasuredSplit,
+    /// A hole to both sides of its sketch plane, written as two holes with the sketch-point side
+    /// control. New work, so it starts at the oldest release of the support window.
+    HoleBothSides,
+    /// A mirrored part copy: the linked body, a Mirror that names its copy, and a Remove of the
+    /// unmirrored body. The gate starts at the default target, which is inside the support
+    /// window.
+    MirroredPartCopy,
+    /// Lofts of a thin wall between two open sections, written as a loft between two closed
+    /// section sketches. New work, so it starts at the default target, inside the support
+    /// window; older targets keep the original geometry.
+    ThinLoft,
+    /// Extrude From and To Object on construction planes at a slant to the sketch. SolidCraft has
+    /// had them since 0.52.0; the gate starts at the default target, which is inside the support
+    /// window.
+    SlantedPlaneExtent,
 }
 
 impl VersionGate {
@@ -843,8 +858,12 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin => SolidCraftVersion::V0_60_0,
-            Self::MeasuredSplit => SolidCraftVersion::V0_60_0,
+            Self::CornerJoin
+            | Self::MeasuredSplit
+            | Self::HoleBothSides
+            | Self::MirroredPartCopy
+            | Self::ThinLoft
+            | Self::SlantedPlaneExtent => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -7561,6 +7580,14 @@ pub(crate) fn outside_contained(
     }
     if targets.is_none() && bodies.len() > 1 && bounds.get("open_side").is_some() {
         return Err(OPEN_CUT_TARGET.to_owned());
+    }
+    // A revolved region is measured around its axis.
+    if let Some(axis) = bounds.get("axis") {
+        return match crate::history::revolved_region_contains(axis, bodies) {
+            Some(true) => Ok(()),
+            Some(false) => Err(OUTSIDE_TOO_SMALL.to_owned()),
+            None => Err(unmeasured.to_owned()),
+        };
     }
     let vector = |key: &str| -> Result<[f64; 3], String> {
         serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)

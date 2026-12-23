@@ -49,7 +49,7 @@ fn operand_with(doc: &Value, own: &[String]) -> Result<Value, String> {
         consumer: 2,
     };
     let op = &design["features"][2]["definition"]["operation"]["value"];
-    normalize(op, &selections)
+    normalize(op, &selections, &Binder::new(design))
 }
 
 #[test]
@@ -525,4 +525,70 @@ fn controls_that_state_the_plain_loft_are_accepted() {
 fn a_loft_along_a_spine_is_refused() {
     let refusal = with("/spine", json!({"kind":"computed"})).unwrap_err();
     assert!(refusal.contains("spine control"), "{refusal}");
+}
+
+/// The thin wall the source states, in place of the solid body of `document`.
+fn thin(body: Value) -> Result<Value, String> {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"] = body;
+    let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(
+        doc["design"]["features"][2]["definition"]["operation"]["value"].clone(),
+    )
+    .unwrap();
+    operand(&doc)
+}
+
+fn length(value: f64) -> Value {
+    json!({"kind":"literal","value":value})
+}
+
+fn one_side(side: &str) -> Value {
+    json!({"kind":"one_side","value":{"value":length(2.0),"side":{"kind":side}}})
+}
+
+#[test]
+fn a_thin_loft_keeps_its_wall() {
+    for (corners, radius) in [
+        (json!({"kind":"round","value":length(1.5)}), 1.5),
+        (json!({"kind":"sharp"}), 0.0),
+    ] {
+        for side in ["left", "right"] {
+            let row = thin(
+                json!({"kind":"thin","thickness":one_side(side),"corner_round":corners.clone()}),
+            )
+            .unwrap();
+            assert_eq!(row["solid"], true);
+            assert_eq!(row["op"], "new_body");
+            assert_eq!(
+                row["wall"],
+                json!({"thickness":2.0,"side":side,"inside_radius":radius})
+            );
+        }
+    }
+    // Unstated corners stay unstated, and a solid loft has no wall.
+    let row = thin(json!({"kind":"thin","thickness":one_side("left")})).unwrap();
+    assert_eq!(row["wall"], json!({"thickness":2.0,"side":"left"}));
+    assert!(operand(&document()).unwrap().get("wall").is_none());
+}
+
+#[test]
+fn a_thin_loft_without_one_stated_side_is_refused() {
+    for (thickness, reason) in [
+        (
+            json!({"kind":"symmetric","value":length(2.0)}),
+            "on both sides of the sections",
+        ),
+        (one_side("inside"), "not the left or right"),
+        (
+            json!({"kind":"one_side","value":{"value":length(2.0)}}),
+            "side of the thin loft's wall is not stated",
+        ),
+        (
+            json!({"kind":"one_side","value":{"side":{"kind":"left"}}}),
+            "wall thickness is not stated",
+        ),
+    ] {
+        let error = thin(json!({"kind":"thin","thickness":thickness})).unwrap_err();
+        assert!(error.contains(reason), "{reason}: {error}");
+    }
 }

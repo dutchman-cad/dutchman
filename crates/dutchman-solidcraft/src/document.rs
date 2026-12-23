@@ -689,6 +689,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -837,6 +838,9 @@ mod history_tests {
             reapplied: 0,
             total: 2,
             blends: Vec::new(),
+            next_ends: Default::default(),
+            next_groups: Default::default(),
+            hole_sides: Default::default(),
             hidden: Vec::new(),
             shown: Vec::new(),
             hides_absorbed: false,
