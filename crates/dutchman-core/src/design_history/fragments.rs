@@ -684,6 +684,111 @@ struct Uses {
     duplicates: usize,
 }
 
+/// Where the other curves cut `c`, the curve named `id`, as sorted parameters of `c`.
+fn cuts(id: &str, c: Curve, curves: &BTreeMap<String, Curve>) -> Result<Vec<f64>, String> {
+    let (a, b) = c.bounds();
+    let mut cuts = Vec::new();
+    for (other, d) in curves {
+        if other == id || c.same_carrier(*d) {
+            continue;
+        }
+        let points = match c.cut_ends(*d) {
+            Some(ends) => ends,
+            None => intersections(c, *d)?
+                .into_iter()
+                .filter(|p| d.parameter(*p).is_some())
+                .collect(),
+        };
+        for p in points {
+            if let Some(t) = c.parameter(p) {
+                // A cut at the seam of a closed curve is its origin,
+                // never the end of a full turn.
+                if c.closed() {
+                    cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
+                } else if t > a + EPS && t < b - EPS {
+                    cuts.push(t)
+                }
+            }
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|x, y| near(c.at(*x), c.at(*y)));
+    Ok(cuts)
+}
+
+/// The outline around whole curves that form several closed rings crossing each other, as the
+/// pieces of each ring that lie outside every other ring. It proves that the regions the curves
+/// make fill this outline: each ring alone is simple, each has a piece on the outline (so none
+/// lies inside the others), and the outline is one loop (so nothing between the rings is
+/// enclosed without being inside one). `geometries` holds the boundary's own curves only.
+pub(super) fn crossed_outline(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+) -> Result<Value, String> {
+    const MAX_PIECES: usize = 4096;
+    let read = uses(boundary, geometries)?;
+    if read.duplicates > 0 {
+        return Err("a curve is stated twice".into());
+    }
+    let rings = separate::rings(&read.rows, &read.spans)
+        .ok_or("the curves are not several closed rings")?;
+    separate::simple(&rings)?;
+    let curves: BTreeMap<String, Curve> = read
+        .rows
+        .iter()
+        .zip(&read.spans)
+        .filter_map(|((row, _, _), (carrier, _))| Some((text(row, "entity")?.to_owned(), *carrier)))
+        .collect();
+    let mut outline = Vec::new();
+    let mut pieces = 0usize;
+    for (index, ring) in rings.iter().enumerate() {
+        let before = outline.len();
+        for id in ring.iter().filter_map(|piece| text(&piece.row, "entity")) {
+            let curve = *curves.get(id).ok_or("a ring curve is not stated")?;
+            let mut ends = cuts(id, curve, &curves)?;
+            let (start, end) = curve.bounds();
+            if curve.closed() {
+                let first = ends.first().copied();
+                if first.is_none() {
+                    ends.push(start);
+                }
+                ends.push(first.unwrap_or(start) + TAU);
+            } else {
+                ends.insert(0, start);
+                ends.push(end);
+            }
+            let count = ends.len() - 1;
+            pieces += count;
+            if pieces > MAX_PIECES {
+                return Err("the rings cross too often to compare".into());
+            }
+            for (k, (a, b)) in ends.iter().zip(ends.iter().skip(1)).enumerate() {
+                let middle = curve.at((a + b) / 2.);
+                let mut outside = true;
+                for (other, ring) in rings.iter().enumerate() {
+                    if other != index
+                        && separate::surrounds(ring, middle)
+                            .ok_or("whether a piece lies inside another ring is not proved")?
+                    {
+                        outside = false;
+                        break;
+                    }
+                }
+                if outside {
+                    outline.push(json!({"entity":id,"fragment":{"index":k,"count":count}}));
+                }
+            }
+        }
+        if outline.len() == before {
+            return Err("one ring lies inside the others".into());
+        }
+    }
+    match loops(&json!(outline), geometries)? {
+        Loops::One(ring) => Ok(ring),
+        _ => Err("the rings do not have one outline".into()),
+    }
+}
+
 fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, String> {
     let edges = boundary
         .as_array()
@@ -740,32 +845,7 @@ fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, 
             if let Some(ends) = f.get("ends") {
                 (a, b) = stated_span(c, ends)?;
             } else {
-                let mut cuts = Vec::new();
-                for (other, d) in &curves {
-                    if other == id || c.same_carrier(*d) {
-                        continue;
-                    }
-                    let points = match c.cut_ends(*d) {
-                        Some(ends) => ends,
-                        None => intersections(c, *d)?
-                            .into_iter()
-                            .filter(|p| d.parameter(*p).is_some())
-                            .collect(),
-                    };
-                    for p in points {
-                        if let Some(t) = c.parameter(p) {
-                            // A cut at the seam of a closed curve is its origin,
-                            // never the end of a full turn.
-                            if c.closed() {
-                                cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
-                            } else if t > a + EPS && t < b - EPS {
-                                cuts.push(t)
-                            }
-                        }
-                    }
-                }
-                cuts.sort_by(f64::total_cmp);
-                cuts.dedup_by(|x, y| near(c.at(*x), c.at(*y)));
+                let mut cuts = cuts(id, c, &curves)?;
                 // A single explicit fragment of an unsplit closed carrier starts at
                 // its own parameter origin. Intersected carriers still need cut proof.
                 if c.closed() && n == 1 && cuts.is_empty() {
@@ -1506,6 +1586,28 @@ mod ellipse_tests {
         assert!(check(vec![line((0., 0.), (9., 0.)), line((9., 0.), (0., 0.))]).is_err());
         assert!(check(vec![line((1., 1.), (1., 1.))]).is_err());
     }
+    #[test]
+    fn crossed_rings_have_one_outline_of_their_outer_pieces() {
+        // Radius 5 and centers 6 apart: the circles cross at u = 3, v = 4 and -4.
+        let round = |u: f64| json!({"kind":"circle","center":{"u":u,"v":0.},"radius":5.});
+        let curves = BTreeMap::from([("a".to_owned(), round(0.)), ("b".to_owned(), round(6.))]);
+        let boundary = json!([{"entity":"a"},{"entity":"b"}]);
+        let outline = crossed_outline(&boundary, &curves).unwrap();
+        let pieces = outline.as_array().unwrap();
+        assert_eq!(pieces.len(), 2);
+        // The longer arc of each circle is on the outline. Half the shorter one is atan(4 / 3).
+        for piece in pieces {
+            let range = [0usize, 1].map(|end| piece["interval"][end].as_f64().unwrap());
+            assert!((range[1] - range[0] - (TAU - 2. * 4f64.atan2(3.))).abs() < 1e-9);
+        }
+        // Apart, touching, and one inside the other.
+        for (u, radius) in [(20., 5.), (10., 5.), (1., 2.)] {
+            let other = json!({"kind":"circle","center":{"u":u,"v":0.},"radius":radius});
+            let curves = BTreeMap::from([("a".to_owned(), round(0.)), ("b".to_owned(), other)]);
+            assert!(crossed_outline(&boundary, &curves).is_err(), "{u}");
+        }
+    }
+
     #[test]
     fn unproved_ellipse_intersections_are_refused() {
         let a = Curve::read(&ellipse(0., None)).unwrap();
