@@ -287,7 +287,7 @@ If one part alone is too large, simplify it in the source application and conver
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. Dutchman targets SolidCraft 0.69 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target. Partial histories with independent roots require SolidCraft 0.60 or newer to preserve imported body names. Blind holes starting on a datum require 0.60 or newer to preserve their end positions; older targets retain the original geometry with a named reason.
+converted history. Dutchman targets SolidCraft 0.69 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target. Partial histories with independent roots require SolidCraft 0.69 or newer to preserve imported body names. Blind holes starting on a datum require 0.60 or newer to preserve their end positions; older targets retain the original geometry with a named reason.
 
 
 ## Your first conversion
@@ -665,7 +665,7 @@ the split: their count, volumes, areas, boxes, and centers. When no later featur
 geometry and the file records no such state, the final solids are compared instead. Exactly
 one result must match; an Info note then says the options were not read. Without a recorded
 state, with no match or several, or with `--no-verify`, the split is refused and conversion
-keeps the original geometry. This needs SolidCraft 0.60 or newer; older targets keep the original
+keeps the original geometry. This needs SolidCraft 0.69 or newer; older targets keep the original
 geometry with a named version reason.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
@@ -1899,7 +1899,7 @@ loop list (at most three loops). Only a unique complete-shape match replaces the
 face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
 measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
 `history/profile-selection-confirmed`. On
-SolidCraft 0.60 and newer a face profile can also start at another face and end
+SolidCraft 0.69 and newer a face profile can also start at another face and end
 at a face or a parallel work plane. Older targets keep the original geometry
 and report `history/face-extrude-object`. So does an object end after a starting
 face with an offset.

@@ -22,7 +22,7 @@ pub(in super::super) fn with_sketch(ctx: &mut Context, height: f64, points: &[[f
     let frame = ([0.0, 0.0, height], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
     let (_, mapped) = synthesized(7, "Points", frame, &entities).unwrap();
     ctx.sketches.insert("s".to_owned(), mapped);
-    ctx.target_version = "0.60.0".parse().unwrap();
+    ctx.target_version = "0.69.0".parse().unwrap();
 }
 
 /// A through-all hole of radius 2 to both sides, whose stated side is down.
@@ -161,7 +161,7 @@ fn what_both_sides_cannot_state_is_refused_with_a_reason() {
     with_sketch(&mut ctx, 5.0, &TWO);
     ctx.target_version = "0.54.0".parse().unwrap();
     let old = map(&feature(), &both(|_| {}), &mut ctx, &mut Report::default()).unwrap_err();
-    assert!(old.contains("0.60"), "{old}");
+    assert!(old.contains("0.69"), "{old}");
 }
 
 /// One solid with a whole cylindrical wall of radius 2 at each point of `walls`, from its first

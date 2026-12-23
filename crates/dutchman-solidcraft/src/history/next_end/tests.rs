@@ -72,10 +72,10 @@ fn a_join_to_the_next_face_names_why_it_never_runs_through_all() {
 fn an_older_target_names_the_release_it_needs() {
     let model = json!({});
     let mut ctx = Context::testing(&model);
-    ctx.target_version = "0.59.0".parse().unwrap();
+    ctx.target_version = "0.68.0".parse().unwrap();
     let feature = json!({"id": "cut"});
     let why = as_through_all(&feature, &one_sided("cut"), &ctx).unwrap_err();
-    assert!(why.contains("requires SolidCraft 0.60"), "{why}");
+    assert!(why.contains("requires SolidCraft 0.69"), "{why}");
 }
 
 fn row(kind: &str) -> FeatureOutcome {

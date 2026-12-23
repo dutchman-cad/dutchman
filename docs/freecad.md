@@ -219,7 +219,7 @@ geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
 Spreadsheet parameters follow the usual expression/value fallback. Conical helices are not
 supported yet: SolidCraft's sketch-profile coil has no cone angle or radial growth. Flat
-spirals map to sweeps on SolidCraft 0.60 or newer; see [history.md](history.md). Replay verification still applies, including fallback when a profile or
+spirals map to sweeps on SolidCraft 0.69 or newer; see [history.md](history.md). Replay verification still applies, including fallback when a profile or
 Boolean operation cannot rebuild.
 
 ## Periodic sketch B-splines

@@ -35,7 +35,7 @@ no stored body between the steps. Dutchman follows those bodies through the time
 
 - When the list names every body before the step, the step is written without a list.
 - When it names only some of them, an extrude or a sweep is written with the names of those
-  bodies. This needs SolidCraft 0.60 or newer. Other steps with such a list stop the history,
+  bodies. This needs SolidCraft 0.69 or newer. Other steps with such a list stop the history,
   and so do open profile and outside cuts.
 - A body that a later step joined to another one is followed to the joined body. Choosing the
   joined body beside a third one is not supported yet.
@@ -93,7 +93,7 @@ subset is imported.
     drill points on plain drilled holes, and on counterbores and countersinks for SolidCraft
     0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
     when that face contains the hole's boundary and placements;
-    a hole that names only some of the bodies, on SolidCraft 0.60 or newer;
+    a hole that names only some of the bodies, on SolidCraft 0.69 or newer;
   - sweeps, lofts, and coils; a coil of hollow round section that makes a new body becomes two
     features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer;
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
@@ -369,7 +369,7 @@ An extrusion or revolution whose target names a feature that made several bodies
 source's stored states show it changed, when they are as many as its targets and each target names
 the feature of a different one. A body that appears or vanishes across the step, or a missing
 stored state, stops the history there. When the step changed only some of the bodies, it is written
-with a target list (SolidCraft 0.60 or newer).
+with a target list (SolidCraft 0.69 or newer).
 
 Sketch entity distances carry line lengths, point pairs, point-to-line distances, and
 spacing between parallel lines (a parallel relation plus a point-to-line dimension).
@@ -552,7 +552,7 @@ curvature-continuous and weighted fillets that stop the history carry the Degrad
 
 Solid Edge stores every edge a round or chamfer takes. When SolidCraft refuses such a blend
 because its tangent chains reach past those edges, the blend is tried again with only its listed
-edges (`tangent_chain: false`, targets 0.60 or newer) and reported with the Degraded loss
+edges (`tangent_chain: false`, targets 0.69 or newer) and reported with the Degraded loss
 `history/blend-listed-edges`. This needs more than one edge, and does not apply to a
 variable-radius fillet.
 
@@ -652,7 +652,7 @@ its wires; one given by native selection records is reported and keeps the origi
 
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
 sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
-may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.60
+may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.69
 or newer. Guide rails, surface sweeps, and 3D sketches across several sketches keep the original geometry.
 Taper, explicit right or round corners,
 changing sections, tangent-path extension, and post-sweep simplification keep the original
@@ -835,7 +835,7 @@ change both sketches to edit the wall; they don't follow later edits of the sour
 Sections can have any number of corners up to 50 lines, but both need the same number, lie in
 parallel planes, and run in the same directions line by line. Other thin lofts keep the original
 geometry with the reason. The thickness is laid out in the section planes, so the rebuilt body must
-match the original; without that check the original stays visible. This needs SolidCraft 0.60 or
+match the original; without that check the original stays visible. This needs SolidCraft 0.69 or
 newer.
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
 and text without solved outlines still prevent history replay.
@@ -870,7 +870,7 @@ source stores with the pick, as Solid Edge does. Each edge must be exactly one w
 of the rebuilt sheet, and a flange found by stored end points must also rebuild the original
 shape. Fixed heights, angles between zero and 180 degrees, material-inside bend placement, material-outside
 bend placement, and positive bend radii map. Material outside means that the wall's inner face
-is at the selected edge. It needs SolidCraft 0.60 or newer; older targets keep the geometry and
+is at the selected edge. It needs SolidCraft 0.69 or newer; older targets keep the geometry and
 report the reason, because their other placements put the wall somewhere else. SolidCraft
 measures a flange height from where the outer faces meet, so a height measured from the inner
 faces is written as the equal outer height, without a link to its parameter. A stated K-factor
@@ -914,7 +914,7 @@ with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of
 with SolidCraft's own bend radius in its rule.
 
 A wall FreeCAD's sheet metal add-on made stands on an ordinary pad. When cadmpeg states such a
-wall as a flange and the target is SolidCraft 0.60 or newer, the pad is written as a base flange
+wall as a flange and the target is SolidCraft 0.69 or newer, the pad is written as a base flange
 with the same profile and thickness, and the wall as an edge flange on it. This happens only when
 the pad is the one body so far, a plain rectangle with a one-way fixed or parameter-driven depth,
 and the wall's edge is proven to lie between its cap and its side. A pad depth driven by a
@@ -925,7 +925,7 @@ than the relief, and gaps on several edges are not supported yet. Walls mitered 
 numbers in the sheet's rule, and the report says so.
 
 A symmetric
-width is one sweep to both sides of the profile, on SolidCraft 0.60.0 or newer. A width that differs
+width is one sweep to both sides of the profile, on SolidCraft 0.69.0 or newer. A width that differs
 to each side is one sweep from a copy of the profile at the far side; editing the original profile
 sketch doesn't change the copy, and such a flange stays editable only when it rebuilds the
 original shape. When the file states no thickness side, or no side of the profile for it, the
@@ -933,7 +933,7 @@ flange keeps the geometry and reports why; a source side code alone is not read.
 A through-all cut can follow a contour flange when that flange made the only body so far.
 
 A contour flange attached to edges of a base sheet becomes one SolidCraft edge flange for each bend
-of its profile, on SolidCraft 0.60.0 or newer: the first on the picked edges, each next one on the end of
+of its profile, on SolidCraft 0.69.0 or newer: the first on the picked edges, each next one on the end of
 the flange before it. The profile must be straight lines that start at an end of the first edge,
 square to it, and the flange must run along the whole of each edge, all on one face of the sheet. It bends
 with its own inside radius and unfolds by the rule of the sheet. The rebuilt shape must match the
@@ -1430,9 +1430,10 @@ earlier versions, with large sketches, as not opening in 0.70.0
 
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed
-SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. Two
+SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. Some
 features differ between those targets: extrusions ending at an offset of a curved face stay
-editable from 0.65, and fillets with a different size on each face from 0.68.
+editable from 0.65, fillets with a different size on each face from 0.68, and the history steps
+added since 0.60 left the window from 0.69.
 
 Through-next profile bounds can use stored spline control points when the knot domain is resolved and every rational weight is positive. Projected curves and text without resolved bounded geometry remain unsupported. Existing profile enclosures and next-face proofs are preserved.
 
@@ -1474,7 +1475,7 @@ on a construction plane, and an extrusion between two planes, one or both at a s
 From Object and To Object. The two planes can meet at the edge of the profile. These are not
 rebuilt: planes that cross over the profile, a plane that runs almost along the extrusion, a
 taper, a start away from the sketch, and thin, surface, or face-profile extrusions. SolidCraft
-0.60 or newer is needed.
+0.69 or newer is needed.
 
 ### Cuts to the next face
 
@@ -1495,7 +1496,7 @@ This applies to a cut on one side only, over one sketch or several.
 The history stops at the cut, with the reason, when nothing proves it: other material lies behind
 the first face, To Next can't be built there, or nothing can be compared. A join to the next face without a stored body before it is never written
 as through all, because it would add material past that face. Targets older than
-SolidCraft 0.60 keep the original geometry at such a cut.
+SolidCraft 0.69 keep the original geometry at such a cut.
 
 ### Profiles from several whole sketches
 
@@ -1554,7 +1555,7 @@ that wall. The sketch that holds a hole's places stays before the hole when the 
 at a later step.
 
 A hole that drills to both sides of its sketch plane becomes two holes at the same points, one
-for each side, for SolidCraft 0.60 and newer. The side that the source states keeps the
+for each side, for SolidCraft 0.69 and newer. The side that the source states keeps the
 counterbore, countersink, or thread; the other side is a plain bore. A pattern or a mirror of
 the hole repeats both. SolidCraft picks the side of a hole at sketch points itself, so
 Dutchman replays the two holes and turns one when it drilled the wrong side. A counterbore or
@@ -1671,7 +1672,7 @@ later changes to that taper parameter do not carry over. Non-zero taper, unread
 angles and growth taper remain unsupported.
 
 Flat spirals that state pitch and turns map to an editable equation-curve sweep on
-SolidCraft 0.60 and newer. Pitch and turns retain their feature parameter bindings. The
+SolidCraft 0.69 and newer. Pitch and turns retain their feature parameter bindings. The
 section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
 Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
 axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
@@ -1720,7 +1721,7 @@ edges takes all of them only when they cover it exactly on one body, with no gap
 overlap or run past its ends.
 
 Extrude and revolve joins, cuts, and intersections can name a strict subset of their
-input bodies on SolidCraft 0.60 and newer. Each selected body must resolve through the
+input bodies on SolidCraft 0.69 and newer. Each selected body must resolve through the
 shared input-state proof to an earlier named replay body. A state that holds bodies by
 the ids earlier features output them under is matched by id. Missing or ambiguous input
 states and unresolved body names stop the history with a reason; older targets keep

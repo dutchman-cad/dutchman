@@ -3094,7 +3094,7 @@ impl SolidCraftWriter {
         // The pairing moves a volume and nothing else a check reads. Releases before this one
         // have not been measured with the spline section.
         if matches!(&outcome, verify::Outcome::Differs(why) if volume_differs(why))
-            && self.resolved_version() >= SolidCraftVersion::V0_60_0
+            && self.resolved_version() >= SolidCraftVersion::V0_69_0
         {
             let lofts = history::spline_loft::circle_lofts(history, model);
             if let Some((splined, notes)) = history::spline_loft::as_splines(history, &lofts) {
@@ -3151,7 +3151,7 @@ impl SolidCraftWriter {
             .source
             .as_ref()
             .is_some_and(|source| source.format() == "solidedge");
-        if !solid_edge || self.resolved_version() < SolidCraftVersion::V0_60_0 {
+        if !solid_edge || self.resolved_version() < SolidCraftVersion::V0_69_0 {
             return None;
         }
         let at = history::blend_listed_edges(features, why)?;

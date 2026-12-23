@@ -719,7 +719,7 @@ is currently 0.61–0.70; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 sweeps report the missing SolidCraft cone-angle/radial-growth option. Flat spirals map to
-equation-curve sweeps on SolidCraft 0.60 or newer.
+equation-curve sweeps on SolidCraft 0.69 or newer.
 
 Hole history keeps chamfered entries and tapped holes (the bore and an ISO metric thread
 label); thread details it can't keep are `Degraded` losses. Unsupported hole forms,
@@ -1773,7 +1773,7 @@ that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. On
-SolidCraft 0.60 and newer a face profile can also start at another face and end
+SolidCraft 0.69 and newer a face profile can also start at another face and end
 at a face or a parallel work plane. Older targets keep the original geometry
 and report `history/face-extrude-object`. So does an object end after a starting
 face with an offset.

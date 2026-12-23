@@ -747,7 +747,7 @@ pub(super) fn mirror(
         None
     };
     let names = names.or_else(|| {
-        (ctx.target_version >= crate::SolidCraftVersion::V0_60_0
+        (ctx.target_version >= crate::SolidCraftVersion::V0_69_0
             && !combine
             && bodies.len() == 1
             && source
@@ -796,7 +796,7 @@ pub(super) fn replace_with_mirror(
 ) -> Result<[Value; 2], String> {
     if !crate::VersionGate::MirroredPartCopy.supported(ctx.target_version) {
         return Err(format!(
-            "a mirrored part copy needs SolidCraft 0.60 or newer (target {})",
+            "a mirrored part copy needs SolidCraft 0.69 or newer (target {})",
             ctx.target_version.minor()
         ));
     }
@@ -1628,8 +1628,8 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         None => None,
         Some(kept) if kept.get("kind").and_then(Value::as_str) == Some("all") => None,
         Some(kept) if kept.get("kind").and_then(Value::as_str) == Some("side") => {
-            if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-                return Err("keeping one split side needs SolidCraft 0.60 or newer".into());
+            if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+                return Err("keeping one split side needs SolidCraft 0.69 or newer".into());
             }
             let flag = kept
                 .pointer("/value/side/value")
@@ -2692,5 +2692,30 @@ mod kept_split_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn keeping_one_split_side_needs_069() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.68.0".parse().unwrap();
+        ctx.named_bodies.push(("input".into(), "Block".into()));
+        ctx.planes.insert(
+            "datum".into(),
+            super::super::datum::Frame {
+                origin: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        let why = split(
+            &json!({"id":"split","outputs":["result"]}),
+            &json!({"targets":{"kind":"bodies","value":["input"]},
+                "tool":{"kind":"plane","value":{"plane":"datum"}},
+                "kept":{"kind":"side","value":{"side":{"kind":"literal","value":true}}}}),
+            &mut ctx,
+        )
+        .unwrap_err();
+        assert!(why.contains("needs SolidCraft 0.69 or newer"), "{why}");
     }
 }

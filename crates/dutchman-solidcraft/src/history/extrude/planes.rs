@@ -86,7 +86,7 @@ pub(super) fn extent(
         );
     }
     if !crate::VersionGate::SlantedPlaneExtent.supported(target) {
-        return Err("an extrude to a plane at a slant to its sketch needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".to_owned());
+        return Err("an extrude to a plane at a slant to its sketch needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable".to_owned());
     }
     let samples = samples()
         .filter(|samples| !samples.is_empty())

@@ -291,7 +291,7 @@ for a square, for example.
 This applies to a solid loft with two sections and no rails, from a regular polygon to a circle
 centered on it in a parallel plane. Other polygons, such as a rectangle that is not a square,
 and circles off the center keep the circle without a note: which circle points Inventor matches
-their corners to is not established. Targets older than SolidCraft 0.60 keep the circle.
+their corners to is not established. Targets older than SolidCraft 0.69 keep the circle.
 
 The second try runs only when the whole history is rebuilt. A design with a later step that is
 not supported keeps the circle. A design's lofts of this kind are changed together.
@@ -365,7 +365,7 @@ and picks other than explicit bodies remain refused with separate reasons, excep
 pick with a resolved body is accepted when the sweep's own stored input state holds that body. Cached
 rule results do not prove which bodies a replay should select. A target body must
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
-explicit solid targets require SolidCraft 0.60 or newer. Replay and verification
+explicit solid targets require SolidCraft 0.69 or newer. Replay and verification
 checks continue to apply.
 
 Shell projection keeps resolved uniform wall thickness and its stated side. Face
@@ -399,7 +399,7 @@ stored state after that feature must hold exactly one new body, and the input of
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
 bodies as well, an extrusion or a hole on only some of them stays refused. A sweep, a helical
-sweep, a coil, and a solid primitive keep the list on SolidCraft 0.60 and newer. A Boolean or hole
+sweep, a coil, and a solid primitive keep the list on SolidCraft 0.69 and newer. A Boolean or hole
 features whose bodies cannot be told apart still maps when the names account for every input body
 (docs/history.md).
 
@@ -415,7 +415,7 @@ later changes to that taper parameter do not carry over. Non-zero taper, unread
 angles and growth taper remain unsupported.
 
 Flat spirals that state pitch and turns map to an editable equation-curve sweep on
-SolidCraft 0.60 and newer. Pitch and turns retain their feature parameter bindings. The
+SolidCraft 0.69 and newer. Pitch and turns retain their feature parameter bindings. The
 section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
 Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
 axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within

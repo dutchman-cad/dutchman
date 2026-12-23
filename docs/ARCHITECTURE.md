@@ -395,7 +395,7 @@ to one, as solids or, short of a full turn, as surfaces; one-sided partial solid
 follow the oriented CADIR axis when bounds on the selected lines, circles, ellipses, or whole
 arc carriers prove the profile lies on one side of it, and unequal partial two-sided solid
 revolves do the same under the same proof (`angle` toward the sketch normal, `angle2` away from
-it; SolidCraft 0.60.0 and newer). SolidCraft 0.18.2 and 0.26.0 both
+it; SolidCraft 0.69.0 and newer). SolidCraft 0.18.2 and 0.26.0 both
 sweep toward the sketch normal for a positive angle, independently of the axis direction;
 the writer signs the angle to preserve the source's right-hand sweep. Unproven sides remain
 blockers;
@@ -412,7 +412,7 @@ binormal, optionally twisted up to four turns and scaled at the end by 0.01–10
 one rail without other orientation, twist, or scale options; a whole-sketch path or rail maps
 when it has a single non-construction curve; taper, explicit corner transitions, changing
 sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, traveling up or down it, of round or square section,
-turning either way (tapered coils and triangular sections are not mapped; flat spiral sketch sections map to sweeps on SolidCraft 0.60 and newer);
+turning either way (tapered coils and triangular sections are not mapped; flat spiral sketch sections map to sweeps on SolidCraft 0.69 and newer);
 a new-body coil of hollow round section (a tube) as an outer coil and a coil of the inner
 diameter along the same center line, cut from that body only, on SolidCraft 0.60 and newer (one
 that joins, cuts, or intersects a body, or that a pattern repeats, is not mapped);
@@ -570,7 +570,7 @@ part of the rebuilt one. A side that already has a flange, the end of an oblique
 flange, and other input bodies are refused. Fixed
 outer-face heights, full-edge widths, material-inside placement, material-outside placement, angles, and
 bend radii map. Material outside is SolidCraft's `material_outside` (the inner faces meet at the
-edge), not its `outside` (the bend starts at the edge), and needs a 0.60 or newer target.
+edge), not its `outside` (the bend starts at the edge), and needs a 0.69 or newer target.
 A plain FreeCAD pad under a wall is replaced by a base sheet only after the wall on it is proven.
 Hems are refused because their developed lengths cannot be passed as SolidCraft outer-face lengths,
 and rolled, teardrop, and unresolved hems have no SolidCraft form.

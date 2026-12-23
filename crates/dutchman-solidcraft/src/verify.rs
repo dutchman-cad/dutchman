@@ -814,13 +814,13 @@ pub enum VersionGate {
     MeasuredSplit,
     /// Body splits of Onshape sources: by a plane or by swept sketch curves, with the pieces
     /// the source discards removed. SolidCraft has had both features longer; the gate starts at
-    /// the oldest release of the support window.
+    /// the default target, which is inside the support window.
     PartSplit,
-    /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has it in the oldest
-    /// supported release; older targets keep the original geometry.
+    /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has had it longer; the
+    /// gate starts at the default target, and older targets keep the original geometry.
     SheetFold,
     /// A hole to both sides of its sketch plane, written as two holes with the sketch-point side
-    /// control. New work, so it starts at the oldest release of the support window.
+    /// control. New work, so it starts at the default target, inside the support window.
     HoleBothSides,
     /// A mirrored part copy: the linked body, a Mirror that names its copy, and a Remove of the
     /// unmirrored body. The gate starts at the default target, which is inside the support
@@ -869,7 +869,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
-            Self::SignedRevolve | Self::UnequalRevolve => SolidCraftVersion::V0_60_0,
+            Self::SignedRevolve => SolidCraftVersion::V0_60_0,
             Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
@@ -880,7 +880,9 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin
+            Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::HollowCoil => SolidCraftVersion::V0_60_0,
+            Self::UnequalRevolve
             | Self::CrossSketchPath
             | Self::StoredBodyTargets
             | Self::MeasuredSplit
@@ -890,8 +892,7 @@ impl VersionGate {
             | Self::MirroredPartCopy
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
-            | Self::FlangeMaterialOutside
-            | Self::HollowCoil => SolidCraftVersion::V0_60_0,
+            | Self::FlangeMaterialOutside => SolidCraftVersion::V0_69_0,
         }
     }
 
@@ -7508,6 +7509,27 @@ mod version_tests {
         }
         assert_eq!(target.extension(), previous.extension());
         assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn history_added_after_060_left_the_window_starts_at_069() {
+        let older: SolidCraftVersion = "0.68.9".parse().unwrap();
+        for gate in [
+            VersionGate::UnequalRevolve,
+            VersionGate::CrossSketchPath,
+            VersionGate::StoredBodyTargets,
+            VersionGate::MeasuredSplit,
+            VersionGate::PartSplit,
+            VersionGate::SheetFold,
+            VersionGate::HoleBothSides,
+            VersionGate::MirroredPartCopy,
+            VersionGate::ThinLoft,
+            VersionGate::SlantedPlaneExtent,
+            VersionGate::FlangeMaterialOutside,
+        ] {
+            assert!(!gate.supported(older));
+            assert!(gate.supported(SolidCraftVersion::V0_69_0));
+        }
     }
 
     #[test]

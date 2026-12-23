@@ -74,9 +74,9 @@ pub(super) fn boolean_targets(
         return Ok(None);
     };
     const REASON: &str = "a Boolean targeting only some input bodies is not supported yet";
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
         return Err(format!(
-            "{REASON} before SolidCraft 0.60.0; choose a newer target"
+            "{REASON} before SolidCraft 0.69.0; choose a newer target"
         ));
     }
     if let Some(names) = held_names(feature, selection, ctx) {
@@ -437,7 +437,7 @@ fn map_ends(
             definition.pointer("/start/kind").and_then(Value::as_str),
             None | Some("profile_plane" | "offset_profile_plane")
         )
-        && ctx.target_version >= crate::SolidCraftVersion::V0_60_0
+        && ctx.target_version >= crate::SolidCraftVersion::V0_69_0
     {
         let termination = definition.pointer("/extent/side/termination");
         if let Some(termination) = termination.filter(|t| {
@@ -640,8 +640,8 @@ fn map_ends(
                 .to_owned(),
         );
     }
-    if object_ends && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("an extrude of a face to or from an object is not mapped yet on this target; choose SolidCraft 0.60 or newer".to_owned());
+    if object_ends && ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("an extrude of a face to or from an object is not mapped yet on this target; choose SolidCraft 0.69 or newer".to_owned());
     }
     // The blind distance of the first side keeps the parameter that sets it, so editing the
     // parameter lengthens that side.
@@ -1052,7 +1052,7 @@ fn map_ends(
         {
             // A row that only names a target states no result, so it leaves nothing ambiguous.
             let results = ctx.arena("feature_result_topologies");
-            let sole_target = ctx.target_version >= crate::SolidCraftVersion::V0_60_0
+            let sole_target = ctx.target_version >= crate::SolidCraftVersion::V0_69_0
                 && results.iter().all(only_names_a_target)
                 && sole_unnamed_seed(preceding);
             if !sole_target {
@@ -1086,7 +1086,7 @@ fn map_ends(
             if targets.is_some()
                 && !crate::VersionGate::StoredBodyTargets.supported(ctx.target_version)
             {
-                return Err("an extrude that combines with only some bodies needs SolidCraft 0.60 or newer to name them; kept the final geometry".to_owned());
+                return Err("an extrude that combines with only some bodies needs SolidCraft 0.69 or newer to name them; kept the final geometry".to_owned());
             }
             // One Boolean has one target list: the typed one, else the projected one.
             match targets {
@@ -1446,8 +1446,8 @@ fn named_step_targets(
     let Some(selection) = definition.get("scoped_targets") else {
         return Ok(None);
     };
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("it changes only some of the bodies before it, which needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".into());
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("it changes only some of the bodies before it, which needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable".into());
     }
     if operation == "new_body" {
         return Err("a new body with target bodies is not supported yet".into());
@@ -2583,9 +2583,9 @@ fn plane_end(point: V3, offset: f64, ctx: &Context) -> Result<Side, String> {
     if !ctx.builds {
         return Ok(Side::ToPlane(point, offset));
     }
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
         return Err(
-            "a normal-offset plane extent requires SolidCraft 0.60 or newer; choose a newer target"
+            "a normal-offset plane extent requires SolidCraft 0.69 or newer; choose a newer target"
                 .into(),
         );
     }
@@ -2891,7 +2891,7 @@ mod tests {
         let model = json!({"feature_input_topologies":[
             {"id":"input","input_of":"consumer","bodies":held}]});
         let mut ctx = Context::testing(&model);
-        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         ctx.named_bodies.extend([
             (held[0].into(), "Body A".into()),
             (held[1].into(), "Body B".into()),
@@ -2920,7 +2920,7 @@ mod tests {
             "feature_input_topologies":[{"id":"input","input_of":"consumer",
                 "bodies":["test:brep:body#0",made[0],made[1]]}]});
         let mut ctx = Context::testing(&model);
-        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         ctx.named_bodies
             .push(("test:brep:body#0".into(), "Box".into()));
         for (feature, name) in [("lid", "Lid"), ("tool", "Body 1")] {
@@ -2950,7 +2950,7 @@ mod tests {
             {"id":"seed-b","ordinal":2,"outputs":["b"],"source_properties":{"affected_bodies":"2"}}],
             "feature_input_topologies":[{"id":"input","input_of":"consumer","bodies":["input:1","input:2"]}]});
         let mut ctx = Context::testing(&model);
-        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         ctx.named_bodies
             .extend([("a".into(), "Body A".into()), ("b".into(), "Body B".into())]);
         let feature = json!({"id":"consumer","ordinal":3});
@@ -2961,11 +2961,11 @@ mod tests {
                 Some(vec!["Body A".into()])
             );
             assert_eq!(ctx.named_bodies.len(), 2);
-            ctx.target_version = "0.59.0".parse().unwrap();
+            ctx.target_version = "0.68.0".parse().unwrap();
             assert!(boolean_targets(&feature, &definition, &ctx)
                 .unwrap_err()
-                .contains("before SolidCraft 0.60.0"));
-            ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+                .contains("before SolidCraft 0.69.0"));
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
             let mut unresolved = definition.clone();
             unresolved["targets"]["value"]["bodies"] = json!(["input:3"]);
             assert!(boolean_targets(&feature, &unresolved, &ctx)
@@ -4608,7 +4608,7 @@ mod open_cut_tests {
         let unnamed = cut(Some("third"), newest).unwrap_err();
         assert!(unnamed.contains("has not named"), "{unnamed}");
         let old = cut(Some("second"), crate::SolidCraftVersion::V0_45_0).unwrap_err();
-        assert!(old.contains("before SolidCraft 0.60.0"), "{old}");
+        assert!(old.contains("before SolidCraft 0.69.0"), "{old}");
     }
 
     #[test]
