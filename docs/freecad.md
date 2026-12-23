@@ -221,7 +221,8 @@ constraints to them. Each reference becomes one of two things:
 FreeCAD's *defining* external geometry can be part of a profile, and works the same way. Where
 a drawn curve ends on a defining edge without a coincidence constraint, nothing says the two stay
 together: the edge stays joined to the drawing, does not follow the model, and the report names
-it. Add the coincidence in FreeCAD to have it followed.
+it. Add the coincidence in FreeCAD to have it followed. Two defining edges that meet also stay
+together: unless both can follow the model, both are held.
 
 An edge is held, for example, when a feature between the referenced one and the sketch changed
 it (the sketch names `Pad.Edge7`, and a chamfer took that edge away), when its curve is of

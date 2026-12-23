@@ -221,6 +221,26 @@ def broken():
     return doc, cut
 
 
+def corner():
+    """A wedge cut whose profile is closed by two defining edges that meet: a side of the plate,
+    and a line of a helper sketch, which is no edge of the model."""
+    doc, body = start("external_corner")
+    pad = plate(doc, body)
+    top = face_at(pad.Shape, V(20, 15, 10))
+    guide = sketch_on(doc, body, (pad, [top]), "Guide")
+    guide.addGeometry(Part.LineSegment(V(40, 30, 0), V(10, 20, 0)), False)
+    doc.recompute()
+    sketch = sketch_on(doc, body, (pad, [top]), "Step")
+    sketch.addExternal(pad.Name, edge_at(pad.Shape, V(40, 15, 10)), True)
+    sketch.addExternal(guide.Name, "Edge1", True)
+    low = min((1, 2), key=lambda n: sketch.getPoint(-3, n).y)
+    far = min((1, 2), key=lambda n: sketch.getPoint(-4, n).x)
+    sketch.addGeometry(Part.LineSegment(V(10, 20, 0), V(40, 0, 0)), False)
+    sketch.addConstraint(Sketcher.Constraint("Coincident", 0, 1, -4, far))
+    sketch.addConstraint(Sketcher.Constraint("Coincident", 0, 2, -3, low))
+    return doc, pocket(doc, body, sketch, 4)
+
+
 def placed():
     """The straight-edge part in an App::Part that a link places a second time: an assembly."""
     doc, cut = straight_edge()
@@ -237,7 +257,7 @@ def placed():
 
 def main():
     for build in (straight_edge, circle_edge, vertex, edge_changed_later, edge_removed_earlier,
-                  defining, broken, placed):
+                  defining, broken, corner, placed):
         doc, tip = build()
         name = {
             "straight_edge": "edge",

@@ -490,7 +490,13 @@ fn restate_with_limit(
             ),
         );
     }
-    report.extend_from_cadmpeg_export(&plan.report().losses);
+    // The writer counts every native record it leaves out. Those a component slice keeps for its
+    // sketches (`slice_native` in dutchman-core) are copies, and nothing of the file's is lost
+    // with them.
+    report.extend_from_cadmpeg_export(plan.report().losses.iter().filter(|loss| {
+        loss.code.to_string() != "export/native.records-omitted"
+            || !loss.message.contains("`fcstdslice`")
+    }));
     let reduced = plan
         .report()
         .losses
@@ -959,6 +965,35 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn records_a_slice_keeps_are_not_reported_as_omitted() {
+        let mut slice = crate::testing::cube();
+        let record = cadmpeg_ir::native::NativeRecord::new(
+            cadmpeg_ir::ids::Identity::new("fcstd:property#1").unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        slice
+            .ir
+            .native
+            .namespace_mut(cadmpeg_ir::codec_id!("fcstdslice"))
+            .arenas_mut()
+            .insert(
+                cadmpeg_core::text::NonBlankString::new("properties").unwrap(),
+                vec![record],
+            );
+        let said = |model: &Model| {
+            let mut report = Report::default();
+            restate(model, &mut report).unwrap();
+            report
+                .losses()
+                .iter()
+                .map(|loss| format!("{}: {}", loss.subject, loss.detail))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(said(&slice), said(&crate::testing::cube()));
     }
 
     #[test]

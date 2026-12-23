@@ -22,7 +22,7 @@ const HELD: &str = "history/projected-geometry-held";
 const BROKEN: &str = "history/projected-geometry-broken";
 
 /// Every document, its volume in FreeCAD, and the name and link kinds of its second sketch.
-const CASES: [(&str, f64, &str, &[&str]); 7] = [
+const CASES: [(&str, f64, &str, &[&str]); 8] = [
     ("edge", 11_717.256_661, "Holes", &["edge", "edge"]),
     ("circle", 4_511.327_051, "Bore", &["edge"]),
     ("vertex", 11_497.345_175, "Hole", &["vertex"]),
@@ -30,6 +30,7 @@ const CASES: [(&str, f64, &str, &[&str]); 7] = [
     ("edge_removed", 11_657.256_661, "Hole", &[]),
     ("defining", 10_200.0, "Step", &["edge"]),
     ("broken", 11_657.256_661, "Hole", &[]),
+    ("corner", 10_200.0, "Step", &[]),
 ];
 
 /// The CLI to rebuild with, when it can follow projected geometry.
@@ -40,7 +41,10 @@ fn solidcraft() -> Option<PathBuf> {
     };
     let version = SolidCraftVersion::detected(&Verification::Auto);
     if !VersionGate::SketchProjection.supported(version) {
-        eprintln!("skipped: projected sketch geometry needs SolidCraft 0.60 or newer");
+        eprintln!(
+            "skipped: projected sketch geometry needs SolidCraft 0.60 or newer, and {} is {version}",
+            cli.display()
+        );
         return None;
     }
     Some(cli)
@@ -239,6 +243,14 @@ fn solidcraft_rebuilds_every_case_at_freecads_volume() {
                 assert_eq!((held.len(), broken.len()), (0, 1), "{held:?} {broken:?}");
                 assert!(broken[0].starts_with("sketch \"Hole\""), "{broken:?}");
             }
+            // The helper line is no edge of the model, so the edge it meets is held with it.
+            "corner" => {
+                assert_eq!((held.len(), broken.len()), (2, 0), "{held:?} {broken:?}");
+                assert!(
+                    held.iter().any(|line| line.contains("both are held")),
+                    "{held:?}"
+                );
+            }
             _ => assert_eq!((held.len(), broken.len()), (0, 0), "{held:?} {broken:?}"),
         }
     }
@@ -279,6 +291,10 @@ fn a_dimension_to_projected_geometry_holds_when_the_part_changes() {
         .find(|curve| curve["type"] == "circle" && curve["construction"] == true)
         .unwrap();
     assert!(close(rim["r"].as_f64().unwrap(), 20.0, 1e-4), "{bore}");
+    // Both held edges stay, so the profile stays closed: 55 x 30 x 10 less the same 1,800.
+    let (bytes, _) = convert("corner", &writer);
+    let (_, volume) = edited(&cli, &bytes, "Constraint10=55 mm");
+    assert!(close(volume, 14_700.0, 1e-2), "{volume}");
     // The step stays 15 mm wide on the moved side: 55 x 30 x 10 less 15 x 30 x 4.
     let (bytes, _) = convert("defining", &writer);
     let (after, volume) = edited(&cli, &bytes, "Constraint10=55 mm");
@@ -316,10 +332,18 @@ fn a_part_of_an_assembly_follows_or_names_its_projected_geometry() {
     let cli = solidcraft();
     let writer = SolidCraftWriter::new()
         .verification(cli.clone().map_or(Verification::Off, Verification::With));
+    let writer = if cli.is_some() {
+        writer
+    } else {
+        writer.target_version(Some(SolidCraftVersion::V0_60_0))
+    };
     let (bytes, report) = convert("placed", &writer);
     let document = document(&bytes);
     let mut links = Vec::new();
     projections(&document, &mut links);
+    // The records a part keeps for its sketch are not reported as left out.
+    let omitted = said(&report, "export/native.records-omitted");
+    assert!(omitted.is_empty(), "{omitted:?}");
     let held = said(&report, HELD);
     if cli.is_some() {
         assert!(!links.is_empty(), "{report:?}");

@@ -93,6 +93,7 @@ fn line(source: Source) -> Item {
         points: vec![1, 2],
         saved: Saved::Line([40.0, 0.0], [40.0, 30.0]),
         source,
+        defining: false,
     }
 }
 
@@ -182,6 +183,7 @@ fn a_full_circle_is_linked_wherever_its_seam_is() {
         points: vec![1],
         saved: Saved::Circle([10.0, 10.0], radius),
         source: rim(),
+        defining: false,
     };
     let mut linked = mapping(circle(6.0), None);
     bind(&mut linked, |_, _, circles| {
@@ -208,6 +210,7 @@ fn a_corner_is_linked_by_the_faces_that_meet_there() {
         points: vec![2],
         saved: Saved::Point([40.0, 30.0]),
         source: Source::Vertex([40.0, 30.0, 10.0]),
+        defining: false,
     };
     let mut mapping = mapping(item, None);
     bind(&mut mapping, |_, _, _| replayed(plate()));
@@ -409,4 +412,80 @@ fn sketches_written_without_a_history_still_name_their_projected_geometry() {
     let losses = mapping.notes.losses();
     assert_eq!(losses.len(), 1, "{losses:?}");
     assert!(losses[0].detail.contains("Pad.Edge7"), "{losses:?}");
+}
+
+/// The plate's right edge and the side at the far end of it, both part of the profile.
+fn corner(far: Source) -> Mapping {
+    let mut right = line(right_edge());
+    right.defining = true;
+    let mut top = line(far);
+    top.name = "Pad.Edge8".to_owned();
+    top.curve = Some(1);
+    top.points = vec![2, 3];
+    top.saved = Saved::Line([40.0, 30.0], [0.0, 30.0]);
+    top.defining = true;
+    let mut mapping = mapping(right, None);
+    let history = mapping.result.as_mut().unwrap();
+    history.features[2] = json!({"id": 3, "type": "sketch", "sketch": {
+        "points": [
+            {"id": "origin", "pos": [0.0, 0.0], "fixed": true},
+            {"id": "p1", "pos": [40.0, 0.0], "fixed": true},
+            {"id": "p2", "pos": [40.0, 30.0], "fixed": true},
+            {"id": "p3", "pos": [0.0, 30.0], "fixed": true},
+        ],
+        "curves": [
+            {"id": "l1", "type": "line", "a": 1, "b": 2, "construction": false},
+            {"id": "l2", "type": "line", "a": 2, "b": 3, "construction": false},
+        ],
+        "constraints": [],
+    }});
+    history.projections[0].items.push(top);
+    mapping
+}
+
+fn top_edge() -> Source {
+    Source::Edge(Box::new(Edge {
+        start: [40.0, 30.0, 10.0],
+        end: [0.0, 30.0, 10.0],
+        middle: [20.0, 30.0, 10.0],
+        straight: true,
+        circle: None,
+    }))
+}
+
+#[test]
+fn two_defining_edges_that_meet_are_both_linked_or_both_held() {
+    let mut both = corner(top_edge());
+    bind(&mut both, |_, _, _| replayed(plate()));
+    assert_eq!(sketch(&both)["links"].as_array().unwrap().len(), 2);
+    assert!(both.notes.losses().is_empty());
+
+    let mut one = corner(Source::Unknown("it says why".to_owned()));
+    bind(&mut one, |_, _, _| replayed(plate()));
+    assert!(sketch(&one).get("links").is_none(), "{}", sketch(&one));
+    let held: Vec<_> = one.notes.losses().iter().map(|loss| &loss.detail).collect();
+    assert_eq!(held.len(), 2, "{held:?}");
+    assert!(held
+        .iter()
+        .any(|line| line.contains("Pad.Edge7") && line.contains(super::CORNER)));
+
+    // Cutting the history takes both links, though only one edge's feature goes.
+    let mut cut = both.result.unwrap().features.remove(2);
+    assert_eq!(super::unlink(&mut cut, |name| name.contains("l3")), 2);
+    assert!(cut["sketch"].get("links").is_none(), "{cut}");
+}
+
+#[test]
+fn a_discarded_history_names_what_its_sketches_had_followed() {
+    let mut mapping = mapping(line(right_edge()), None);
+    bind(&mut mapping, |_, _, _| replayed(plate()));
+    assert!(mapping.notes.losses().is_empty());
+    mapping.references.features = vec![json!({"id": 3, "type": "sketch"})];
+    let mut report = Report::default();
+    super::discarded(&mapping.references, &mut report);
+    let [loss] = report.losses() else {
+        panic!("one note expected: {:?}", report.losses());
+    };
+    assert_eq!(loss.code.as_deref(), Some(HELD));
+    assert!(loss.detail.contains("Pad.Edge7"), "{}", loss.detail);
 }
