@@ -45638,12 +45638,14 @@ fn an_earlier_base_face_extrude_names_its_stored_result_difference() {
 }
 
 #[test]
-fn an_earlier_base_face_extrude_requires_a_stored_result() {
+fn an_earlier_base_face_extrude_without_a_stored_result_takes_the_last_check() {
     let _integration_test = crate::parallel_test();
+    // The last face extrude's check against the final shape judges it, both ways.
+    check_earlier_face_result(false, false, None);
     check_earlier_face_result(
         false,
-        false,
-        Some("the source states no result after this feature"),
+        true,
+        Some("without a matching source result check"),
     );
 }
 
