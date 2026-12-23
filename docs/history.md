@@ -650,9 +650,9 @@ outer face, and rolled, teardrop, and unresolved hem forms are not supported yet
 corner that cadmpeg proves leaves its body unchanged (a single flange's corner, with nothing to
 relieve) needs no SolidCraft feature and is counted as not needed. When the file stores the states
 right before and right after such a corner and they hold different numbers of bodies, faces, edges,
-or vertices, the history stops at the corner. In a partial history, the corner is marked
-`body_unchecked` unless every body where the history stops matches the original in position, volume,
-and face count, and a later kept feature builds or edits a body. Contour flanges map when
+or vertices, the history stops at the corner. A partial history marks the corner `body_unchecked`
+until its body was compared: a later kept feature builds or edits a body, and where the history
+stops, every body matches the original's in position, volume, and face count. Contour flanges map when
 cadmpeg supplies one open chain of sketch lines and arcs, one blind distance along the sketch
 normal, and material on the left or right. Thickness,
 inside bend radius and any supplied K-factor become a separate sheet rule. A flange that states its

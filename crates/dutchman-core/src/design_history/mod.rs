@@ -718,7 +718,9 @@ impl Plan {
                     .and_then(|feature| feature.pointer("/definition/operation"))
                     .is_some_and(|operation| {
                         kind(operation) == Some("sheet_metal")
-                            && operation.pointer("/value/kind/kind").and_then(Value::as_str)
+                            && operation
+                                .pointer("/value/kind/kind")
+                                .and_then(Value::as_str)
                                 == Some("unchanged_corner")
                     })
             })
