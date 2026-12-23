@@ -1957,6 +1957,11 @@ impl Builder<'_> {
                 .map(|body| (component, body.clone())),
         );
         self.next_id = history.next_id;
+        debug_assert_eq!(
+            history::order::forward(&history.features),
+            None,
+            "a step is written before what it uses"
+        );
         self.features.append(&mut history.features);
         if let Some(bodies) = history
             .replayed_bodies

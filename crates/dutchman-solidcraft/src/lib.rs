@@ -1972,6 +1972,8 @@ impl SolidCraftWriter {
                 .copied();
             let mut repaired = false;
             let mut dropped = 0usize;
+            // A sketch with no row of its own takes the first step that uses it along.
+            let mut user = None;
             // The refused feature is dropped below; a written replay keeps its command.
             // A sketch is not a command, so only the features built from one are kept.
             if let Some(feature) = history
@@ -2031,6 +2033,16 @@ impl SolidCraftWriter {
                     }
                 } else {
                     let removed = history.features.remove(at);
+                    if let Some(id) = removed.get("id").and_then(Value::as_u64) {
+                        user = history
+                            .features
+                            .iter()
+                            .find(|step| history::order::sketches(step).any(|used| used == id))
+                            .and_then(|step| {
+                                let row = history.sources.get(&step.get("id")?.as_u64()?)?;
+                                Some((*row, step.get("name")?.as_str()?.to_owned()))
+                            });
+                    }
                     if let Some(marker) = history.marker.as_mut() {
                         if at < *marker {
                             *marker -= 1;
@@ -2050,6 +2062,12 @@ impl SolidCraftWriter {
             }
             if let Some(source) = source {
                 history::shorten(mapping, source, why.to_owned());
+            } else if let Some((source, name)) = user {
+                history::shorten(
+                    mapping,
+                    source,
+                    format!("step \"{name}\" uses a sketch that was left out: {why}"),
+                );
             } else {
                 let detail = if repaired {
                     format!(
