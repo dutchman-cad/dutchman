@@ -149,22 +149,28 @@ impl SolidCraftEvaluator for Measurements {
     fn evaluate(&self, design: &[u8], _: Duration, label: &str) -> Result<Value, String> {
         self.calls.lock().unwrap().push(label.to_owned());
         if label == "original" {
+            // The one live feature is the original; a stored body has a STEP of its own.
+            let doc = document(design);
+            let live: Vec<_> = doc["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|feature| feature["suppressed"] != true)
+                .collect();
+            assert_eq!(live.len(), 1, "{doc}");
+            assert_eq!(live[0]["type"], "import", "{doc}");
             let mut archive = zip::ZipArchive::new(Cursor::new(design)).unwrap();
-            let mut found = false;
-            for i in 0..archive.len() {
-                let mut entry = archive.by_index(i).unwrap();
-                if entry.name().unwrap().ends_with(".step") {
-                    let mut data = String::new();
-                    entry.read_to_string(&mut data).unwrap();
-                    // Only the PRODUCT id changes; names and geometry remain byte-identical.
-                    assert_eq!(
-                        data,
-                        self.step.replace("PRODUCT('export',", "PRODUCT('root',")
-                    );
-                    found = true;
-                }
-            }
-            assert!(found, "the verifier must receive export.step");
+            let mut data = String::new();
+            archive
+                .by_name(live[0]["step_blob"].as_str().unwrap())
+                .unwrap()
+                .read_to_string(&mut data)
+                .unwrap();
+            // Only the PRODUCT id changes; names and geometry remain byte-identical.
+            assert_eq!(
+                data,
+                self.step.replace("PRODUCT('export',", "PRODUCT('root',")
+            );
         }
         let shifted = label == "history" && self.mismatch == "position";
         let resized = label == "history" && self.mismatch == "box";
