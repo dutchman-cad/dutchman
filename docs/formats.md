@@ -61,8 +61,9 @@ the outline. An outline with unsolved curves, or a sketch with text, stops that 
 
 ## How formats are recognized
 
-- Formats with geometry readers convert through STEP; Fusion, Inventor, and FreeCAD also
-  keep feature history where it maps (see [Feature history](history.md)).
+- Formats with geometry readers convert through STEP; Fusion, Inventor, SolidWorks, Onshape,
+  Alibre, Creo, and FreeCAD also keep feature history where it maps (see
+  [Feature history](history.md)).
 - Creo and NX share `.prt` and are told apart by their contents; numbered saves (`.prt.N`)
   are recognized too. A folder conversion keeps only the highest `.prt.N` of each part and
   reports the older ones as skipped; `bracket.prt.7` writes `bracket.sc`, and an existing
@@ -121,8 +122,9 @@ contents and not only its suffix; a Solid Edge document under another program's 
 the reverse, is refused with a message saying so. The bodies the document stores arrive as
 geometry and convert the way any other format's bodies do. Solid Edge feature history is not
 read yet, so no sketches, features, or parameters are written, and the report says so. An
-assembly holds its parts in their own files and its component placements are not read yet:
-convert the part files, or expect the report to say that no placements were written.
+assembly holds its parts in their own files: Dutchman places the linked files when cadmpeg
+reads the assembly's component list. When it doesn't, only the bodies in the assembly file
+convert and the report says that placements are not read; convert the part files instead.
 
 ## Onshape bundles
 

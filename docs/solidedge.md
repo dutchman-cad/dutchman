@@ -5,8 +5,10 @@ Dutchman recognizes Solid Edge parts (`.par`), sheet-metal parts (`.psm`), and a
 and the SolidCraft plugin's File > Open offer all three extensions.
 
 Parts and sheet-metal parts convert as geometry; feature history is not read yet. Assemblies
-convert the bodies stored in the file; component placements are not read yet. See the
-[formats table](formats.md#solid-edge) for the current reader behavior.
+place the linked `.par`, `.psm`, and `.asm` files when cadmpeg reads the assembly's component
+list; without one, only the bodies stored in the assembly file convert, and the report says
+that placements are not read. See the [formats table](formats.md#solid-edge) for the current
+reader behavior.
 
 Drawings (`.dft`) are recognized, but their sheets are not read yet and the plugin does not
 register them. See [Drawings](formats.md#drawings).
@@ -110,9 +112,9 @@ assembly or provide their project/search folders. A missing or unreadable refere
 keeps an empty occurrence and reports the Solid Edge reference and folder searched.
 
 For SolidCraft 0.60.0 or newer, resolved one-sided revolve history preserves literal
-negative angles by reversing the proven sweep direction. Zero angles, turns beyond
-a full revolution, and signed two-sided ends without a proven angular start retain
-the stored geometry. Chamfer reference
+negative angles by reversing the proven sweep direction. A negative angle that a parameter
+drives isn't supported yet. Zero angles, turns beyond a full revolution, and signed two-sided
+ends without a proven angular start retain the stored geometry. Chamfer reference
 faces and unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
 provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-face
 selector by identity or point: `flip` switches between the face facing most upward

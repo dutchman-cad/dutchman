@@ -46,8 +46,9 @@ Unreadable or oversized members use `onshape/member.not-supported`; malformed fe
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
 caller resource budgets can still stop conversion. Inspect the reported losses before
 relying on editable history.
-Open, one-sided thin walls retain directed left/right data in the reader; writing
-those sides is not supported yet, so the final STEP geometry remains.
+Thin extrudes convert only on SolidCraft 0.44 or newer, when cadmpeg reads the bundle, and when
+the extrude names no target body. Every other thin extrude keeps the final STEP geometry with
+the reason; see [Thin-wall extrudes](onshape.md#thin-wall-extrudes).
 
 Onshape sketch constraint losses name the source constraint kind and why it could not
 be mapped. The solved sketch geometry remains; inspect these losses even when body
@@ -93,9 +94,9 @@ distance; an unavailable comparison or a part with multiple final bodies keeps t
 New measured regions are tried only at the last body-building feature, against the original
 solid with both face counts. Every source and replayed body must have finite volume, area,
 complete bounds and derived placement; missing measurements keep the refusal. Regions reported
-only by centroids are refused because a centroid may lie outside its own region. One 120 s
-feature budget covers region discovery (including `sketch.inspect`), mapping, and all candidate
-evaluations; late results keep the refusal.
+only by centroids are refused because a centroid may lie outside its own region. At most 24
+candidate regions are measured for each feature, however long that takes; each SolidCraft call
+has its own 120 s timeout.
 
 ## Complete MCP parameter inventory
 
@@ -148,8 +149,7 @@ bundle's STEP geometry. Fillets and chamfers (tangent chains included) need a So
 0.40 or newer target. See [Onshape](onshape.md) for the supported subset.
 Ellipses and elliptical arcs map through the shared sketch writer. Variables retain
 units, expressions, and sketch/extrude dependencies, also alongside a STEP fallback.
-Thin extrudes map stored thicknesses, side, and direction controls after proving the
-selected input-body scope. Missing controls retain final STEP geometry with
+Thin extrudes that Dutchman's earlier reader handles keep the final STEP geometry with
 `onshape/extrude.thin-not-supported`. Repeated ellipse trims use intersection
 records and solved chord endpoints; outside-face witnesses recover complete closed
 source loops. All unresolved thin construction retains `onshape/extrude.thin-not-supported`;
@@ -186,11 +186,11 @@ Local CLI and desktop progress can name the current timeline feature, such as
 These updates use `dutchman.progress/1`; MCP final conversion reports stay unchanged.
 Feature names are private local text and are excluded from anonymous diagnostics.
 
-For SolidCraft 0.44 and newer, extrude joins, cuts, and intersections can keep a
-selected body scope at the final body-building feature when the reader names
-modified bodies and replay matches the final source geometry. The Info note `history/body-scope-confirmed`
-records this confirmation. Intermediate body centers cannot confirm body scope,
-so intermediate features keep the previous mapping. Without confirmation the
+For SolidCraft 0.44 and newer, an extrude at the final body-building feature can keep a body
+scope taken from the bodies it modified, when replay matches the final source geometry. An
+earlier join can also keep its one target when the source's body count did not change. The Info
+note `history/body-scope-confirmed` records either case. A Boolean whose source names only some
+of the input bodies is not supported yet, and the history stops there. Without confirmation the
 previous mapping applies; older targets keep their existing output.
 
 On SolidCraft 0.44 and newer, a consumed boolean tool with no final body row
@@ -737,14 +737,15 @@ names the unresolved plane reference; resolved skipped planes count as `not_need
 
 Offset faces targeting SolidCraft 0.45 or newer bind their historical face points to the
 unique earlier named body in the part's history. Circular boundaries use points clear of
-both outer trims and holes. An offset-face body blocker means ownership is not proven;
-selecting among several input bodies is not supported yet. The original geometry is kept.
+both outer trims and holes. When the input holds several bodies, Dutchman uses the one body
+that owns every selected face. Moving faces of several bodies, or faces whose owner is not one
+earlier named body, is not supported yet. The original geometry is kept.
 Older targets keep the previous point-only representation.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
-blocker means the source selection or historical boundary is not supported yet; final-body
-faces cannot establish which face existed before shelling.
+thickness, an inward, outward, or both-sides direction, and one earlier named body. A shell
+input-face blocker means the source selection or historical boundary is not supported yet;
+final-body faces cannot establish which face existed before shelling.
 
 A through-all cut with no earlier named body is `blocked` before replay, with a reason
 asking for its body-producing feature to resolve first. Source storage order does not
@@ -1465,8 +1466,8 @@ design's placement already applied, in a component of its own that is stood up l
 (Fusion designs are Y-up), and the report says
 "mesh kept as a mesh body (N triangles)". Equal vertices are welded so a closed mesh stays
 closed, degenerate triangles are dropped, and a mesh body's name and color carry over. Shading
-normals the source stores per corner are kept for SolidCraft 0.40 and newer. SolidCraft's file has
-no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
+normals the source stores per corner are kept for SolidCraft 0.45 and newer. SolidCraft's file
+has no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
 A design that has only mesh bodies converts to a design of those meshes; there is no history to
 replay, so the check reads "not applicable". A design with both solids and meshes converts its solids
 as before and adds the meshes after they are checked, so the meshes never affect the history check.
@@ -1491,8 +1492,7 @@ degraded content needs review. Report fields
 and CLI/MCP behavior are unchanged.
 Onshape up-to-next extents use exact intersections with stored input faces to prove
 coverage and first termination over closed profile boundaries. Face/cap attachments
-need stored complete frames. Thin extrudes need stored thickness, side, and direction
-controls plus a proved input-body scope. Missing or contradictory data retains the
+need stored complete frames. Missing or contradictory data retains the
 existing named loss and final STEP geometry; region holes use closed-boundary
 containment and closed-form line/conic intersections, never area or finite samples.
 

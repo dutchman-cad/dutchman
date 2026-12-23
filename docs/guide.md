@@ -63,8 +63,9 @@ Unreadable or oversized members use `onshape/member.not-supported`; malformed fe
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
 caller resource budgets can still stop conversion. Inspect the reported losses before
 relying on editable history.
-Open, one-sided thin walls retain directed left/right data in the reader; writing
-those sides is not supported yet, so the final STEP geometry remains.
+Thin extrudes convert only on SolidCraft 0.44 or newer, when cadmpeg reads the bundle, and when
+the extrude names no target body. Every other thin extrude keeps the final STEP geometry with
+the reason; see [Thin-wall extrudes](onshape.md#thin-wall-extrudes).
 
 Onshape sketch constraint losses name the source constraint kind and why it could not
 be mapped. The solved sketch geometry remains; inspect these losses even when body
@@ -127,9 +128,9 @@ named reason. They retain the imported final shape until cadmpeg associates thos
 states with an owning feature; they are not skipped as geometry-neutral records.
 Ellipses and elliptical arcs keep editable geometry. Variables keep their units and
 expressions, including when conversion falls back to STEP with no usable sketch.
-Thin walls map from stored thicknesses, side, and direction controls, and a proved
-sole input-body selection for modifying operations. Missing or contradictory controls
-retain the final STEP geometry with `onshape/extrude.thin-not-supported`.
+Thin extrudes convert only on SolidCraft 0.44 or newer, when cadmpeg reads the bundle, and when
+the extrude names no target body. Every other thin extrude keeps the final STEP geometry with
+the reason; see [Thin-wall extrudes](onshape.md#thin-wall-extrudes).
 Repeated ellipse carriers use solved chord endpoints and intersection records to retain distinct trimmed regions.
 Asymmetric chamfers explain the missing input reference-face ordering.
 Unproven open dividers and exhausted cumulative region-recovery budgets produce
@@ -1044,9 +1045,9 @@ distance; an unavailable comparison or a part with multiple final bodies keeps t
 New measured regions are tried only at the last body-building feature, against the original
 solid with both face counts. Every source and replayed body must have finite volume, area,
 complete bounds and derived placement; missing measurements keep the refusal. Regions reported
-only by centroids are refused because a centroid may lie outside its own region. One 120 s
-feature budget covers region discovery (including `sketch.inspect`), mapping, and all candidate
-evaluations; late results keep the refusal.
+only by centroids are refused because a centroid may lie outside its own region. At most 24
+candidate regions are measured for each feature, however long that takes; each SolidCraft call
+has its own 120 s timeout.
 
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
@@ -1072,11 +1073,11 @@ chamfer is replayed in both face orders when needed and kept only where its cut 
 Missing evidence keeps the original geometry with a specific history reason. Existing
 history statuses, counts, and report fields are unchanged.
 
-For SolidCraft 0.44 and newer, extrude joins, cuts, and intersections can keep a
-selected body scope at the final body-building feature when the reader names
-modified bodies and replay matches the final source geometry. The Info note `history/body-scope-confirmed`
-records this confirmation. Intermediate body centers cannot confirm body scope,
-so intermediate features keep the previous mapping. Without confirmation the
+For SolidCraft 0.44 and newer, an extrude at the final body-building feature can keep a body
+scope taken from the bodies it modified, when replay matches the final source geometry. An
+earlier join can also keep its one target when the source's body count did not change. The Info
+note `history/body-scope-confirmed` records either case. A Boolean whose source names only some
+of the input bodies is not supported yet, and the history stops there. Without confirmation the
 previous mapping applies; older targets keep their existing output.
 
 On SolidCraft 0.44 and newer, a consumed boolean tool with no final body row
@@ -1115,14 +1116,15 @@ names the unresolved plane reference; resolved skipped planes count as `not_need
 Offset faces targeting SolidCraft 0.45 or newer bind their historical face points to the
 unique earlier named body in the part's history. Multiple source names for that same body
 count as one body. Circular boundaries use points clear of
-both outer trims and holes. An offset-face body blocker means ownership is not proven;
-selecting among several input bodies is not supported yet. The original geometry is kept.
+both outer trims and holes. When the input holds several bodies, Dutchman uses the one body
+that owns every selected face. Moving faces of several bodies, or faces whose owner is not one
+earlier named body, is not supported yet. The original geometry is kept.
 Older targets keep the previous point-only representation.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
-blocker means the source selection or historical boundary is not supported yet; final-body
-faces cannot establish which face existed before shelling.
+thickness, an inward, outward, or both-sides direction, and one earlier named body. A shell
+input-face blocker means the source selection or historical boundary is not supported yet;
+final-body faces cannot establish which face existed before shelling.
 
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later
@@ -1415,8 +1417,8 @@ design's placement already applied, in a component of its own that is stood up l
 (Fusion designs are Y-up), and the report says
 "mesh kept as a mesh body (N triangles)". Equal vertices are welded so a closed mesh stays
 closed, degenerate triangles are dropped, and a mesh body's name and color carry over. Shading
-normals the source stores per corner are kept for SolidCraft 0.40 and newer. SolidCraft's file has
-no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
+normals the source stores per corner are kept for SolidCraft 0.45 and newer. SolidCraft's file
+has no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
 A design that has only mesh bodies converts to a design of those meshes; there is no history to
 replay, so the check reads "not applicable". A design with both solids and meshes converts its solids
 as before and adds the meshes after they are checked, so the meshes never affect the history check.
@@ -1615,12 +1617,12 @@ feature reports success. These geometry losses name the import feature and prese
 SolidCraft's warning. Compare the result with a matching STEP export before using it.
 Ordinary healing notices and open-sheet warnings alone do not establish geometry loss.
 
-Variable-radius fillets with an unproven chain direction report `variable fillets need
-a proven chain direction: their radius stations are not bound to a source start vertex,
-which is not supported yet`. Mapping a radius law requires
-an ordered, directed input chain with its radius positions bound to that traversal.
-Carrier sample order alone does not supply that binding. The editable prefix and original
-final geometry are retained when the direction is unresolved.
+Linear and smooth radius changes map on SolidCraft 0.60 and newer when the source states where
+the chain starts. Variable-radius fillets with an unproven chain direction report
+`variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet`.
+Mapping a radius law requires an ordered, directed input chain with its radius positions bound
+to that traversal. Carrier sample order alone does not supply that binding. The editable prefix
+and original final geometry are retained when the direction is unresolved.
 
 The SolidCraft plugin checks estimated memory and time before native decoding. When it
 says the design is too large to open inside SolidCraft, use the
@@ -1811,13 +1813,9 @@ the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. When the decoder
 retains sketch loops alongside a fallback face selection, component extraction
 carries the sketch into the part without treating those loops as a resolved region.
-If the face replay differs or cannot be mapped, Dutchman can try up to seven subsets of one retained
-loop list (at most three loops). Only a unique complete-shape match replaces the
-face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
-measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
-`history/profile-selection-confirmed`. Other
-face-profile object starts and ends retain `history/face-extrude-object`. Older
-targets retain both previous refusals and the original geometry.
+If the face replay differs or cannot be mapped, Dutchman keeps the original geometry and names
+the reason. Other face-profile object starts and ends retain `history/face-extrude-object`.
+Older targets retain both previous refusals and the original geometry.
 
 Historical blend edges may match a complete, non-overlapping chain of straight rebuilt
 edges on one body, including source edges split across rebuilt faces. Fillets,
@@ -1831,12 +1829,6 @@ square, and those of every edge SolidCraft carries the chamfer on to along a smo
 measurements, gaps, overlaps, edges merged beyond the source endpoints and ambiguous
 picks retain the original geometry with a named history loss. Position checks use the
 existing millimeter tolerance; they do not grow with model coordinates.
-
-Historical blend edges may match a complete, non-overlapping chain of straight rebuilt
-edges on one body. Open circular arcs may also match by both ends, measured circular
-carrier and analytic length when display midpoint samples differ. Missing measurements,
-gaps, overlaps, and ambiguous body matches retain a named history loss. Position checks
-use the existing millimeter tolerance; they do not grow with model coordinates.
 
 In the desktop app, **Replace existing files (you choose per file before it starts)**
 sets the default choice for existing outputs. Pressing Start lists every existing planned
@@ -1942,7 +1934,12 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.69. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.67**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The
+newest known release is 0.69. For an older installation, select an older target with
+`--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match
+installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.69 (newest)**, **SolidCraft
+0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older
+than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
@@ -2021,16 +2018,11 @@ code 1 when conversion fails; no converted design is written for that input.
 For unreadable nonempty inputs, `Details:` preserves the underlying failure reason
 after the recovery advice. Zero-byte inputs need no additional decoder details.
 
-Historical sketch profile recovery examines at most seven retained loop subsets. Each
-candidate receives the same counted proof allowance; earlier candidates do not consume
-the work available to later candidates. A unique complete shape match is required.
-
 History inference uses fixed work limits instead of elapsed-time search allowances.
 Starting-face inference examines at most eight planes, and region and edge inference
-examine at most 24 candidates. Retained historical profiles have at most seven candidates.
-A 120-second proof allowance corresponds to 240 evaluator calls at a fixed calibration
-of 0.5 seconds per call; this conversion is never calibrated on your computer.
-Prefix repair permits 64 replay attempts. Exhaustion names the proof work limit.
+examine at most 24 candidates. A 120-second proof allowance corresponds to 240 evaluator calls
+at a fixed calibration of 0.5 seconds per call; this conversion is never calibrated on your
+computer. Prefix repair permits 64 replay attempts. Exhaustion names the proof work limit.
 Geometry selection and repairs finish as counted construction work before the final
 saved-file check. Construction requests have no verification deadline. Transport timeouts
 and memory stops end only that final check: the archive is written as built. Completed

@@ -108,15 +108,10 @@ remain Native with `onshape/history.not-supported`. Container admission and exha
 caller resource budgets can still stop conversion. Inspect the reported losses before
 relying on editable history.
 
-Thin design features require one product scope owning the stored bodies, an ordered
-container with one membership per feature, and a current state at its last member.
-Explicit wall flags and stored line directions or closed-carrier senses determine
-left/right sides for open walls and inside/outside for closed walls. Equal offsets
-become their summed symmetric thickness. Other model timeline operations remain
-native design members (`onshape/design.operation-native`); their decoded construction
-remains in model history. Missing proof data keeps the named thin-feature loss.
-Sketch midpoint admission reserves one carrier and three relations per midpoint
-before construction, including when several midpoints share a sketch.
+Model timeline operations remain native design members (`onshape/design.operation-native`);
+their decoded construction remains in model history. Sketch midpoint admission reserves one
+carrier and three relations per midpoint before construction, including when several midpoints
+share a sketch.
 
 
 
@@ -127,7 +122,7 @@ before construction, including when several midpoints share a sketch.
 | Simple spline | Polynomial planar CADIR NURBS | Non-periodic, non-rational curves with complete knots and control points, stored whole or as a segment over the whole knot range; the writer retains its own knot and degree limits. A trimmed spline segment is not supported yet. |
 | Constraints | Horizontal, vertical, fixed, parallel, perpendicular, tangent, equal, concentric, coincident loci, coincidence with the Origin point and midpoint | A point coincident with the Origin is tied to the SolidCraft sketch origin. A midpoint between two points becomes a midpoint on a construction line joining them. Other relations, and external references other than the Origin, are dropped with `onshape/sketch.constraint-not-supported`; solved geometry remains. Every dropped relation names its source constraint kind and reason. |
 | Dimensions | Length, distance between loci, radius, diameter, angle, and CADIR parameters | Complete dimensioned expressions, numeric quantities with explicit supported units and bounded arithmetic using earlier Part Studio variables are accepted. Diameter dimensions use `length`. Driven dimensions and expressions needing FeatureScript evaluation are reported. |
-| Solid extrude | Blind, through all, up to a planar face (at a slant to the sketch from SolidCraft 0.44); NEW/ADD/REMOVE/INTERSECT | Whole resolved sketch or explicit sketch-region boundaries, positive or reversed normal, symmetric blind distance split equally about the sketch plane (Onshape's depth is the total). Up to next needs exact stored-target coverage and first intersection. Thin walls need stored controls and a proved body scope, as below. Symmetric with another bound, multiple-body Boolean scopes, second direction, draft, offset starts, surface bodies, and other bounds are not supported yet. |
+| Solid extrude | Blind, through all, up to a planar face (at a slant to the sketch from SolidCraft 0.44); NEW/ADD/REMOVE/INTERSECT | Whole resolved sketch or explicit sketch-region boundaries, positive or reversed normal, symmetric blind distance split equally about the sketch plane (Onshape's depth is the total). Up to next needs exact stored-target coverage and first intersection. Thin walls convert only in the cases [below](#thin-wall-extrudes). Symmetric with another bound, multiple-body Boolean scopes, second direction, draft, offset starts, surface bodies, and other bounds are not supported yet. |
 | Solid revolve | Full or one-direction angle about a resolved straight input edge, or about a construction line of the profile's sketch, which stays the revolve's axis in SolidCraft | Other bounds and body types are not supported yet. One-direction geometry still passes the writer's side proof. |
 | Fillet | Circular, constant radius, explicit input edges and resolvable tangent chains (Onshape's default) | Variable, partial, conic, curvature, and overflow forms are not supported yet. Tangent propagation needs complete shared vertex IDs and endpoint tangents; the chain is resolved from the feature's own rollback `bodydetails`. The written fillet blends exactly the listed edges (SolidCraft's tangent chain off), so it needs a SolidCraft 0.40 or newer target. The writer must prove every edge on replay. |
 | Chamfer | Equal offsets, two offsets, distance, and angle in CADIR, with explicit input edges and resolvable tangent chains | The writer maps equal setbacks (including two equal offsets and a 45° distance-and-angle chamfer on perpendicular input faces). Asymmetric chamfers report missing input reference-face ordering; neither face nor direction is guessed. Tangent propagation has the same completeness requirement as fillets, and the chamfer likewise blends exactly the listed edges on SolidCraft 0.40 or newer. Replay proof still applies. |
@@ -164,19 +159,26 @@ units (millimeters, centimeters, meters, inches, or feet) are retained for displ
 while evaluated lengths remain in millimeters. Feature properties identify
 symmetric parameters measured over the total span.
 
-Thin extrusions map explicit sketch-curve selections from `wallShape` in the stored
-`MODEL` domain. `midplane`, `flipWall`, `oppositeDirection`, and the active thickness
-values must be present and consistent. Symmetric walls use `thickness`; equal
-`thickness1` and `thickness2` offsets use their summed symmetric thickness. Stored
-line directions and closed-carrier senses determine the side. Modifying operations
-must select the sole body at that feature's rollback through `booleanScope`; NEW
-has no Boolean targets. Missing or contradictory data retains
-`onshape/extrude.thin-not-supported` and final STEP geometry. No area or sampled
-point chooses a side or a body.
+### Thin-wall extrudes
 
-Open, one-sided walls retain directed left/right construction in the reader.
-Writing those directional sides to SolidCraft is not supported yet; inspect the
-conversion's history reason and retain its final STEP geometry.
+A thin-wall extrude converts only when all of these are true:
+
+- cadmpeg reads the bundle. When Dutchman's earlier reader takes over (see the top of this
+  page), it refuses every thin extrude with `onshape/extrude.thin-not-supported`.
+- The target is SolidCraft 0.44 or newer.
+- The profile is a whole sketch or curves of one sketch, not a region.
+- The extrude makes a new body, or joins, cuts, or intersects without naming the bodies. One
+  that names its target body is not supported yet.
+- The wall has a symmetric thickness, a thickness on one side (inside, outside, left, or
+  right), or two offsets, and no draft and no end or corner treatment.
+- The extrude is blind, symmetric, through all, or up to one face or plane. An offset start
+  works only when the end is not blind.
+
+Every other thin extrude keeps the final STEP geometry, and the report names what isn't
+supported yet. SolidCraft's replay is still checked against the source shape, so a wall on the
+wrong side is not kept.
+
+### Quantity expressions
 
 Quantity expressions are evaluated with their dimensions over the complete expression,
 including fractions and arithmetic. A numeric fallback requires an explicit supported
@@ -331,7 +333,7 @@ their stages and subjects:
 | `onshape/sketch.constraint-not-supported` | A relation was dropped; solved sketch curves remain. Review the named constraint before editing. |
 | `onshape/history.part-not-matched` | Some part names and colors could not be paired with source features. Older bundles may need fetching again. |
 | `onshape/history.variable-evaluated` | The named value was written as its evaluated number; it no longer follows edits to the source variable. |
-| `onshape/extrude.thin-not-supported` | Thin-wall controls or body scope could not be proved. Keep the final STEP geometry and read the specific reason. |
+| `onshape/extrude.thin-not-supported` | Dutchman's earlier reader doesn't convert thin-wall extrudes yet. Keep the final STEP geometry and read the reason. |
 | `design/reference.frozen` | The target is below SolidCraft 0.44; Derived bodies remain frozen. Use a supported newer target to retain the link. |
 | `onshape/member.not-supported` | A member or record could not be read within the reader's limits. Inspect the subject and remaining conversion losses. |
 

@@ -9,7 +9,7 @@ generated faces and any stated end faces. Missing faces, missing edges and
 ambiguous matches retain the original geometry with a named reason. Source edge
 indexes cannot break a tie between replayed edges.
 
-Generated-face edge picks require SolidCraft 0.53.0 or newer. Older targets keep
+Generated-face edge picks require SolidCraft 0.60.0 or newer. Older targets keep
 the original geometry with the existing version reason. Picks with stored input
 edge samples continue to use those samples. Pinned, scoped, and unsupported blend
 treatments retain their existing checks; final-body edges are not substituted

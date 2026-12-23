@@ -5,11 +5,10 @@ cadmpeg's most complete native reader. This page says what Dutchman makes of wha
 gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dutchman when the
 pin is bumped.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`dff3e1bcd7`, cadmpeg 0.7.8 with fixes from our fork):
-tagged Fusion-history fork stack.
-More thread and hole forms, healed Delete Face operations, shell wall selections, loft
-sections and rails, circular pipes, and pattern placements decode for history mapping.
-More extrude profiles and face ends, fillet edge selections, body moves, and component
+State at the cadmpeg commit pinned in `Cargo.toml` (`de2ca232ff`, cadmpeg 0.7.11 with one fix
+from our fork). More thread and hole forms, healed Delete Face operations, shell wall
+selections, loft sections with rails, circular pipes, and pattern placements decode for history
+mapping. More extrude profiles and face ends, fillet edge selections, body moves, and component
 placements resolve. Mapping still depends on the resolved operands each feature needs.
 A loft section reported as a native profile has no resolved boundary or point for the writer
 to use. It remains a named loss, with the original shape retained. Resolved historical face
@@ -356,30 +355,18 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | Parameters, planar sketches with typed and native constraints. | Mapped, including point-on-curve coincidences, point-to-line distances, resolved finite-endpoint distances, and parallel-line spacing. Dimensions keep their parameter expressions, so user parameters drive the editable geometry. Native constraints without neutral operands are reported as not carried. |
 | Spatial (3D) sketches. | Mapped as SolidCraft 3D sketches at their solved positions (lines, arcs, circles, splines, points). On targets 0.44 and newer, neutral point joins, point distances, line lengths (including repeated lengths), principal-axis directions, and line-to-line and line-to-arc endpoint tangencies carry across; dimensions keep their parameters. Meeting endpoints alone do not create relations. Sweep paths and rails follow their selected curves. Other constraints and links to model edges are reported as not carried. |
 | A sketch whose plane or 3D curves cadmpeg does not state (a sketch on a non-planar face can read this way). | Left out with the Degraded loss `history/sketch-unresolved`; it no longer stops the history. A later extrude, sweep, or other feature that names the sketch's planar or 3D curves directly still maps with them, and on SolidCraft 0.44 and newer a 3D sketch it names is written just before it. When reference sketches are kept, 3D sketches nothing uses are kept as reference geometry on 0.44 and newer. An unresolved planar attachment no longer blocks independently resolved features; its spatial curves are retained even when the source also has a planar record without a usable plane. Older targets keep the original geometry for a feature that needs a 3D sketch, with its reason. |
-| Cosmetic thread annotations with diameter, pitch, extent, and a resolved cylindrical face. | Writes a cosmetic ISO metric thread, including a blind length or the whole face. The designation supplies the nominal size (a Unified numbered size such as 2-56 UNC or #10-32 UNF is read by its gauge diameter, 0.060 + 0.013 x N inches); secondary diameter and pitch may agree at their stated decimal precision. An absent designation is derived exactly from diameter and pitch. Contradictions name both sizes; UNC/UNF cosmetic Thread output (written only on a SolidCraft release with Unified thread support, none yet), modeled threads, and unresolved faces remain reported losses. A thread whose stored face is slightly smaller than the nominal-size sketch circle or revolved profile line that made it (the thread class's diameter, such as Ø9.85 for M10) is rebuilt as an offset-face feature that sets the cylinder to the stored size, then the cosmetic thread: a SolidCraft cosmetic thread cannot change the size itself. Unspecified construction keeps the annotation with a Degraded note. Historical face IDs without input surface geometry remain reported losses. |
+| Cosmetic thread annotations with diameter, pitch, extent, and a resolved cylindrical face. | Writes a cosmetic ISO metric or Unified thread, including a blind length or the whole face. The designation supplies the nominal size (a Unified numbered size such as 2-56 UNC or #10-32 UNF is read by its gauge diameter, 0.060 + 0.013 x N inches); secondary diameter and pitch may agree at their stated decimal precision. An absent designation is derived exactly from diameter and pitch. Contradictions name both sizes; UNC, UNF, and UNEF threads are written as Unified threads on SolidCraft 0.50 and newer. Modeled threads and unresolved faces remain reported losses. A thread whose stored face is slightly smaller than the nominal-size sketch circle or revolved profile line that made it (the thread class's diameter, such as Ø9.85 for M10) is rebuilt as an offset-face feature that sets the cylinder to the stored size, then the cosmetic thread: a SolidCraft cosmetic thread cannot change the size itself. Unspecified construction keeps the annotation with a Degraded note. Historical face IDs without input surface geometry remain reported losses. |
 | Body Mirror and Remove steps. | A Mirror of bodies maps when its bodies are named by earlier features, are a body the final model leaves out that cadmpeg names by the extrude that made it, or are the only body in the Mirror's own input; it joins its copy to the body when Fusion did. A Remove of such bodies maps as a SolidCraft Remove on SolidCraft 0.40 and newer. |
-| Typed extrudes, revolves, fillets, chamfers, and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils, and whole cylinders map and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore, and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and 45-degree distance-and-angle chamfers along a round's arc, the edges beside it, or only those edges, when SolidCraft's replay shows their faces, and those of the edges its tangent chain carries the chamfer on to, meeting square, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; groups of the same size whose edges run on smoothly into each other (an edge, then a round's arc beside it) become one blend, since SolidCraft's first blend would otherwise take the next group's edges along; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused, curvature-continuous (G2) fillets map on SolidCraft 0.54.1 and newer only along straight edges between planar faces with planar end faces, when replay verification passes; older targets and unproven or unsupported geometry stop the history there; a fillet or chamfer set with its tangent chain off blends only its listed edges; a chord-length fillet maps as SolidCraft's chord fillet, with the same width between its contact lines; a fillet or chamfer that states non-default or unknown corner options, vertex setbacks, overflow options, or a second size value beside its radius or distance is refused by name rather than mapped with the wrong shape); a fillet with an edge cadmpeg picked as the likeliest of several possible edges (its loss `history.fillet-edge-ambiguous`) stops the history there with the Degraded loss `history/fillet-edge-ambiguous`, since a mirror-image edge would round to the same size and can pass the final check; other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
+| Typed extrudes, revolves, fillets, chamfers, and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils, and whole cylinders map and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore, and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and 45-degree distance-and-angle chamfers along a round's arc, the edges beside it, or only those edges, when SolidCraft's replay shows their faces, and those of the edges its tangent chain carries the chamfer on to, meeting square, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; groups of the same size whose edges run on smoothly into each other (an edge, then a round's arc beside it) become one blend, since SolidCraft's first blend would otherwise take the next group's edges along; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused, curvature-continuous (G2) fillets are not supported yet on any SolidCraft release and stop the history there; a fillet or chamfer set with its tangent chain off is not marked that way yet, so SolidCraft can continue the blend along tangent edges, and the check against the source shape decides whether the history is kept; a chord-length fillet maps as SolidCraft's chord fillet, with the same width between its contact lines; a fillet or chamfer that states non-default or unknown corner options, vertex setbacks, overflow options, or a second size value beside its radius or distance is refused by name rather than mapped with the wrong shape); a fillet with an edge cadmpeg picked as the likeliest of several possible edges (its loss `history.fillet-edge-ambiguous`) stops the history there with the Degraded loss `history/fillet-edge-ambiguous`, since a mirror-image edge would round to the same size and can pass the final check; other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
 
 Typed fillets accept an explicit rolling-ball corner style or no corner style. Setback
 fillet corners and other native corner styles are not supported yet and receive named refusals.
 Typed chamfers accept Fusion's default corner (`f3d:chamfer`); mitered and blended chamfer
 corners are not supported yet and receive named refusals.
 
-Fusion fillet and chamfer option defaults audited at cadmpeg
-`ca79146b3a0394d3db1ff1950dc46290d88b9d21`:
-
-| Blend | Exact option key | Accepted default | Other decoded values |
-| --- | --- | --- | --- |
-| Fillet | `rolling_ball_corner` | boolean `true` (rolling-ball corner) | `false` |
-| Chamfer | `corner_type` | string `"chamfer"` | `"miter"`, `"blend"` |
-
-These exact defaults in `native_options` or `source_settings` preserve the ordinary
-blend mapping. Non-default values and unfamiliar keys containing setback, corner,
-overflow, roll, miter, vertex, or keep stop the history with the key named.
-The pinned decoder actually retains these two settings in the JSON strings
-`source_properties["fillet:sets"]` and `source_properties["chamfer:sets"]`, rather
-than emitting either option arena. It names no additional option keys containing
-those words (including no keep-edge flag); no default is assumed for such keys.
+Dutchman reads the corner style from cadmpeg's typed `corner_style`. Rolling-ball fillet
+corners and Fusion's default chamfer corners map. Setback fillet corners, mitered chamfer
+corners, and blended chamfer corners stop the history with a named reason.
 Group fields and radius/distance laws retain their separate checks.
 
 
@@ -476,8 +463,9 @@ intersections cannot preserve the union of the two sweeps.
 Planar historical face selections also search intervals between trim-loop crossings when
 corner-triangle picks all land in holes. Each new point must lie in the material region,
 clear of every loop and the error from sampling circular boundaries. This retains offsets
-on perforated frames without selecting a hole. SolidCraft 0.43 supports normal offsets,
-but has no face-translation or face-rotation feature; affine MoveFace motions stay refused.
+on perforated frames without selecting a hole. SolidCraft 0.43 supports normal offsets. On
+SolidCraft 0.52 and newer, one planar or whole cylindrical face that is moved or turned maps as
+Transform Face; older targets refuse it.
 
 An extrude whose profile is a face of the model as it was earlier in the timeline
 (`historical_faces`, "extrude this face") is rebuilt from that face's boundary. CADIR carries
@@ -528,16 +516,16 @@ The new Split history body imports and input-face tools need SolidCraft 0.40 or 
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
 
-The mapper uses only cadmpeg's resolved plane, input face boundaries, and nested
-`history_bodies` (`produced_by` / `consumed_by`). It does not infer a splitting plane
-from final result bodies when the tool is native. Component slices carry history bodies
-with their producing or consuming feature, without mixing their topology into final geometry.
-They carry the stored states of their own timeline (`design.evaluations`) the same way, though
-no other row points at them, so a component's features can still pick a face, edge, or body of an
+The mapper uses only cadmpeg's resolved plane, input face boundaries, and the stored states
+around the feature. It does not infer a splitting plane from final result bodies when the tool
+is native. Component slices carry history bodies with their producing or consuming feature,
+without mixing their topology into final geometry. They carry the stored states of their own
+timeline (`design.evaluations`) the same way, though no other row points at them, so a
+component's features can still pick a face, edge, or body of an
 earlier step. Each state is restated over the bodies the component's steps change, read, or end
 with; the other components' geometry stays out of it.
-The current Fusion reader pin emits produced snapshots but does not populate `consumed_by`.
-A native target without a consumed body association remains a reported loss; consumed-body
+Dutchman finds the bodies a feature consumed by comparing the stored states before and after
+it. When either state is missing, a native target remains a reported loss; consumed-body
 preservation and mapping are covered by synthetic tests against the current neutral model API.
 
 
@@ -611,12 +599,9 @@ conversion: on the Voron V1.8 that takes the peak from 11.0 GB to 8.7 GB, with t
 
 ## Sketch text
 
-Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,
-font, bold, baseline start, angle, height, and the horizontal (left, center, right) and vertical
-(top, middle, bottom) alignment are kept. Width scaling, a medium weight, and top or bottom
-anchoring (which can sit differently in SolidCraft's font box) are reported as degraded notes.
-A text with no stored placement, such as one laid out along a curve, is left out of its sketch
-with a degraded note, and the rest of the sketch maps.
+Sketch text is not supported yet: a sketch that contains text is not rebuilt, and a feature
+that needs that sketch stops the history. The original geometry is kept, and the report says
+that the text is not projected yet.
 
 ## Sketches without a timeline row
 
@@ -702,10 +687,8 @@ SolidCraft finds that one region, while the shared sketch keeps them for other f
 A profile that picks the same region twice is written with that region once. SolidCraft takes at
 most 128 regions in one profile, and a region with more holes than that is refused too: such a
 feature stops with a reason naming the limit instead of writing a design SolidCraft can't open.
-At most 24 candidates and one 120 s budget per feature, covering region discovery,
-including `sketch.inspect`, mapping, source, replay, and surface evaluations; late results are
-refused.
-Each candidate is mapped normally and replayed in
+At most 24 candidate regions are measured for each feature, however long that takes; each
+SolidCraft call has its own 120 s timeout. Each candidate is mapped normally and replayed in
 SolidCraft against the original final shape: body count, box, volume, and area within the check's
 tolerances, both face counts, and the largest distance between the two surfaces from
 `inspect.compare` with the source loaded beside the replay, within the box allowance of 0.01 mm
@@ -966,9 +949,9 @@ transform, and each component as a product definition.
    component to its entities (its naming space): the bodies whose body-map entries lie in the
    component's entity range. A component placed by an operation the file does not bind (as in
    some copy-and-paste designs) has no bodies, so that design converts as stored.
-2. **Joint motion.** cadmpeg reads revolute and slider joints, and revolute limits; other
-   motion types, slider limits, and one-sided limits stay fixed with its
-   `assembly.joint-motion-undecoded` loss, which the report carries.
+2. **Joint motion.** Dutchman writes rigid, revolute, and slider joints, with revolute limits
+   that state both ends. Other motion types are left out and reported. A one-sided revolute
+   limit is left out with a note, and slider limits are not carried over yet.
 3. **Joints between referenced designs.** In an `.f3z`, a joint names each part by its design's
    Fusion document id and occurrence id, which cadmpeg does not yet tie to the occurrences it
    merges, and the merged occurrences do not say which bodies they hold; such a design converts

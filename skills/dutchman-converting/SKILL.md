@@ -16,8 +16,10 @@ Unreadable or oversized members use `onshape/member.not-supported`; malformed fe
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
 caller resource budgets can still stop conversion. Inspect the reported losses before
 relying on editable history.
-Open, one-sided thin walls retain directed left/right data in the reader; writing
-those sides is not supported yet, so the final STEP geometry remains.
+Thin extrudes convert only on SolidCraft 0.44 or newer, when cadmpeg reads the bundle, and when
+the extrude names no target body. Every other thin extrude keeps the final STEP geometry with
+the reason; see
+[docs/onshape.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape.md).
 
 # Converting CAD files with Dutchman
 
@@ -74,9 +76,8 @@ final shape; do not promise that fetching v1 again will make custom features edi
 or let later body-building features continue. Suppressed custom features are left out.
 Ellipses and elliptical arcs retain editable curves. Variables keep units and
 expressions, and remain design parameters alongside the STEP fallback even when no
-sketch maps. Thin extrudes map stored thicknesses, sides and directions after proving
-the selected input-body scope. Missing controls retain final STEP geometry with
-`onshape/extrude.thin-not-supported`. Repeated ellipse trims use solved chord endpoints
+sketch maps. Thin extrudes that Dutchman's earlier reader handles keep the final STEP geometry
+with `onshape/extrude.thin-not-supported`. Repeated ellipse trims use solved chord endpoints
 and intersection records; outside-face witnesses recover complete closed loops.
 Tied intersections remain named losses. Asymmetric chamfers need input reference-face
 ordering. Keep final geometry and explain a named loss rather than guessing a side.
@@ -192,8 +193,9 @@ having no resolved input surface geometry.
 
 Offset faces targeting SolidCraft 0.45 or newer bind their historical face points to the
 unique earlier named body in the part's history. Circular boundaries use points clear of
-both outer trims and holes. An offset-face body blocker means ownership is not proven;
-selecting among several input bodies is not supported yet. The original geometry is kept.
+both outer trims and holes. When the input holds several bodies, Dutchman uses the one body
+that owns every selected face. Moving faces of several bodies, or faces whose owner is not one
+earlier named body, is not supported yet. The original geometry is kept.
 Older targets keep the previous point-only representation.
 
 When a feature blocks SolidCraft history conversion, earlier editable features and
@@ -244,15 +246,15 @@ distance; an unavailable comparison or a part with multiple final bodies keeps t
 New measured regions are tried only at the last body-building feature, against the original
 solid with both face counts. Every source and replayed body must have finite volume, area,
 complete bounds and derived placement; missing measurements keep the refusal. Regions reported
-only by centroids are refused because a centroid may lie outside its own region. One 120 s
-feature budget covers region discovery (including `sketch.inspect`), mapping and all candidate
-evaluations; late results keep the refusal.
+only by centroids are refused because a centroid may lie outside its own region. At most 24
+candidate regions are measured for each feature, however long that takes; each SolidCraft call
+has its own 120 s timeout.
 
-For SolidCraft 0.44 and newer, extrude joins, cuts and intersections can keep a
-selected body scope at the final body-building feature when the reader names
-modified bodies and replay matches the final source geometry. The Info note `history/body-scope-confirmed`
-records this confirmation. Intermediate body centers cannot confirm body scope,
-so intermediate features keep the previous mapping. Without confirmation the
+For SolidCraft 0.44 and newer, an extrude at the final body-building feature can keep a body
+scope taken from the bodies it modified, when replay matches the final source geometry. An
+earlier join can also keep its one target when the source's body count did not change. The Info
+note `history/body-scope-confirmed` records either case. A Boolean whose source names only some
+of the input bodies is not supported yet, and the history stops there. Without confirmation the
 previous mapping applies; older targets keep their existing output.
 
 On SolidCraft 0.44 and newer, a consumed boolean tool with no final body row
@@ -794,9 +796,9 @@ available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
-blocker means the source selection or historical boundary is not supported yet; final-body
-faces cannot establish which face existed before shelling.
+thickness, an inward, outward, or both-sides direction, and one earlier named body. A shell
+input-face blocker means the source selection or historical boundary is not supported yet;
+final-body faces cannot establish which face existed before shelling.
 
 A through-all cut with no earlier named body is `blocked` before replay, with a reason
 asking for its body-producing feature to resolve first. Source storage order does not
@@ -1315,8 +1317,8 @@ design's placement already applied, in a component of its own that is stood up l
 (Fusion designs are Y-up), and the report says
 "mesh kept as a mesh body (N triangles)". Equal vertices are welded so a closed mesh stays
 closed, degenerate triangles are dropped, and a mesh body's name and color carry over. Shading
-normals the source stores per corner are kept for SolidCraft 0.40 and newer. SolidCraft's file has
-no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
+normals the source stores per corner are kept for SolidCraft 0.45 and newer. SolidCraft's file
+has no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
 A design that has only mesh bodies converts to a design of those meshes; there is no history to
 replay, so the check reads "not applicable". A design with both solids and meshes converts its solids
 as before and adds the meshes after they are checked, so the meshes never affect the history check.
@@ -1385,10 +1387,11 @@ To share a document with us, send the .onshape-bundle; never send your keys.
 For offline Onshape bundles, review `onshape/history.not-supported` for unresolved
 variable rebinding, quantities without explicit units, malformed Booleans, face/cap
 attachments without stored frames, up-to-next extents without exact stored-target
-coverage, ambiguous directed regions and incomplete hole facts. Thin walls map stored
-controls after proving the input-body scope; missing or contradictory controls retain
-`onshape/extrude.thin-not-supported`. The final STEP shape remains available. Do not infer an omitted drill angle,
-depth reference, thread hand or presentation; see [docs/onshape-open-items.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape-open-items.md).
+coverage, ambiguous directed regions and incomplete hole facts. Thin extrudes that Dutchman's
+earlier reader handles report `onshape/extrude.thin-not-supported`. The final STEP shape
+remains available. Do not infer an omitted drill angle, depth reference, thread hand or
+presentation; see
+[docs/onshape-open-items.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape-open-items.md).
 
 Meeting 3D curve endpoints do not create relations without a decoded source relation.
 
@@ -1586,8 +1589,9 @@ Warnings that imported geometry was omitted or a solid became surfaces appear as
 losses at the `solidcraft` stage. A partial history can also import STEP that cadmpeg already
 reported as incomplete: a clean native decode does not establish a lossless STEP write.
 
-Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
-reports `alibre/history.not-supported` for feature history, sketches and parameters.
+Alibre `.AD_PRT` and `.AD_SMP` conversion keeps the part's stored body, and writes the origin
+planes, extrusions, and revolves it can map as editable history. When the feature model can't
+be read at all, the report says `alibre/history.not-supported`.
 If no usable geometry can be read, export STEP from Alibre Design and convert that
 file instead. See [docs/alibre.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/alibre.md).
 

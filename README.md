@@ -285,7 +285,7 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD, or downl
 | What you want | Plugin | Dutchman app |
 |---|---|---|
 | Open one Fusion, Inventor, SolidWorks, or FreeCAD file | Yes | Yes |
-| Open Solid Edge `.par`, `.psm`, or `.asm` (geometry only; no component placements) | Yes | Yes |
+| Open Solid Edge `.par`, `.psm`, or `.asm` (geometry only; the app also places an assembly's linked files when cadmpeg reads its component list) | Yes | Yes |
 | Open an Onshape download (a `.onshape-bundle` file, a saved copy of an Onshape document) | Yes | Yes |
 | Download an Onshape document from its link, with an Onshape API key | No | Yes |
 | Download an Onshape document without an API key (CAD Lifeboat, no keys needed) | No | Yes |

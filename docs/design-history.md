@@ -49,9 +49,10 @@ body-detail snapshots. A snapshot used as a feature-input witness does not repla
 the bundle's final STEP export. Typed historical edge picks use qualified geometry
 identities in both the selection and the input-state membership list.
 
-A negative revolution angle keeps its signed parameter value and an explicit
-negative-angle refusal. A refused consumer does not acquire bound-parameter
-metadata. An earlier refused assignment does not prevent an independently
+A literal negative angle on a one-sided revolution converts on SolidCraft 0.60 or newer. A
+negative angle that a parameter drives, and any negative angle on an older target, keeps its
+signed value and an explicit negative-angle refusal. A refused consumer does not acquire
+bound-parameter metadata. An earlier refused assignment does not prevent an independently
 resolved typed parameter from driving a later consumer.
 
 Fragment reconstruction supports ellipse intersections with straight sketch lines
@@ -173,9 +174,7 @@ when the thread has none, both the name and size use the hole standard.
 An input edge whose producer is not stated can still name one resolved edge of a
 captured input state. It must pass the same input-membership and writer replay
 proofs as a generated pick; a producer identity is not invented for it.
-One-sided extrusion taper is projected when the source explicitly places its
-neutral plane at the origin, tapers holes with the region, and states the forward
-blind span and end angle. Other taper constructions keep a named refusal.
+See [Tapered extrudes](#tapered-extrudes) for the extrusion tapers that convert.
 
 An appearance target without a written body name is called unwritable only when
 an individual bounded STEP restatement proves that it yields no importable solid
@@ -198,10 +197,8 @@ preflight. A failure prints the forecast's planner detail, or the direct planner
 decode and planning reports, to distinguish missing reader data from planning loss.
 
 Origin-neutral extrusion tapers retain signed end angles through the typed draft
-operand for positive-distance, one-sided spans starting at the profile origin.
-Symmetric, two-sided, unbounded, and independently drafted start spans remain
-not supported yet; the original geometry is kept. The writer still applies its
-release window, same-side-span, and unsupported-setting checks.
+operand, one angle for each side of the span. The writer still applies its release window,
+same-side-span, and unsupported-setting checks; see [Tapered extrudes](#tapered-extrudes).
 
 Loft curve-list sections use ordered sketch-entity picks, while selected regions
 retain region picks. Projection keeps that distinction and the writer refuses a
@@ -270,8 +267,10 @@ millimeters or degrees, and the history carries on.
 ## Tapered extrudes
 
 A taper on one side, on both sides of a symmetric span, or a different taper on each side of a
-two-sided span is carried. The taper must be measured from the profile. A taper where inner
-loops follow the outer loop is refused by name.
+two-sided span is carried. Symmetric and two-sided tapers need SolidCraft 0.52 or newer. The
+taper must be measured from the profile. A one-sided taper with a negative distance, a
+two-sided taper with both ends on the same side of the sketch, and a taper where inner loops
+follow the outer loop are refused by name.
 
 ## Bodies named without geometry
 
@@ -291,8 +290,7 @@ with that boundary's specific refusal reason. Recording an unresolved region doe
 not establish a successfully projected editable sweep.
 Synthetic generated-edge fixtures replace native-only identity annotations when
 they state a sketch producer; resolved input identities and replay checks remain.
-Corner Join needs SolidCraft 0.60.0 or newer, with separate refusal checks for older
-targets. Typed sheet metal has no release gate, as before.
+Corner seams are not converted yet. Typed sheet metal has no release gate, as before.
 
 The STEP reader's `step/topology.pcurve-global-fidelity-unproved` warning stays
 Degraded: finite endpoint and locus witnesses do not prove global model-space

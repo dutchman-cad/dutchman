@@ -70,14 +70,15 @@ container.
   Assembly-workbench joints use the same mapping as Fusion joints when cadmpeg resolves
   their operands and frames. Joints that cannot be carried are reported; the parts keep
   their stored placements.
-- **Feature history**, when every feature maps: sketches, pads, simple, counterbored and
-  countersunk holes, constant-radius fillets, equal-distance chamfers, and revolutions,
-  replayed and checked in SolidCraft like a Fusion history. One-sided partial solid
-  revolutions keep their sweep side, including `Reversed`, which cadmpeg folds into the
-  axis direction, when the selected profile bounds prove one side of the axis (see
-  [revolve coverage](guide.md)). Through-all holes omit their inactive drill point on every
-  supported target. Blind and to-face entry recesses keep their point on SolidCraft 0.22.1
-  and newer. Thicknesses (shells), bounded entry recesses with drill points on older
+- **Feature history**, when every feature maps: sketches, pads, simple, counterbored, and
+  countersunk holes, constant-radius fillets, equal-distance chamfers, revolutions, patterns,
+  mirrors, sweeps along supported paths, and constant-radius helices. The history is replayed
+  and checked in SolidCraft like a Fusion history. One-sided partial solid revolutions keep
+  their sweep side, including `Reversed`, which cadmpeg folds into the axis direction, when the
+  selected profile bounds prove one side of the axis (see [revolve coverage](guide.md)).
+  Through-all holes omit their inactive drill point on every supported target. Blind and
+  to-face entry recesses keep their point on SolidCraft 0.22.1 and newer. Thicknesses (shells)
+  whose input faces cadmpeg doesn't resolve, bounded entry recesses with drill points on older
   targets, and unproven revolution sweep sides stop the history; the original geometry
   stays visible, and the report names the first blocker.
 
@@ -183,9 +184,9 @@ a supported expression nor a scalar value is dropped with that reason.
 
 Only bindings supplied by the decoder can be restored. Named sketch constraint bindings
 saved as `.Constraints.width` are not projected by the current decoder; their dimensions
-retain their evaluated values. Non-sketch feature dimensions such as pad depth are fixed
-scalars in the current neutral model, without parameter links to their geometry inputs;
-a live formula in the parameter table alone cannot drive those dimensions. Object-label
+retain their evaluated values. A feature dimension such as pad depth stays linked to its
+parameter when cadmpeg supplies the binding; otherwise it keeps its saved value, and a live
+formula in the parameter table alone cannot drive it. Object-label
 references also need an unambiguous decoded label identity. A verified initial volume checks the saved shape; it does not prove that
 all source dependencies remain editable. Check the resulting geometry after editing a
 parameter. A flattened design retains only parameters needed by its reference sketches.
@@ -211,14 +212,12 @@ vector and its corresponding poles. Dutchman inserts endpoint knots to clamp the
 parameter interval without changing the curve, and shares the seam point in SolidCraft.
 Equal-weight rational splines map the same way. Clamped splines with nonuniform spacing
 or repeated interior knots become chains of exact spline pieces, up to 200 pieces, with
-shared endpoints. Uniform splines stay one spline. Unequal weights remain unsupported
-because SolidCraft control splines have no weights.
+shared endpoints. Uniform splines stay one spline. A single quadratic Bézier with unequal
+positive weights becomes a SolidCraft conic. Other splines with unequal weights are not
+supported yet, because SolidCraft control splines have no weights.
 
-The CC0 FreeCAD 1.1.4 recipe fixtures N04a and N04b currently stop before this mapping:
-cadmpeg's sketch reader passes FreeCAD's compact periodic knots and poles directly to CADIR,
-which requires a full knot vector. Native periodic sketch decoding needs normalization in
-cadmpeg; Dutchman does not decode or repair native spline data. Synthetic CADIR tests cover
-the mapping and a closed-profile extrusion in SolidCraft independently of that reader gap.
+The CC0 FreeCAD 1.1.4 recipe fixtures N04a and N04b keep their full history: cadmpeg expands
+FreeCAD's compact periodic knots, and Dutchman maps the result.
 
 ## Building with FreeCAD
 
@@ -419,8 +418,9 @@ A feature that makes several bodies at once, or that fits no body, keeps the par
 A part whose history cannot be rebuilt is kept as an embedded STEP solid or surface in a
 Body. Examples include unresolved source selections, intersect operations, fixed-orientation,
 guided, twisted, scaled, or binormal sweeps and lofts, lofts ending at a point, extrudes from
-or to a point or face or with taper, counterbored, countersunk, or face-ended holes, coils
-about an axis other than Z, two-direction patterns, and combines across bodies. The report gives one result per source feature, including the reason each feature
+or to a point or face or with taper, counterbored, countersunk, or face-ended holes, helices of
+a sketch profile, coils about an axis other than Z, two-direction patterns, and combines across
+bodies. The report gives one result per source feature, including the reason each feature
 was not rebuilt. `--import-only` keeps every part as STEP and leaves out joints.
 Assemblies retain placements and rebuild supported joints as described below.
 Pattern counts are limited to 10,000. Solid lines drawn corner to

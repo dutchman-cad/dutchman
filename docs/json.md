@@ -49,8 +49,9 @@ Unreadable or oversized members use `onshape/member.not-supported`; malformed fe
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
 caller resource budgets can still stop conversion. Inspect the reported losses before
 relying on editable history.
-Open, one-sided thin walls retain directed left/right data in the reader; writing
-those sides is not supported yet, so the final STEP geometry remains.
+Thin extrudes convert only on SolidCraft 0.44 or newer, when cadmpeg reads the bundle, and when
+the extrude names no target body. Every other thin extrude keeps the final STEP geometry with
+the reason; see [Thin-wall extrudes](onshape.md#thin-wall-extrudes).
 
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
@@ -103,7 +104,7 @@ is emitted, because v1 cannot prove a frozen shape. Suppressed custom features a
 out without this loss. No report schema or field changes.
 `onshape/extrude.thin-not-supported` is a Degraded loss at stage `map` for
 thin construction with missing or contradictory domain, input-body scope, thickness,
-side or direction values. Proven controls emit a typed design feature.
+side or direction values. Dutchman's earlier reader reports it for every active thin extrude.
 The final STEP geometry remains available. Repeated ellipse trims and incomplete
 outside-face witness lists use the existing history rows; unresolved intersections
 and tied connections retain `onshape/history.not-supported`. Two-offset and distance-and-angle chamfers retain their dimensions in
@@ -580,13 +581,10 @@ the source body check`. Trimmed regions select interior points from their direct
 intervals; an unclosed or ambiguous boundary blocks with `its trimmed profile boundary does not
 close unambiguously or has no unambiguous interior point`. These add no report fields.
 
-Retained sketch loops beside a historical-face fallback are candidate regions, not an exact
-selection. When the fallback cannot map or its replay differs, a unique loop subset may be kept
-after the complete final-body comparison. `history/profile-selection-confirmed` has level
-`Degraded` and names the extrude. Its existing `inferred` object uses `selection: "profile_region"`,
-`measured_against: "original_shape"`, `matches: 1`, and the number of mapped candidates measured;
-subsets that cannot map are discarded. `deviation_mm` is null because this retry uses the ordinary
-body comparison rather than a direct surface-distance measurement. It adds no report fields.
+Retained sketch loops beside a historical-face fallback are not tried as a selection. When the
+fallback cannot map or its replay differs, the original geometry is kept with the reason.
+Dutchman 0.6 could report `history/profile-selection-confirmed` for such a retry; newer
+versions don't report that code.
 
 An extrude starting on a planar face at a slant to its sketch has no single flat
 end-cap height, so it retains `profile_unverified` and uses the existing replay check.
@@ -598,17 +596,16 @@ the final geometry. No report fields or schema versions change.
 `subject`. On SolidCraft 0.52 or newer, a final new-body blind extrude whose
 circular starting-face reference disagrees with its source checkpoint can retain
 a uniquely confirmed parallel face of the same earlier body. Every candidate
-must be measured within one 120 s deadline; complete body measurements and direct
+must be measured, each SolidCraft call within 120 s; complete body measurements and direct
 surface comparisons confirm the unique replacement. Unknown measurements and
 ties keep a named blocker. This code identifies the inferred start; it adds no
 report fields and does not use the profile/edge `inferred` object.
 
 `history/body-scope-confirmed` has level `Info`, names the extrude in `subject`,
 and says that the source body check confirmed its selected target bodies. It is
-emitted only for SolidCraft targets from 0.44, at the final body-building feature
-when replay matches the final source geometry. Intermediate body centers do not
-establish body scope and never produce this note. Report fields and schema
-versions are unchanged.
+emitted only for SolidCraft targets from 0.44: at the final body-building feature when replay
+matches the final source geometry, and for an earlier join that left the source's body count
+unchanged. Report fields and schema versions are unchanged.
 
 On SolidCraft 0.44 and newer, a consumed boolean tool with no final body row
 keeps a name only when its identity is proved: the source retains exactly one
@@ -642,14 +639,16 @@ require a measured surface distance and both face counts for a one-body part. If
 comparison is unavailable, the earlier refusal stands and no `inferred` object is added.
 Every source and replayed body must supply finite volume, area, complete bounds and derived
 placement. A region without a proven selection is refused, including centroid-only results from
-`sketch.inspect`; the reason says `without proven interior selections`. One 120 s feature budget
-covers discovery, mapping, and candidate evaluations, and late results are refused. These stricter
-requirements apply to new measured inference; the earlier two-reading comparison is unchanged.
+`sketch.inspect`; the reason says `without proven interior selections`. At most 24 candidate
+regions are measured for each feature, however long that takes; each SolidCraft call has its
+own 120 s timeout. These stricter requirements apply to new measured inference; the earlier
+two-reading comparison is unchanged.
 
 Offset faces targeting SolidCraft 0.45 or newer bind their historical face points to the
 unique earlier named body in the part's history. Circular boundaries use points clear of
-both outer trims and holes. An offset-face body blocker means ownership is not proven;
-selecting among several input bodies is not supported yet. The original geometry is kept.
+both outer trims and holes. When the input holds several bodies, Dutchman uses the one body
+that owns every selected face. Moving faces of several bodies, or faces whose owner is not one
+earlier named body, is not supported yet. The original geometry is kept.
 Older targets keep the previous point-only representation.
 
 
@@ -664,9 +663,9 @@ available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
-blocker means the source selection or historical boundary is not supported yet; final-body
-faces cannot establish which face existed before shelling.
+thickness, an inward, outward, or both-sides direction, and one earlier named body. A shell
+input-face blocker means the source selection or historical boundary is not supported yet;
+final-body faces cannot establish which face existed before shelling.
 
 A through-all cut with no earlier named body is `blocked` before replay, with a reason
 asking for its body-producing feature to resolve first. Source storage order does not
@@ -902,8 +901,8 @@ design's placement already applied, in a component of its own that is stood up l
 (Fusion designs are Y-up), and the report says
 "mesh kept as a mesh body (N triangles)". Equal vertices are welded so a closed mesh stays
 closed, degenerate triangles are dropped, and a mesh body's name and color carry over. Shading
-normals the source stores per corner are kept for SolidCraft 0.40 and newer. SolidCraft's file has
-no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
+normals the source stores per corner are kept for SolidCraft 0.45 and newer. SolidCraft's file
+has no hidden state for a mesh body, so one hidden in Fusion is shown and the report says so.
 A design that has only mesh bodies converts to a design of those meshes; there is no history to
 replay, so the check reads "not applicable". A design with both solids and meshes converts its solids
 as before and adds the meshes after they are checked, so the meshes never affect the history check.

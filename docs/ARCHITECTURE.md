@@ -320,12 +320,12 @@ this confirmation when other solid mapped curves remain after sketch demotion; t
 table cannot establish how many regions the written sketch contains. Every admitted candidate has a named loss. When
 neither is confirmed, measured inference (`history/infer.rs`) maps every region of the sketch the
 pick can name by explicit loop boundaries (bounded, see fusion.md) and asks the same callback to
-measure each; discovery with only centroid selectors is refused. One 120 s feature deadline covers
-discovery, mapping, and evaluation, including `sketch.inspect` and discards late results. Exactly one
-match is kept and the feature's outcome carries `Inferred`. The callback loads the source's solid
-beside a one-body replay at the last body-building feature for `inspect.compare`'s surface
-distance. The last blend whose input edges fail their proof is measured the same way over nearby
-rebuilt edges, from `prove_blends`.
+measure each; discovery with only centroid selectors is refused. At most 24 candidate regions
+are measured for each feature, however long that takes; each SolidCraft call has its own 120 s
+timeout. Exactly one match is kept and the feature's outcome carries `Inferred`. The callback
+loads the source's solid beside a one-body replay at the last body-building feature for
+`inspect.compare`'s surface distance. The last blend whose input edges fail their proof is
+measured the same way over nearby rebuilt edges, from `prove_blends`.
 
 A join whose target body the file doesn't name takes it from the stored states just before and
 after the step, when exactly one body changed between them. Only such joins read the stored states

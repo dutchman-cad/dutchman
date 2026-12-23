@@ -239,9 +239,9 @@ A sketch whose points a kept hole drills at, or whose curves a kept pattern foll
 
 An assembly keeps the sketches of its own file the same way, hidden, in the design itself
 (SolidCraft's root component), with the parameters their dimensions use; one Info line
-reports `sketches: kept N sketches in the design itself, for reference`. cadmpeg does not say
-which component a sketch belongs to, so a component's sketch stays where it was drawn and
-does not move with the component.
+reports `sketches: kept N sketches in the design itself, for reference`. A sketch goes under
+the component that owns it, once, however often that component is placed. A sketch with no
+owner, or whose owner is not written, stays in the design itself.
 
 Assemblies with multiple top-level designs put each design's features in a uniquely named
 timeline folder, including the root's own features when present. Feature order stays the
@@ -353,21 +353,22 @@ history before their edges are proven. Without `solidcraft-cli`, or when the rep
 of time, blends are refused, saying why. SolidCraft reports each edge's ends, midpoint and
 length but no tangent. For an open line or circular arc, its midpoint must
 lie on exactly one rebuilt edge across every body, and that edge must have the same ends (in
-either order) and length; a straight one must lie along the input tangent. SolidCraft measures
-a curved edge along the polyline it draws, so a rebuilt arc's length must lie between its chord
-and the input arc's length. Arcs SolidCraft
-splits into pieces and other non-circular curves are refused. Closed input circles map for
-targets of SolidCraft 0.44.1 or newer. The selected source edge must reference a
-stored circle with exact center, axis, radius, and full-turn parameter range; historical
-samples cannot establish circularity. Stored topology must identify one earlier named owning
-body, and only that body supplies replay candidates. Missing carrier or ownership evidence,
-ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
-plane and radius, with mesh length between the sample chords and the circular arc. An extra
-`inspect.measure` pass confirms the circular carrier's center, axis, radius, and analytic
-length; it cannot certify a circle from its two seam samples alone. Sorted
-angular intervals must cover exactly one turn without gaps or overlaps on exactly one body.
-An overlapping candidate without carrier metadata on the selected body also blocks the proof.
-Picks use the proven pieces' midpoints, independently of the source seam. Other closed
+either order) and length; a straight one must lie along the input tangent. There are two
+exceptions: a straight edge can match a complete run of shorter rebuilt edges on one body, and
+an arc can match by its ends, measured circle, and length when its midpoint differs. SolidCraft
+measures a curved edge along the polyline it draws, so a rebuilt arc's length must lie between
+its chord and the input arc's length. Arcs SolidCraft splits into pieces and other non-circular
+curves are refused. Closed input circles map for targets of SolidCraft 0.44.1 or newer. The
+selected source edge must reference a stored circle with exact center, axis, radius, and
+full-turn parameter range; historical samples cannot establish circularity. Stored topology
+must identify one earlier named owning body, and only that body supplies replay candidates.
+Missing carrier or ownership evidence, ellipses, and transformed source carriers are refused.
+Each rebuilt piece must lie on its plane and radius, with mesh length between the sample chords
+and the circular arc. An extra `inspect.measure` pass confirms the circular carrier's center,
+axis, radius, and analytic length; it cannot certify a circle from its two seam samples alone.
+Sorted angular intervals must cover exactly one turn without gaps or overlaps on exactly one
+body. An overlapping candidate without carrier metadata on the selected body also blocks the
+proof. Picks use the proven pieces' midpoints, independently of the source seam. Other closed
 curves retain a named refusal; older targets keep the original geometry. A refusal says which part of the
 proof failed: no rebuilt edge through the midpoint (with how far the nearest rebuilt edge is, which
 tells a rebuilt body that differs from the source from a rounding gap), more than one, or one with
@@ -406,14 +407,12 @@ Degraded loss `history/fillet-edge-ambiguous`: a mirror-image edge rounds to the
 and bounds, so the final comparison cannot always catch a wrong pick. An edge inferred from its only
 candidate still maps and is proven as usual.
 
-Fusion keeps each fillet and chamfer set's own flags beside its CADIR groups (`fillet:sets`,
-`chamfer:sets`). A set whose tangent chain is off becomes a blend of only its listed edges
-(`tangent_chain: false`, SolidCraft 0.40 or newer), since SolidCraft would otherwise run the blend on
-along tangent edges the source leaves sharp; only groups that agree on it fold into one blend. A
-curvature-continuous fillet set stops the history there instead of becoming a circular fillet, as do
-set records that cannot be read or that disagree and do not pair with the groups. Variable-radius,
-curvature-continuous and weighted fillets that stop the history carry the Degraded loss
-`history/fillet-construction-unresolved`. A chamfer group with a tangency weight is refused.
+A set whose tangent chain is off is not marked that way yet, so SolidCraft can run the blend on
+along tangent edges the source leaves sharp; the check against the source shape then decides
+whether the history is kept. A curvature-continuous fillet set stops the history there instead
+of becoming a circular fillet. Variable-radius, curvature-continuous, and weighted fillets that
+stop the history carry the Degraded loss `history/fillet-construction-unresolved`. A chamfer
+group with a tangency weight is refused.
 
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
@@ -486,11 +485,13 @@ yet, and the report says which.
 3D sketches (Fusion spatial sketches) become SolidCraft sketches with 3D Sketch on, written at
 their solved positions: lines, exact arcs, full circles (as two half arcs), NURBS splines and
 points. A spline is written as a dense curve through the source curve with fit points along
-it, so it keeps its shape but a moved fit point redraws it as a SolidCraft spline. Constraints,
-links to model edges and vertices, construction styling, surfaces, and source-native geometry
-are not carried; each is reported with the sketch, and a curve that cannot be written leaves
-out only that curve. A sweep path or guide rail picked from the sketch's curves resolves to
-its wires; one given by native selection records is reported and keeps the original geometry.
+it, so it keeps its shape but a moved fit point redraws it as a SolidCraft spline. On
+SolidCraft 0.44 and newer, point joins, point distances, line lengths, axis directions, and
+endpoint tangencies carry across. Other constraints, links to model edges and vertices,
+construction styling, surfaces, and source-native geometry are not carried; each is reported
+with the sketch, and a curve that cannot be written leaves out only that curve. A sweep path or
+guide rail picked from the sketch's curves resolves to its wires; one given by native selection
+records is reported and keeps the original geometry.
 
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
 sketch containing a single non-construction curve, for their path and optional guide rail. Taper, explicit right or round corners,
@@ -580,9 +581,9 @@ including the product of the counts in a chain. For mirror chains and repeated f
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
 why; turning verification off, or having no usable CLI, still writes unverified history. Nonuniform or
 skipped instances, progressive scaling, face seeds, and unresolved body or path references
-stop editable body-building history with a specific reason. This CADIR version has no solid-pattern symmetry
-or extent fields, so Dutchman cannot recover those settings independently of the decoded
-spacing and locations.
+stop editable body-building history with a specific reason. A stated extent and a symmetric
+layout given as a total count carry across for linear patterns. Other symmetric layouts and a
+run away from the seed are not supported yet.
 
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
@@ -600,12 +601,11 @@ read as a ring, so whether an inner loop is a hole is not known.
 A loft section that is an open curve chain (a surface loft through arcs, for example) is not
 supported yet: SolidCraft lofts take closed profiles only.
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
-and text without solved outlines still prevent history replay.
-Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
-relations carry across. Static sketch patterns retain point and radius associations;
-driving count or span parameters are not supported yet. Constraints that cannot carry
-across are counted in a `Degraded` sketch loss with a specific reason; they never by
-themselves flatten a sketch whose solved geometry maps.
+and sketch text still prevent history replay. Additional coordinate, intersection, tangency,
+curvature, symmetry, and repeated-dimension relations carry across. Static sketch patterns
+retain point and radius associations; driving count or span parameters are not supported yet.
+Constraints that cannot carry across are counted in a `Degraded` sketch loss with a specific
+reason; they never by themselves flatten a sketch whose solved geometry maps.
 
 FreeCAD numeric spreadsheet cells and supported formulas become parameters, with aliases
 or names such as `Sheet_A1`. Qualified object properties bind to their resolved parameters;
@@ -615,9 +615,12 @@ available scalar values with a specific reason. See [FreeCAD expressions](freeca
 for decoder limitations, including named sketch constraint bindings. Verification checks
 the initial geometry; check geometry again after changing a parameter.
 
-When a typed thin extrusion disagrees with its model-history projection, its refusal
-names the field (for example, profile/curves, direction, span/extent, boolean, or
-options). The final geometry is kept when that disagreement prevents editable history.
+Dutchman maps a thin extrusion from its typed record alone, on SolidCraft 0.44 or newer. The
+profile is a whole sketch or curves of one sketch, the wall is symmetric, one-sided, or offset
+by two amounts, and the extrusion makes a new body or joins, cuts, or intersects without naming
+its target bodies. When a part of the record isn't supported yet, such as named target bodies,
+a draft, or wall end and corner treatments, the refusal names it and the final geometry is
+kept.
 
 ## Sheet metal
 
@@ -635,14 +638,15 @@ as mapped with its plate) when the plate is one rectangle that spans the whole p
 stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's
 thickness and starts where the bend ends or, as Inventor stores a flange measured from where
 the outer faces meet, at the sheet's outer face; the flange height is the plate's far end measured
-from the sheet's outer face. The unchanged base can be a single simple polygon, including an
-L-shaped or notched sheet: attachment uses the actual profile edge, including a concave edge,
+from the sheet's outer face. The base can be a single simple polygon, including an L-shaped or
+notched sheet. Earlier features may have changed it, and a plate can also attach to the far
+edge of an earlier flange. Attachment uses the actual profile edge, including a concave edge,
 rather than the edge of a bounding rectangle. Curved, open, crossing, disconnected, or
 collinear base edges and base profiles with holes or partial regions are not supported yet
-by this attachment proof. A plate attached along several edges is the same flange on every edge when each further
-edge is as long as the first, parallel to it and on the same face of the sheet; the flange lists
-all of them. Any other plate, or a bend without its plate, keeps the geometry
-and reports the unsupported shape. Hems keep geometry: CADIR specifies developed length while SolidCraft requires length to the
+by this attachment proof. A plate attached along several edges is the same flange on every edge
+when all the edges are on the same face of the sheet; the flange lists all of them. Any other
+plate, or a bend without its plate, keeps the geometry and reports the unsupported shape. Hems
+keep geometry: CADIR specifies developed length while SolidCraft requires length to the
 outer face, and rolled, teardrop, and unresolved hem forms are not supported yet. A sheet-metal
 corner that cadmpeg proves leaves its body unchanged (a single flange's corner, with nothing to
 relieve) needs no SolidCraft feature and is counted as not needed. Contour flanges map when
@@ -723,8 +727,9 @@ the feature blocked.
 New measured inference requires finite volume, area, complete bounds, and derived placement
 for every source and replayed body, plus both face counts and the surface result. The earlier
 two-reading comparison is unchanged. Centroid-only region discovery is refused: centroids do
-not prove selections for nonconvex regions or distinguish a concentric annulus and disc. Region
-discovery, mapping, and measurements share one 120 s feature deadline; late results are refused.
+not prove selections for nonconvex regions or distinguish a concentric annulus and disc. At
+most 24 candidate regions are measured for each feature, however long that takes; each
+SolidCraft call has its own 120 s timeout.
 
 ## Stored body fallback
 
@@ -841,7 +846,7 @@ start reference can disagree with the source checkpoint. Dutchman then measures
 at most eight parallel faces of the same earlier body. A replacement is accepted
 only when exactly one candidate matches the complete source result: every body's
 finite volume, area, bounds, and placement, plus a direct surface comparison and
-both face counts. All discovery, mapping, and measurements share a 120 s deadline.
+both face counts. Each SolidCraft call has its own 120 s timeout.
 Unknown candidates, ties, and missing measurements retain a named refusal.
 `history/extent-face-inferred` reports a recovered start as Degraded and names the
 feature; it is an inference from the source result rather than an exact reading

@@ -22,9 +22,10 @@ decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page sa
 Dutchman makes of what that codec gives, and which upstream gaps keep SolidWorks history from
 replaying. It drives what is asked of cadmpeg next.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`dff3e1bcd7`, cadmpeg 0.7.8 with fixes from our fork).
-Assembly decoding completes the document root after projecting the component tree,
-so assemblies retain one root definition and project conversion can group their referenced parts.
+State at the cadmpeg commit pinned in `Cargo.toml` (`de2ca232ff`, cadmpeg 0.7.11 with one fix
+from our fork). Assembly decoding completes the document root after projecting the component
+tree, so assemblies retain one root definition and project conversion can group their
+referenced parts.
 
 `dutchman formats` reports the reader's current reader status alongside what Dutchman converts.
 
@@ -98,8 +99,8 @@ Offset datum planes retain their resolved reference frame and signed distance fo
 plane consumers. A missing support does not block history when every consumer is a sketch
 with its own resolved placement. A consumer needing a missing frame still stops history.
 
-Shells map a resolved thickness and inward or outward direction with faces from their
-own historical input topology and one earlier named target body. Native selections,
+Shells map a resolved thickness and an inward, outward, or both-sides direction with faces from
+their own historical input topology and one earlier named target body. Native selections,
 final-body faces, unsupported offset modes, and unresolved historical boundaries remain
 specific blockers. The selected input faces must exist before shelling removes them.
 
@@ -134,25 +135,25 @@ SolidWorks set:
 
 | Feature | What the report says | Issue |
 |---|---|---|
-| Extrudes | Typed thin walls with a whole-sketch projection carry their decoded inside/outside thickness to SolidCraft 0.44 or newer. Directional left/right walls remain unsupported. Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
+| Extrudes | Most map. Typed thin walls on a whole sketch or on curves of one sketch carry their one-sided, symmetric, or two-sided thickness to SolidCraft 0.44 or newer; one that names its target bodies keeps the original shape. One that starts at an offset from its sketch plane maps with that offset. One whose sketch forms no closed profile has nothing to extrude: it keeps the original shape and says why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
 | Revolves | "its revolve profile is not resolved" (or its axis). | [#787](https://github.com/dutchman-cad/dutchman/issues/787) |
 | Holes | "its face is not resolved". | [#868](https://github.com/dutchman-cad/dutchman/issues/868) |
 | Sketch blocks | Definitions build no geometry. Resolved instances insert lines and points into their explicitly dependent host sketch with affine translation, rotation, and scale; circles support similarity placements. Reader-assembled profiles are preserved. Missing definitions or placements, out-of-plane or collapsed placements, and unsupported transformed curves report a named reason. | cadmpeg / Dutchman |
-| Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
-| Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
-| Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
+| Patterns and mirrors | "it patterns nothing: it names no seed features", or "cadmpeg does not decode its … pattern layout yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
+| Fillets and chamfers | "its native or generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
+| Shells | "shell requires faces from its own input topology", or "its dress-up picks are not completely resolved". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
 | Sweeps | "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
 | Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
 | Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
-| Sheet metal | Sheet-Metal, Corner Relief, and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
-| Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
+| Sheet metal | Typed walls and full-edge flanges can map. A feature that arrives untyped reports "the source states only its own kind", followed by that kind. Hems are not supported yet. | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
+| Other untyped features (for example `EquationDrivenCurve`) | "the source states only its own kind", followed by that kind. | cadmpeg |
 
 A pattern can arrive with decoded directions and instance counts but no seed operands
-(the features or bodies to repeat). In that case, "it patterns nothing" means the CADIR
-seed list is empty; the message explicitly says that cadmpeg supplied no seed features or
-bodies. It does not establish that the source design repeats nothing. The decoder
-needs to resolve those operands before Dutchman can rebuild the pattern. Dutchman keeps the
-original shape and does not substitute the preceding feature as a seed.
+(the features or bodies to repeat). In that case, "it patterns nothing: it names no seed
+features" means that the CADIR seed list is empty. It does not establish that the source design
+repeats nothing. The decoder needs to resolve those operands before Dutchman can rebuild the
+pattern. Dutchman keeps the original shape and does not substitute the preceding feature as a
+seed.
 
 Linear pattern directions without a cached result can use a fully stated axis,
 line segment, planar face normal, two ordered point witnesses, or a picked direction
@@ -219,7 +220,8 @@ the available active configuration and reports a Degraded loss for each occurren
 The note names the requested configuration and, when its identity is known, the saved
 configuration used instead. Multiple active records cannot confirm a configuration. Mates are not
 converted yet ([#487](https://github.com/dutchman-cad/dutchman/issues/487)).
-Suppressed components and mirrored placements follow cadmpeg's projection and loss notes:
+Suppressed components are left out and reported as Dropped, as SolidWorks does not load them.
+Mirrored placements follow cadmpeg's projection and loss notes:
 Dutchman does not reconstruct components that the reader leaves out. Reader resource limits
 still apply, so an assembly can be refused before any parts are resolved.
 
@@ -247,10 +249,11 @@ Dutchman never uses customer files. The fixtures (provenance in
 
 
 Generated blend-edge identities are opaque CADIR references. An identity without
-resolved sketch-entity geometry reports `its generated edge identity has no resolved
-source geometry, which is not supported yet`. A numeric feature-local path alone
-does not prove which rebuilt edge to select. The editable prefix and original final
-geometry are retained; a generated reference with missing or blank fields is still refused.
+resolved sketch-entity geometry reports
+`its native or generated edge identity has no resolved source geometry, which is not supported yet`.
+A numeric feature-local path alone does not prove which rebuilt edge to select. The editable
+prefix and original final geometry are retained; a generated reference with missing or blank
+fields is still refused.
 
 A variable-radius fillet whose source states its chain start vertex becomes a SolidCraft
 variable fillet (0.60 or newer) along one open tangent chain. Without a stated start it reports
