@@ -1009,6 +1009,20 @@ changes geometry are not supported yet; sheet rules keep SolidCraft's defaults f
 settings. The report names the first feature that stops the history; the original geometry
 is still converted.
 
+SolidCraft keeps most cuts across a bend in the sheet. It refuses some: at a slant, on a roll,
+across a bend, or where the cut reaches a bend or a seam. When the history is otherwise whole,
+Dutchman then builds that cut another way and keeps the result only if the whole rebuilt part
+matches the original:
+
+- When no later step needs the sheet and the source states no flat pattern, the cut goes to a
+  plain solid. A box far larger than the part is intersected with the body just before the cut,
+  so every earlier step stays editable. The body is no sheet from this step on, which the report
+  says (`history/sheet-cut-solid`). The box has a fixed size of 20 m.
+- Otherwise, or if that does not match, the sheet is unfolded before the cut and folded back
+  after it (`history/sheet-cut-flat`).
+
+If neither matches, the history stops before the cut as for any other refused step.
+
 ## A step kept as a frozen shape
 
 A part with one body can carry on past one step that can't be rebuilt, when the source stores

@@ -115,6 +115,16 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/sheet-cut-solid",
+        "A cut reaches a bend where SolidCraft can't keep the sheet, so the part is a plain solid from that step on, with no flat pattern.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/sheet-cut-flat",
+        "A cut was made with the sheet unfolded and folded back; there is nothing to do.",
+        Shown::No,
+    ),
+    coded(
         "history/modeled-thread-retained",
         "A modeled thread was kept in the shape but is not an editable thread feature yet.",
         Shown::Yes,

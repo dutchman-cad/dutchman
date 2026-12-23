@@ -3382,6 +3382,11 @@ impl SolidCraftWriter {
             }
         }
         if let verify::Outcome::Differs(why) = &outcome {
+            if self.retry_sheet_cuts(model, history, why, step, progress, report)? {
+                return Ok(verify::Outcome::Matches);
+            }
+        }
+        if let verify::Outcome::Differs(why) = &outcome {
             let mut why = why.clone();
             let mut listed = history.clone();
             let mut notes = Vec::new();
@@ -3409,6 +3414,50 @@ impl SolidCraftWriter {
         }
         report.append(first);
         Ok(outcome)
+    }
+
+    /// Builds a cut SolidCraft refuses to keep in its sheet another way
+    /// ([`history::sheet_cut`]). `history` and `report` change only when the whole replay
+    /// then matches the original.
+    fn retry_sheet_cuts(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        why: &str,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &mut Report,
+    ) -> Result<bool, Error> {
+        for first in history::sheet_cut::fallbacks(model, history, why) {
+            let mut next = Some(first);
+            let mut built = Vec::new();
+            while let Some(trial) = next.take() {
+                built.push((trial.cut, trial.way));
+                let written =
+                    self.history_design(model, &trial.history, step, Live::History, false)?;
+                let mut second = Report::default();
+                let outcome =
+                    self.check(model, &trial.history, step, &written, progress, &mut second)?;
+                match outcome {
+                    verify::Outcome::Matches => {
+                        *history = trial.history;
+                        report.append(second);
+                        for (cut, way) in &built {
+                            report.push_coded(way.severity(), cut.as_str(), way.code(), way.note());
+                        }
+                        return Ok(true);
+                    }
+                    // The next cut SolidCraft refuses in the same sheet.
+                    verify::Outcome::Differs(why) => {
+                        next = history::sheet_cut::fallbacks(model, &trial.history, &why)
+                            .into_iter()
+                            .next();
+                    }
+                    verify::Outcome::Unverified(_) => {}
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// [`history::blend_listed_edges`] for a Solid Edge design, which stores every edge a blend

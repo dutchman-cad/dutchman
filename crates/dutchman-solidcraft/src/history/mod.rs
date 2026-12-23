@@ -57,6 +57,7 @@ mod refusal;
 mod revolve;
 mod several_sketches;
 mod sheet;
+pub(crate) mod sheet_cut;
 mod shell;
 mod sketch;
 mod spatial;
