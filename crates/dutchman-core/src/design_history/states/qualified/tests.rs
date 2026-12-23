@@ -362,9 +362,16 @@ fn an_assumed_end_of_a_used_up_body_leaves_only_the_count_unusable() {
         found,
         Assumed {
             too_few: true,
+            only_final: true,
             ..Assumed::default()
         }
     );
+    // A design whose name holds the separator.
+    let mut report = Report::default();
+    let own = "xref A: B: Design body 12 in x: y.";
+    report.push_coded(Severity::Info, code, code, own);
+    let named = Qualifiers::read(report.losses(), &block(None), "A: B", false);
+    assert!(named.of(SCOPE, |_| true).unwrap().only_final);
     let other = format!("xref Bracket: {text}");
     assert_eq!(
         read(&[(code, &other)], true).of(SCOPE, |_| true),
@@ -392,6 +399,7 @@ fn an_assumed_history_is_tied_to_the_feature_of_its_record() {
         Qualifiers::read(report.losses(), &ir, "Synthetic", true).of(SCOPE, |_| true)
     };
     let known = found(&text(record)).unwrap();
+    assert_eq!(known.histories, set(&[&one]));
     assert_eq!(known.inferred, BTreeSet::from([(one, None)]));
     // A record no feature has: any state may be meant.
     assert_eq!(

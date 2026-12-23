@@ -536,20 +536,19 @@ impl Timeline {
             .filter(|(short, _)| self.ranks.get(short).is_none_or(|short| step.rank > *short))
             .collect();
         // A feature without a state may have deleted a body that the later states still hold.
-        // One the design ends with was not. The same holds at and after a feature whose own state
-        // lacks some of its components.
+        // One the design ends with was not.
         let after_partial = |rank: usize| {
-            assumed.partial.iter().any(|partial| {
-                self.ranks
-                    .get(partial)
-                    .is_none_or(|partial| rank >= *partial)
-            })
+            let from = |feature: &String| self.ranks.get(feature).map(|first| rank >= *first);
+            assumed.partial.iter().any(|id| from(id).unwrap_or(true))
+                || assumed.histories.iter().any(|id| from(id).unwrap_or(false))
         };
-        let after_gap = assumed.missing && self.first_gap.is_none_or(|gap| step.rank > gap)
-            || after_partial(step.rank);
+        let after_gap = assumed.missing && self.first_gap.is_none_or(|gap| step.rank > gap);
+        // There a body may also still have the shape from before the feature.
+        let only_final = assumed.only_final || after_partial(step.rank);
         step.counted = !assumed.too_few
             && assumed.bodies.is_empty()
             && !after_gap
+            && !only_final
             && inferred.is_empty()
             && unborn.is_empty()
             && short.is_empty()
@@ -573,6 +572,7 @@ impl Timeline {
                     .chain(&short)
                     .any(|at| self.concerns(at, id))
                 && (!after_gap || ends())
+                && (!only_final || held.body.as_it_ends)
                 && (held.body.as_it_ends || !after_short.iter().any(|at| self.concerns(at, id)))
         });
         !step.bodies.is_empty() || inferred.is_empty() && unborn.is_empty() && short.is_empty()

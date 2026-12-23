@@ -61,8 +61,8 @@ enum Reading {
     Timeline,
     /// Which component owns a body is not known for certain.
     Owners,
-    /// The number of bodies in the states of the document is no evidence.
-    Count,
+    /// The states of the document may lack bodies or hold ones that are gone.
+    Presence,
     /// The state after one feature is assumed. The loss names it by its native record, as
     /// `scope <record>: `.
     Record,
@@ -106,9 +106,9 @@ fn reading(code: &str) -> Option<Reading> {
         "f3d/history.record-framing-failed" => Reading::Document,
         "f3d/history.rollback-unread" | "f3d/history.rollback-bound-unread" => Reading::Timeline,
         "f3d/assembly.component-body-owner-unresolved" => Reading::Owners,
-        // Newer than 0.7.11: of several items that may have used a body up, the first is taken,
-        // so the states between them may lack the body.
-        "f3d/design.consumed-body-end-assumed" => Reading::Count,
+        // Newer than 0.7.11: which item used a body up is assumed, so the states around it may
+        // lack the body or still hold it. The text gives no id of the body.
+        "f3d/design.consumed-body-end-assumed" => Reading::Presence,
         // Newer than 0.7.11: which stored history a derived base feature adds to is assumed.
         "f3d/history.derived-base-history-assumed" => Reading::Record,
 
@@ -247,14 +247,20 @@ pub(super) struct Assumed {
     pub inferred: BTreeSet<At>,
     /// Some features that may change bodies have no state.
     pub missing: bool,
-    /// Features whose state lacks what they do in some components.
+    /// Features whose state lacks what they do in some components: from there on, those hold
+    /// what they had before.
     pub partial: BTreeSet<String>,
+    /// Features of any scope whose stored history is assumed: as for `partial`, in the scope
+    /// that holds them.
+    pub histories: BTreeSet<String>,
     /// The features before which a history holds a body that no step accounts for.
     pub unborn: BTreeSet<At>,
     /// The bodies whose presence or owner is assumed, in every state.
     pub bodies: BTreeSet<String>,
     /// The states leave bodies out, so their number is no evidence.
     pub too_few: bool,
+    /// A state may hold a body that is gone, so only bodies the design ends with are evidence.
+    pub only_final: bool,
     /// The features whose state may be short of a history's last changes, which are in the
     /// current state and in no step's.
     pub short: BTreeSet<At>,
@@ -270,10 +276,10 @@ pub(super) struct Qualifiers {
     unusable: bool,
     /// Which component owns a body is not known for certain, in any state.
     pub(super) owners_unsure: bool,
-    /// The number of bodies in a state is no evidence, in any scope.
-    uncounted: bool,
-    /// The features after which the state is inferred, whatever scope holds them.
-    inferred: BTreeSet<At>,
+    /// Only bodies the design ends with are evidence, in any scope.
+    only_final: bool,
+    /// The features whose stored history is assumed, whatever scope holds them.
+    assumed_histories: BTreeSet<String>,
     /// The losses that were not understood, which made states unusable for that reason alone.
     unreadable: Vec<String>,
 }
@@ -283,7 +289,7 @@ fn addressed(detail: &str) -> (Option<&str>, &str) {
     let Some(rest) = detail.strip_prefix("xref ") else {
         return (None, detail);
     };
-    let marked = [": scope ", ": timeline "]
+    let marked = [": scope ", ": timeline ", ": Design body "]
         .iter()
         .filter_map(|marker| rest.find(marker))
         .min()
@@ -333,7 +339,7 @@ impl Qualifiers {
                 (Some(Reading::Harmless), _) => {}
                 (Some(Reading::Document), _) => read.unusable |= ours,
                 (Some(Reading::Owners), _) => read.owners_unsure |= ours,
-                (Some(Reading::Count), _) => read.uncounted |= ours,
+                (Some(Reading::Presence), _) => read.only_final |= ours,
                 (Some(Reading::Record), _) if !ours => {}
                 (Some(Reading::Record), _) => {
                     let feature = text
@@ -346,7 +352,8 @@ impl Qualifiers {
                         });
                     match feature {
                         Some(feature) => {
-                            read.inferred.insert((feature.id.as_str().to_owned(), None));
+                            read.assumed_histories
+                                .insert(feature.id.as_str().to_owned());
                         }
                         // The record is a part of an item, and nothing here says of which.
                         None => read.unusable = true,
@@ -404,8 +411,14 @@ impl Qualifiers {
             return None;
         }
         let mut assumed = self.scopes.get(scope).cloned().unwrap_or_default();
-        assumed.too_few |= self.uncounted;
-        assumed.inferred.extend(self.inferred.iter().cloned());
+        assumed.too_few |= self.only_final;
+        assumed.only_final |= self.only_final;
+        // The state after such a feature is inferred, and from there on each state holds what
+        // that history has, or lacks it.
+        for feature in &self.assumed_histories {
+            assumed.inferred.insert((feature.clone(), None));
+            assumed.histories.insert(feature.clone());
+        }
         (!assumed.unusable && assumed.bodies.iter().all(|body| held(body))).then_some(assumed)
     }
 

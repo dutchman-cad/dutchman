@@ -586,6 +586,37 @@ fn after_a_step_without_a_state_only_bodies_the_design_ends_with_are_compared() 
 }
 
 #[test]
+fn a_body_from_before_a_step_without_every_component_is_no_evidence() {
+    // The state after the second step still holds the cube where it was before that step, which
+    // the design ends with elsewhere. The step moved it in a component whose state is missing.
+    let part = model(design(|cube, nothing| {
+        vec![
+            state(3, nothing, &current()),
+            state(2, &moved(cube, "synthetic:cube:", 7.0), &after(3)),
+            state(1, nothing, &after(2)),
+        ]
+    }));
+    let two = feature_id(2);
+    let text = format!("the state after feature {two} is not stated for every component that it makes: unread. The item takes no state of such a component.");
+    let unread = states(&part, &[("history.state-unread", &text)]);
+    assert!(unread.after(&part, &two).unwrap().bodies.is_empty());
+    let last = unread.after(&part, &feature_id(3)).unwrap();
+    assert_eq!(ids(&last), [CUBE]);
+    assert!(!last.counted);
+    assert_eq!(unread.after(&part, &feature_id(1)).unwrap().bodies.len(), 1);
+    // Bodies whose end is assumed: only the final ones count anywhere.
+    let ended = states(
+        &part,
+        &[("design.consumed-body-end-assumed", "Design body 1 in x: y.")],
+    );
+    assert!(ended
+        .after(&part, &feature_id(1))
+        .unwrap()
+        .bodies
+        .is_empty());
+}
+
+#[test]
 fn from_a_step_without_every_component_on_only_the_final_bodies_are_compared() {
     // The second step makes several components, and its state lacks some of them.
     let part = model(design(|cube, _| {
