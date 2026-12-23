@@ -2651,6 +2651,37 @@ pub(crate) fn prove(
             && straight(edge)
             && on_segment(edge.start, input.ends)
             && on_segment(edge.end, input.ends);
+        // An earlier blend that crossed the edge leaves it in pieces, and the source rounds the
+        // whole of it: every piece is picked, not only the one that holds its midpoint.
+        if shortened {
+            let pieces: Vec<usize> = edges
+                .iter()
+                .enumerate()
+                .filter(|(_, other)| {
+                    straight(other)
+                        && on_segment(other.start, input.ends)
+                        && on_segment(other.end, input.ends)
+                })
+                .map(|(other, _)| other)
+                .collect();
+            if pieces.len() > 1 {
+                for e in pieces {
+                    let edge = edges.get(e).ok_or(INPUT)?;
+                    if pending.square_only() && !square(input, edge, edges, square_faces(*b)) {
+                        return Err(unsquare(pending, input, edge, edges));
+                    }
+                    if chosen.len() >= LIMIT || chosen.contains(&(*b, e)) {
+                        return Err(
+                            "its rebuilt edge path exceeds the blend limit or repeats an edge"
+                                .to_owned(),
+                        );
+                    }
+                    chosen.push((*b, e));
+                    picks.push(edge.mid);
+                }
+                continue;
+            }
+        }
         if !shortened {
             if straight(edge) != input.straight {
                 return Err(INPUT_KIND.to_owned());
@@ -5395,6 +5426,28 @@ mod tests {
                 super::prove(&pending, &vec![("A".to_owned(), vec![edge(wrong)])], &[]).is_err()
             );
         }
+    }
+
+    #[test]
+    fn an_edge_that_an_earlier_group_cut_in_two_is_blended_on_both_pieces() {
+        let input = straight_input(0.0);
+        let [x, y, z] = input.ends.0;
+        let along = |t: f64| {
+            let [a, b, c] = input.ends.1;
+            [x + (a - x) * t, y + (b - y) * t, z + (c - z) * t]
+        };
+        let piece = |from: f64, to: f64| {
+            let mut edge = rebuilt(&input);
+            (edge.start, edge.end) = (along(from), along(to));
+            edge.mid = along((from + to) / 2.0);
+            edge.length *= to - from;
+            edge
+        };
+        let bodies = vec![("Body1".to_owned(), vec![piece(0.0, 0.6), piece(0.8, 1.0)])];
+        let mut pending = proof(vec![input.clone()]);
+        pending.trimmed = true;
+        let selections = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(selections[0].points, [along(0.3), along(0.9)]);
     }
 
     #[test]

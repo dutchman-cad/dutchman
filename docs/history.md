@@ -556,12 +556,18 @@ are supported; curved seed-side binding is not supported yet. Other tangency wei
 and faces that are not square still stop the history. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
-an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
+an earlier group rounded its end, and where an earlier group cut it in pieces, every piece is
+blended. Final-body edge selections never stand in for input geometry. A fillet whose decoder
 loss says it picked one of its edges as the likeliest of several possible edges
 (`history.fillet-edge-ambiguous`, named with that fillet's id) is refused before mapping with the
 Degraded loss `history/fillet-edge-ambiguous`: a mirror-image edge rounds to the same volume, area
 and bounds, so the final comparison cannot always catch a wrong pick. An edge inferred from its only
 candidate still maps and is proven as usual.
+
+A Fusion fillet or chamfer whose selection takes edges beside its listed picks is refused when
+Dutchman's reader could not state all of them, and a fillet is refused when its tangency weight
+reached none of its edge sets, unless every weight it holds is 1. Rebuilding either from what was
+read would leave an edge sharp or give a set the wrong cross-section.
 
 A source that stores no body for each step can still give the straight edge, circle, or arc of
 each edge it picks. Dutchman then looks for it on SolidCraft's rebuilt body before the blend: it

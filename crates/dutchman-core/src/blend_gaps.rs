@@ -1,0 +1,194 @@
+//! Fillets and chamfers that the Fusion reader states in part.
+//!
+//! The reader writes such a step with what it read and names what it left out only in a loss
+//! note. Two of those gaps leave a step that looks complete: edges that a selection takes
+//! beside its listed picks, and a tangency weight that no edge set received. Each would be
+//! rebuilt as a smaller or a differently shaped blend, so the step is refused instead.
+
+use cadmpeg_ir::design::dimension::Dimension;
+use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::names::CodecName;
+use cadmpeg_ir::design::options::NativeOption;
+use cadmpeg_ir::design::parameter::{DesignParameter, ParameterOwner, ParameterValue};
+use cadmpeg_ir::report::loss::LossNote;
+use cadmpeg_ir::CadIr;
+
+const CODE: &str = "f3d/feature.design-operand-omitted";
+
+const EDGES: &str =
+    "its edge selection takes edges beside its listed picks, and the file's reader \
+                     could not state all of them, which is not supported yet";
+const WEIGHT: &str = "it states a tangency weight that the file's reader gave to none of its edge \
+                      sets, which is not supported yet";
+
+/// What the reader's note says it left out of a feature: the feature's id and the operands.
+fn left_out(message: &str) -> Option<(&str, Vec<&str>)> {
+    let (id, operands) = message
+        .strip_prefix("feature ")?
+        .split_once(": the design operation does not state ")?;
+    Some((id, operands.trim_end_matches('.').split(", ").collect()))
+}
+
+/// Whether every tangency weight that `feature` owns is 1, which rounds as no weight does.
+/// Not so where it owns none that can be read.
+fn weights_are_circular(parameters: &[DesignParameter], feature: &str) -> bool {
+    let role: CodecName = cadmpeg_ir::codec_name!("f3d:role");
+    let mut weights = parameters
+        .iter()
+        .filter(|parameter| {
+            matches!(&parameter.owner, Some(ParameterOwner::Feature(id)) if id.as_str() == feature)
+                && matches!(
+                    parameter.source_settings.get(&role),
+                    Some(NativeOption::Text(Dimension::Literal(name)))
+                        if name.as_str() == "TangencyWeight"
+                )
+        })
+        .peekable();
+    weights.peek().is_some()
+        && weights.all(|parameter| {
+            matches!(&parameter.value, Some(ParameterValue::Number(value))
+                if (value.get() - 1.0).abs() <= f64::EPSILON)
+        })
+}
+
+/// Records on each fillet and chamfer that `losses` show to be stated in part why the history
+/// must not rebuild it.
+pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
+    let gaps: Vec<(&str, Vec<&str>)> = losses
+        .iter()
+        .filter(|note| note.code.to_string() == CODE)
+        .filter_map(|note| left_out(&note.message))
+        .collect();
+    if gaps.is_empty() {
+        return;
+    }
+    let parameters = &ir.design.parameters;
+    for feature in &mut ir.design.features {
+        let id = feature.id.as_str();
+        let Some((_, operands)) = gaps.iter().find(|(named, _)| *named == id) else {
+            continue;
+        };
+        let edges = operands.contains(&"the entities that a group selects");
+        let weight = operands
+            .iter()
+            .any(|what| matches!(*what, "a tangency weight" | "the tangency weight of a set"))
+            && !weights_are_circular(parameters, id);
+        let settings = match &mut feature.definition.operation {
+            FeatureOperation::Fillet(fillet) => &mut fillet.source_settings,
+            FeatureOperation::Chamfer(chamfer) => &mut chamfer.source_settings,
+            _ => continue,
+        };
+        let reason = if edges {
+            EDGES
+        } else if weight {
+            WEIGHT
+        } else {
+            continue;
+        };
+        let Some(reason) = cadmpeg_core::text::NonBlankString::new(reason) else {
+            continue;
+        };
+        settings.insert(
+            cadmpeg_ir::codec_name!("dutchman:projection_refusal"),
+            NativeOption::Text(Dimension::Literal(reason)),
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::{left_out, record, EDGES, WEIGHT};
+    use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+    use cadmpeg_ir::CadIr;
+    use serde_json::{json, Value};
+
+    const ROUND: &str = "f3d:design:feature#1";
+    const BEVEL: &str = "f3d:design:feature#2";
+
+    fn literal(value: Value) -> Value {
+        json!({"kind": "literal", "value": value})
+    }
+
+    fn design(weight: Option<f64>) -> CadIr {
+        let mut wire = crate::ir_wire::to_value(&CadIr::empty()).unwrap();
+        let blend = json!({"sets": [], "native_options": {}, "source_settings": {},
+            "controls": {"corners": [], "limits": [], "transitions": []}});
+        wire["design"]["features"] = json!([
+            {"id": ROUND, "name": "Round",
+                "definition": {"operation": {"kind": "fillet", "value": blend}}},
+            {"id": BEVEL, "name": "Bevel",
+                "definition": {"operation": {"kind": "chamfer", "value": blend}}}
+        ]);
+        if let Some(weight) = weight {
+            wire["design"]["parameters"] = json!([{
+                "id": "f3d:design:parameter#1", "scope": "f3d:product:definition#1",
+                "owner": {"kind": "feature", "value": ROUND},
+                "definition": {"kind": "driven"},
+                "value": {"kind": "number", "value": weight},
+                "native_options": {},
+                "source_settings": {"f3d:role":
+                    {"kind": "text", "value": literal(json!("TangencyWeight"))}}
+            }]);
+        }
+        crate::ir_wire::from_str(&wire.to_string()).unwrap()
+    }
+
+    fn note(feature: &str, what: &str) -> LossNote {
+        LossNote::new(
+            NamespacedLossKind::new_owned(
+                "f3d".to_owned(),
+                "feature.design-operand-omitted".to_owned(),
+                LossTaxonomy::GeometryNotTransferred,
+            )
+            .unwrap(),
+            format!("feature {feature}: the design operation does not state {what}."),
+        )
+    }
+
+    fn refusals(ir: &CadIr) -> Vec<Option<String>> {
+        serde_json::to_value(&ir.design.features)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                row.pointer(
+                    "/definition/operation/value/source_settings/dutchman:projection_refusal/value/value",
+                )
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_blend_whose_selection_is_read_in_part_is_refused() {
+        let mut ir = design(None);
+        record(
+            &mut ir,
+            &[note(
+                BEVEL,
+                "the side of a set, the entities that a group selects",
+            )],
+        );
+        assert_eq!(refusals(&ir), [None, Some(EDGES.to_owned())]);
+    }
+
+    #[test]
+    fn a_fillet_with_an_unassigned_weight_is_refused_unless_every_weight_is_one() {
+        for (weight, refused) in [(None, true), (Some(0.7), true), (Some(1.0), false)] {
+            let mut ir = design(weight);
+            record(&mut ir, &[note(ROUND, "a tangency weight")]);
+            assert_eq!(refusals(&ir), [refused.then(|| WEIGHT.to_owned()), None]);
+        }
+    }
+
+    #[test]
+    fn other_gaps_leave_the_blend_to_its_own_checks() {
+        let mut ir = design(None);
+        record(&mut ir, &[note(BEVEL, "the side of a set")]);
+        assert_eq!(refusals(&ir), [None, None]);
+        assert!(left_out("a different note").is_none());
+    }
+}
