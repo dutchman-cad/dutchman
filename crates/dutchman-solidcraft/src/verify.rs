@@ -3888,6 +3888,53 @@ fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
     })
 }
 
+/// The warnings the CLI prints for reading the STEP file `step`; `None` when the run gave no
+/// answer. They go to a file, so a long list cannot stall the run.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn step_warnings(
+    cli: &Path,
+    timeout: Duration,
+    dir: &Path,
+    name: &str,
+    step: &[u8],
+) -> Option<Vec<String>> {
+    let input = dir.join(format!("{name}.step"));
+    let output = dir.join(format!("{name}-result.json"));
+    let log = dir.join(format!("{name}-warnings.txt"));
+    std::fs::write(&input, step).ok()?;
+    let mut child = spawn(cli, "list the import's warnings", |command| {
+        command
+            .arg("eval")
+            .arg(&input)
+            .arg("--allow-errors")
+            .arg("--quiet")
+            .arg("--json-out")
+            .arg(&output)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from));
+    })
+    .ok()?;
+    let status = wait(&mut child, cli, Instant::now().checked_add(timeout)).ok()?;
+    if !status.success() {
+        return None;
+    }
+    use std::io::Read;
+    let mut text = Vec::new();
+    std::fs::File::open(&log)
+        .ok()?
+        .take(16 << 20)
+        .read_to_end(&mut text)
+        .ok()?;
+    Some(
+        String::from_utf8_lossy(&text)
+            .lines()
+            .filter_map(|line| line.split_once(": warning: "))
+            .map(|(_, warning)| warning.to_owned())
+            .collect(),
+    )
+}
+
 /// Runs `script` on `design` with the CLI and returns its per-command results.
 #[cfg(all(test, unix))]
 pub(crate) fn run_script(
