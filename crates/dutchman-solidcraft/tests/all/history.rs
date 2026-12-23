@@ -40563,15 +40563,19 @@ fn solidcraft_drills_a_hole_to_both_sides_through_the_part() {
             );
         }
     }
-    // The counterbore starts at the plane and lies on the stated side only.
+    // SolidCraft puts a counterbore of such a hole on a face of the body, not at the sketch
+    // plane, so the history stops there and keeps the original cube.
     let counterbore = two_sided_cube(5.0, None, |hole| {
         hole["shape"]["construction"]["value"]["kind"] =
             json!({"kind": "counterbore", "diameter": 4.0, "depth": 2.0});
     });
-    let got = volumes(&cli, &written_with(&counterbore, &writer).0);
-    let want = 1000.0 - bore - std::f64::consts::PI * 3.0 * 2.0;
-    assert_eq!(got.len(), 1, "{got:?}");
-    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+    let (bytes, report) = written_with(&counterbore, &writer);
+    assert!(
+        history_line(&report).contains("does not start it at the sketch plane"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(volumes(&cli, &bytes), [1000.0]);
 }
 
 #[test]
