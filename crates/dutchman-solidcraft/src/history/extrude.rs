@@ -616,10 +616,11 @@ fn map_ends(
                 Some("from_face" | "from_plane")
             ));
     // A start plane alone is a start offset, which every target takes.
-    let object_ends = extent.contains_key("to")
-        || extent.contains_key(PLANE_END)
-        || extent.contains_key("from")
-        || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face");
+    let object_ends = face_profile
+        && (extent.contains_key("to")
+            || extent.contains_key(PLANE_END)
+            || extent.contains_key("from")
+            || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face"));
     // A face found by its plane is written again on its outward side whether or not that side
     // is the assumed one, so its travel toward a fixed end cannot be restated.
     if carried && object_ends {
