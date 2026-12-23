@@ -14,11 +14,12 @@ use cadmpeg_ir::design::dimension::{ParameterRef, RefTarget};
 use cadmpeg_ir::design::expr::{
     self, Expression, ExpressionDialect, ExpressionToken, Neutral, Node,
 };
-use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::feature::{Feature, FeatureOperation};
 use cadmpeg_ir::design::ids::ParameterId;
 use cadmpeg_ir::design::parameter::{
     DesignParameter, ParameterDefinition, ParameterOwner, ParameterValue,
 };
+use cadmpeg_ir::design::spreadsheet::Spreadsheet;
 use cadmpeg_ir::design::units::{Quantity, ValueKind};
 use cadmpeg_ir::document::Design;
 use cadmpeg_ir::ids::IdentityKey;
@@ -218,19 +219,52 @@ pub(crate) fn answered(linked: &BTreeSet<String>, code: &str, message: &str) -> 
             .is_some_and(|(id, _)| linked.contains(id))
 }
 
-/// Gives one component the parameters from [`link`], the document's spreadsheets, and its
-/// sketches their constraints, so variables drive the sketches of an assembly too: every body
-/// of a FreeCAD document reads them by name. Runs before the slice takes the parameters its
-/// rows name, which then keeps each sheet's cells. A component without features gets none of
-/// these, and a document without variables is left as it is.
+/// Gives one component its sketches' constraints, so that linked sizes drive the sketches of an
+/// assembly too, within a part or across parts. Runs before the slice takes the parameters its
+/// rows name, which then brings the variables and cells the component reads. Those nothing
+/// reads go to the component with the document's first feature. A component without features
+/// gets none of these, and a document without links or variables is left as it is.
 pub(crate) fn keep(slice: &mut Design, source: &Design) {
     let freecad = |parameter: &DesignParameter| parameter.id.as_str().starts_with(PARAMETER);
     let stated = |parameter: &DesignParameter| parameter.owner.is_none() && freecad(parameter);
-    let sheets = !source.spreadsheets.is_empty() && source.parameters.iter().any(freecad);
-    if slice.features.is_empty() || !(sheets || source.parameters.iter().any(stated)) {
+    let linked = |parameter: &DesignParameter| !parameter.dependencies.is_empty();
+    if slice.features.is_empty()
+        || !(!source.spreadsheets.is_empty() && source.parameters.iter().any(freecad)
+            || source
+                .parameters
+                .iter()
+                .any(|parameter| stated(parameter) || freecad(parameter) && linked(parameter)))
+    {
         return;
     }
-    // The ones no expression uses too: nothing else says they are left out.
+    let sketches: BTreeSet<&str> = slice.sketches.iter().map(|s| s.id.as_str()).collect();
+    slice.sketch_constraints = source
+        .sketch_constraints
+        .iter()
+        .filter(|constraint| sketches.contains(constraint.sketch.as_str()))
+        .cloned()
+        .collect();
+    let first = source.features.iter().find(|feature| !spreadsheet(feature));
+    if !first.is_some_and(|first| slice.features.iter().any(|f| f.id == first.id)) {
+        return;
+    }
+    // Nothing else says they are left out.
+    let read: BTreeSet<&str> = source
+        .parameters
+        .iter()
+        .flat_map(|parameter| &parameter.dependencies)
+        .map(|id| id.as_str())
+        .collect();
+    let sheets: BTreeSet<&str> = source
+        .features
+        .iter()
+        .filter(|feature| spreadsheet(feature))
+        .map(|feature| feature.id.as_str())
+        .collect();
+    let cell = |parameter: &DesignParameter| {
+        matches!(&parameter.owner, Some(ParameterOwner::Feature(owner))
+            if sheets.contains(owner.as_str()))
+    };
     let present: BTreeSet<String> = slice
         .parameters
         .iter()
@@ -240,37 +274,71 @@ pub(crate) fn keep(slice: &mut Design, source: &Design) {
         source
             .parameters
             .iter()
-            .filter(|parameter| stated(parameter) && !present.contains(parameter.id.as_str()))
+            .filter(|parameter| {
+                (stated(parameter) || cell(parameter))
+                    && !read.contains(parameter.id.as_str())
+                    && !present.contains(parameter.id.as_str())
+            })
             .cloned(),
     );
-    if sheets {
-        let present: BTreeSet<String> = slice
-            .features
-            .iter()
-            .map(|feature| feature.id.as_str().to_owned())
-            .collect();
-        for feature in &source.features {
-            if matches!(
-                feature.definition.operation,
-                FeatureOperation::Spreadsheet(_)
-            ) && !present.contains(feature.id.as_str())
-            {
-                let mut feature = feature.clone();
-                // It builds nothing, so no one component's.
-                feature.component = None;
-                slice.features.push(feature);
-            }
-        }
-        slice.features.sort_by(|a, b| a.id.cmp(&b.id));
-        slice.spreadsheets.clone_from(&source.spreadsheets);
+}
+
+fn spreadsheet(feature: &Feature) -> bool {
+    matches!(
+        feature.definition.operation,
+        FeatureOperation::Spreadsheet(_)
+    )
+}
+
+/// Gives one component each spreadsheet it has cells of, holding those cells alone. Runs after
+/// the slice has taken its parameters.
+pub(crate) fn keep_sheets(slice: &mut Design, source: &Design) {
+    if slice.features.is_empty() || source.spreadsheets.is_empty() {
+        return;
     }
-    let sketches: BTreeSet<&str> = slice.sketches.iter().map(|s| s.id.as_str()).collect();
-    slice.sketch_constraints = source
-        .sketch_constraints
-        .iter()
-        .filter(|constraint| sketches.contains(constraint.sketch.as_str()))
-        .cloned()
-        .collect();
+    let reached: BTreeSet<&str> = slice.parameters.iter().map(|p| p.id.as_str()).collect();
+    let mut sheets = Vec::new();
+    for sheet in &source.spreadsheets {
+        let cells: Vec<_> = sheet
+            .cells()
+            .iter()
+            .filter(|cell| reached.contains(cell.parameter.as_str()))
+            .cloned()
+            .collect();
+        let held = slice.features.iter().any(|feature| {
+            matches!(&feature.definition.operation,
+                FeatureOperation::Spreadsheet(id) if *id == sheet.id)
+        });
+        if cells.is_empty() && !held {
+            continue;
+        }
+        // The layout does not convert, and its merged ranges can start at a cell left out.
+        if let Ok(kept) = Spreadsheet::new(
+            sheet.id.clone(),
+            cells,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            sheet.native_ref.clone(),
+        ) {
+            sheets.push(kept);
+        }
+    }
+    for feature in &source.features {
+        let FeatureOperation::Spreadsheet(id) = &feature.definition.operation else {
+            continue;
+        };
+        if sheets.iter().any(|sheet| &sheet.id == id)
+            && !slice.features.iter().any(|f| f.id == feature.id)
+        {
+            let mut feature = feature.clone();
+            // It builds nothing, so no one component's.
+            feature.component = None;
+            slice.features.push(feature);
+        }
+    }
+    slice.features.sort_by(|a, b| a.id.cmp(&b.id));
+    slice.spreadsheets = sheets;
 }
 
 /// Makes a variable of each FreeCAD parameter the component reads from a feature it does not

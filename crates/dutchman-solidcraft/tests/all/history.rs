@@ -21720,6 +21720,59 @@ fn parts_of_one_document_share_its_spreadsheet_and_read_each_others_dimensions()
     assert_ne!(first, second);
     assert_eq!(expression(first), "10 mm");
     assert_eq!(&expression(second), first);
+    // The cell nothing reads is there once, and said to be unused once.
+    assert_eq!(expression("Spare"), "7 mm");
+    let unused: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.detail.contains("cell kept as an unused parameter"))
+        .collect();
+    assert_eq!(unused.len(), 1, "{unused:?}");
+}
+
+/// The second block's height is the first one's sketch dimension, with no spreadsheet or
+/// variable set in the document.
+#[test]
+fn a_size_read_from_another_part_stays_one_parameter_without_variables() {
+    let _integration_test = crate::parallel_test();
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/linked_two_parts.FCStd");
+    let model = dutchman_core::read(
+        dutchman_core::Format::FreeCadDocument,
+        &input,
+        &mut Report::default(),
+    )
+    .unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (doc, report) = convert(&model, &writer);
+    let heights = sketch_heights(&doc);
+    let [first, second] = heights.as_slice() else {
+        panic!("two sketches with dimensions: {heights:?}");
+    };
+    let expression = |name: &str| {
+        doc["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "no parameter {name}: {} {:?}",
+                    doc["params"],
+                    report.losses()
+                )
+            })["expr"]
+            .clone()
+    };
+    assert_eq!(expression(first), "10 mm");
+    assert_eq!(expression(second), first.as_str());
+
+    let Some(cli) = solidcraft() else { return };
+    let found = volumes(&cli, &with_param(&written(&model).0, first, "12 mm"));
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found.iter().all(|volume| (volume - 2400.0).abs() < 0.01),
+        "{found:?}, FreeCAD gives 2400"
+    );
 }
 
 /// Every volume is what FreeCAD gives each block for the same edit.

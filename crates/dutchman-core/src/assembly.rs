@@ -4757,6 +4757,7 @@ fn typed_part(
     // Before the parameters: a constraint names the parameter that drives it.
     crate::freecad_variables::keep(&mut ir.design, &source.design);
     history_slice::parameters(&mut ir.design, &source.design)?;
+    crate::freecad_variables::keep_sheets(&mut ir.design, &source.design);
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches

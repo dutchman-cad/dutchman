@@ -206,15 +206,18 @@ pub(crate) fn map(
         let source_expr = Value::String(parameter.expression.clone());
         let outside_range =
             crate::container::validate_numbers(&source_expr, "parameter", "expr").is_err();
-        let referenced = ordered.iter().zip(&references).any(|(other, refs)| {
-            other.id != parameter.id
-                && (refs.contains(parameter.id.as_str())
-                    || other.dependencies.iter().any(|id| id == &parameter.id))
-        }) || feature_data.is_none()
-            || feature_names.contains(parameter.name.as_str())
-            || feature_names.contains(name.as_str())
-            || feature_names.contains(parameter.id.as_str());
-        if outside_range && !referenced {
+        // Read only when the answer matters: it looks at every parameter.
+        let referenced = || {
+            ordered.iter().zip(&references).any(|(other, refs)| {
+                other.id != parameter.id
+                    && (refs.contains(parameter.id.as_str())
+                        || other.dependencies.iter().any(|id| id == &parameter.id))
+            }) || feature_data.is_none()
+                || feature_names.contains(parameter.name.as_str())
+                || feature_names.contains(name.as_str())
+                || feature_names.contains(parameter.id.as_str())
+        };
+        if outside_range && !referenced() {
             report.push(
                 Severity::Dropped,
                 format!("parameter {name}"),
@@ -263,9 +266,9 @@ fn freecad_variables(model: &dutchman_core::Model) -> bool {
 }
 
 /// The parameters the parts of an assembly made from `model`'s document share, as the source
-/// identity of each written name (`written` is what [`map`] wrote). A FreeCAD document with
-/// variables states them once for all its bodies, so changing one has to change every body;
-/// any other source keeps a copy for each part. An identity includes the file's name: two
+/// identity of each written name (`written` is what [`map`] wrote). A FreeCAD document states
+/// each parameter once, and any of its bodies can read it, so changing one has to change every
+/// body; any other source keeps a copy for each part. An identity includes the file's name: two
 /// linked files can each have a set or a spreadsheet with the same name.
 pub(crate) fn shared(
     model: &dutchman_core::Model,
@@ -274,9 +277,6 @@ pub(crate) fn shared(
     let Some(file) = model.source_file.as_deref() else {
         return BTreeMap::new();
     };
-    if !freecad_variables(model) {
-        return BTreeMap::new();
-    }
     written
         .iter()
         .filter(|(id, _)| id.starts_with(FREECAD))
@@ -414,6 +414,7 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
                 let half = halves.entry(source.to_owned()).or_insert_with(|| {
                     let name = usable_name(&format!("{source}_half"), &names);
                     names.insert(name.clone());
+                    share(&mut history.shared, source, &name, "half");
                     history.params.push(json!({
                         "name": name,
                         "expr": format!("({source}) / 2"),
@@ -442,6 +443,7 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
             let magnitude = magnitudes.entry(source.to_owned()).or_insert_with(|| {
                 let name = usable_name(&format!("{source}_magnitude"), &names);
                 names.insert(name.clone());
+                share(&mut history.shared, source, &name, "magnitude");
                 history.params.push(json!({
                     "name": name,
                     "expr": format!("-({source})"),
@@ -454,6 +456,15 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
                 fields.insert("param".to_owned(), json!(magnitude));
             }
         }
+    }
+}
+
+/// Gives `helper`, a parameter made from `source`, an identity when `source` has one, so that
+/// the parts that share `source` write it once.
+fn share(shared: &mut BTreeMap<String, String>, source: &str, helper: &str, role: &str) {
+    if let Some(identity) = shared.get(source) {
+        let identity = format!("{identity}\n{role}");
+        shared.insert(helper.to_owned(), identity);
     }
 }
 

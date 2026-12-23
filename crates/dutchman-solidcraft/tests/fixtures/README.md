@@ -66,7 +66,13 @@ SHA-256 is `2e40580624a38baea225f0564e90a72b060797dfe747ea75b056c754b5e0b5a8`.
 `spreadsheet_two_parts.FCStd` is the second document of the same script: the two blocks are each
 in an `App::Part`, and the second sketch takes its height from the first one's. FreeCAD gives
 each block 2,000 mm³ as saved, and 4,320 mm³ at `Width` 24 mm, height 12 mm, and `Height` 15 mm.
-Its SHA-256 is `eec06328ae54899a61bada4642881cc904b892c3d241f7442d560d08d64048dc`.
+The sheet also holds a cell, `Spare`, that nothing
+reads. Its SHA-256 is `5060850fca014b48af1a6fab2f9ac7d71dddd0c8faf4fbc9d58366c03d261ad9`.
+
+`linked_two_parts.FCStd` is the third document of the same script: the same two parts with no
+spreadsheet, the second sketch taking its height from the first one's. FreeCAD gives each block
+2,400 mm³ at a height of 12 mm. Its SHA-256 is
+`3b048f571def33c2d982a66244b931e3f435cad833f806a7bca242fa8174618f`.
 
 ## FreeCAD helix fixture
 

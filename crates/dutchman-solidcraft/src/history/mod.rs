@@ -5659,6 +5659,39 @@ mod tests {
     }
 
     #[test]
+    fn a_negative_shared_dimension_has_one_magnitude_for_all_parts() {
+        let wire = serde_json::json!({"parameters":
+            [{"id": "negative", "value": {"kind": "length", "value": -3.0}}]});
+        let part = || {
+            let mut ctx = super::Context::testing(&wire);
+            ctx.params
+                .insert("negative".to_owned(), "offset".to_owned());
+            let mut history = super::History {
+                params: vec![serde_json::json!(
+                    {"name": "offset", "expr": "-3 mm", "unit": "mm", "model": true}
+                )],
+                features: vec![serde_json::json!({"id": 1, "sketch": {"constraints": [
+                    {"type": "distance_x", "p": 1, "q": 0, "value": 3.0, "param": "offset"}
+                ]}})],
+                shared: [("offset".to_owned(), "a.FCStd\nfcstd:offset".to_owned())].into(),
+                ..Default::default()
+            };
+            super::params::unsigned_dimensions(&mut history, &ctx);
+            history
+        };
+        let mut taken = Default::default();
+        let (mut first, mut second) = (part(), part());
+        first.relocate(0, 1, "First", &mut taken);
+        second.relocate(10, 2, "Second", &mut taken);
+        assert_eq!(first.params.len(), 2);
+        assert!(second.params.is_empty(), "{:?}", second.params);
+        assert_eq!(
+            second.features[0]["sketch"]["constraints"][0]["param"],
+            "offset_magnitude"
+        );
+    }
+
+    #[test]
     fn parts_of_one_document_share_its_user_parameters() {
         let part = |identity: &str| History {
             params: vec![

@@ -14,7 +14,7 @@ out = os.environ.get("DUTCHMAN_FIXTURE_OUT", os.path.dirname(os.path.abspath(__f
 os.makedirs(out, exist_ok=True)
 
 
-def block(doc, left):
+def block(doc, left, sheet=True):
     body = doc.addObject("PartDesign::Body", "Block")
     sketch = body.newObject("Sketcher::SketchObject", "Outline")
     corners = [
@@ -38,11 +38,13 @@ def block(doc, left):
     sketch.renameConstraint(across, "across")
     up = sketch.addConstraint(Sketcher.Constraint("DistanceY", 1, 1, 1, 2, 10))
     sketch.renameConstraint(up, "up")
-    sketch.setExpression(".Constraints.across", "Sizes.Width")
+    if sheet:
+        sketch.setExpression(".Constraints.across", "Sizes.Width")
     pad = body.newObject("PartDesign::Pad", "Raise")
     pad.Profile = sketch
     pad.Length = 10
-    pad.setExpression("Length", "Sizes.Height")
+    if sheet:
+        pad.setExpression("Length", "Sizes.Height")
     return body, sketch
 
 
@@ -64,6 +66,11 @@ doc.saveAs(os.path.join(out, "spreadsheet_loose_bodies.FCStd"))
 
 doc = App.newDocument("SharedSheet")
 spreadsheet(doc)
+# A cell nothing reads.
+sheet = doc.getObject("Sizes")
+sheet.set("A3", "=7 mm")
+sheet.setAlias("A3", "Spare")
+doc.recompute()
 bodies, sketches = [], []
 for left in (0, 30):
     body, sketch = block(doc, left)
@@ -82,3 +89,19 @@ for width, up, height in [(24, 12, 15), (20, 10, 10)]:
         assert abs(body.Shape.Volume - width * up * height) < 1e-6, body.Shape.Volume
         print(body.Name, width, up, height, body.Shape.Volume)
 doc.saveAs(os.path.join(out, "spreadsheet_two_parts.FCStd"))
+
+# The same two parts with the second height read from the first sketch, and no spreadsheet.
+doc = App.newDocument("LinkedBlocks")
+sketches = []
+for left in (0, 30):
+    body, sketch = block(doc, left, sheet=False)
+    doc.addObject("App::Part", "Holder").addObject(body)
+    sketches.append(sketch)
+sketches[1].setExpression(".Constraints.up", "Outline.Constraints.up")
+for up in (12, 10):
+    sketches[0].setDatum("up", App.Units.Quantity("%d mm" % up))
+    doc.recompute()
+    for body in [o for o in doc.Objects if o.TypeId == "PartDesign::Body"]:
+        assert abs(body.Shape.Volume - 20 * up * 10) < 1e-6, body.Shape.Volume
+        print(body.Name, up, body.Shape.Volume)
+doc.saveAs(os.path.join(out, "linked_two_parts.FCStd"))
