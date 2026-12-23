@@ -995,11 +995,12 @@ an inconclusive replay keeps the original geometry.
 
 Some sources run an extrude end on past the target face's bounds, to its whole surface
 (Onshape Up to face, NX until extended). Where the target face is resolved and that surface is a plane parallel to the sketch, Dutchman writes a
-blind distance from the start to the plane, plus the source's offset along the end's travel. It
+blind distance from the start to the plane, plus the source's offset: along the end's travel, or
+along the face's normal where the source states it that way. It
 is the distance to the plane wherever the profile lies, so the face's trim does not matter; a
-later edit that moves the face does not move the end. A curved target, a plane at a slant to
-the sketch, a datum plane or unread pick, and several faces without one stated plane keep
-named stops. An Onshape target that cadmpeg states only as a native pick, without a resolved
+later edit that moves the face does not move the end. Any other target
+(a curved face, a plane at a slant to the sketch) is read as a `to_face` end at the bounded face,
+with the same replay checks, and keeps a named stop where that end is not supported. An Onshape target that cadmpeg states only as a native pick, without a resolved
 face or its surface, also still stops.
 
 Stepped targets whose profile rays end on multiple faces keep a named stop: SolidCraft has no extent for this yet (tangency-labs/solidcraft#24404).
