@@ -2,7 +2,9 @@
 //! `hole` and `cosmetic_thread` rows the history mappers read.
 //!
 //! A hole's positions are picked sketch points (a whole sketch, or sketch entities of one
-//! sketch) or placed points with a stated drilling direction. The start face is carried when
+//! sketch) or placed points. A placed hole drills along its stated direction, else along its
+//! stated axis with the start face giving the side, else into its planar start face.
+//! The start face is carried when
 //! the design resolves it to faces of the final geometry, or when the design's own input
 //! topology holds it. Whatever the design leaves unstated is left out of the row, so the
 //! mapper refuses it with its own reason; whatever the row cannot state is refused here.
@@ -12,6 +14,7 @@ use serde_json::{json, Map, Value};
 use super::json::{kind, literal, payload, vector, xyz};
 use super::ops::{carrier, refuse_stated};
 use super::parameters::Binder;
+use super::pick::WITH_RESOLVED;
 use super::sketch::Sketches;
 use super::Plan;
 
@@ -46,8 +49,8 @@ pub(super) fn project(
     refuse_stated(operation, HOLE_KEYS, &[("series", "a series of stages")])?;
     // Recover an explicitly unread target only with unique input-body or
     // rebuilt entry-face proof, never by selecting every input body.
-    let design_body = design_target_body(operation, feature, plan)?;
     let infer_body = unread_target_body(operation.get("targets"), feature, plan)?;
+    let design_body = !infer_body && design_target_body(operation, feature, plan)?;
     let infer_target = !infer_body
         && operation.pointer("/targets/kind").and_then(Value::as_str) == Some("selected")
         && operation
@@ -65,6 +68,15 @@ pub(super) fn project(
     if let Some(targets) = operation.get("targets").filter(|targets| {
         !design_body && !infer_target && !infer_body && super::ops::stated(targets)
     }) {
+        if unread_input(targets)
+            && !plan
+                .input_topologies
+                .iter()
+                .any(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
+            && super::ops::several_components_may_build(plan)
+        {
+            return Err(super::ops::OTHER_COMPONENTS.into());
+        }
         super::ops::all_input_bodies(targets, feature, plan)?;
     }
     let mut row = Map::new();
@@ -72,7 +84,14 @@ pub(super) fn project(
         row.insert("prove_design_entry".to_owned(), json!(true));
     }
     if infer_body {
-        row.insert("infer_target_body".to_owned(), json!(true));
+        if let Some(Ok(body)) = plan.hole_targets.get(feature) {
+            row.insert(
+                "targets".to_owned(),
+                json!({"kind":"bodies","value":[body]}),
+            );
+        } else {
+            row.insert("infer_target_body".to_owned(), json!(true));
+        }
     }
     if infer_target {
         row.insert("infer_target_face".to_owned(), json!(true));
@@ -80,6 +99,14 @@ pub(super) fn project(
     let mut dependencies = Vec::new();
     let direction = direction(operation.get("direction"))?;
     let positions = operation.get("positions").ok_or("it states no positions")?;
+    let face = operation
+        .get("start")
+        .filter(|start| !restates_sketch_plane(start, positions, feature))
+        .map(|start| start_face(start, feature, plan));
+    let aim = match direction {
+        Some(direction) => Ok(Aim::Directed(direction)),
+        None => unstated_aim(operation, face.as_ref(), feature, plan),
+    };
     match kind(positions) {
         Some("points") => {
             let carrier = points(payload(positions), feature, plan, sketches, &mut row)?;
@@ -125,23 +152,24 @@ pub(super) fn project(
                     }
                     continue;
                 }
-                let direction = direction.ok_or("its drilling direction is not stated")?;
+                let aim = aim.clone()?;
                 let position = placement
                     .get("resolved")
                     .and_then(vector)
                     .ok_or("a placed position is not resolved")?;
-                rows.push(json!({"kind": "directed", "position": xyz(position),
-                    "direction": xyz(direction)}));
+                rows.push(match aim {
+                    Aim::Directed(direction) => json!({"kind": "directed",
+                        "position": xyz(position), "direction": xyz(direction)}),
+                    Aim::Axis(axis) => json!({"kind": "axis", "origin": xyz(position),
+                        "axis": xyz(axis)}),
+                });
             }
             row.insert("placements".to_owned(), json!(rows));
         }
         _ => return Err("its positions are malformed".to_owned()),
     }
-    if let Some(start) = operation
-        .get("start")
-        .filter(|start| !restates_sketch_plane(start, positions, feature))
-    {
-        row.insert("face".to_owned(), start_face(start, feature, plan)?);
+    if let Some(face) = face {
+        row.insert("face".to_owned(), face?);
     }
 
     let shape = operation.get("shape").ok_or("it states no shape")?;
@@ -382,6 +410,7 @@ fn thread_face(selection: &Value) -> Result<Value, String> {
     if selection.get("native").is_some() {
         return Err("its face has a native selection, which is not projected yet".to_owned());
     }
+    refuse_disagreement(selection)?;
     if let Some(faces) = resolved_faces(selection) {
         return Ok(json!({"kind": "faces", "value": faces}));
     }
@@ -389,6 +418,23 @@ fn thread_face(selection: &Value) -> Result<Value, String> {
         return Err("its face is not a named pick".to_owned());
     }
     Ok(selection.clone())
+}
+
+/// Refuse a selection the input-state proof found to contradict itself.
+fn refuse_disagreement(selection: &Value) -> Result<(), String> {
+    let conflicting = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| {
+            picks.iter().any(|pick| {
+                pick.pointer("/resolution/reason").and_then(Value::as_str)
+                    == Some("conflicting_identities")
+            })
+        });
+    if conflicting {
+        return Err(super::native_picks::DISAGREEMENT.to_owned());
+    }
+    Ok(())
 }
 
 /// The ids of the faces every pick of a named selection resolved to, when each pick resolved
@@ -403,6 +449,10 @@ fn resolved_faces(selection: &Value) -> Option<Vec<String>> {
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
     let mut faces = Vec::new();
     for pick in picks {
+        // An alias keeps its resolved face; only an unresolved outcome discards it.
+        if pick.pointer("/resolution/kind").and_then(Value::as_str) == Some("unresolved") {
+            return None;
+        }
         let [face] = pick.get("resolved")?.as_array()?.as_slice() else {
             return None;
         };
@@ -424,6 +474,119 @@ fn direction(construction: Option<&Value>) -> Result<Option<[f64; 3]>, String> {
         .and_then(vector)
         .map(Some)
         .ok_or_else(|| "its drilling direction is not resolved".to_owned())
+}
+
+/// Which way a placed hole without an input axis drills.
+#[derive(Clone, Copy)]
+enum Aim {
+    Directed([f64; 3]),
+    /// A line without a side; the writer takes the side from the entry face.
+    Axis([f64; 3]),
+}
+
+/// The aim of a hole that states no drilling direction: its stated axis, else the inward
+/// normal of its start face in its input state.
+fn unstated_aim(
+    operation: &Value,
+    face: Option<&Result<Value, String>>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Aim, String> {
+    const UNSTATED: &str = "its drilling direction is not stated";
+    let face = face
+        .ok_or(UNSTATED)?
+        .as_ref()
+        .map_err(|reason| format!("{UNSTATED}, and {reason}"))?;
+    if kind(face) == Some("datum") {
+        return Err(format!(
+            "{UNSTATED}, and it starts on a plane, which has no outward side"
+        ));
+    }
+    if let Some(option) = operation.pointer("/native_options/f3d:hole_axis") {
+        let axis = Some(option)
+            .filter(|option| kind(option) == Some("vector"))
+            .and_then(|option| vector(payload(option)))
+            .and_then(unit)
+            .ok_or("its drilling axis is malformed")?;
+        return Ok(Aim::Axis(axis));
+    }
+    into_start_face(face, feature, plan)
+        .map(Aim::Directed)
+        .map_err(|reason| format!("{UNSTATED}, and {reason}"))
+}
+
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+    (length.is_finite() && length > 1e-9).then(|| v.map(|c| c / length))
+}
+
+/// The way into the body through the planar start faces: against the outward side that each
+/// face's surface normal and sense give in the hole's input state.
+fn into_start_face(face: &Value, feature: &str, plan: &Plan) -> Result<[f64; 3], String> {
+    const UNPROVEN: &str = "its input state does not prove the outward side of its start face";
+    if kind(face) != Some("historical") {
+        return Err(UNPROVEN.to_owned());
+    }
+    let value = payload(face);
+    let state = plan
+        .input_topologies
+        .iter()
+        .find(|state| {
+            state.get("id") == value.get("state")
+                && state.get("input_of").and_then(Value::as_str) == Some(feature)
+        })
+        .ok_or(UNPROVEN)?;
+    let list = |key: &str| state.get(key).and_then(Value::as_array).ok_or(UNPROVEN);
+    let (geometry, owners, solids) = (
+        list("face_geometry")?,
+        list("face_owners")?,
+        list("solid_bodies")?,
+    );
+    let faces = value
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|faces| !faces.is_empty() && faces.len() <= 256)
+        .ok_or(UNPROVEN)?;
+    let mut common: Option<[f64; 3]> = None;
+    for id in faces {
+        let of_face = |row: &&Value| row.get("face") == Some(id);
+        let mut rows = geometry.iter().filter(of_face);
+        let row = rows.next().ok_or(UNPROVEN)?;
+        if rows.next().is_some() {
+            return Err(UNPROVEN.to_owned());
+        }
+        let surface = row.get("surface").ok_or(UNPROVEN)?;
+        if kind(surface) != Some("plane") {
+            return Err("its start face is curved".to_owned());
+        }
+        let body = owners
+            .iter()
+            .find(of_face)
+            .and_then(|owner| owner.get("body"));
+        if !body.is_some_and(|body| solids.contains(body)) {
+            return Err("its start face is not on an unmoved solid body".to_owned());
+        }
+        let normal = surface
+            .get("normal")
+            .and_then(vector)
+            .and_then(unit)
+            .ok_or(UNPROVEN)?;
+        let reversed = row
+            .get("reversed")
+            .and_then(Value::as_bool)
+            .ok_or(UNPROVEN)?;
+        let outward = if reversed { normal.map(|c| -c) } else { normal };
+        if common.is_some_and(|first| {
+            first.iter().zip(outward).map(|(a, b)| a * b).sum::<f64>() < 1.0 - 1e-9
+        }) {
+            return Err("its start faces face different ways".to_owned());
+        }
+        common = Some(outward);
+    }
+    // Subtracting from zero keeps the zero components positive.
+    common
+        .map(|outward| outward.map(|c| 0.0 - c))
+        .ok_or_else(|| UNPROVEN.to_owned())
 }
 
 /// The sketch locations of picked points: a whole sketch, or entities of one sketch. Returns
@@ -454,10 +617,14 @@ fn points(
     let mut entities = Vec::new();
     let mut whole = false;
     for pick in picks {
-        if !pick.as_object().is_some_and(|pick| pick.len() == 1) {
-            return Err(
-                "a point pick states more than its target, which is not projected yet".to_owned(),
-            );
+        let fields = pick.as_object().ok_or("a point pick is malformed")?;
+        if let Some(field) = fields
+            .keys()
+            .find(|field| !WITH_RESOLVED.contains(&field.as_str()))
+        {
+            return Err(format!(
+                "a point pick states its {field}, which is not projected yet"
+            ));
         }
         let target = pick.get("target").unwrap_or(&Value::Null);
         let id = payload(target)
@@ -488,7 +655,7 @@ fn points(
         return Err("a whole sketch beside other picks is not projected yet".to_owned());
     }
     let carrier = carrier(sketch, feature, plan, sketches)?.to_owned();
-    sketches
+    let (_, geometry, _) = sketches
         .build(sketch)
         .map_err(|reason| format!("its sketch {sketch} is not projected: {reason}"))?;
     if whole {
@@ -496,7 +663,12 @@ fn points(
             "profile".to_owned(),
             json!({"kind": "sketch", "value": sketch}),
         );
+        let point_only = !geometry.is_empty()
+            && geometry.iter().all(|entity| {
+                entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("point")
+            });
         let filter = centers(positions.get("centers"))?
+            .or_else(|| (positions.get("centers").is_none() && point_only).then_some("points"))
             .ok_or("it does not state which geometry of its sketch gives its positions")?;
         row.insert("profile_filter".to_owned(), json!(filter));
     } else {
@@ -567,11 +739,12 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
             }
         }
     }
+    refuse_disagreement(selection)?;
     if let Some(faces) = resolved_faces(selection) {
         let states: Vec<_> = plan
             .input_topologies
             .iter()
-            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
+            .filter(|state| super::implicit_input_of(state, feature))
             .take(2)
             .collect();
         if states.len() > 1 {
@@ -621,7 +794,7 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     let state = states
         .next()
         .ok_or("its resolved historical input topology is missing")?;
@@ -682,10 +855,6 @@ fn check_start_pick(pick: &Value, target: &Value) -> Result<(), String> {
             "its start face pick has another context; not supported yet",
         ),
         (
-            "native",
-            "its start face pick has a native name without resolved faces",
-        ),
-        (
             "domain",
             "its start face pick is trimmed or split without resolved faces",
         ),
@@ -713,7 +882,12 @@ fn check_start_pick(pick: &Value, target: &Value) -> Result<(), String> {
         }
         .to_owned());
     }
-    if !pick.as_object().is_some_and(|p| p.len() == 1) {
+    // A native annotation is provenance, not a replacement for a typed face.
+    // The caller still requires that face in the unique historical input state.
+    if !pick.as_object().is_some_and(|p| {
+        p.keys()
+            .all(|key| matches!(key.as_str(), "target" | "native"))
+    }) {
         return Err("its start face pick has unread fields; not supported yet".into());
     }
     Ok(())
@@ -755,7 +929,6 @@ mod start_pick_tests {
     fn start_pick_refusals_name_the_stated_obstacle() {
         for (field, expected) in [
             ("context", "context"),
-            ("native", "native name"),
             ("domain", "trimmed or split"),
             ("witness", "witness"),
             ("resolved", "exclusively"),
@@ -921,6 +1094,7 @@ fn extent(
             if body.get("extend").is_some() || body.get("far").is_some() {
                 return Ok(ends("to_shape"));
             }
+            refuse_disagreement(selection)?;
             let face = match resolved_faces(selection).filter(|faces| faces.len() == 1) {
                 Some(faces) => {
                     json!({"kind":"resolved","value":{"faces":faces,"native":"design limit face"}})
@@ -998,6 +1172,12 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
     if let Some(hand) = thread.get("hand").and_then(Value::as_str) {
         spec.insert("hand".to_owned(), json!(hand));
     }
+    if let Some(cosmetic) = operation.pointer("/native_options/onshape:thread_cosmetic/value") {
+        let state = literal(cosmetic)
+            .and_then(Value::as_bool)
+            .ok_or("its cosmetic thread state is not resolved")?;
+        spec.insert("cosmetic".to_owned(), json!(state));
+    }
     if let Some(modeled) = thread.get("modeled") {
         let state = literal(modeled)
             .and_then(Value::as_bool)
@@ -1026,23 +1206,21 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
 #[cfg(test)]
 mod tests;
 
-/// Unread body operands may use only the one body of a unique stored input state.
+/// An unread body operand may use only the one body before the hole. A stored input state
+/// decides; without one, the timeline must prove it.
 fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<bool, String> {
     let Some(targets) = targets else {
         return Ok(false);
     };
-    if targets.pointer("/kind").and_then(Value::as_str) != Some("selected")
-        || targets.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("unread")
-    {
+    if !unread_input(targets) {
         return Ok(false);
     }
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let Some(state) = states.next() else {
-        return Ok(false);
+        return Ok(super::ops::sole_body_without_state(feature, plan));
     };
     if states.next().is_some() {
         return Err(
@@ -1051,8 +1229,28 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
     }
     match state.get("bodies").and_then(Value::as_array).map(Vec::as_slice) {
         Some([body]) if body.is_string() => Ok(true),
+        Some(bodies) if bodies.len() > 1 => {
+            plan.hole_targets.get(feature)
+                .ok_or_else(|| "its input or output state is missing".to_owned())?
+                .as_ref().map(|_| true).map_err(|reason| format!("its target body is not stated in the file; {reason}"))
+        }
         _ => Err("its target body is not stated in the file; exactly one body must exist before the hole".into()),
     }
+}
+
+/// Whether the hole picks bodies before it that the source doesn't state.
+fn unread_input(targets: &Value) -> bool {
+    kind(targets) == Some("selected")
+        && targets.get("at").and_then(kind) == Some("input")
+        && targets.get("picks").and_then(kind) == Some("unread")
+}
+
+/// Whether the hole takes its body from the timeline, which the report has to say.
+pub(super) fn takes_timeline_body(operation: &Value, feature: &str, plan: &Plan) -> bool {
+    operation
+        .pointer("/value/targets")
+        .is_some_and(unread_input)
+        && super::ops::sole_body_without_state(feature, plan)
 }
 
 #[cfg(test)]
@@ -1077,55 +1275,66 @@ mod native_reason_tests {
     }
 }
 
-/// A native body pick within the sole earlier body producer needs no cached evaluation.
+/// A points-based hole in a sole earlier extrusion can prove its target by replay.
 /// The writer still has to prove a bounded cap and its inward direction.
 fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<bool, String> {
     if kind(operation.get("positions").unwrap_or(&Value::Null)) != Some("points")
-        || operation.pointer("/extent/kind").and_then(Value::as_str) != Some("through_all")
+        || !matches!(
+            operation.pointer("/extent/kind").and_then(Value::as_str),
+            Some("through_all" | "amount")
+        )
         || operation.pointer("/shape/kind").and_then(Value::as_str) != Some("bore")
         || operation.get("start").is_some_and(|v| !v.is_null())
         || operation.get("direction").is_some_and(|v| !v.is_null())
         || plan
             .input_topologies
             .iter()
-            .any(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
+            .any(|s| super::implicit_input_of(s, feature))
     {
         return Ok(false);
     }
     let Some(targets) = operation.get("targets") else {
         return Ok(false);
     };
-    if kind(targets) != Some("selected")
-        || targets.get("at") != Some(&json!({"kind":"input"}))
-        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
-    {
-        return Ok(false);
-    }
-    let Some([pick]) = targets
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-    else {
-        return Ok(false);
-    };
-    if pick.pointer("/target/kind").and_then(Value::as_str) != Some("native")
-        || pick
-            .pointer("/target/value/within/kind")
-            .and_then(Value::as_str)
-            != Some("feature")
-        || pick.get("native").is_none()
-        || ["context", "domain", "witness", "resolved"]
-            .iter()
-            .any(|k| pick.get(*k).is_some())
-    {
+    if kind(targets) != Some("selected") || targets.get("at") != Some(&json!({"kind":"input"})) {
         return Ok(false);
     }
     super::ops::refuse_stated(targets, &["kind", "at", "picks"], &[])?;
-    super::ops::refuse_stated(pick, &["target", "native"], &[])?;
-    let producer = pick
-        .pointer("/target/value/within/value")
-        .and_then(Value::as_str)
-        .ok_or("its target producer is missing")?;
+    let producer = if targets.get("picks") == Some(&json!({"kind":"unread"})) {
+        if !feature.starts_with("onshape:") {
+            return Ok(false);
+        }
+        None
+    } else {
+        if targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+            return Ok(false);
+        }
+        let Some([pick]) = targets
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        else {
+            return Ok(false);
+        };
+        if pick.pointer("/target/kind").and_then(Value::as_str) != Some("native")
+            || pick
+                .pointer("/target/value/within/kind")
+                .and_then(Value::as_str)
+                != Some("feature")
+            || pick.get("native").is_none()
+            || ["context", "domain", "witness", "resolved"]
+                .iter()
+                .any(|k| pick.get(*k).is_some())
+        {
+            return Ok(false);
+        }
+        super::ops::refuse_stated(pick, &["target", "native"], &[])?;
+        Some(
+            pick.pointer("/target/value/within/value")
+                .and_then(Value::as_str)
+                .ok_or("its target producer is missing")?,
+        )
+    };
     let before = plan
         .positions
         .get(feature)
@@ -1136,18 +1345,26 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
         .filter(|(id, row)| {
             plan.positions.get(*id).is_some_and(|p| p < before)
                 && plan.owners.get(*id) == plan.owners.get(feature)
+                && !plan.constructions.contains(*id)
                 && !matches!(
                     row.pointer("/definition/operation/kind")
                         .and_then(Value::as_str),
-                    Some("sketch" | "datum")
+                    Some("sketch" | "datum" | "hole")
                 )
         })
         .collect();
+    // Only a named through hole stops here. The other forms fall back to the ordinary
+    // target rules, which decide and name their own reason.
+    let required = producer.is_some()
+        && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all");
     if bodies.len() != 1 {
+        if !required {
+            return Ok(false);
+        }
         return Err("its target body is ambiguous before the hole".into());
     }
     let (id, row) = bodies.first().ok_or("its target body is missing")?;
-    if id.as_str() != producer
+    if producer.is_some_and(|producer| id.as_str() != producer)
         || row
             .pointer("/definition/operation/kind")
             .and_then(Value::as_str)
@@ -1157,7 +1374,38 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
             .and_then(Value::as_str)
             != Some("new_body")
     {
+        if !required {
+            return Ok(false);
+        }
         return Err("its target is not the unique earlier extrusion body".into());
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod unresolved_pick_tests {
+    use super::*;
+
+    #[test]
+    fn unresolved_faces_never_reuse_the_cached_resolved_list() {
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},"resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+        assert_eq!(
+            resolved_faces(&selection),
+            Some(vec!["test:brep:face#1".to_owned()])
+        );
+        selection["picks"]["value"][0]["resolution"] = json!({"kind":"alias"});
+        assert!(resolved_faces(&selection).is_some());
+        selection["picks"]["value"][0]["resolution"] =
+            json!({"kind":"unresolved","reason":"different_evaluation"});
+        assert!(resolved_faces(&selection).is_none());
+        selection["picks"]["value"][0]["resolution"] = json!({"kind":"alias"});
+        assert!(resolved_faces(&selection).is_some());
+        selection["picks"]["value"][0]["resolution"] =
+            json!({"kind":"unresolved","reason":"conflicting_identities"});
+        assert_eq!(
+            thread_face(&selection).unwrap_err(),
+            super::super::native_picks::DISAGREEMENT
+        );
+    }
 }

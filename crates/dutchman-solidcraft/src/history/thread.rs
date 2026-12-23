@@ -769,10 +769,7 @@ fn single_live_body(ctx: &Context) -> Option<String> {
 /// radius `after` without equalling it. None when no input state is resolved, when a coaxial
 /// cylinder already has the class radius (nothing was resized), or when two radii qualify.
 fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f64) -> Option<f64> {
-    let states = ctx.arena("feature_input_topologies");
-    let mut states = states
-        .iter()
-        .filter(|row| row.get("input_of").is_some() && row.get("input_of") == feature.get("id"));
+    let mut states = ctx.implicit_input_states(feature);
     let state = states.next()?;
     if states.next().is_some() {
         return None;
@@ -957,6 +954,28 @@ mod tests {
     fn definition() -> Value {
         json!({"modeled": false, "face": {"kind": "faces", "value": ["f"]}, "diameter": 3.0,
             "pitch": 0.5, "extent": {"kind": "blind", "length": 6.0}})
+    }
+
+    #[test]
+    fn input_radius_ignores_a_state_that_a_selection_pins() {
+        let state = json!({"id":"input","input_of":"thread","face_geometry":[{"face":"f",
+            "surface":{"kind":"cylinder","axis":{"x":0.0,"y":0.0,"z":1.0},
+                "origin":{"x":0.0,"y":0.0,"z":0.0},"radius":5.0}}]});
+        let mut pinned = state.clone();
+        pinned["id"] = json!("pinned");
+        pinned["selection_at"] = json!({"kind":"pinned"});
+        let model = json!({"feature_input_topologies":[state, pinned]});
+        let ctx = Context::testing(&model);
+        assert_eq!(
+            input_radius(
+                &json!({"id":"thread"}),
+                &ctx,
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                4.925
+            ),
+            Some(5.0)
+        );
     }
 
     #[test]
@@ -1755,6 +1774,16 @@ mod tests {
         assert_eq!(extra[0]["type"], "offset_face");
         assert_eq!(extra[0]["distance"], "-0.0295 mm");
         assert!(replay);
+        // A state one of its selections pins is not a second input.
+        let mut pinned = model.clone();
+        let mut state = pinned["feature_input_topologies"][0].clone();
+        state["id"] = json!("pinned");
+        state["selection_at"] = json!({"kind":"pinned"});
+        pinned["feature_input_topologies"]
+            .as_array_mut()
+            .unwrap()
+            .push(state);
+        assert_eq!(run(&pinned, "0.54.1").0, extra);
         // Older targets keep today's geometry.
         assert!(run(&model, "0.53.0").0.is_empty());
         // Two different candidate radii prove nothing.

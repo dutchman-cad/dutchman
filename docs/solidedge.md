@@ -57,8 +57,8 @@ revolution extents into the shared history mapper. Finite, symmetric, two-sided,
 through-all extrusion extents retain their source limits and Boolean (protrusion or
 cutout). Equal two-sided revolutions rebuild as symmetric sweeps; two sides covering
 one full turn rebuild as a full turn. Unequal partial revolutions retain a named
-refusal. Through-all revolutions report that material-search termination is not
-supported yet. Missing profiles, axes, directions, or limits are never inferred
+refusal. Through-all revolutions rebuild as one full turn. Through-next, to-first,
+and to-last revolutions report that material-search termination is not supported yet. Missing profiles, axes, directions, or limits are never inferred
 from the final geometry; Dutchman keeps the original geometry when replay is refused.
 This does not add native Solid Edge decoding or establish STEP agreement for real parts.
 
@@ -72,6 +72,21 @@ reason; Dutchman keeps the original body rather than inventing a profile. Missin
 placement also prevents replay. Native profile picks and other evaluation states
 remain unsupported, with a reason in the history report. This shared mapping does
 not enable native Solid Edge decoding before the codec dependency lands.
+
+## Reference planes
+
+A reference plane keeps its stored position. When the file also names how the plane was made
+(the construction method, the object that selects it, or up to three parent objects), the plane
+is written as a fixed plane and the Info code `design-history/option-ignored` says that the link
+to what it was made from is not kept. Any other source option on a plane is refused by name.
+
+## Construction surfaces
+
+Solid Edge lists construction surfaces between the solid features. An offset surface that no
+later step uses is left out with an Info note, and the history goes on after it. A step that
+uses the surface stops the history, and its reason names the surface. Other construction steps
+still stop the history until cadmpeg states that they make a construction body only. See
+[Feature history](history.md) for the full rule.
 
 ## Resolved hole history
 
@@ -97,6 +112,11 @@ input are bound only to that feature's unique historical input topology. The exi
 SolidCraft replay must still prove the selected edges before a blend is kept editable;
 final-body edges are never substituted for missing input geometry.
 
+A Solid Edge file stores no body for each step, so an input topology never comes for it. Its
+rounds and chamfers use the stored straight edge, circle, or arc of each picked edge instead,
+found on the body SolidCraft rebuilds before the blend. If some picks can't be read, the round
+is kept only when the finished part matches the original; see [History](history.md).
+
 Vertex setbacks are not supported yet and receive a named refusal, keeping the stored
 geometry. Variable rounds require a proven chain direction and are refused without it.
 Missing input topology, parameter-bound dimensions, and native selections retain explicit
@@ -112,11 +132,18 @@ keeps an empty occurrence and reports the Solid Edge reference and folder search
 For SolidCraft 0.60.0 or newer, resolved one-sided revolve history preserves literal
 negative angles by reversing the proven sweep direction. Zero angles, turns beyond
 a full revolution, and signed two-sided ends without a proven angular start retain
-the stored geometry. Chamfer reference
-faces and unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
+the stored geometry. Unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
 provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-face
 selector by identity or point: `flip` switches between the face facing most upward
-and the other face. A stated source reference face therefore retains a named
+and the other face. A chamfer's reference face maps when the stored input topology proves it:
+both faces of each picked edge are planes through the edge, and the reference face is exactly
+one of them. The first distance (or the distance of a distance-and-angle chamfer) then belongs
+to the reference face, or to the other face when the chamfer is flipped, and SolidCraft's face
+order is chosen to match. That order must also put the chamfer where the source's final body has
+it, so a body that disagrees keeps the refusal. A reference face the file does not identify (an
+unread or source-only record) leaves the order to the source's final body alone: the chamfer maps
+only when that body shows exactly one order. A reference face that is identified but not proven,
+a face that is not a plane, and edges of one chamfer that need different sides keep a named
 refusal rather than being discarded.
 
 Sheet walls, contour flanges, and edge flanges may carry unread native option maps,
@@ -128,6 +155,31 @@ Typed thickness, bend radius, neutral factor, relief, and side operands still mu
 be supported and unambiguous. Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
 
+An extrusion that ends at a vertex becomes a fixed length, measured from the
+profile plane to the stored point, and the report says so. It is not rebuilt
+when the point lies on the profile plane or on the other side of it, when the
+limit names more than one point, or when the limit has an offset or a taper. An
+extrusion can run to the next face on one side or on both. A cut to the next face with no
+stored body before it becomes a cut through everything when the stored result or the finished
+body proves that both give the same shape, and the report says that the link to the face is
+not kept. A join like that stops the history with a reason.
+
+An extrusion that runs to both sides of its sketch and names one vertex reaches
+that vertex on one side and goes equally far on the other. It becomes a fixed
+length of twice the distance from the profile plane to the point, whichever side
+the point is on, and the report says so.
+
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+An extrude or a revolve over several whole sketches in one plane becomes one sweep for each
+sketch. See [Profiles from several whole sketches](history.md#profiles-from-several-whole-sketches)
+for the operations and ends that this covers. Sketches with open profiles are included.
+
+An extrude that ends at a constructed reference plane uses the stored position of the plane,
+and the report says that the link is not kept.
+
+Two ends on the same side of the sketch, at planes, vertices, or lengths, become the slab
+between their stored positions. See [history](history.md) for the other
+pairs of ends.

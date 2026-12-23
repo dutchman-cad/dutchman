@@ -2,13 +2,15 @@
 //!
 //! A solid or surface sweep of one sketch profile along planar sketch curves maps with
 //! rotation-minimizing, fixed or fixed-binormal orientation, optional twist and end scale,
-//! or one guide rail. A whole-sketch path or rail maps when it has one curve. Taper, explicit
+//! or one guide rail. A circular section stated by its diameter is drawn in a helper sketch
+//! at an end of its open path. A whole-sketch path or rail maps when it has one curve. A solid
+//! sweep's path may join the curves of several planar sketches into one open chain. Taper, explicit
 //! corner transitions, several sections, partial paths, tangent extension, simplification
 //! and other orientation or profile interpolation laws are not mapped.
 
 use serde_json::{json, Map, Value};
 
-use super::extrude::{body_names, operation};
+use super::extrude::{body_names, first_body, operation};
 use super::profile::profile;
 use super::sketch::number;
 use super::{name, Context};
@@ -32,13 +34,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         return Err("sweeps through several sections are not mapped yet".to_owned());
     }
     let section = shape.get("section").unwrap_or(&Value::Null);
-    match section.get("kind").and_then(Value::as_str) {
-        Some("profile") => {}
-        Some("generated") => {
-            return Err("sweeps with generated circular sections are not mapped yet".to_owned())
-        }
+    let generated = match section.get("kind").and_then(Value::as_str) {
+        Some("profile") => false,
+        Some("generated") => true,
         _ => return Err("its sweep section is not resolved".to_owned()),
-    }
+    };
     if definition.get("path_tangent").and_then(Value::as_bool) == Some(true) {
         return Err(
             "sweeps that extend the path through tangent-connected edges are not mapped yet"
@@ -50,15 +50,27 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             "sweeps that simplify linear edges and planar faces are not mapped yet".to_owned(),
         );
     }
-    let (sketch_id, profiles) = profile(section.get("value"), ctx)?;
-    let sketch = ctx
-        .sketches
-        .get(&sketch_id)
-        .ok_or("its sketch is not an earlier mapped sketch")?
-        .feature;
+    // A section the source states by size alone is drawn once the path places it.
+    let drawn = if generated {
+        None
+    } else {
+        let (sketch_id, profiles) = profile(section.get("value"), ctx)?;
+        let sketch = ctx
+            .sketches
+            .get(&sketch_id)
+            .ok_or("its sketch is not an earlier mapped sketch")?
+            .feature;
+        Some((sketch, profiles))
+    };
 
     let topological =
         definition.pointer("/path/kind").and_then(Value::as_str) == Some("historical_edges");
+    if generated && topological {
+        return Err(
+            "a circular section along input edges is not mapped yet; draw the path in a sketch"
+                .to_owned(),
+        );
+    }
     let (path_sketch, path, edges) = if topological {
         if !crate::VersionGate::TopologicalEdges.supported(ctx.target_version) {
             return Err("sweep paths of input edges need SolidCraft 0.44 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -67,15 +79,35 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         let (inputs, points) = super::blend::historical(feature, selection, ctx)?;
         super::blend::connected(&inputs)?;
         if let Some((sketch, path)) = super::edge_path::sketch(feature, selection, &inputs, ctx)? {
+            let path = path.into_iter().map(Value::from).collect();
             (Some(sketch), path, None)
         } else {
             (None, Vec::new(), Some((inputs, points)))
         }
+    } else if definition.pointer("/path/kind").and_then(Value::as_str) == Some("sketch_chain") {
+        if surface {
+            return Err("surface sweeps along the curves of several sketches are not mapped: SolidCraft's surface sweep path holds the curves of one sketch".to_owned());
+        }
+        if generated {
+            return Err("a circular section along the curves of several sketches is not mapped yet; draw the section in a sketch".to_owned());
+        }
+        if !crate::VersionGate::CrossSketchPath.supported(ctx.target_version) {
+            return Err("sweep paths across several sketches need SolidCraft 0.45 or newer; choose a newer target to keep this feature editable".to_owned());
+        }
+        let (sketch, path) = chain(definition.pointer("/path/value"), ctx)?;
+        (Some(sketch), path, None)
     } else {
         let (sketch, path) = curves(definition.get("path"), ctx, "path")?;
+        let path = path.into_iter().map(Value::from).collect();
         (Some(sketch), path, None)
     };
     whole(definition.get("path_extent"), "path")?;
+    let placed = generated
+        .then(|| {
+            let path = definition.get("path").unwrap_or(&Value::Null);
+            super::circular_section::place(section, path, ctx)
+        })
+        .transpose()?;
 
     let mut extra = Map::new();
     match definition
@@ -83,6 +115,16 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .and_then(Value::as_str)
     {
         None | Some("corrected_frenet") => {}
+        // Along a path in one plane, keeping the section's angle to the path tangent is the
+        // rotation-minimizing sweep.
+        Some("follow_path") if planar_path(definition.get("path")) => {}
+        Some("follow_path") => {
+            return Err(
+                "sweeps that follow a path not drawn in one plane sketch are not \
+                mapped yet: how the source turns the profile along it is not known"
+                    .to_owned(),
+            )
+        }
         Some("fixed") => {
             extra.insert("orientation".to_owned(), json!("parallel"));
         }
@@ -169,7 +211,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let operation = if surface {
         "new_body"
     } else {
-        operation(shape.get("op"))?
+        first_body(operation(shape.get("op"))?, ctx)
     };
     if let Some(selection) = definition.get("targets") {
         if surface {
@@ -181,26 +223,34 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         extra.insert(
             "targets".into(),
             json!(
-                super::modify::body_names(feature, selection, ctx).map_err(|reason| {
+                super::targets::names(feature, selection, ctx).map_err(|reason| {
                     format!("its sweep target bodies could not be mapped: {reason}")
                 })?
             ),
         );
     }
     let body_names = body_names(feature, ctx, operation);
+    let (sketch, profiles) = match (drawn, placed) {
+        (Some(drawn), _) => drawn,
+        (None, Some(section)) => section.draw(feature, ctx)?,
+        (None, None) => return Err("its sweep section is not resolved".to_owned()),
+    };
 
     ctx.topological_replay_required |= topological;
     let id = ctx.id();
     ctx.builds = true;
-    let mut out = json!({
-        "id": id,
-        "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Sweep{id}")),
-        "type": if surface { "surface_sweep" } else { "sweep" },
-        "suppressed": false,
-        "sketch": sketch,
-        "profiles": profiles,
-        "operation": operation,
-    });
+    let mut out = plain(
+        id,
+        &name(feature)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Sweep{id}")),
+        sketch,
+        profiles,
+        operation,
+    );
+    if surface {
+        out["type"] = json!("surface_sweep");
+    }
     if let Some(fields) = out.as_object_mut() {
         if let Some((inputs, points)) = edges {
             // Body-edge paths leave the sketch-path fields empty in the saved feature.
@@ -215,6 +265,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 named_edges: Vec::new(),
                 carriers: Vec::new(),
                 angle_chamfer: false,
+                offset_chamfer: false,
                 curvature: false,
                 square_faces: false,
                 unequal: None,
@@ -239,6 +290,124 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     Ok(out)
 }
 
+/// The most curves a path across several sketches is put in order from.
+const MAX_CHAIN: usize = 256;
+
+/// How far apart two curve ends may be and still meet: SolidCraft's joint tolerance for a path
+/// of planar sketch curves (mm).
+const JOINT: f64 = 1e-5;
+
+/// The path sketch and the path entries of curves from several planar sketches, in chain order.
+/// SolidCraft stores no direction per entry: it takes each from the shared end points, so the
+/// curves must be proven to meet as one open chain.
+fn chain(entries: Option<&Value>, ctx: &Context) -> Result<(u64, Vec<Value>), String> {
+    let malformed = || "its path is malformed".to_owned();
+    let entries = entries
+        .and_then(Value::as_array)
+        .filter(|entries| !entries.is_empty())
+        .ok_or_else(malformed)?;
+    if entries.len() > MAX_CHAIN {
+        return Err("its path has more curves than are put in order".to_owned());
+    }
+    let mut links = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let text = |key| entry.get(key).and_then(Value::as_str);
+        let mapped = ctx
+            .sketches
+            .get(text("sketch").ok_or_else(malformed)?)
+            .ok_or("its path sketch is not an earlier mapped sketch")?;
+        let curve = text("curve")
+            .and_then(|id| mapped.curve(id))
+            .ok_or("its path uses a curve the sketch does not carry")?;
+        let end = |index: Option<usize>| {
+            index
+                .and_then(|index| mapped.points.get(index))
+                .map(|(_, point)| mapped.world(*point))
+                .ok_or("its path across several sketches has a curve without two end points")
+        };
+        links.push((
+            mapped.feature,
+            curve.ids(),
+            [end(curve.start)?, end(curve.end)?],
+        ));
+    }
+    let order = order(&links.iter().map(|link| link.2).collect::<Vec<_>>())
+        .ok_or("its path curves in several sketches do not meet end to end as one open chain")?;
+    let mut links: Vec<_> = links.into_iter().map(Some).collect();
+    let mut sketch = None;
+    let mut path = Vec::new();
+    for index in order {
+        let (feature, ids, _) = links
+            .get_mut(index)
+            .and_then(Option::take)
+            .ok_or_else(malformed)?;
+        let first = *sketch.get_or_insert(feature);
+        path.extend(ids.into_iter().map(|curve| {
+            if feature == first {
+                Value::from(curve)
+            } else {
+                json!({"sketch": feature, "curve": curve})
+            }
+        }));
+    }
+    Ok((sketch.ok_or_else(malformed)?, path))
+}
+
+/// The order in which curves with these end points form one open chain without a branch, from
+/// the free end of the curve picked first; `None` when they form no such chain.
+fn order(ends: &[[[f64; 3]; 2]]) -> Option<Vec<usize>> {
+    let meet = |a: &[f64; 3], b: &[f64; 3]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>()
+            .sqrt()
+            <= JOINT
+    };
+    // The curve ends that meet each curve end.
+    let mut joined = Vec::with_capacity(ends.len());
+    for (index, curve) in ends.iter().enumerate() {
+        let [start, end] = curve;
+        if meet(start, end) {
+            return None;
+        }
+        let mut both = [None, None];
+        for (slot, point) in both.iter_mut().zip(curve) {
+            for (other, points) in ends.iter().enumerate() {
+                for (side, at) in points.iter().enumerate() {
+                    if other != index && meet(point, at) && slot.replace((other, side)).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        joined.push(both);
+    }
+    let (mut curve, mut side) = joined.iter().enumerate().find_map(|(index, both)| {
+        let side = both.iter().position(Option::is_none)?;
+        Some((index, side))
+    })?;
+    let mut order = vec![curve];
+    // Enter each curve at one end and leave it at the other.
+    while let Some((next, entered)) = *joined.get(curve)?.get(usize::from(side == 0))? {
+        if order.len() >= ends.len() {
+            return None;
+        }
+        order.push(next);
+        (curve, side) = (next, entered);
+    }
+    (order.len() == ends.len()).then_some(order)
+}
+
+/// Whether a path is curves of one plane sketch.
+fn planar_path(path: Option<&Value>) -> bool {
+    matches!(
+        path.and_then(|path| path.get("kind"))
+            .and_then(Value::as_str),
+        Some("sketch" | "sketch_curves")
+    )
+}
+
 /// The SolidCraft sketch feature and curve ids a path of sketch curves uses; `what` names it
 /// in the reason when it cannot be mapped.
 pub(super) fn curves(
@@ -258,23 +427,8 @@ pub(super) fn curves(
             .sketches
             .get(sketch)
             .ok_or_else(|| format!("its {what} sketch is not an earlier mapped sketch"))?;
-        let mut entities = ctx.arena("sketch_entities").iter().filter(|entity| {
-            entity.get("sketch").and_then(Value::as_str) == Some(sketch)
-                && entity.get("construction").and_then(Value::as_bool) != Some(true)
-                && entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("point")
-        });
-        let entity = entities
-            .next()
-            .ok_or_else(|| format!("its {what} sketch has no path curves"))?;
-        if entities.next().is_some() {
-            return Err(format!(
-                "a whole-sketch {what} with several curves has no resolved traversal order"
-            ));
-        }
-        let curve = entity
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| mapped.curve(id))
+        let curve = mapped
+            .curve(only_curve(sketch, ctx, what)?)
             .ok_or_else(|| format!("its {what} uses a curve the sketch does not carry"))?;
         return Ok((mapped.feature, curve.ids()));
     }
@@ -326,6 +480,31 @@ pub(super) fn curves(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((mapped.feature, ids.into_iter().flatten().collect()))
+}
+
+/// The one curve of a sketch picked whole as a path, by its source id.
+pub(super) fn only_curve<'a>(
+    sketch: &str,
+    ctx: &'a Context,
+    what: &str,
+) -> Result<&'a str, String> {
+    let mut entities = ctx.arena("sketch_entities").iter().filter(|entity| {
+        entity.get("sketch").and_then(Value::as_str) == Some(sketch)
+            && entity.get("construction").and_then(Value::as_bool) != Some(true)
+            && entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("point")
+    });
+    let entity = entities
+        .next()
+        .ok_or_else(|| format!("its {what} sketch has no path curves"))?;
+    if entities.next().is_some() {
+        return Err(format!(
+            "a whole-sketch {what} with several curves has no resolved traversal order"
+        ));
+    }
+    entity
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("its {what} uses a curve the sketch does not carry"))
 }
 
 /// The SolidCraft sketch feature and wire ids of curves picked in a 3D sketch.
@@ -460,6 +639,12 @@ fn whole(extent: Option<&Value>, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Common saved form for a whole-profile sweep.
+pub(super) fn plain(id: u64, name: &str, sketch: u64, profiles: Value, operation: &str) -> Value {
+    json!({"id":id,"name":name,"type":"sweep","suppressed":false,
+        "sketch":sketch,"profiles":profiles,"operation":operation})
+}
+
 #[cfg(test)]
 mod construction_tests {
     #![allow(clippy::unwrap_used)]
@@ -480,6 +665,88 @@ mod construction_tests {
                 .contains("one chain"));
             assert!(unstated_chain(&rows, "guide rail").is_err());
         }
+    }
+
+    #[test]
+    fn curves_of_several_sketches_order_only_as_one_open_chain() {
+        let p = |x: f64, z: f64| [x, 0.0, z];
+        let (a, b, c) = (p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0));
+        assert_eq!(order(&[[a, b], [b, c]]), Some(vec![0, 1]));
+        // Directions are free; the chain starts at the free end of the curve picked first.
+        assert_eq!(order(&[[c, b], [b, a]]), Some(vec![0, 1]));
+        let d = p(2.0, 1.0);
+        assert_eq!(order(&[[b, c], [a, b], [c, d]]), Some(vec![1, 0, 2]));
+        // A gap, a ring, a branch and a closed curve are no open chain.
+        assert_eq!(order(&[[a, b], [c, d]]), None);
+        assert_eq!(order(&[[a, b], [b, c], [c, a]]), None);
+        assert_eq!(order(&[[a, b], [b, c], [b, d]]), None);
+        assert_eq!(order(&[[a, b], [b, b]]), None);
+        // One chain beside a ring is not one chain.
+        let (e, f, g) = (p(5.0, 0.0), p(6.0, 0.0), p(6.0, 1.0));
+        assert_eq!(order(&[[a, b], [e, f], [f, g], [g, e]]), None);
+    }
+
+    #[test]
+    fn a_path_across_sketches_names_the_sketch_of_each_curve_outside_the_first() {
+        use super::super::sketch::{Curve, Mapped, Shape};
+        // One line in each of two sketches on perpendicular planes, meeting at (10, 0, 0).
+        let sketch = |feature, origin, y_dir, id: &str| Mapped {
+            feature,
+            normal: [0.0, 0.0, 1.0],
+            origin,
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir,
+            points: vec![("p1".into(), [0.0, 0.0]), ("p2".into(), [10.0, 0.0])],
+            point_displacement: 0.0,
+            shapes: std::collections::BTreeMap::from([(
+                id.to_owned(),
+                Shape::Curve(Curve {
+                    pieces: Vec::new(),
+                    index: 0,
+                    id: "l1".into(),
+                    kind: "line",
+                    start: Some(0),
+                    end: Some(1),
+                    center: None,
+                }),
+            )]),
+        };
+        let source = json!({});
+        let mut ctx = Context::testing(&source);
+        ctx.sketches.insert(
+            "a".into(),
+            sketch(1, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], "ea"),
+        );
+        ctx.sketches.insert(
+            "b".into(),
+            sketch(2, [10.0, 0.0, 0.0], [0.0, 0.0, 1.0], "eb"),
+        );
+        let entries = json!([{"sketch":"a","curve":"ea"},{"sketch":"b","curve":"eb"}]);
+        assert_eq!(
+            chain(Some(&entries), &ctx),
+            Ok((1, vec![json!("l1"), json!({"sketch":2,"curve":"l1"})]))
+        );
+        // Moving the second sketch off the shared end leaves a gap.
+        ctx.sketches.insert(
+            "b".into(),
+            sketch(2, [11.0, 0.0, 0.0], [0.0, 0.0, 1.0], "eb"),
+        );
+        assert!(chain(Some(&entries), &ctx)
+            .unwrap_err()
+            .contains("do not meet end to end"));
+    }
+
+    #[test]
+    fn only_a_plane_sketch_path_is_known_to_be_flat() {
+        for (kind, planar) in [
+            ("sketch", true),
+            ("sketch_curves", true),
+            ("spatial_sketch_curves", false),
+            ("historical_edges", false),
+        ] {
+            assert_eq!(planar_path(Some(&json!({"kind": kind}))), planar, "{kind}");
+        }
+        assert!(!planar_path(None));
     }
 
     #[test]

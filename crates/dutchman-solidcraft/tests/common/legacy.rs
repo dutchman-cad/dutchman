@@ -1413,7 +1413,7 @@ fn side_end(side: &Value) -> Option<Value> {
         }
         Some("to_face") => Some(json!({"kind":"to_geometry","value":{
             "target":extent_faces(&termination["face"])?,
-            "offset":{"kind":"translated","value":lit(termination.get("offset").cloned().unwrap_or_else(|| json!(0.0)))}
+            "offset":{"kind":termination.get("offset_kind").and_then(Value::as_str).unwrap_or("translated"),"value":lit(termination.get("offset").cloned().unwrap_or_else(|| json!(0.0)))}
         }})),
         Some("to_shape") => Some(json!({"kind":"to_geometry","value":{
             "target":extent_faces(&termination["target"])?
@@ -1594,6 +1594,8 @@ fn extrude(value: &Value) -> Option<Value> {
         }
         if value["inner_wire_taper"] == "same_as_outer" {
             draft["holes"] = json!({"kind":"with_outer"});
+        } else if value["inner_wire_taper"] == "unstated" {
+            draft.as_object_mut()?.remove("holes");
         }
         operation["value"]["draft"] = draft;
     }

@@ -1,0 +1,18 @@
+{
+  "dutchman": "0.6.2",
+  "history": "history.json",
+  "name": "inventor_parameter_expressions",
+  "schema": "dutchman.handover/1",
+  "shape": "shape.step",
+  "source": {
+    "format": "inventor_part"
+  },
+  "steps": {
+    "total": 9,
+    "unread": 0
+  },
+  "units": {
+    "angle": "rad",
+    "length": "mm"
+  }
+}

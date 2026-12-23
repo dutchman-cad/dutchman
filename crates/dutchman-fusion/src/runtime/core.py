@@ -1,0 +1,2671 @@
+# -*- coding: utf-8 -*-
+# Dutchman rebuild script for Autodesk Fusion. Run it from Utilities > Scripts and Add-Ins.
+# It builds the part step by step in a new design. A step it cannot build is replaced by the
+# finished shape, which is embedded below, and named in the closing message.
+# Only the public scripting API is used. Calls marked "unverified" have not been run on Fusion.
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import traceback
+
+import adsk.core
+import adsk.fusion
+
+HANDLERS = {}
+
+# Sizes are in mm and degrees here; Fusion's own lengths are cm.
+MAX_ROWS = 10000
+MAX_PARAMETERS = 10000
+MAX_SKETCH_ITEMS = 100000
+MAX_EXPRESSION = 4096
+MAX_DEPTH = 64
+ON_GEOMETRY = 1e-4  # cm
+END_JOIN = 1e-4  # mm; curve ends this close are one corner, as in SolidCraft
+RELATIVE_TOLERANCE = 1e-6
+BOX_TOLERANCE = 1e-3  # mm
+CENTER_TOLERANCE = 1e-3  # mm
+# The check after each step: relative for the volume, mm for the box.
+STEP_TOLERANCE = {'volume': 1e-6, 'box': 1e-3}
+
+
+class Unsupported(Exception):
+    """This step cannot be built; the message is a plain reason."""
+
+
+# --- expressions ---------------------------------------------------------------------------
+# SolidCraft's expression rules (crates/doc/src/expr.rs), read the same way: values carry their
+# powers of length and angle, held in mm and radians. Nothing is executed. Each value also
+# keeps the same expression in Fusion's words, or None when Fusion has none.
+
+FUSION_UNITS = {'mm': 'mm', 'cm': 'cm', 'm': 'm', 'um': 'micron', 'µm': 'micron', 'nm': 'nm',
+                'in': 'in', 'inch': 'in', 'ft': 'ft', 'yd': 'yd', 'mil': 'mil', 'deg': 'deg',
+                'rad': 'rad'}
+LENGTH, ANGLE, MASS, NUMBER = (1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0)
+RADIANS = math.pi / 180.0
+# name: (powers, size in mm, radians, or grams)
+UNITS = {'mm': (LENGTH, 1.0), 'cm': (LENGTH, 10.0), 'm': (LENGTH, 1000.0),
+         'um': (LENGTH, 0.001), 'µm': (LENGTH, 0.001), 'in': (LENGTH, 25.4),
+         'inch': (LENGTH, 25.4), 'ft': (LENGTH, 304.8), 'yd': (LENGTH, 914.4),
+         'km': (LENGTH, 1e6), 'mil': (LENGTH, 0.0254), 'nm': (LENGTH, 1e-6),
+         'deg': (ANGLE, RADIANS), 'rad': (ANGLE, 1.0), 'g': (MASS, 1.0), 'kg': (MASS, 1000.0),
+         'lb': (MASS, 453.59237), 'ml': ((3, 0, 0), 1000.0)}
+for _name, _size in (('mm', 1.0), ('cm', 10.0), ('m', 1000.0), ('in', 25.4), ('ft', 304.8)):
+    UNITS[_name + '²'] = ((2, 0, 0), _size ** 2)
+    UNITS[_name + '³'] = ((3, 0, 0), _size ** 3)
+FUNCTION_NAMES = ('sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'sqrt', 'abs', 'min',
+                  'max', 'floor', 'ceil', 'round', 'if', 'lt', 'le', 'gt', 'ge', 'eq', 'ne',
+                  'exp', 'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh', 'ln', 'log',
+                  'log10', 'sign', 'hypot', 'pow', 'trunc', 'mod')
+# Functions Fusion's expressions share; any other is written as its value.
+FUSION_FUNCTIONS = {'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sqrt', 'abs', 'min', 'max',
+                    'floor', 'ceil', 'round', 'exp', 'ln', 'sign', 'pow'}
+CONSTANTS = {'pi': math.pi, 'PI': math.pi}
+
+
+def unit_of(name):
+    return UNITS.get('µm' if name == '\u03bcm' else name)
+
+
+def plain(value):
+    return '%.15g' % value
+
+
+def definition_cut(text):
+    """The text without a leading `=`, `name =`, or the name in `(name = x) / 2`."""
+    stripped = text.lstrip()
+    if stripped.startswith('='):
+        return stripped[1:]
+    found = re.match(r'(\(?)\s*[^\W\d][\w.]*\s*=(?!=)', stripped)
+    return found.group(1) + stripped[found.end():] if found else stripped
+
+
+def lex(text):
+    """(kind, value, start, end) tokens; kind is 'num', 'id', or 'op'."""
+    text = str(text)
+    if len(text.encode('utf-8')) > MAX_EXPRESSION:
+        raise Unsupported('an expression is too long')
+    text = definition_cut(text)
+    s = ''.join(chr(ord(c) - 0xFEE0) if c in '％（）＊＋，－．／０１２３４５６７８９＾' else
+                ' ' if c == '\u3000' else c for c in text)
+    out, calls, i, size = [], [], 0, len(s)
+
+    def at(k):
+        return s[k] if 0 <= k < size else ''
+
+    def digit(k):
+        return '0' <= at(k) <= '9'
+
+    while i < size:
+        c = s[i]
+        in_call = bool(calls) and calls[-1]
+        leading = (c == ',' and not in_call and digit(i + 1)
+                   and (not out or (out[-1][0] == 'op' and out[-1][1] in '(+-*/^')))
+        if c.isspace():
+            i += 1
+        elif digit(i) or c == '.' or leading:
+            start = i
+            i += 1 if leading else 0
+            while digit(i) or at(i) == '.':
+                i += 1
+            if (not in_call and not leading and '.' not in s[start:i] and digit(i - 1)
+                    and at(i) == ',' and digit(i + 1)):
+                i += 1
+                while digit(i):
+                    i += 1
+            if at(i) in ('e', 'E'):
+                first = i + (2 if at(i + 1) in ('+', '-') else 1)
+                if digit(first):
+                    i = first
+                    while digit(i):
+                        i += 1
+            word = s[start:i]
+            try:
+                value = float(word.replace(',', '.'))
+            except ValueError:
+                raise Unsupported('"%s" is not a number' % word[:40])
+            if re.fullmatch(r'[0-9]+', word):
+                mixed = re.compile(r'[ \t]+([0-9]+)/([0-9]+)').match(s, i)
+                if mixed:
+                    end = mixed.end()
+                    goes_on = (at(end) == '.'
+                               or (not in_call and at(end) == ',' and digit(end + 1))
+                               or (at(end) in ('e', 'E') and (digit(end + 1)
+                                                              or at(end + 1) in ('-', '+'))))
+                    n, d = int(mixed.group(1)), int(mixed.group(2))
+                    if d and n < d and not goes_on:
+                        value, i = value + n / d, end
+            out.append(('num', value, start, i))
+        elif c.isalpha() or c == '_':
+            start = i
+            while at(i).isalnum() or at(i) == '_':
+                i += 1
+            while at(i) == '.' and (at(i + 1).isalpha() or at(i + 1) == '_'):
+                i += 1
+                while at(i).isalnum() or at(i) == '_':
+                    i += 1
+            # A unit's square or cube sign is not alphanumeric to every reader.
+            if at(i) in ('²', '³'):
+                i += 1
+            out.append(('id', s[start:i], start, i))
+        else:
+            word = {'°': 'deg', '"': 'in', '″': 'in', "'": 'ft', '′': 'ft'}.get(c)
+            op = {'×': '*', '·': '*', '÷': '/', '−': '-', ';': ','}.get(c, c)
+            if word:
+                out.append(('id', word, i, i + 1))
+            elif op in '+-*/^(),%':
+                if op == '(':
+                    calls.append(bool(out) and out[-1][0] == 'id')
+                elif op == ')' and calls:
+                    calls.pop()
+                out.append(('op', op, i, i + 1))
+            else:
+                raise Unsupported('the expression "%s" is not supported yet' % text[:80])
+            i += 1
+    return out
+
+
+def references(text):
+    """The parameter names an expression reads."""
+    items = lex(text)
+    return [value for at, (kind, value, _, _) in enumerate(items)
+            if kind == 'id' and unit_of(value) is None and value not in CONSTANTS
+            and not (at + 1 < len(items) and items[at + 1][:2] == ('op', '('))]
+
+
+class Value:
+    def __init__(self, v, dims=NUMBER, text=None, atom=True, literal=False, unit=None):
+        self.v = v
+        self.dims = dims
+        self.text = text  # in Fusion's words, or None
+        self.atom = atom  # needs no parentheses as an operand
+        self.literal = literal  # a bare written number
+        self.unit = unit  # a unit written alone, such as mm or mm^2
+
+    def wrapped(self):
+        if self.text is None or self.atom:
+            return self.text
+        return '(%s)' % self.text
+
+
+def joined(left, symbol, right):
+    if left is None or right is None:
+        return None
+    return left + symbol + right
+
+
+class Defaults:
+    """What a bare number means next to a value: the parameter's unit, else mm and degrees."""
+
+    def __init__(self, unit_name=''):
+        self.length, self.angle = 'mm', 'deg'
+        known = unit_of(unit_name)
+        if known and known[0] == LENGTH:
+            self.length = unit_name
+        elif known and known[0] == ANGLE:
+            self.angle = unit_name
+        self.named = unit_name if known else None
+
+    def scale(self, dims):
+        """The size of a bare number with these powers, and how Fusion writes its unit. An area
+        or a volume follows its own parameter's unit, else the millimeter the rows are in,
+        never a length parameter's unit."""
+        if dims == ANGLE:
+            return UNITS[self.angle][1], self.angle
+        named = self.named and unit_of(self.named)
+        if dims == MASS:
+            return (named[1] if named and named[0] == MASS else 1000.0), None
+        if dims == LENGTH:
+            return UNITS[self.length][1], FUSION_UNITS.get(self.length)
+        if dims not in ((2, 0, 0), (3, 0, 0)):
+            return 1.0, None
+        own = self.named if named and named[0] == dims else None
+        # Fusion has no milliliter; a cubic centimeter is the same size.
+        power = '^%d' % dims[0]
+        if own is None:
+            return 1.0, 'mm' + power
+        word = 'cm' if own == 'ml' else FUSION_UNITS.get(own[:-1])
+        return named[1], None if word is None else word + power
+
+    def promote(self, value, dims):
+        """A bare number read with the powers of its neighbor."""
+        if value.dims != NUMBER or dims == NUMBER:
+            return value
+        size, word = self.scale(dims)
+        text = None
+        if value.text is not None and word:
+            text = '%s %s' % (value.text, word) if value.literal else \
+                '%s * (1 %s)' % (value.wrapped(), word)
+        return Value(value.v * size, dims, text, atom=value.literal)
+
+
+class Evaluator:
+    def __init__(self, text, lookup, defaults=None, renames=None, depth=0):
+        self.items = lex(text)
+        self.at = 0
+        self.lookup = lookup  # name -> (value, powers)
+        self.defaults = defaults or Defaults()
+        self.renames = renames or {}
+        self.depth = depth
+
+    def token(self, k):
+        return self.items[k][:2] if 0 <= k < len(self.items) else (None, None)
+
+    def peek(self):
+        return self.token(self.at)
+
+    def take(self, symbol):
+        if self.peek() == ('op', symbol):
+            self.at += 1
+            return True
+        return False
+
+    def enter(self):
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise Unsupported('an expression nests too deeply')
+
+    def value(self):
+        if not self.items:
+            raise Unsupported('an expression is empty')
+        result = self.total()
+        if self.at != len(self.items):
+            raise Unsupported('an expression is not supported yet')
+        if not math.isfinite(result.v):
+            raise Unsupported('an expression has no finite value')
+        return result
+
+    def of_kind(self, dims):
+        """The whole expression as a value with these powers."""
+        result = self.value()
+        if result.dims == dims:
+            return result
+        if result.dims != NUMBER:
+            raise Unsupported('an expression has the wrong unit')
+        return self.defaults.promote(result, dims)
+
+    def total(self):
+        self.enter()
+        result = self.product()
+        while self.peek() in (('op', '+'), ('op', '-')):
+            symbol = self.items[self.at][1]
+            self.at += 1
+            a, b = self.same(result, self.product())
+            result = Value(a.v + b.v if symbol == '+' else a.v - b.v, a.dims,
+                           joined(a.text, ' %s ' % symbol,
+                                  b.text if symbol == '+' or b.atom else b.wrapped()),
+                           atom=False)
+        self.depth -= 1
+        return result
+
+    def same(self, a, b):
+        """Both values with the same powers, a bare number taking the other's."""
+        if a.dims != NUMBER and b.dims != NUMBER and a.dims != b.dims:
+            raise Unsupported('the units in an expression do not match')
+        return self.defaults.promote(a, b.dims), self.defaults.promote(b, a.dims)
+
+    def times(self, a, b, divide=False):
+        if divide and b.v == 0:
+            raise Unsupported('an expression divides by zero')
+        dims = tuple(x - y if divide else x + y for x, y in zip(a.dims, b.dims))
+        if any(abs(p) > 16 for p in dims):
+            raise Unsupported('the unit powers are too large')
+        right = b.wrapped()
+        if b.unit is not None and right is not None and divide:
+            right = '(%s)' % right
+        return Value(a.v / b.v if divide else a.v * b.v, dims,
+                     joined(a.text, ' / ' if divide else ' * ', right), atom=False)
+
+    def product(self):
+        result = self.signed(True)
+        while True:
+            if self.take('*'):
+                result = self.times(result, self.signed(True))
+            elif self.take('/'):
+                result = self.times(result, self.signed(True), True)
+            elif self.take('%'):
+                result = self.modulo(result, self.signed(True))
+            elif self.peek()[0] in ('id', 'num') or self.peek() == ('op', '('):
+                result = self.times(result, self.signed(True))
+            else:
+                return result
+
+    def signed(self, glue):
+        if self.peek() in (('op', '-'), ('op', '+')):
+            negate = self.items[self.at][1] == '-'
+            self.at += 1
+            self.enter()
+            value = self.signed(glue)
+            self.depth -= 1
+            if not negate:
+                return value
+            text = None if value.text is None else '-' + value.wrapped()
+            return Value(-value.v, value.dims, text, literal=value.literal)
+        return self.power(glue)
+
+    def unit_at(self, k):
+        kind, value = self.token(k)
+        return kind == 'id' and unit_of(value) is not None and self.token(k + 1) != ('op', '(')
+
+    def closed_up(self, a, b):
+        return all(self.items[k][3] == self.items[k + 1][2] for k in range(a, b))
+
+    def after_division(self, k):
+        while k > 0 and self.token(k - 1) in (('op', '+'), ('op', '-')):
+            k -= 1
+        return k > 0 and self.token(k - 1) == ('op', '/')
+
+    def power(self, glue):
+        is_number = self.peek()[0] == 'num'
+        start = self.at
+        base = self.atom()
+        if glue and is_number:
+            # `1/2 in` is half an inch; after a division, only when written closed up.
+            if (self.peek() == ('op', '/') and self.token(self.at + 1)[0] == 'num'
+                    and self.unit_at(self.at + 2)
+                    and (not self.after_division(start) or self.closed_up(start, self.at + 1))):
+                divisor = self.items[self.at + 1][1]
+                self.at += 2
+                base = self.times(base, Value(divisor, text=plain(divisor), literal=True), True)
+            if self.unit_at(self.at):
+                feet = unit_of(self.items[self.at][1]) == (LENGTH, 304.8)
+                unit = self.power(False)
+                whole = self.times(base, unit)
+                if base.literal and unit.unit is not None:
+                    whole = Value(whole.v, whole.dims, '%s %s' % (base.text, unit.unit))
+                return self.with_inches(whole) if feet else whole
+        if self.take('^'):
+            self.enter()
+            exponent = self.signed(False)
+            self.depth -= 1
+            return self.raised(base, exponent)
+        return base
+
+    def with_inches(self, feet):
+        """`5' 3"` and `5 ft 3 1/2 in` are one length."""
+        start = self.at
+        if feet.dims != LENGTH or self.token(start)[0] != 'num':
+            return feet
+        fraction = self.token(start + 1) == ('op', '/') and self.token(start + 2)[0] == 'num'
+        kind, name = self.token(start + (3 if fraction else 1))
+        if kind != 'id' or unit_of(name) != (LENGTH, 25.4):
+            return feet
+        inches = self.power(True)
+        if inches.dims != LENGTH:
+            self.at = start
+            return feet
+        text = joined(feet.text, ' + ', inches.text)
+        return Value(feet.v + inches.v, LENGTH, None if text is None else '(%s)' % text)
+
+    def raised(self, base, exponent):
+        if exponent.dims != NUMBER:
+            raise Unsupported('an exponent must be a plain number')
+        n = exponent.v
+        whole = int(round(n)) if abs(n - round(n)) < 1e-12 and abs(n) < 16 else 0
+        if base.dims != NUMBER and whole == 0 and n != 0:
+            raise Unsupported('a value with units needs a small whole exponent')
+        try:
+            v = math.pow(base.v, n)
+        except (OverflowError, ValueError, ZeroDivisionError):
+            raise Unsupported('an expression has no finite value')
+        dims = tuple(p * whole for p in base.dims)
+        unit = None
+        if base.unit is not None and exponent.literal and n == whole:
+            unit = '%s^%d' % (base.unit, whole)
+            return Value(v, dims, '1 ' + unit, unit=unit)
+        return Value(v, dims, joined(base.wrapped(), ' ^ ', exponent.wrapped()), atom=False)
+
+    def atom(self):
+        kind, word = self.peek()
+        self.at += 1
+        if kind == 'num':
+            return Value(word, text=plain(word), literal=True)
+        if (kind, word) == ('op', '('):
+            inner = self.total()
+            if not self.take(')'):
+                raise Unsupported('an expression is missing a parenthesis')
+            return Value(inner.v, inner.dims,
+                         None if inner.text is None else '(%s)' % inner.text)
+        if kind != 'id':
+            raise Unsupported('an expression is not supported yet')
+        if self.take('('):
+            arguments = []
+            if not self.take(')'):
+                while True:
+                    if len(arguments) >= 64:
+                        raise Unsupported('a function has too many arguments')
+                    arguments.append(self.total())
+                    if self.take(')'):
+                        break
+                    if not self.take(','):
+                        raise Unsupported('an expression is missing a parenthesis')
+            return self.call(word, arguments)
+        if word in CONSTANTS:
+            return Value(CONSTANTS[word], text='PI')
+        known = unit_of(word)
+        if known:
+            written = FUSION_UNITS.get('µm' if word == '\u03bcm' else word)
+            return Value(known[1], known[0], None if written is None else '1 ' + written,
+                         unit=written)
+        v, dims = self.lookup(word, self.depth)
+        return Value(v, dims, self.renames.get(word))
+
+    def modulo(self, a, b):
+        a, b = self.same(a, b)
+        if b.v == 0:
+            raise Unsupported('an expression divides by zero')
+        quotient = a.v / b.v
+        nearest = round_away(quotient)
+        if nearest and abs(nearest) < 1e12 and \
+                abs(quotient - nearest) <= 4 * sys.float_info.epsilon * abs(nearest):
+            return Value(0.0, a.dims)
+        # The remainder that is never negative.
+        remainder = math.fmod(a.v, b.v)
+        return Value(remainder + abs(b.v) if remainder < 0 else remainder, a.dims)
+
+    def call(self, name, arguments):
+        if name not in FUNCTION_NAMES:
+            raise Unsupported('the function "%s" is not supported yet' % name)
+        try:
+            result = self.apply(name, arguments)
+        except (ValueError, OverflowError, ZeroDivisionError, IndexError):
+            raise Unsupported('the function "%s" cannot take these values' % name)
+        if not math.isfinite(result.v):
+            raise Unsupported('an expression has no finite value')
+        written = arguments
+        if name in ('sin', 'cos', 'tan'):
+            written = [self.defaults.promote(arguments[0], ANGLE)]
+        elif name in ('min', 'max'):
+            written = [self.defaults.promote(a, result.dims) for a in arguments]
+        text = None
+        if name in FUSION_FUNCTIONS and all(a.text is not None for a in written):
+            text = '%s(%s)' % (name, '; '.join(a.text for a in written))
+        return Value(result.v, result.dims, text)
+
+    def apply(self, name, arguments):
+        def fail():
+            raise Unsupported('the function "%s" cannot take these values' % name)
+
+        def number(a):
+            return a.v if a.dims == NUMBER else fail()
+
+        def same(a, b):
+            a, b = self.same(a, b)
+            return (a, b) if a.dims == b.dims else fail()
+
+        if name in ('min', 'max'):
+            best = arguments[0]
+            for other in arguments[1:]:
+                x, y = same(other, best)
+                better = x.v < y.v if name == 'min' else x.v > y.v
+                best = x if better else y
+            return best
+        if name == 'if':
+            condition, then, otherwise = arguments
+            chosen = number(condition)
+            x, y = same(then, otherwise)
+            return x if chosen != 0 else y
+        if len(arguments) == 2:
+            a, b = arguments
+            if name == 'pow':
+                return self.raised(a, b)
+            if name == 'mod':
+                return self.modulo(a, b)
+            x, y = same(a, b)
+            if name == 'atan2':
+                return Value(math.atan2(x.v, y.v), ANGLE)
+            if name == 'hypot':
+                return Value(math.hypot(x.v, y.v), x.dims)
+            if name in ('lt', 'le', 'gt', 'ge', 'eq', 'ne'):
+                equal = abs(x.v - y.v) <= 1e-9 * max(abs(x.v), abs(y.v), 1.0)
+                holds = {'lt': x.v < y.v and not equal, 'le': x.v < y.v or equal,
+                         'gt': x.v > y.v and not equal, 'ge': x.v > y.v or equal,
+                         'eq': equal, 'ne': not equal}[name]
+                return Value(1.0 if holds else 0.0)
+            return fail()
+        if len(arguments) != 1:
+            return fail()
+        a = arguments[0]
+        if name in ('sin', 'cos', 'tan'):
+            if a.dims not in (NUMBER, ANGLE):
+                return fail()
+            angle = a.v * UNITS[self.defaults.angle][1] if a.dims == NUMBER else a.v
+            turns = angle / (math.pi / 2)
+            whole = round_away(turns)
+            if whole and abs(whole) < 1e12 and \
+                    abs(turns - whole) <= 4 * sys.float_info.epsilon * abs(whole):
+                if name != 'tan':
+                    table = (0.0, 1.0, 0.0, -1.0) if name == 'sin' else (1.0, 0.0, -1.0, 0.0)
+                    return Value(table[int(whole) % 4])
+                if int(whole) % 2 == 0:
+                    return Value(0.0)
+            return Value(getattr(math, name)(angle))
+        if name in ('asin', 'acos', 'atan'):
+            return Value(getattr(math, name)(number(a)), ANGLE)
+        if name == 'sqrt':
+            if any(p % 2 for p in a.dims) or a.v < 0:
+                return fail()
+            return Value(math.sqrt(a.v), tuple(p // 2 for p in a.dims))
+        if name == 'abs':
+            return Value(abs(a.v), a.dims)
+        if name == 'sign':
+            return Value(0.0 if a.v == 0 else math.copysign(1.0, a.v))
+        if name in ('floor', 'ceil', 'round', 'trunc'):
+            size = self.defaults.scale(a.dims)[0]
+            x = a.v / size
+            nearest = round_away(x)
+            if abs(x - nearest) <= min(4 * sys.float_info.epsilon * abs(nearest), 0.125):
+                x = nearest
+            made = nearest if name == 'round' and x == nearest else \
+                {'floor': math.floor, 'ceil': math.ceil, 'round': round_away,
+                 'trunc': math.trunc}[name](x)
+            return Value(float(made) * size, a.dims)
+        x = number(a)
+        if name == 'ln':
+            return Value(math.log(x)) if x > 0 else fail()
+        if name in ('log', 'log10'):
+            return Value(math.log10(x)) if x > 0 else fail()
+        return Value(getattr(math, name)(x))
+
+
+def round_away(x):
+    """Round half away from zero."""
+    whole = math.trunc(x)
+    if abs(x - whole) >= 0.5:
+        whole += 1 if x > 0 else -1
+    return float(whole)
+
+
+def kind_of(unit_name):
+    """The powers a value in this unit has, and the number one reported unit is."""
+    if unit_name in ('', None, 'none', 'unitless'):
+        return NUMBER, 1.0
+    if unit_name in ('deg', 'rad', '°', 'degree', 'degrees'):
+        return ANGLE, RADIANS
+    known = unit_of(unit_name)
+    if known is None or known[0] == LENGTH:
+        return LENGTH, 1.0
+    return known[0], 1.0
+
+
+def internal(number, unit_name):
+    """A value in mm or degrees as Fusion holds it: cm or radians."""
+    dims = kind_of(unit_name)[0]
+    if dims == ANGLE:
+        return number * RADIANS
+    return number / 10.0 ** dims[0]
+
+
+def close(a, b):
+    return abs(a - b) <= 1e-9 * max(abs(a), abs(b), 1.0)
+
+
+def safe_name(name, used):
+    """A parameter name Fusion accepts, not yet in `used`."""
+    text = re.sub(r'[^A-Za-z0-9_]', '_', str(name))[:100]
+    reserved = (set(FUNCTION_NAMES) | set(UNITS) | set(CONSTANTS) | set(FUSION_UNITS.values())
+                | {'e', 'E'})
+    # dN names are the ones Fusion gives its own model parameters.
+    if not re.match(r'[A-Za-z]', text) or text in reserved or re.match(r'd\d+$', text):
+        text = 'p_' + text
+    candidate, number = text, 1
+    while candidate in used:
+        number += 1
+        candidate = '%s_%d' % (text, number)
+    used.add(candidate)
+    return candidate
+
+
+# --- vectors -------------------------------------------------------------------------------
+
+def add(a, b):
+    return [a[i] + b[i] for i in range(3)]
+
+
+def sub(a, b):
+    return [a[i] - b[i] for i in range(3)]
+
+
+def scale(a, k):
+    return [v * k for v in a]
+
+
+def dot(a, b):
+    return sum(a[i] * b[i] for i in range(3))
+
+
+def cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def unit(a):
+    length = math.sqrt(dot(a, a))
+    if not length > 1e-12:
+        raise Unsupported('a direction has no length')
+    return [v / length for v in a]
+
+
+ORIGIN_FRAMES = {'XY': ([1, 0, 0], [0, 1, 0]), 'XZ': ([1, 0, 0], [0, 0, -1]),
+                 'YZ': ([0, 1, 0], [0, 0, 1])}
+WORLD_AXES = {'X': [1, 0, 0], 'Y': [0, 1, 0], 'Z': [0, 0, 1]}
+
+# Keys every saved feature may have that do not change the shape its own step builds.
+COMMON_KEYS = {
+    # Identity, and the component the reader already grouped the rows by.
+    'id', 'name', 'type', 'suppressed', 'component', 'started_component', 'made_component',
+    # Body names, and which piece of a split body takes which. They matter only to a later step
+    # that names a body, and `Ctx.body` refuses a name whose piece is not certain.
+    'body_names', 'requested_body_names', 'kept_names', 'requested_kept_names', 'split_names',
+    'shell_piece_order', 'kernel_piece_order', 'least_face_piece_order', 'name_kept_by',
+    'pattern_names_in_order',
+    # Names of parameters, edges, and faces, and the order faces are named in. Picks are made
+    # by their saved points, which must each find exactly one edge or face.
+    'param_names', 'edge_names', 'face_names', 'plain_face_names', 'section_face_order',
+    'plate_face_history',
+    # Where a picked edge sat: it only narrows which edge a point means.
+    'edge_refs',
+    # Carried by a linked import only: names and cosmetic threads.
+    'link_faces', 'link_threads',
+    # The bodies a join, cut, or intersect is limited to, applied by `Ctx.participants`.
+    'participants'}
+
+
+def is_identity(matrix):
+    try:
+        return all(abs(value - (1 if i == j else 0)) <= 1e-12
+                   for i, row in enumerate(matrix) for j, value in enumerate(row))
+    except TypeError:
+        return False
+
+
+# Values of shape-changing keys that ask for what Fusion does anyway.
+NEUTRAL = {'touching': lambda value: value == 'separate',
+           'profile_frame': is_identity}
+
+
+def only(mapping, allowed, what):
+    """Refuse a setting this script does not apply, so none is dropped in silence."""
+    for key, value in mapping.items():
+        if key in allowed or str(key).startswith('_') or value in (None, False, [], ''):
+            continue
+        if key in NEUTRAL and NEUTRAL[key](value):
+            continue
+        raise Unsupported('the %s setting "%s" is not supported yet' % (what, key))
+
+
+class SketchInfo:
+    def __init__(self, sketch, row, frame):
+        self.sketch = sketch
+        self.row = row
+        self.origin, self.x, self.y = frame
+        self.normal = unit(cross(self.x, self.y))
+        self.entities = []  # (Fusion curve, row curve id)
+        self.curves = {}  # row curve index -> Fusion curve
+        self.points = {}  # row point index -> Fusion sketch point
+        # Which Fusion sketch axis the row's u runs along, and whether its normal is reversed.
+        along_x = vector_list(sketch.xDirection)
+        along_y = vector_list(sketch.yDirection)
+        if abs(dot(unit(self.x), along_x)) > 0.99999:
+            self.swapped = False
+        elif abs(dot(unit(self.x), along_y)) > 0.99999:
+            self.swapped = True
+        else:
+            self.swapped = None
+        self.flip = dot(cross(along_x, along_y), self.normal) < 0
+
+    def model(self, uv):
+        return add(self.origin, add(scale(self.x, uv[0]), scale(self.y, uv[1])))
+
+    def curve_id(self, entity):
+        token = entity.entityToken
+        for known, name in self.entities:
+            if known.entityToken == token or known == entity:
+                return name
+        return None
+
+
+def vector_list(value):
+    return [value.x, value.y, value.z]
+
+
+def vec3(value):
+    if isinstance(value, dict):
+        value = [value.get('x'), value.get('y'), value.get('z')]
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise Unsupported('a position is not supported yet')
+    return value
+
+
+class Ctx:
+    def __init__(self, adsk_module, app, design, root):
+        self.adsk = adsk_module
+        self.app = app
+        self.design = design
+        self.root = root
+        self.objects = {}
+        self.rows = {}
+        self.names = {}
+        self.bodies = {}
+        self.sketches = {}
+        self.frames = {}  # construction feature id -> plane frame
+        self.lines = {}  # construction feature id -> (origin, direction)
+        self.parameters = {}  # source name -> saved parameter
+        self.renames = {}  # source name -> Fusion name
+        self.values = {}
+        self.planes = {}
+        self.dropped = 0
+        self.kept = 0  # expressions kept as numbers
+        self.expected = {}  # Fusion text -> (value as Fusion holds it, plain number)
+        self.names_bound = False
+        self.notes = []
+        self.body_number = 0
+        self.uncertain = set()  # body names that may belong to another piece
+
+    # parameters and values
+
+    def lookup(self, name, depth=0):
+        """A parameter's value in mm or radians, and its powers."""
+        if name in self.values:
+            if self.values[name] is None:
+                raise Unsupported('the parameters depend on each other in a circle')
+            return self.values[name]
+        parameter = self.parameters.get(name)
+        if parameter is None:
+            raise Unsupported('the expression names "%s", which is not a known parameter' % name)
+        unit_name = parameter.get('unit') or ''
+        dims, size = kind_of(unit_name)
+        stored = parameter.get('value')
+        if isinstance(stored, (int, float)) and math.isfinite(stored):
+            result = (float(stored) * size, dims)
+        else:
+            self.values[name] = None
+            try:
+                found = Evaluator(parameter.get('expression', ''), self.lookup,
+                                  Defaults(unit_name), depth=depth).of_kind(dims)
+            except Unsupported:
+                del self.values[name]
+                raise
+            result = (found.v, dims)
+        self.values[name] = result
+        return result
+
+    def evaluate(self, expr, unit_name=''):
+        dims = kind_of(unit_name)[0]
+        found = Evaluator(expr, self.lookup, Defaults(unit_name), self.renames).of_kind(dims)
+        return found, dims
+
+    def number(self, expr, unit_name='mm'):
+        """The value of an expression in mm or degrees."""
+        if isinstance(expr, (int, float)) and not isinstance(expr, bool):
+            return float(expr)
+        found, dims = self.evaluate(expr, unit_name)
+        # 12 digits drop the noise of going through radians.
+        return float('%.12g' % (found.v / RADIANS)) if dims == ANGLE else found.v
+
+    def literal(self, expr, unit_name=''):
+        """The plain number, as Fusion reads it."""
+        suffix = ' ' + unit_name if unit_name else ''
+        return plain(self.number(expr, unit_name)) + suffix
+
+    def value_text(self, expr, unit_name=''):
+        """The expression in Fusion's words, or its value when it has none."""
+        if not isinstance(expr, (int, float)):
+            text = self.evaluate(expr, unit_name)[0].text
+            if text is not None:
+                return text
+            self.kept_as_number(expr)
+        return self.literal(expr, unit_name)
+
+    def value_source(self, expr, unit_name='mm'):
+        """An expression to embed inside a larger one."""
+        return expr if isinstance(expr, str) else (plain(expr) + ' ' + unit_name).strip()
+
+    def kept_as_number(self, expr):
+        self.kept += 1
+        self.notes.append('expression kept as a number: "%s"' % str(expr)[:80])
+
+    def checked(self, expr, unit_name=''):
+        """Text for Fusion that Fusion reads as the value we expect."""
+        text = self.value_text(expr, unit_name)
+        if isinstance(expr, (int, float)) or text == self.literal(expr, unit_name):
+            return text
+        expected = internal(self.number(expr, unit_name), unit_name)
+        try:
+            # unverified: UnitsManager.evaluateExpression with parameter names
+            read = self.design.unitsManager.evaluateExpression(text, unit_name)
+        except RuntimeError:
+            read = None
+        if read is None or not close(read, expected):
+            self.kept_as_number(expr)
+            return self.literal(expr, unit_name)
+        self.expected[''.join(text.split())] = (expected, self.literal(expr, unit_name))
+        return text
+
+    def value(self, expr, unit_name=''):
+        return self.adsk.core.ValueInput.createByString(self.checked(expr, unit_name))
+
+    def verify(self, parameter, expected, literal):
+        """Set the plain number where Fusion computed something else from the expression."""
+        if not close(parameter.value, expected):
+            parameter.expression = literal
+            self.kept += 1
+            self.notes.append('expression kept as a number: Fusion read "%s" differently' % literal)
+
+    def parameter_count(self):
+        return self.root.modelParameters.count  # unverified: Component.modelParameters
+
+    def verify_parameters(self, start):
+        """Check the model parameters a step created against what its expressions mean."""
+        parameters = self.root.modelParameters
+        for index in range(start, parameters.count):
+            parameter = parameters.item(index)
+            known = self.expected.get(''.join(parameter.expression.split()))
+            if known:
+                self.verify(parameter, *known)
+
+    def create_parameters(self, parameters):
+        if len(parameters) > MAX_PARAMETERS:
+            self.notes.append('too many parameters; values are used instead')
+            return
+        for parameter in parameters:
+            self.parameters[parameter['name']] = parameter
+        used = set()
+        names = {name: safe_name(name, used) for name in self.parameters}
+
+        def needs(name):
+            try:
+                found = references(self.parameters[name].get('expression', ''))
+            except Unsupported:
+                return []
+            return [other for other in found if other in names]
+
+        ordered, state = [], {}
+        for first in self.parameters:
+            stack = [(first, False)]
+            while stack:
+                name, ready = stack.pop()
+                if ready:
+                    state[name] = 'done'
+                    ordered.append(name)
+                elif name not in state:
+                    state[name] = 'open'
+                    stack.append((name, True))
+                    stack.extend((other, False) for other in needs(name) if other not in state)
+        for name in ordered:
+            self.create_parameter(name, names[name])
+
+    def create_parameter(self, name, fusion_name):
+        parameter = self.parameters[name]
+        saved = parameter.get('unit') or ''
+        dims, size = kind_of(saved)
+        word = FUSION_UNITS.get(saved, '')
+        canonical = 'deg' if dims == ANGLE else 'mm' if dims == LENGTH else ''
+        expr = parameter.get('expression', '')
+        try:
+            v = self.lookup(name)[0]
+        except Unsupported as error:
+            self.notes.append('parameter %s was not created: %s' % (name, error))
+            return
+        number = v / size
+        literal = (plain(number) + ' ' + canonical).strip()
+        expected = internal(number, canonical)
+        try:
+            found = Evaluator(expr, self.lookup, Defaults(saved), self.renames).of_kind(dims)
+            text = found.text
+        except Unsupported:
+            text = None
+        for attempt in (text, literal):
+            if attempt is None:
+                continue
+            try:
+                made = self.design.userParameters.add(
+                    fusion_name, self.adsk.core.ValueInput.createByString(attempt), word, '')
+            except RuntimeError:
+                made = None
+            if made:
+                self.renames[name] = fusion_name
+                if attempt != text and str(expr).strip():
+                    self.kept_as_number(expr)
+                else:
+                    self.verify(made, expected, literal)  # unverified: Parameter.value
+                return
+        self.notes.append('parameter %s was not created' % name)
+
+    # geometry
+
+    def point(self, xyz_mm):
+        return self.adsk.core.Point3D.create(*[float(v) / 10.0 for v in xyz_mm])
+
+    def vector(self, xyz):
+        return self.adsk.core.Vector3D.create(*[float(v) for v in xyz])
+
+    def numbers(self, value, unit_name='mm'):
+        return [self.number(v, unit_name) for v in vec3(value)]
+
+    def collection(self, items):
+        result = self.adsk.core.ObjectCollection.create()
+        for item in items:
+            result.add(item)
+        return result
+
+    def operation(self, row):
+        kinds = self.adsk.fusion.FeatureOperations
+        names = {'new_body': kinds.NewBodyFeatureOperation, 'join': kinds.JoinFeatureOperation,
+                 'cut': kinds.CutFeatureOperation, 'intersect': kinds.IntersectFeatureOperation}
+        operation = row.get('operation') or 'new_body'
+        if operation not in names:
+            raise Unsupported('the operation "%s" is not supported yet' % operation)
+        return names[operation]
+
+    def body(self, name):
+        body = self.bodies.get(name)
+        if body is None:
+            raise Unsupported('the body "%s" was not found' % name)
+        if name in self.uncertain:
+            raise Unsupported('which piece is the body "%s" is not certain' % name)
+        return body
+
+    def participants(self, row):
+        if row.get('target_features'):
+            raise Unsupported('targets chosen by feature are not supported yet')
+        if (row.get('operation') or 'new_body') == 'new_body':
+            return None
+        names = row.get('targets') or row.get('participants') or []
+        if '*' in names:
+            # Every body, including any Fusion would skip on its own.
+            return [body for body in self.root.bRepBodies if body.isSolid] or None
+        return [self.body(name) for name in names] or None
+
+    def edge_at(self, xyz_mm, ref=None):
+        point = self.point(vec3(xyz_mm))
+        found = []
+        for body in self.root.bRepBodies:
+            for edge in body.edges:
+                evaluator = edge.evaluator
+                ok, parameter = evaluator.getParameterAtPoint(point)
+                if not ok:
+                    continue
+                ok, low, high = evaluator.getParameterExtents()
+                slack = max(abs(high - low), 1.0) * 1e-6
+                if not ok or not low - slack <= parameter <= high + slack:
+                    continue
+                ok, actual = evaluator.getPointAtParameter(parameter)
+                if ok and actual.distanceTo(point) <= ON_GEOMETRY:
+                    found.append((body, edge))
+        if len(found) > 1 and ref:
+            found = [pair for pair in found if self.edge_matches(pair, ref)]
+        if len(found) != 1:
+            raise Unsupported('%d edges are at the picked point' % len(found))
+        return found[0][1]
+
+    def edge_matches(self, pair, ref):
+        body, edge = pair
+        direction = vec3(ref.get('dir') or [0, 0, 0])
+        if any(direction):
+            if not edge.startVertex or not edge.endVertex:
+                return False
+            a, b = edge.startVertex.geometry, edge.endVertex.geometry
+            along = [b.x - a.x, b.y - a.y, b.z - a.z]
+            if not any(along) or abs(dot(unit(along), unit(direction))) < 0.9999:
+                return False
+        box = body.boundingBox
+        for key, corner in (('min', box.minPoint), ('max', box.maxPoint)):
+            if ref.get(key) is not None:
+                wanted = vec3(ref[key])
+                if any(abs(a * 10 - b) > 0.1 for a, b in zip(vector_list(corner), wanted)):
+                    return False
+        return True
+
+    def face_at(self, xyz_mm):
+        point = self.point(vec3(xyz_mm))
+        found = []
+        for body in self.root.bRepBodies:
+            for face in body.faces:
+                evaluator = face.evaluator
+                ok, uv = evaluator.getParameterAtPoint(point)
+                if not ok or not evaluator.isParameterOnFace(uv):
+                    continue
+                ok, actual = evaluator.getPointAtParameter(uv)
+                if ok and actual.distanceTo(point) <= ON_GEOMETRY:
+                    found.append(face)
+        if len(found) != 1:
+            raise Unsupported('%d faces are at the picked point' % len(found))
+        return found[0]
+
+    def frame(self, ref, depth=0):
+        """The origin (mm) and u and v directions of a plane reference."""
+        if depth > 16:
+            raise Unsupported('the plane nests too deeply')
+        kind = ref.get('type')
+        if kind == 'origin' and ref.get('name') in ORIGIN_FRAMES:
+            x, y = ORIGIN_FRAMES[ref['name']]
+            return [0.0, 0.0, 0.0], x, y
+        if kind in ('custom', 'face'):
+            plane = ref['plane']
+            return (self.numbers(plane['origin']),
+                    unit(self.numbers(plane.get('x_dir', plane.get('x')), '')),
+                    unit(self.numbers(plane.get('y_dir', plane.get('y')), '')))
+        if kind == 'placed':
+            return (self.numbers(ref['origin']), unit(self.numbers(ref['x_dir'], '')),
+                    unit(self.numbers(ref['y_dir'], '')))
+        if kind == 'offset':
+            origin, x, y = self.frame(ref['base'], depth + 1)
+            distance = self.number(ref['distance'], 'mm')
+            return add(origin, scale(unit(cross(x, y)), distance)), x, y
+        if kind == 'construction' and ref.get('feature') in self.frames and not ref.get('placement'):
+            return self.frames[ref['feature']]
+        raise Unsupported('this kind of sketch plane is not supported yet')
+
+    def origin_plane(self, name):
+        return {'XY': self.root.xYConstructionPlane, 'XZ': self.root.xZConstructionPlane,
+                'YZ': self.root.yZConstructionPlane}[name]
+
+    def offset_plane(self, name, expr, sign, label):
+        """An origin plane moved by `sign * expr` along world X, Y, or Z."""
+        base = self.origin_plane(name)
+        normal = base.geometry.normal
+        axis = {'XY': 'z', 'XZ': 'y', 'YZ': 'x'}[name]
+        if getattr(normal, axis) < 0:
+            sign = -sign
+        text = self.value_text(expr, 'mm')
+        if sign < 0:
+            text = '-(%s)' % text
+        plane_input = self.root.constructionPlanes.createInput()
+        if not plane_input.setByOffset(base, self.adsk.core.ValueInput.createByString(text)):
+            raise Unsupported('Fusion did not accept the offset plane')
+        made = self.root.constructionPlanes.add(plane_input)
+        made.name = label
+        return made
+
+    def plane(self, ref, label='Sketch plane'):
+        """The construction plane for a plane reference, made when the origin has none."""
+        kind = ref.get('type')
+        if kind == 'origin':
+            self.frame(ref)
+            return self.origin_plane(ref['name'])
+        if kind == 'construction':
+            self.frame(ref)
+            return self.objects[ref['feature']]
+        key = json.dumps(ref, sort_keys=True)
+        if key in self.planes:
+            return self.planes[key]
+        # World-axis normals of the three origin planes: XY +Z, XZ +Y, YZ +X.
+        if kind == 'offset' and ref['base'].get('type') == 'origin':
+            self.frame(ref['base'])
+            made = self.offset_plane(ref['base']['name'], ref['distance'], 1, label)
+        else:
+            origin, x, y = self.frame(ref)
+            normal = unit(cross(x, y))
+            made = None
+            for name, axis in (('YZ', 0), ('XZ', 1), ('XY', 2)):
+                if abs(abs(normal[axis]) - 1) < 1e-9:
+                    distance = origin[axis]
+                    if abs(distance) < 1e-9:
+                        return self.origin_plane(name)
+                    made = self.offset_plane(name, plain(distance) + ' mm', 1, label)
+            if made is None:
+                made = self.three_point_plane(origin, x, y, label)
+        self.planes[key] = made
+        return made
+
+    def three_point_plane(self, origin, x, y, label):
+        sketch = self.root.sketches.add(self.root.xYConstructionPlane)
+        sketch.name = label + ' points'
+        points = [sketch.sketchPoints.add(sketch.modelToSketchSpace(self.point(p)))
+                  for p in (origin, add(origin, scale(x, 10)), add(origin, scale(y, 10)))]
+        plane_input = self.root.constructionPlanes.createInput()
+        # unverified: setByThreePoints with sketch points
+        if not plane_input.setByThreePoints(*points):
+            raise Unsupported('Fusion did not accept the tilted plane')
+        made = self.root.constructionPlanes.add(plane_input)
+        made.name = label
+        return made
+
+    def line3d(self, origin, direction, label):
+        """A sketch line usable as an axis, anywhere in the model."""
+        sketch = self.root.sketches.add(self.root.xYConstructionPlane)
+        sketch.name = label
+        ends = [sketch.modelToSketchSpace(self.point(p))
+                for p in (origin, add(origin, scale(unit(direction), 10)))]
+        line = sketch.sketchCurves.sketchLines.addByTwoPoints(*ends)
+        line.isConstruction = True
+        return line
+
+    def axis_line(self, ref, info=None):
+        """The origin (mm) and direction of an axis reference."""
+        kind = ref.get('type')
+        if kind == 'world' and str(ref.get('axis')).upper() in WORLD_AXES:
+            return [0.0, 0.0, 0.0], WORLD_AXES[str(ref['axis']).upper()]
+        if kind == 'line':
+            return self.numbers(ref['origin']), self.numbers(ref['dir'], '')
+        if kind == 'construction' and ref.get('feature') in self.lines:
+            return self.lines[ref['feature']]
+        if ref.get('sketch') is not None:
+            info = self.sketches.get(ref['sketch'])
+        if kind == 'sketch_line' and info:
+            data = info.row['sketch']
+            for curve in data['curves']:
+                if curve['id'] == ref.get('curve') and curve['type'] == 'line':
+                    a = info.model(data['points'][curve['a']]['pos'])
+                    b = info.model(data['points'][curve['b']]['pos'])
+                    return a, sub(b, a)
+        if kind == 'sketch_axis' and info:
+            axis = str(ref.get('axis')).lower()
+            if axis in ('x', 'u', 'y', 'v'):
+                return info.origin, info.x if axis in ('x', 'u') else info.y
+        raise Unsupported('this kind of axis is not supported yet')
+
+    def axis(self, ref, info=None):
+        kind = ref.get('type')
+        if kind == 'world':
+            self.axis_line(ref)
+            return {'X': self.root.xConstructionAxis, 'Y': self.root.yConstructionAxis,
+                    'Z': self.root.zConstructionAxis}[str(ref['axis']).upper()]
+        if kind == 'construction' and ref.get('feature') in self.objects:
+            return self.objects[ref['feature']]
+        if kind == 'sketch_line':
+            owner = self.sketches.get(ref['sketch']) if ref.get('sketch') is not None else info
+            if owner:
+                for entity, name in owner.entities:
+                    if name == ref.get('curve'):
+                        return entity
+        origin, direction = self.axis_line(ref, info)
+        return self.line3d(origin, direction, 'Axis line')
+
+    # bookkeeping
+
+    def body_tokens(self):
+        return {body.entityToken for body in self.root.bRepBodies}
+
+    def name_bodies(self, row, before):
+        self.bodies = {name: body for name, body in self.bodies.items() if body.isValid}
+        # A handler that named a body itself has already recorded it.
+        known = {body.entityToken for body in self.bodies.values()}
+        new = [body for body in self.root.bRepBodies
+               if body.entityToken not in before and body.entityToken not in known]
+        given = list(row.get('body_names') or row.get('requested_body_names') or [])
+        given = [name for name in given if name not in self.bodies]
+        added = []
+        for body in new:
+            self.body_number += 1
+            name = given.pop(0) if given else 'Body%d' % self.body_number
+            body.name = name
+            self.bodies[name] = body
+            added.append(name)
+        # Fusion and SolidCraft may order or split pieces differently.
+        if added and row.get('operation') in ('join', 'cut', 'intersect'):
+            self.uncertain.update(self.bodies)
+        elif len(added) > 1:
+            self.uncertain.update(added)
+
+    def finish(self, row, made, before):
+        """Name the feature, check its health, and name the bodies it made."""
+        if made is None:
+            raise Unsupported('Fusion made nothing')
+        state = getattr(made, 'healthState', None)
+        if state is not None and state != self.adsk.fusion.FeatureHealthStates.HealthyFeatureHealthState:
+            raise Unsupported('Fusion reports a problem with the feature')
+        try:
+            made.name = row.get('name') or row['type']
+        except (RuntimeError, AttributeError):
+            self.notes.append('could not name "%s"' % row.get('name'))
+        # A handler that bound its result bodies to their names says so.
+        if self.names_bound:
+            self.names_bound = False
+        else:
+            self.name_bodies(row, before)
+        self.objects[row['id']] = made
+        self.names[row.get('name') or row['type']] = made
+
+
+# --- sketches ------------------------------------------------------------------------------
+
+def arc_angles(center, start, end):
+    """Start and end angles of the counterclockwise arc from start to end."""
+    first = math.atan2(start[1] - center[1], start[0] - center[0])
+    last = math.atan2(end[1] - center[1], end[0] - center[0])
+    while last <= first + 1e-12:
+        last += 2 * math.pi
+    return first, last
+
+
+def on_circle(center, radius, angle):
+    return [center[0] + radius * math.cos(angle), center[1] + radius * math.sin(angle)]
+
+
+def sketch_point(ctx, info, uv):
+    return info.sketch.modelToSketchSpace(ctx.point(info.model(uv)))
+
+
+def spline(ctx, info, curve, position):
+    curves = info.sketch.sketchCurves
+    indices = curve['pts']
+    if curve.get('handles'):
+        raise Unsupported('splines with tangent handles are not supported yet')
+    if not curve.get('control'):
+        made = curves.sketchFittedSplines.add(ctx.collection([position(i) for i in indices]))
+        if curve.get('periodic'):
+            made.isClosed = True
+        return made, [(index, made.fitPoints.item(i)) for i, index in enumerate(indices)]
+    if curve.get('periodic'):
+        raise Unsupported('closed control-point splines are not supported yet')
+    degree = curve.get('degree', 3)
+    spans = len(indices) - degree
+    if degree < 1 or spans < 1:
+        raise Unsupported('this spline has too few control points')
+    nurbs = curve.get('nurbs') or {}
+    knots = nurbs.get('knots') or ([0.0] * degree + [float(k) for k in range(spans + 1)]
+                                   + [float(spans)] * degree)
+    points = [position(i) for i in indices]
+    weights = nurbs.get('weights')
+    # unverified: NurbsCurve3D and sketchFixedSplines.addByNurbsCurve
+    if weights:
+        geometry = ctx.adsk.core.NurbsCurve3D.createRational(points, degree, knots, weights, False)
+    else:
+        geometry = ctx.adsk.core.NurbsCurve3D.createNonRational(points, degree, knots, False)
+    made = curves.sketchFixedSplines.addByNurbsCurve(geometry)
+    return made, [(indices[0], made.startSketchPoint), (indices[-1], made.endSketchPoint)]
+
+
+def draw_curve(ctx, info, curve, data):
+    """Draw one row curve; returns it and its (point index, sketch point) pairs."""
+    points = data['points']
+
+    def uv(index):
+        return points[index]['pos']
+
+    def position(index):
+        return sketch_point(ctx, info, uv(index))
+
+    curves = info.sketch.sketchCurves
+    kind = curve['type']
+    if kind == 'line':
+        made = curves.sketchLines.addByTwoPoints(position(curve['a']), position(curve['b']))
+        return made, [(curve['a'], made.startSketchPoint), (curve['b'], made.endSketchPoint)]
+    if kind == 'circle':
+        made = curves.sketchCircles.addByCenterRadius(position(curve['c']), curve['r'] / 10.0)
+        return made, [(curve['c'], made.centerSketchPoint)]
+    if kind == 'arc':
+        center, start, end = uv(curve['c']), uv(curve['a']), uv(curve['b'])
+        first, last = arc_angles(center, start, end)
+        radius = math.hypot(start[0] - center[0], start[1] - center[1])
+        middle = sketch_point(ctx, info, on_circle(center, radius, (first + last) / 2))
+        made = curves.sketchArcs.addByThreePoints(position(curve['a']), middle, position(curve['b']))
+        # Fusion stores arcs counterclockwise about its own normal: pair the ends by position.
+        one, two = made.startSketchPoint, made.endSketchPoint
+        wanted = position(curve['a'])
+        if one.geometry.distanceTo(wanted) > two.geometry.distanceTo(wanted):
+            one, two = two, one
+        return made, [(curve['a'], one), (curve['b'], two), (curve['c'], made.centerSketchPoint)]
+    if kind == 'ellipse':
+        center, major = uv(curve['c']), uv(curve['m'])
+        dx, dy = major[0] - center[0], major[1] - center[1]
+        length = math.hypot(dx, dy)
+        if not length > 0:
+            raise Unsupported('an ellipse has no major axis')
+        minor = [center[0] - dy / length * curve['r'], center[1] + dx / length * curve['r']]
+        # unverified: sketchEllipses.add
+        made = curves.sketchEllipses.add(position(curve['c']), position(curve['m']),
+                                         sketch_point(ctx, info, minor))
+        return made, [(curve['c'], made.centerSketchPoint)]
+    if kind == 'conic':
+        # unverified: sketchConicCurves.add
+        made = curves.sketchConicCurves.add(position(curve['a']), position(curve['b']),
+                                            position(curve['apex']), curve['rho'])
+        return made, [(curve['a'], made.startSketchPoint), (curve['b'], made.endSketchPoint)]
+    if kind == 'spline':
+        return spline(ctx, info, curve, position)
+    raise Unsupported('the sketch curve "%s" is not supported yet' % kind)
+
+
+def is_reference(curve):
+    """Whether a row curve only guides others and bounds no region."""
+    return bool(curve.get('construction') or curve.get('centerline') or curve.get('infinite'))
+
+
+def joined_ends(data):
+    """The sketch with curve ends that lie together moved to one position, and the pairs of
+    point indices that must also be held together."""
+    points, ends, shared = data['points'], {}, set()
+    for curve in data['curves']:
+        if is_reference(curve):
+            continue
+        found = [curve[key] for key in ('a', 'b') if key in curve]
+        if curve.get('pts') and not curve.get('periodic'):
+            found += [curve['pts'][0], curve['pts'][-1]]
+        # Both ends of one tiny curve stay apart, or it would collapse.
+        for index in found:
+            ends.setdefault(index, set()).add(curve['id'])
+    cells, moved, pairs = {}, {}, []
+    for constraint in data.get('constraints') or []:
+        if constraint.get('type') == 'coincident':
+            shared.add(frozenset((constraint.get('p'), constraint.get('q'))))
+    for index in sorted(ends):
+        u, v = points[index]['pos']
+        cell = (math.floor(u / END_JOIN), math.floor(v / END_JOIN))
+        near = [other for du in (-1, 0, 1) for dv in (-1, 0, 1)
+                for other in cells.get((cell[0] + du, cell[1] + dv), [])
+                if math.hypot(points[other]['pos'][0] - u,
+                              points[other]['pos'][1] - v) <= END_JOIN
+                and not ends[other] & ends[index]]
+        if near:
+            moved[index] = points[near[0]]['pos']
+            if frozenset((index, near[0])) not in shared:
+                pairs.append((index, near[0]))
+        else:
+            cells.setdefault(cell, []).append(index)
+    if moved:
+        points = [dict(point, pos=moved.get(index, point['pos']))
+                  for index, point in enumerate(points)]
+        data = dict(data, points=points)
+    return data, pairs
+
+
+def step_sketch(ctx, row):
+    data = row['sketch']
+    for key in ('equations', 'wires', 'wire_constraints'):
+        if data.get(key):
+            raise Unsupported('sketch %s are not supported yet' % key.replace('_', ' '))
+    if any(len(data.get(key) or []) > MAX_SKETCH_ITEMS
+           for key in ('points', 'curves', 'constraints')):
+        raise Unsupported('the sketch exceeds the script\'s size limit')
+    plane = ctx.plane(row['plane'], (row.get('name') or 'Sketch') + ' plane')
+    sketch = ctx.root.sketches.add(plane)
+    info = SketchInfo(sketch, row, ctx.frame(row['plane']))
+    info.plane = plane
+    data, together = joined_ends(data)
+    merges = []
+    sketch.isComputeDeferred = True
+    try:
+        for index, curve in enumerate(data['curves']):
+            made, ends = draw_curve(ctx, info, curve, data)
+            if is_reference(curve):
+                made.isConstruction = True
+            info.curves[index] = made
+            info.entities.append((made, curve['id']))
+            for point, placed in ends:
+                if point in info.points:
+                    merges.append((placed, info.points[point]))
+                else:
+                    info.points[point] = placed
+        for index, point in enumerate(data['points']):
+            position = sketch_point(ctx, info, point['pos'])
+            anchored = point.get('id') == 'origin' \
+                and position.distanceTo(sketch.originPoint.geometry) < 1e-9
+            if index not in info.points:
+                info.points[index] = sketch.originPoint if anchored \
+                    else sketch.sketchPoints.add(position)
+            elif anchored:
+                # A curve ends on the origin point: hold it there.
+                merges.append((info.points[index], sketch.originPoint))
+    finally:
+        sketch.isComputeDeferred = False
+    merges.extend((info.points[one], info.points[two]) for one, two in together)
+    for one, two in merges:
+        try:
+            sketch.geometricConstraints.addCoincident(one, two)
+        except RuntimeError:
+            ctx.dropped += 1
+    constrain(ctx, info, data)
+    for index, curve in enumerate(data['curves']):
+        if curve.get('fixed'):
+            info.curves[index].isFixed = True
+    for index, point in enumerate(data['points']):
+        if point.get('fixed') and info.points[index] != sketch.originPoint:
+            try:
+                info.points[index].isFixed = True
+            except RuntimeError:
+                ctx.dropped += 1
+    ctx.sketches[row['id']] = info
+    return sketch
+
+
+def positions(info):
+    """Where every point is, and every radius."""
+    points = [(point, point.geometry.x, point.geometry.y) for point in info.points.values()]
+    radii = [(curve, curve.radius) for curve in info.curves.values()
+             if getattr(curve, 'radius', None) is not None]
+    return points, radii
+
+
+def moved(before):
+    points, radii = before
+    return ([(point, x, y) for point, x, y in points
+             if math.hypot(point.geometry.x - x, point.geometry.y - y) > 1e-6],
+            [(curve, radius) for curve, radius in radii if abs(curve.radius - radius) > 1e-6])
+
+
+def constrain(ctx, info, data):
+    """Add constraints and dimensions one at a time, keeping every point and radius."""
+    start = positions(info)
+    for constraint in data.get('constraints', []):
+        before = positions(info)
+        try:
+            made = add_constraint(ctx, info, constraint)
+        except (RuntimeError, KeyError, IndexError):
+            ctx.dropped += 1
+            continue
+        if made is None:
+            ctx.dropped += 1
+            continue
+        points, radii = moved(before)
+        if points or radii:
+            ctx.dropped += 1
+            if made is not True:
+                made.deleteMe()
+            for point, x, y in points:
+                if point.isFixed:
+                    point.isFixed = False
+                delta = ctx.adsk.core.Vector3D.create(x - point.geometry.x, y - point.geometry.y, 0)
+                # unverified: SketchPoint.move
+                point.move(delta)
+            for curve, radius in radii:
+                try:
+                    curve.radius = radius  # unverified: setting a radius
+                except (RuntimeError, AttributeError):
+                    pass
+    if any(moved(start)):
+        raise Unsupported('the sketch moved while it was constrained')
+
+
+def uv_direction(data, curve):
+    a, b = data['points'][curve['a']]['pos'], data['points'][curve['b']]['pos']
+    length = math.hypot(b[0] - a[0], b[1] - a[1])
+    if not length > 0:
+        raise KeyError('degenerate line')
+    return [(b[0] - a[0]) / length, (b[1] - a[1]) / length]
+
+
+def angle_text_point(ctx, info, data, constraint):
+    """A text position inside the pair of rays whose angle is the saved one."""
+    one, two = data['curves'][constraint['a']], data['curves'][constraint['b']]
+    da, db = uv_direction(data, one), uv_direction(data, two)
+    p, q = data['points'][one['a']]['pos'], data['points'][two['a']]['pos']
+    turn = da[0] * db[1] - da[1] * db[0]
+    if abs(turn) < 1e-9:
+        return None
+    along = ((q[0] - p[0]) * db[1] - (q[1] - p[1]) * db[0]) / turn
+    meet = [p[0] + da[0] * along, p[1] + da[1] * along]
+    wanted = constraint['value'] + (math.pi if constraint.get('flip') else 0)
+    wanted = abs(math.atan2(math.sin(wanted), math.cos(wanted)))
+    for first in (1, -1):
+        for second in (1, -1):
+            a = [da[0] * first, da[1] * first]
+            b = [db[0] * second, db[1] * second]
+            between = math.acos(max(-1.0, min(1.0, a[0] * b[0] + a[1] * b[1])))
+            if abs(between - wanted) < 1e-6:
+                middle = unit([a[0] + b[0], a[1] + b[1], 0])
+                return sketch_point(ctx, info, [meet[0] + middle[0], meet[1] + middle[1]]), wanted
+    return None
+
+
+def drive(ctx, info, dimension, constraint, magnitude, unit_name):
+    """Give a new dimension its parameter or value."""
+    if constraint.get('driven'):
+        return dimension
+    parameter = dimension.parameter
+    if parameter is None:
+        return dimension
+    text = plain(magnitude) + ' ' + unit_name
+    name = constraint.get('param')
+    if name in ctx.renames and abs(ctx.number(name, unit_name) - magnitude) <= 1e-6 * max(1.0, magnitude):
+        text = ctx.renames[name]
+    elif name:
+        ctx.notes.append('a dimension lost its parameter "%s"' % name)
+    # Fusion holds lengths in cm and angles in radians.
+    expected = internal(magnitude, unit_name)
+    literal = plain(magnitude) + ' ' + unit_name
+    try:
+        parameter.expression = text
+    except RuntimeError:
+        ctx.kept_as_number(text)
+        parameter.expression = literal
+        return dimension
+    ctx.verify(parameter, expected, literal)  # unverified: Parameter.value
+    return dimension
+
+
+def add_constraint(ctx, info, c):
+    """The new constraint or dimension, True when it has no object, or None when not carried."""
+    data = info.row['sketch']
+    sketch = info.sketch
+    geometric = sketch.geometricConstraints
+    dimensions = sketch.sketchDimensions
+    orientations = ctx.adsk.fusion.DimensionOrientations
+    kind = c['type']
+    point = info.points
+    curve = info.curves
+    text = ctx.adsk.core.Point3D.create(1, 1, 0)
+    driving = not c.get('driven')
+    horizontal = vertical = None
+    if info.swapped is not None:
+        horizontal, vertical = ('Vertical', 'Horizontal') if info.swapped else ('Horizontal', 'Vertical')
+    if kind == 'coincident':
+        return geometric.addCoincident(point[c['p']], point[c['q']])
+    if kind == 'point_on_curve':
+        return geometric.addCoincident(point[c['p']], curve[c['c']])
+    if kind in ('horizontal', 'vertical'):
+        name = horizontal if kind == 'horizontal' else vertical
+        if name is None:
+            return None
+        return getattr(geometric, 'add' + name)(curve[c['l']])
+    if kind in ('horizontal_points', 'vertical_points'):
+        name = horizontal if kind == 'horizontal_points' else vertical
+        if name is None:
+            return None
+        return getattr(geometric, 'add%sPoints' % name)(point[c['p']], point[c['q']])
+    if kind == 'parallel':
+        return geometric.addParallel(curve[c['a']], curve[c['b']])
+    if kind == 'perpendicular':
+        return geometric.addPerpendicular(curve[c['a']], curve[c['b']])
+    if kind == 'tangent':
+        return geometric.addTangent(curve[c['a']], curve[c['b']])
+    if kind == 'smooth':
+        return geometric.addSmooth(curve[c['a']], curve[c['b']])  # unverified
+    if kind in ('equal', 'pattern_radius'):
+        return geometric.addEqual(curve[c['a']], curve[c['b']])
+    if kind == 'concentric':
+        return geometric.addConcentric(curve[c['a']], curve[c['b']])
+    if kind == 'collinear':
+        return geometric.addCollinear(curve[c['a']], curve[c['b']])
+    if kind == 'midpoint':
+        return geometric.addMidPoint(point[c['p']], curve[c['l']])
+    if kind == 'symmetric':
+        return geometric.addSymmetry(point[c['p']], point[c['q']], curve[c['l']])
+    if kind == 'symmetric_lines':
+        return geometric.addSymmetry(curve[c['a']], curve[c['b']], curve[c['l']])
+    if kind == 'fix':
+        point[c['p']].isFixed = True
+        return True
+    if kind in ('distance', 'distance_x', 'distance_y', 'length'):
+        if kind == 'length':
+            line = curve[c['l']]
+            ends = [line.startSketchPoint, line.endSketchPoint]
+        else:
+            ends = [point[c['p']], point[c['q']]]
+        if kind in ('distance_x', 'distance_y'):
+            name = horizontal if kind == 'distance_x' else vertical
+            if name is None:
+                return None
+            orientation = getattr(orientations, name + 'DimensionOrientation')
+        else:
+            orientation = orientations.AlignedDimensionOrientation
+        made = dimensions.addDistanceDimension(ends[0], ends[1], orientation, text, driving)
+        return drive(ctx, info, made, c, abs(c['value']), 'mm')
+    if kind == 'radius':
+        made = dimensions.addRadialDimension(curve[c['c']], text, driving)
+        return drive(ctx, info, made, c, abs(c['value']), 'mm')
+    if kind == 'diameter':
+        made = dimensions.addDiameterDimension(curve[c['c']], text, driving)
+        return drive(ctx, info, made, c, abs(c['value']), 'mm')
+    if kind == 'point_line_distance':
+        # unverified: addOffsetDimension from a line to a point
+        made = dimensions.addOffsetDimension(curve[c['l']], point[c['p']], text, driving)
+        return drive(ctx, info, made, c, abs(c['value']), 'mm')
+    if kind == 'angle':
+        placed = angle_text_point(ctx, info, data, c)
+        if placed is None:
+            return None
+        # unverified: addAngularDimension
+        made = dimensions.addAngularDimension(curve[c['a']], curve[c['b']], placed[0], driving)
+        return drive(ctx, info, made, c, math.degrees(placed[1]), 'deg')
+    return None
+
+
+# --- profiles ------------------------------------------------------------------------------
+
+def profile_loops(info, profile):
+    """(is outer, curve ids) for each loop; an id is None for a curve this script did not draw."""
+    loops = []
+    for loop in profile.profileLoops:
+        ids = [info.curve_id(curve.sketchEntity) for curve in loop.profileCurves]
+        loops.append((loop.isOuter, ids))  # unverified: ProfileLoop.isOuter
+    return loops
+
+
+def own_profiles(info):
+    found = []
+    for profile in info.sketch.profiles:
+        loops = profile_loops(info, profile)
+        if all(name is not None for _, ids in loops for name in ids):
+            found.append((profile, loops))
+    return found
+
+
+def outer_ids(loops):
+    return {name for outer, ids in loops if outer for name in ids}
+
+
+def inside(segments, x, y):
+    result = False
+    for (ax, ay), (bx, by) in segments:
+        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+            result = not result
+    return result
+
+
+def profile_segments(profile, outer_only=False):
+    segments = []
+    for loop in profile.profileLoops:
+        if outer_only and not loop.isOuter:
+            continue
+        for curve in loop.profileCurves:
+            evaluator = curve.geometry.evaluator
+            ok, low, high = evaluator.getParameterExtents()
+            if not ok:
+                raise Unsupported('a profile boundary could not be read')
+            ok, points = evaluator.getStrokes(low, high, 1e-5)
+            if not ok or len(points) < 2:
+                raise Unsupported('a profile boundary could not be read')
+            points = [(p.x, p.y) for p in points]
+            segments.extend(zip(points, points[1:]))
+    return segments
+
+
+def profile_at(ctx, info, candidates, uv):
+    point = sketch_point(ctx, info, uv)
+    found = [pair for pair in candidates if inside(profile_segments(pair[0]), point.x, point.y)]
+    if len(found) != 1:
+        raise Unsupported('%d sketch regions are at the picked point' % len(found))
+    return found[0]
+
+
+def interior(segments):
+    """A point inside the region these segments bound, beside its longest one."""
+    for (ax, ay), (bx, by) in sorted(
+            segments, key=lambda s: -math.hypot(s[1][0] - s[0][0], s[1][1] - s[0][1])):
+        length = math.hypot(bx - ax, by - ay)
+        if not length > 0:
+            break
+        step = min(length * 1e-3, 1e-4)
+        nx, ny = -(by - ay) / length * step, (bx - ax) / length * step
+        for sign in (1, -1):
+            x, y = (ax + bx) / 2 + sign * nx, (ay + by) / 2 + sign * ny
+            if inside(segments, x, y):
+                return x, y
+    raise Unsupported('the sketch region could not be matched')
+
+
+def linked_curves(data):
+    """Ids of projected and included curves; intersections and text count as drawn."""
+    drawn = {link['id'] for link in data.get('links') or []
+             if link.get('kind') in ('intersect', 'text')}
+    return {curve['id'] for curve in data.get('curves', [])
+            if curve.get('link') and curve['link'] not in drawn}
+
+
+def drawn_only(ctx, info, candidates):
+    """The regions of the drawn curves alone, unless they make none."""
+    data = info.row['sketch']
+    linked = linked_curves(data)
+    if not linked:
+        return candidates
+    # Fusion's own regions of the drawn curves, found in a sketch that holds only those.
+    sketch = ctx.root.sketches.add(info.plane)
+    alone = SketchInfo(sketch, info.row, (info.origin, info.x, info.y))
+    data = joined_ends(data)[0]
+    for curve in data['curves']:
+        if curve['id'] not in linked and not is_reference(curve):
+            draw_curve(ctx, alone, curve, data)
+    regions = [profile_segments(profile) for profile in sketch.profiles]
+    sketch.deleteMe()
+    if not regions:
+        return candidates
+    found = []
+    for pair in candidates:
+        x, y = interior(profile_segments(pair[0]))
+        if any(inside(region, x, y) for region in regions):
+            found.append(pair)
+    return found
+
+
+def row_segments(info, wanted):
+    """The named row curves as straight segments in the sketch's own u and v."""
+    data = info.row['sketch']
+    points = [p['pos'] for p in data['points']]
+    segments = []
+    for curve in data['curves']:
+        if curve['id'] not in wanted:
+            continue
+        kind = curve['type']
+        if kind == 'line':
+            path = [points[curve['a']], points[curve['b']]]
+        elif kind in ('circle', 'arc'):
+            center = points[curve['c']]
+            if kind == 'circle':
+                radius, first, last = curve['r'], 0.0, 2 * math.pi
+            else:
+                start = points[curve['a']]
+                radius = math.hypot(start[0] - center[0], start[1] - center[1])
+                first, last = arc_angles(center, start, points[curve['b']])
+            path = [on_circle(center, radius, first + (last - first) * i / 64) for i in range(65)]
+        elif kind == 'spline':
+            path = [points[i] for i in curve['pts']]
+        else:
+            raise Unsupported('the sketch region could not be matched')
+        segments.extend(zip(path, path[1:]))
+    return segments
+
+
+def point_inside(info, wanted):
+    segments = row_segments(info, wanted)
+    if not segments:
+        raise Unsupported('the sketch region could not be matched')
+    (ax, ay), (bx, by) = max(segments, key=lambda s: math.hypot(s[1][0] - s[0][0], s[1][1] - s[0][1]))
+    length = math.hypot(bx - ax, by - ay)
+    if not length > 0:
+        raise Unsupported('the sketch region could not be matched')
+    step = min(length * 1e-3, 1e-3)
+    nx, ny = -(by - ay) / length * step, (bx - ax) / length * step
+    for sign in (1, -1):
+        x, y = (ax + bx) / 2 + sign * nx, (ay + by) / 2 + sign * ny
+        if inside(segments, x, y):
+            return [x, y]
+    raise Unsupported('the sketch region could not be matched')
+
+
+def region_for_loop(ctx, info, candidates, wanted):
+    matches = [pair for pair in candidates if outer_ids(pair[1]) == wanted]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise Unsupported('several sketch regions have the same boundary curves')
+    found = profile_at(ctx, info, candidates, point_inside(info, wanted))
+    outer = outer_ids(found[1])
+    if not (outer <= wanted or wanted <= outer):
+        raise Unsupported('the sketch region could not be matched')
+    return found
+
+
+def select_profiles(ctx, info, selection):
+    """The Fusion profiles a row's selection names."""
+    candidates = own_profiles(info)
+    if not candidates:
+        raise Unsupported('the sketch has no closed region')
+    kind = selection.get('type')
+    chosen = []
+    if kind in ('all', 'drawn_material'):
+        drawn = drawn_only(ctx, info, candidates)
+    if kind == 'all':
+        chosen = drawn
+    elif kind == 'curves':
+        chosen = [region_for_loop(ctx, info, candidates, set(loop)) for loop in selection['loops']]
+    elif kind == 'sided_curves':
+        chosen = [region_for_loop(ctx, info, candidates, {s['curve'] for s in loop})
+                  for loop in selection['loops']]
+    elif kind == 'whole_boundaries':
+        for region in selection['profiles']:
+            holes = sorted(sorted(set(loop)) for loop in region['holes'])
+            matches = [pair for pair in candidates
+                       if outer_ids(pair[1]) == set(region['outer'])
+                       and sorted(sorted(set(ids)) for outer, ids in pair[1] if not outer) == holes]
+            if len(matches) != 1:
+                raise Unsupported('%d sketch regions match the saved boundary' % len(matches))
+            chosen.append(matches[0])
+    elif kind == 'points':
+        chosen = [profile_at(ctx, info, candidates, uv) for uv in selection['points']]
+    elif kind == 'drawn_material' and len(drawn) == 1:
+        chosen = drawn
+    elif kind == 'indices' and len(candidates) == 1 and selection.get('indices') == [0]:
+        chosen = candidates
+    else:
+        raise Unsupported('this way of choosing sketch regions is not supported yet')
+    result = []
+    for profile, _ in chosen:
+        if profile not in result:
+            result.append(profile)
+    if not result:
+        raise Unsupported('no sketch region is selected')
+    return ctx.collection(result)
+
+
+def sketch_of(ctx, row):
+    info = ctx.sketches.get(row.get('sketch'))
+    if info is None:
+        raise Unsupported('the sketch of this step was not built')
+    return info
+
+
+# --- features ------------------------------------------------------------------------------
+
+def negated(ctx, expr, unit_name):
+    return ctx.value('-(%s)' % ctx.value_source(expr, unit_name), unit_name)
+
+
+EXTENT_KEYS = {'distance', 'convention', 'direction', 'distance2', 'start_offset', 'through_all',
+               'through_all_to_corner', 'through_all_by_direction', 'taper', 'taper2', 'to',
+               'to_offset', 'from', 'through_all2', 'to2', 'to_offset2', 'to_snapped_face',
+               'one_sided_direction', 'corner'}
+
+
+def step_extrude(ctx, row):
+    fusion = ctx.adsk.fusion
+    only(row, COMMON_KEYS | {'sketch', 'profiles', 'extent', 'operation', 'targets',
+                             'target_features', 'thin'}, 'extrude')
+    extent = row['extent']
+    only(extent, EXTENT_KEYS, 'extrude extent')
+    info = sketch_of(ctx, row)
+    thin = row.get('thin')
+    if thin:
+        only(thin, {'curves', 'thickness', 'side', 'whole_curves'}, 'thin wall')
+        if thin.get('side', 'center') != 'center':
+            raise Unsupported('a thin wall on one side of its curves is not supported yet')
+        chosen = [entity for entity, name in info.entities if name in thin['curves']]
+        if len(chosen) != len(thin['curves']) or not chosen:
+            raise Unsupported('the thin wall curves were not found')
+        profile = ctx.root.createOpenProfile(ctx.collection(chosen), False)
+    else:
+        profile = select_profiles(ctx, info, row.get('profiles') or {'type': 'all'})
+    features = ctx.root.features.extrudeFeatures
+    spec = features.createInput(profile, ctx.operation(row))
+
+    direction = extent.get('direction') or 'positive'
+    if direction not in ('positive', 'negative', 'symmetric'):
+        raise Unsupported('this extrude direction is not supported yet')
+    distance = extent.get('distance', '0 mm')
+    two = 'distance2' in extent or bool(extent.get('through_all2')) or 'to2' in extent
+    if extent.get('taper') and extent.get('corner'):
+        raise Unsupported('a taper corner choice is not supported yet')
+
+    def taper(key):
+        return ctx.value(extent.get(key) or extent.get('taper') or '0 deg', 'deg')
+
+    def height(point):
+        """How far a position (mm) is from the sketch plane, along the row's normal."""
+        return dot(sub(ctx.numbers(point), info.origin), info.normal)
+
+    def start_level():
+        level = height(extent['from']) if 'from' in extent else 0.0
+        offset = extent.get('start_offset')
+        return level + (ctx.number(offset, 'mm') if offset else 0.0)
+
+    def toward(target, offset):
+        """1 or -1: the side of the start where To Object ends."""
+        level, start = height(extent[target]), start_level()
+        if abs(level - start) < 1e-9:
+            raise Unsupported('the side a To Object face is on is not certain')
+        way = 1 if level > start else -1
+        past = ctx.number(extent[offset], 'mm') if extent.get(offset) else 0.0
+        if (level + way * past - start) * way <= 1e-9:
+            raise Unsupported('a To Object offset back past the start is not supported yet')
+        return way
+
+    def side(length, through, target, offset):
+        if extent.get(through):
+            return fusion.ThroughAllExtentDefinition.create()
+        if target in extent:
+            made = fusion.ToEntityExtentDefinition.create(ctx.face_at(extent[target]), False)
+            if extent.get(offset) and ctx.number(extent[offset], 'mm') != 0:
+                # unverified: the offset property and its sign
+                made.offset = ctx.value(extent[offset], 'mm')
+            return made
+        number = ctx.number(length, 'mm')
+        value = negated(ctx, length, 'mm') if number < 0 else ctx.value(length, 'mm')
+        return fusion.DistanceExtentDefinition.create(value)
+
+    way = -1 if direction == 'negative' else 1
+
+    def first_side():
+        """1 or -1: the side of the sketch the first end is on, along the row's normal."""
+        if 'to' in extent:
+            return toward('to', 'to_offset')
+        if extent.get('through_all'):
+            # A negative saved distance keeps its side, except in designs saved before it did.
+            kept = 0.0
+            if not extent.get('through_all_by_direction'):
+                try:
+                    kept = ctx.number(distance, 'mm')
+                except Unsupported:
+                    kept = 0.0
+            return -way if kept < 0 else way
+        return -way if ctx.number(distance, 'mm') < 0 else way
+
+    def fusion_side(sign):
+        return -sign if info.flip else sign
+
+    if direction == 'symmetric' and 'to' not in extent:
+        if two:
+            raise Unsupported('a symmetric extrude with these ends is not supported yet')
+        if extent.get('through_all'):
+            ok = spec.setTwoSidesExtent(fusion.ThroughAllExtentDefinition.create(),
+                                        fusion.ThroughAllExtentDefinition.create(),
+                                        taper('taper'), taper('taper'))
+        else:
+            ok = spec.setSymmetricExtent(ctx.value(distance, 'mm'),
+                                         extent.get('convention') == 'total_distance',
+                                         taper('taper'))
+    elif two:
+        entered = 'to' not in extent and not extent.get('through_all')
+        if entered and ctx.number(distance, 'mm') < 0:
+            raise Unsupported('two sides with a negative distance are not supported yet')
+        first = first_side()
+        if 'to2' in extent:
+            second = toward('to2', 'to_offset2')
+        elif extent.get('through_all2') or not entered:
+            second = -first
+        else:
+            second = -way
+        if 'distance2' in extent and 'to2' not in extent and not extent.get('through_all2') \
+                and ctx.number(extent['distance2'], 'mm') < 0:
+            raise Unsupported('two sides with a negative distance are not supported yet')
+        if first == second:
+            raise Unsupported('two sides that end on one side are not supported yet')
+        one = side(distance, 'through_all', 'to', 'to_offset')
+        other = side(extent.get('distance2'), 'through_all2', 'to2', 'to_offset2')
+        tapers = [taper('taper'), taper('taper2')]
+        if fusion_side(first) < 0:
+            one, other = other, one
+            tapers.reverse()
+        ok = spec.setTwoSidesExtent(one, other, *tapers)
+    else:
+        sides = fusion.ExtentDirections
+        sign = first_side()
+        ok = spec.setOneSideExtent(side(distance, 'through_all', 'to', 'to_offset'),
+                                   sides.NegativeExtentDirection if fusion_side(sign) < 0
+                                   else sides.PositiveExtentDirection, taper('taper'))
+    if not ok:
+        raise Unsupported('Fusion did not accept the extrude ends')
+
+    start = extent.get('start_offset')
+    if 'from' in extent:
+        if start and ctx.number(start, 'mm') != 0:
+            raise Unsupported('an offset from a starting face is not supported yet')
+        spec.startExtent = fusion.FromEntityStartDefinition.create(
+            ctx.face_at(extent['from']), ctx.value('0 mm', 'mm'))
+    elif start and ctx.number(start, 'mm') != 0:
+        spec.startExtent = fusion.OffsetStartDefinition.create(
+            negated(ctx, start, 'mm') if info.flip else ctx.value(start, 'mm'))
+    if thin:
+        if not spec.setThinExtrude(fusion.ThinExtrudeWallLocation.Center,
+                                   ctx.value(thin['thickness'], 'mm')):
+            raise Unsupported('Fusion did not accept the thin wall')
+    limit(ctx, row, spec)
+    return features.add(spec)
+
+
+def axis_direction(entity):
+    """Which way the axis Fusion turns about points."""
+    line = getattr(entity, 'worldGeometry', None)  # unverified: SketchLine.worldGeometry
+    if line is not None:
+        return unit(sub(vector_list(line.endPoint), vector_list(line.startPoint)))
+    return unit(vector_list(entity.geometry.direction))  # unverified: ConstructionAxis.geometry
+
+
+def sweep_sign(ctx, info, profiles, origin, direction):
+    """1 when a right-hand turn about the axis first moves each region toward the sketch
+    normal, -1 when it moves it away, judged at the region's point farthest from the axis."""
+    signs = set()
+    for profile in profiles:
+        reach, farthest = 0.0, 0.0
+        for segment in profile_segments(profile, outer_only=True):
+            for x, y in segment:
+                place = info.sketch.sketchToModelSpace(ctx.adsk.core.Point3D.create(x, y, 0))
+                arm = sub(scale(vector_list(place), 10), origin)
+                moving = dot(cross(unit(direction), arm), info.normal)
+                if abs(moving) > reach:
+                    reach, farthest = abs(moving), moving
+        if reach <= 1e-9:
+            raise Unsupported('the side of the axis the profile is on is not certain')
+        signs.add(1 if farthest > 0 else -1)
+    if len(signs) != 1:
+        raise Unsupported('regions on both sides of the axis are not supported yet')
+    return signs.pop()
+
+
+def step_revolve(ctx, row):
+    only(row, COMMON_KEYS | {'sketch', 'profiles', 'axis', 'angle', 'angle2', 'symmetric',
+                             'convention', 'operation', 'targets', 'target_features',
+                             'join_profile_arcs', 'join_profile_curves'}, 'revolve')
+    info = sketch_of(ctx, row)
+    profile = select_profiles(ctx, info, row.get('profiles') or {'type': 'all'})
+    origin, direction = ctx.axis_line(row['axis'], info)
+    axis = ctx.axis(row['axis'], info)
+    features = ctx.root.features.revolveFeatures
+    spec = features.createInput(profile, axis, ctx.operation(row))
+    angle = ctx.number(row['angle'], 'deg')
+    second = row.get('angle2')
+
+    def turn(expr, factor=1, half=False):
+        text = ctx.value_source(expr, 'deg')
+        if half:
+            text = '(%s) / 2' % text
+        if factor < 0:
+            text = '-(%s)' % text
+        return ctx.value(text, 'deg')
+
+    # unverified: that a positive angle turns right-handed about the axis entity's direction
+    if abs(angle) >= 360 - 1e-9:
+        ok = spec.setAngleExtent(False, ctx.value('360 deg', 'deg'))
+    else:
+        # SolidCraft turns toward the sketch normal, whichever way the axis points.
+        profiles = [profile.item(i) for i in range(profile.count)]
+        sign = sweep_sign(ctx, info, profiles, origin, axis_direction(axis))
+        both = row.get('symmetric') or (second is not None and ctx.number(second, 'deg') != 0)
+        # The older convention then shifts both sides about the row's own axis direction.
+        if both and row.get('convention') != 'sketch_normal' \
+                and sweep_sign(ctx, info, profiles, origin, direction) > 0:
+            raise Unsupported('this older two-sided revolve is not supported yet')
+        if row.get('symmetric'):
+            ok = spec.setAngleExtent(True, turn(row['angle'], half=True))
+        elif second is not None:
+            one, two = turn(row['angle']), turn(second)
+            if sign < 0:
+                one, two = two, one
+            ok = spec.setTwoSideAngleExtent(one, two)
+        else:
+            ok = spec.setAngleExtent(False, turn(row['angle'], sign))
+    if not ok:
+        raise Unsupported('Fusion did not accept the revolve angle')
+    limit(ctx, row, spec)
+    return features.add(spec)
+
+
+def helper_sketch(ctx, row, plane_ref):
+    """A sketch a primitive is built from, on the plane of `plane_ref`."""
+    name = row.get('name') or row['type']
+    sketch = ctx.root.sketches.add(ctx.plane(plane_ref, name + ' plane'))
+    sketch.name = name + ' sketch'
+    info = SketchInfo(sketch, {'sketch': {'points': [], 'curves': []}}, ctx.frame(plane_ref))
+    return info
+
+
+def custom(origin, x, y):
+    return {'type': 'custom', 'plane': {'origin': origin, 'x_dir': x, 'y_dir': y}}
+
+
+def dimension(ctx, add_dimension, expr):
+    """A primitive's size, kept as its expression; refusals leave the drawn size."""
+    try:
+        made = add_dimension()
+        if made.parameter is not None:
+            literal = ctx.literal(expr, 'mm')
+            made.parameter.expression = ctx.checked(expr, 'mm')
+            ctx.verify(made.parameter, internal(ctx.number(expr, 'mm'), 'mm'), literal)
+    except RuntimeError:
+        ctx.dropped += 1
+
+
+def only_profile(info):
+    if info.sketch.profiles.count != 1:
+        raise Unsupported('the primitive outline is not one region')
+    return info.sketch.profiles.item(0)
+
+
+def limit(ctx, row, spec):
+    """Limit a join, cut, or intersect to the bodies the row names."""
+    bodies = ctx.participants(row)
+    if bodies is not None:
+        spec.participantBodies = bodies
+
+
+def extrude_up(ctx, row, info, height):
+    fusion = ctx.adsk.fusion
+    features = ctx.root.features.extrudeFeatures
+    spec = features.createInput(only_profile(info), ctx.operation(row))
+    way = fusion.ExtentDirections
+    ok = spec.setOneSideExtent(
+        fusion.DistanceExtentDefinition.create(ctx.value(height, 'mm')),
+        way.NegativeExtentDirection if info.flip else way.PositiveExtentDirection,
+        ctx.value('0 deg', 'deg'))
+    if not ok:
+        raise Unsupported('Fusion did not accept the height')
+    limit(ctx, row, spec)
+    return features.add(spec)
+
+
+def positive(ctx, row, key):
+    value = ctx.number(row[key], 'mm')
+    if not value > 0:
+        raise Unsupported('the %s is not a positive size' % key)
+    return value
+
+
+PRIMITIVE_KEYS = COMMON_KEYS | {'operation'}
+
+
+def step_box(ctx, row):
+    only(row, PRIMITIVE_KEYS | {'corner', 'length', 'width', 'height', 'centred'}, 'box')
+    corner = ctx.numbers(row['corner'])
+    length, width = positive(ctx, row, 'length'), positive(ctx, row, 'width')
+    height = positive(ctx, row, 'height')
+    if row.get('centred'):
+        corner = sub(corner, [length / 2, width / 2, height / 2])
+    info = helper_sketch(ctx, row, custom([0, 0, corner[2]], [1, 0, 0], [0, 1, 0]))
+    ends = [sketch_point(ctx, info, [corner[0], corner[1]]),
+            sketch_point(ctx, info, [corner[0] + length, corner[1] + width])]
+    lines = info.sketch.sketchCurves.sketchLines.addTwoPointRectangle(*ends)
+    geometric = info.sketch.geometricConstraints
+    along_u, along_v = ('Vertical', 'Horizontal') if info.swapped else ('Horizontal', 'Vertical')
+    for index, name in ((0, along_u), (1, along_v), (2, along_u), (3, along_v)):
+        try:
+            getattr(geometric, 'add' + name)(lines.item(index))
+        except RuntimeError:
+            ctx.dropped += 1
+    orientations = ctx.adsk.fusion.DimensionOrientations
+    for index, key, name in ((0, 'length', along_u), (1, 'width', along_v)):
+        orientation = getattr(orientations, name + 'DimensionOrientation')
+        line = lines.item(index)
+        dimension(ctx, lambda: info.sketch.sketchDimensions.addDistanceDimension(
+            line.startSketchPoint, line.endSketchPoint, orientation,
+            ctx.adsk.core.Point3D.create(0, -1, 0)), row[key])
+    return extrude_up(ctx, row, info, row['height'])
+
+
+def step_cylinder(ctx, row):
+    only(row, PRIMITIVE_KEYS | {'base', 'axis', 'radius', 'height'}, 'cylinder')
+    base = ctx.numbers(row['base'])
+    axis = unit(ctx.numbers(row.get('axis') or [0, 0, 1], ''))
+    radius = positive(ctx, row, 'radius')
+    positive(ctx, row, 'height')
+    across = unit(cross(axis, [0, 1, 0] if abs(axis[0]) > 0.9 else [1, 0, 0]))
+    info = helper_sketch(ctx, row, custom(base, across, cross(axis, across)))
+    circle = info.sketch.sketchCurves.sketchCircles.addByCenterRadius(
+        sketch_point(ctx, info, [0, 0]), radius / 10)
+    dimension(ctx, lambda: info.sketch.sketchDimensions.addDiameterDimension(
+        circle, ctx.adsk.core.Point3D.create(1, 1, 0)),
+        '2 * (%s)' % ctx.value_source(row['radius']))
+    return extrude_up(ctx, row, info, row['height'])
+
+
+def revolve_about(ctx, row, info, line):
+    features = ctx.root.features.revolveFeatures
+    spec = features.createInput(only_profile(info), line, ctx.operation(row))
+    if not spec.setAngleExtent(False, ctx.value('360 deg', 'deg')):
+        raise Unsupported('Fusion did not accept the revolve angle')
+    limit(ctx, row, spec)
+    return features.add(spec)
+
+
+def step_sphere(ctx, row):
+    only(row, PRIMITIVE_KEYS | {'center', 'radius'}, 'sphere')
+    center = ctx.numbers(row['center'])
+    radius = positive(ctx, row, 'radius')
+    info = helper_sketch(ctx, row, custom(center, [1, 0, 0], [0, 0, 1]))
+    bottom, side, top = [sketch_point(ctx, info, uv)
+                         for uv in ([0, -radius], [radius, 0], [0, radius])]
+    curves = info.sketch.sketchCurves
+    arc = curves.sketchArcs.addByThreePoints(bottom, side, top)
+    line = curves.sketchLines.addByTwoPoints(arc.startSketchPoint, arc.endSketchPoint)
+    dimension(ctx, lambda: info.sketch.sketchDimensions.addRadialDimension(
+        arc, ctx.adsk.core.Point3D.create(1, 1, 0)), row['radius'])
+    return revolve_about(ctx, row, info, line)
+
+
+def step_torus(ctx, row):
+    only(row, PRIMITIVE_KEYS | {'center', 'major', 'minor'}, 'torus')
+    center = ctx.numbers(row['center'])
+    major, minor = positive(ctx, row, 'major'), positive(ctx, row, 'minor')
+    if minor >= major:
+        raise Unsupported('a torus that crosses its own axis is not supported yet')
+    info = helper_sketch(ctx, row, custom(center, [1, 0, 0], [0, 0, 1]))
+    curves = info.sketch.sketchCurves
+    circle = curves.sketchCircles.addByCenterRadius(sketch_point(ctx, info, [major, 0]), minor / 10)
+    line = curves.sketchLines.addByTwoPoints(sketch_point(ctx, info, [0, -minor]),
+                                             sketch_point(ctx, info, [0, minor]))
+    line.isConstruction = True
+    dimension(ctx, lambda: info.sketch.sketchDimensions.addDiameterDimension(
+        circle, ctx.adsk.core.Point3D.create(1, 1, 0)),
+        '2 * (%s)' % ctx.value_source(row['minor']))
+    return revolve_about(ctx, row, info, line)
+
+
+def step_combine(ctx, row):
+    only(row, PRIMITIVE_KEYS | {'target', 'tools', 'keep_tools', 'offset_edges'}, 'combine')
+    if row.get('offset_edges') not in (None, '', 'sharp'):
+        raise Unsupported('offset combine edges are not supported yet')
+    if row.get('operation') not in ('join', 'cut', 'intersect'):
+        raise Unsupported('this combine operation is not supported yet')
+    target = ctx.body(row['target'])
+    tools = [ctx.body(name) for name in row['tools']]
+    features = ctx.root.features.combineFeatures
+    spec = features.createInput(target, ctx.collection(tools))  # unverified: combineFeatures
+    spec.operation = ctx.operation(row)
+    spec.isKeepToolBodies = bool(row.get('keep_tools'))
+    return features.add(spec)
+
+
+def step_construction_plane(ctx, row):
+    only(row, COMMON_KEYS | {'plane'}, 'construction plane')
+    ref = row['plane']
+    frame = ctx.frame(ref)
+    name = row.get('name') or 'Plane'
+    if ref.get('type') == 'origin':
+        made = ctx.offset_plane(ref['name'], '0 mm', 1, name)
+    elif ref.get('type') == 'construction':
+        raise Unsupported('a copy of a construction plane is not supported yet')
+    else:
+        key = json.dumps(ref, sort_keys=True)
+        # This step is its own timeline feature, not a plane made earlier for a sketch.
+        ctx.planes.pop(key, None)
+        made = ctx.plane(ref, name)
+        if made in (ctx.root.xYConstructionPlane, ctx.root.xZConstructionPlane,
+                    ctx.root.yZConstructionPlane):
+            normal = unit(cross(frame[1], frame[2]))
+            plane_name = 'YZ' if abs(normal[0]) > 0.5 else 'XZ' if abs(normal[1]) > 0.5 else 'XY'
+            made = ctx.offset_plane(plane_name, '0 mm', 1, name)
+    ctx.frames[row['id']] = frame
+    return made
+
+
+def geo_point(ctx, ref):
+    kind = ref.get('type')
+    if kind == 'origin':
+        return [0.0, 0.0, 0.0]
+    if kind == 'point':
+        return ctx.numbers(ref['p'])
+    if kind == 'vertex':
+        return ctx.numbers(ref['at'])
+    raise Unsupported('this kind of point reference is not supported yet')
+
+
+def step_construction_axis(ctx, row):
+    only(row, COMMON_KEYS | {'def', 'reverse'}, 'construction axis')
+    definition = row['def']
+    kind = definition.get('type')
+    axes = ctx.root.constructionAxes
+    spec = axes.createInput()
+    line = None
+    if kind == 'two_points':
+        a, b = geo_point(ctx, definition['a']), geo_point(ctx, definition['b'])
+        sketch = ctx.root.sketches.add(ctx.root.xYConstructionPlane)
+        sketch.name = (row.get('name') or 'Axis') + ' points'
+        ends = [sketch.sketchPoints.add(sketch.modelToSketchSpace(ctx.point(p))) for p in (a, b)]
+        ok = spec.setByTwoPoints(*ends)  # unverified
+        line = (a, sub(b, a))
+    elif kind == 'edge':
+        edge = ctx.edge_at(definition['edge']['at'])
+        ok = spec.setByEdge(edge)
+        a, b = edge.startVertex, edge.endVertex
+        if a and b:
+            a, b = scale(vector_list(a.geometry), 10), scale(vector_list(b.geometry), 10)
+            line = (a, sub(b, a))
+    elif kind == 'through_face':
+        ok = spec.setByCircularFace(ctx.face_at(definition['face']['at']))  # unverified
+    elif kind == 'two_planes':
+        planes = []
+        for key in ('a', 'b'):
+            ref = definition[key]
+            if ref.get('type') != 'plane':
+                raise Unsupported('this kind of plane reference is not supported yet')
+            planes.append(ctx.plane(ref['plane']))
+        ok = spec.setByTwoPlanes(*planes)  # unverified
+    else:
+        raise Unsupported('this kind of construction axis is not supported yet')
+    if not ok:
+        raise Unsupported('Fusion did not accept the construction axis')
+    made = axes.add(spec)
+    if line:
+        origin, direction = line
+        ctx.lines[row['id']] = (origin, scale(direction, -1) if row.get('reverse') else direction)
+    return made
+
+
+HANDLERS['sketch'] = step_sketch
+HANDLERS['extrude'] = step_extrude
+HANDLERS['revolve'] = step_revolve
+HANDLERS['box'] = step_box
+HANDLERS['cylinder'] = step_cylinder
+HANDLERS['sphere'] = step_sphere
+HANDLERS['torus'] = step_torus
+HANDLERS['combine'] = step_combine
+HANDLERS['construction_plane'] = step_construction_plane
+HANDLERS['construction_axis'] = step_construction_axis
+
+
+# --- runner --------------------------------------------------------------------------------
+
+def all_bodies(root):
+    bodies = list(root.bRepBodies)
+    for occurrence in root.allOccurrences:  # unverified: allOccurrences
+        bodies.extend(occurrence.bRepBodies)
+    return bodies
+
+
+def measure(adsk_module, bodies):
+    """What the solid bodies measure, in mm, or None without one."""
+    accuracy = adsk_module.fusion.CalculationAccuracy.VeryHighCalculationAccuracy
+    volume, area, low, high = 0.0, 0.0, None, None
+    moment, count, faces = [0.0, 0.0, 0.0], 0, 0
+    for body in bodies:
+        if not body.isSolid:
+            continue
+        properties = body.getPhysicalProperties(accuracy)
+        volume += properties.volume * 1000
+        area += properties.area * 100
+        # unverified: PhysicalProperties.centerOfMass
+        center = scale(vector_list(properties.centerOfMass), 10)
+        moment = add(moment, scale(center, properties.volume * 1000))
+        count += 1
+        faces += body.faces.count  # unverified: BRepFaces.count
+        box = body.preciseBoundingBox
+        a = scale(vector_list(box.minPoint), 10)
+        b = scale(vector_list(box.maxPoint), 10)
+        low = a if low is None else [min(p) for p in zip(low, a)]
+        high = b if high is None else [max(p) for p in zip(high, b)]
+    if low is None:
+        return None
+    return {'volume_mm3': volume, 'area_mm2': area, 'bbox_mm': [low, high],
+            'center_mm': scale(moment, 1 / volume) if volume else None,
+            'bodies': count, 'faces': faces}
+
+
+NOTHING = {'volume_mm3': 0.0, 'area_mm2': 0.0, 'bbox_mm': None, 'center_mm': None,
+           'bodies': 0, 'faces': 0}
+
+
+def box_differs(one, two, tolerance):
+    return one is None or two is None or any(
+        abs(a - b) > tolerance for first, second in zip(one, two) for a, b in zip(first, second))
+
+
+def differences(measured, expected):
+    """The names of the measures that differ beyond the tolerance. The face count is left to
+    a note, because two programs can split the same surface differently."""
+    measured = measured or NOTHING
+    found = []
+    for key, label in (('volume_mm3', 'volume'), ('area_mm2', 'area')):
+        if abs(measured[key] - expected[key]) > RELATIVE_TOLERANCE * max(abs(expected[key]), 1.0):
+            found.append(label)
+    if box_differs(measured['bbox_mm'], expected['bbox_mm'], BOX_TOLERANCE):
+        found.append('box')
+    center = expected.get('center_mm')
+    if center is not None and (measured['center_mm'] is None or any(
+            abs(a - b) > CENTER_TOLERANCE for a, b in zip(measured['center_mm'], center))):
+        found.append('center of mass')
+    if expected.get('bodies') is not None and measured['bodies'] != expected['bodies']:
+        found.append('body count')
+    return found
+
+
+def step_differences(measured, expected):
+    """What differs right after a step, as text."""
+    measured = measured or NOTHING
+    found = []
+    if measured['bodies'] != expected['bodies']:
+        found.append('body count (%d, not %d)' % (measured['bodies'], expected['bodies']))
+    volume = expected['volume_mm3']
+    if abs(measured['volume_mm3'] - volume) > STEP_TOLERANCE['volume'] * max(abs(volume), 1.0):
+        found.append('volume (%.9g mm3, not %.9g)' % (measured['volume_mm3'], volume))
+    # Before the first solid, the original has no box to compare.
+    if expected['bodies'] and measured['bodies'] and box_differs(
+            measured['bbox_mm'], expected['bbox_mm'], STEP_TOLERANCE['box']):
+        found.append('box')
+    return found
+
+
+def remove_after(design, count):
+    """Delete the timeline items added after `count`, newest first; False when some stay."""
+    timeline = design.timeline
+    while timeline.count > count:
+        before = timeline.count
+        try:
+            timeline.item(before - 1).entity.deleteMe()  # unverified: Timeline.item
+        except (RuntimeError, AttributeError):
+            return False
+        if timeline.count >= before:
+            return False
+    return True
+
+
+def import_step(ctx, text):
+    """Import STEP text into the design and return the bodies it added."""
+    before = {body.entityToken for body in all_bodies(ctx.root)}
+    handle, path = tempfile.mkstemp(suffix='.step')
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8', newline='\n') as stream:
+            stream.write(text)
+        manager = ctx.app.importManager
+        # unverified: STEP import into a parametric design
+        if not manager.importToTarget(manager.createSTEPImportOptions(path), ctx.root):
+            raise RuntimeError('Fusion did not import the finished shape')
+    finally:
+        os.unlink(path)
+    added = [body for body in all_bodies(ctx.root) if body.entityToken not in before]
+    if not added:
+        raise RuntimeError('the import added no body')
+    return added
+
+
+def step_name(row):
+    return row.get('name') or row.get('type', 'step')
+
+
+def rebuild(ctx, data, checks):
+    """Build the rows in order. Returns the names built and why it stopped, if it did.
+    `checks` holds, by row id, what the design measured right after a step."""
+    built = []
+    if len(data['rows']) > MAX_ROWS:
+        return built, {'step': data['name'], 'why': 'the history exceeds the script\'s size limit'}
+    stop = data.get('stop')
+    for index, row in enumerate(data['rows']):
+        if stop and stop.get('row') == index:
+            return built, stop
+        if row.get('suppressed'):
+            continue
+        name = step_name(row)
+        count = ctx.design.timeline.count
+        ctx.names_bound = False
+        ctx.expected = {}
+        try:
+            ctx.rows[row['id']] = row
+            handler = HANDLERS.get(row.get('type'))
+            if handler is None:
+                raise Unsupported('%s steps are not supported yet' % row.get('type'))
+            before = ctx.body_tokens()
+            parameters = ctx.parameter_count()
+            ctx.finish(row, handler(ctx, row), before)
+            ctx.verify_parameters(parameters)
+            if row['id'] in checks:
+                found = step_differences(measure(ctx.adsk, all_bodies(ctx.root)),
+                                         checks[row['id']])
+                if found:
+                    raise Unsupported('the result differs from the original in %s'
+                                      % ', '.join(found))
+        except Exception as error:
+            reason = str(error) if isinstance(error, Unsupported) else \
+                '%s: %s' % (type(error).__name__, error)
+            stopped = {'step': name, 'why': reason}
+            if not remove_after(ctx.design, count):
+                stopped['leftovers'] = True
+                ctx.notes.append('parts of the step "%s" could not be removed' % name)
+            return built, stopped
+        built.append(name)
+    return built, stop
+
+
+def step_outcomes(data, built, stopped):
+    """Every step once, in order, with whether it was rebuilt, failed, or never ran."""
+    steps = []
+    for row in data['rows']:
+        # A suppressed step is not one of the design's steps to rebuild.
+        if row.get('suppressed'):
+            continue
+        outcome, reason = 'not_run', None
+        if len(steps) < len(built):
+            outcome = 'rebuilt'
+        elif len(steps) == len(built) and stopped:
+            outcome, reason = 'failed', stopped['why']
+        steps.append({'id': row.get('id'), 'name': step_name(row), 'outcome': outcome,
+                      'reason': reason})
+    return steps
+
+
+def report(data, built, stopped, finished_shape, measured):
+    """A result file's required fields. `measured` is what Fusion measured, never a value
+    compared with."""
+    result = {'schema': 'dutchman.rebuild-result/1', 'target': 'fusion', 'design': data['name'],
+              'script_id': globals().get('DUTCHMAN_SCRIPT_ID'),
+              'steps': step_outcomes(data, built, stopped), 'finished_shape': finished_shape}
+    result.update(measured or NOTHING)
+    return result
+
+
+def bring_in(ctx, step):
+    """Import the finished shape in place of what was built. Returns its bodies and None, or
+    None and why it could not be imported."""
+    rebuilt = all_bodies(ctx.root)
+    count = ctx.design.timeline.count
+    try:
+        imported = import_step(ctx, step)
+    except Exception as error:
+        ctx.notes.append('the finished shape was not imported: %s' % error)
+        if not remove_after(ctx.design, count):
+            ctx.notes.append('parts of the failed import could not be removed')
+        return None, str(error)
+    # The rebuilt history stays, hidden, so the person can look for the step that went wrong.
+    for body in rebuilt:
+        body.isLightBulbOn = False
+    return imported, None
+
+
+def unchecked_note(data, built, checks):
+    """Which rebuilt steps had no measures of their own, or None."""
+    rows = [row for row in data['rows'] if not row.get('suppressed')][:len(built)]
+    names = [step_name(row) for row in rows if row.get('id') not in checks]
+    if not names:
+        return None
+    listed = ', '.join('"%s"' % name for name in names[:5])
+    if len(names) > 5:
+        listed += ', and %d more' % (len(names) - 5)
+    return '%d %s not checked one by one: %s' % (
+        len(names), 'step was' if len(names) == 1 else 'steps were', listed)
+
+
+def finish_run(ctx, data, step, expected):
+    checks = {entry['id']: entry for entry in (expected or {}).get('steps') or []}
+    built, stopped = rebuild(ctx, data, checks)
+    note = unchecked_note(data, built, checks)
+    if note:
+        ctx.notes.insert(0, note)
+    imported, import_failed, differs = None, None, None
+    leftovers = bool(stopped and stopped.get('leftovers'))
+    if stopped:
+        if step is not None:
+            imported, import_failed = bring_in(ctx, step)
+        measured = measure(ctx.adsk, imported if imported is not None else all_bodies(ctx.root))
+        if expected is not None and imported is not None:
+            differs = differences(measured, expected)
+    else:
+        measured = measure(ctx.adsk, all_bodies(ctx.root))
+        if expected is None and step is not None:
+            # Without stated measures, the finished shape itself says what to expect.
+            count = ctx.design.timeline.count
+            try:
+                expected = measure(ctx.adsk, import_step(ctx, step))
+            except Exception as error:
+                import_failed = str(error)
+                ctx.notes.append('the finished shape was not imported: %s' % error)
+            if not remove_after(ctx.design, count):
+                leftovers = True
+                ctx.notes.append('the finished shape imported to compare could not be removed')
+        if expected is not None:
+            differs = differences(measured, expected)
+        # A step without measures of its own can build the wrong shape and not stop.
+        if differs and step is not None:
+            imported, import_failed = bring_in(ctx, step)
+    faces = (measured or NOTHING)['faces']
+    if differs is not None and expected.get('faces') is not None and faces != expected['faces']:
+        ctx.notes.append('the face count is %d, and the original has %d'
+                         % (faces, expected['faces']))
+    shape_differs = []
+    if imported is not None and not stopped:
+        measured = measure(ctx.adsk, imported)
+        shape_differs = differences(measured, expected)
+    if stopped:
+        ctx.notes.insert(0, 'stopped at "%s": %s' % (stopped['step'], stopped['why']))
+    elif differs:
+        ctx.notes.insert(0, 'the rebuilt part differed from the original in: %s'
+                         % ', '.join(differs))
+    result = report(data, built, stopped, imported is not None, measured)
+    result.update({
+        'built': built, 'stopped': stopped, 'leftovers': leftovers,
+        'dropped_constraints': ctx.dropped, 'kept_as_numbers': ctx.kept,
+        'notes': ctx.notes[:200], 'differs': differs, 'shape_differs': shape_differs,
+        'import_failed': import_failed,
+        'ok': differs == [] and not stopped and not leftovers})
+    return result
+
+
+def message(result):
+    lines = ['%s: %d steps rebuilt.' % (result['design'], len(result['built']))]
+    stopped, differs = result['stopped'], result['differs']
+    replaced = result['finished_shape']
+    if stopped:
+        lines.append('Stopped at "%s": %s.' % (stopped['step'], stopped['why']))
+    elif differs:
+        lines.append('The rebuilt part DIFFERS from the original in: %s.' % ', '.join(differs))
+    if replaced:
+        lines.append('The finished shape was imported in its place; the rebuilt bodies are hidden.')
+    elif stopped or differs:
+        if result['import_failed']:
+            lines.append('The finished shape could not be brought in: %s.' % result['import_failed'])
+        else:
+            lines.append('There is no finished shape to bring in.')
+        lines.append('The part differs from the original. Do not use it as is.')
+    elif result['import_failed']:
+        lines.append('The finished shape could not be brought in: %s.' % result['import_failed'])
+    if result['leftovers']:
+        lines.append('Some parts that should have been removed are still in the design.')
+    if result['kept_as_numbers']:
+        lines.append('%d expressions were kept as numbers.' % result['kept_as_numbers'])
+    if result['dropped_constraints']:
+        lines.append('%d sketch constraints or dimensions were left out.'
+                     % result['dropped_constraints'])
+    if result['bbox_mm'] is not None:
+        lines.append('Volume %.6g mm3, area %.6g mm2, %d solid bodies.'
+                     % (result['volume_mm3'], result['area_mm2'], result['bodies']))
+        lines.append('Box %s mm.' % ' to '.join(
+            '(%s)' % ', '.join('%.6g' % v for v in corner) for corner in result['bbox_mm']))
+    # Which measures the shape now in the design misses, when it is the imported one.
+    missed = result['shape_differs'] or (differs if stopped and replaced else [])
+    if missed:
+        lines.append('The imported shape also DIFFERS from the original in: %s. Do not use it '
+                     'as is.' % ', '.join(missed))
+    elif differs is None:
+        lines.append('There is nothing to compare the measures with.')
+    elif not differs:
+        lines.append('Volume, area, box, center of mass, and body count match.')
+    return '\n'.join(lines)
+
+
+def result_path(context):
+    if isinstance(context, dict) and context.get('result_path'):
+        return context['result_path']
+    return os.environ.get('DUTCHMAN_FUSION_RESULT')
+
+
+def write_result(context, result):
+    path = result_path(context)
+    if path:
+        with open(path, 'w', encoding='utf-8') as stream:
+            json.dump(result, stream, indent=1)
+
+
+def run_rebuild(context, data, step, expected):
+    app = adsk.core.Application.get()
+    ui = app.userInterface
+    try:
+        app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
+        design = adsk.fusion.Design.cast(app.activeProduct)
+        design.designType = adsk.fusion.DesignTypes.ParametricDesignType
+        design.unitsManager.distanceDisplayUnits = adsk.fusion.DistanceUnits.MillimeterDistanceUnits
+        ctx = Ctx(adsk, app, design, design.rootComponent)
+        ctx.create_parameters(data.get('parameters') or [])
+        result = finish_run(ctx, data, step, expected)
+        if isinstance(context, dict) and context.get('design'):
+            result['design'] = context['design']
+        write_result(context, result)
+        # An unattended run has a result file and no one to close a message.
+        if not result_path(context):
+            ui.messageBox(message(result))
+    except Exception:
+        text = traceback.format_exc()
+        result = report(data, [], None, False, None)
+        if isinstance(context, dict) and context.get('design'):
+            result['design'] = context['design']
+        result.update({'ok': False, 'error': text})
+        write_result(context, result)
+        if not result_path(context):
+            ui.messageBox('The rebuild did not finish:\n' + text)

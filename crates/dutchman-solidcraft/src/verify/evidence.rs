@@ -729,6 +729,7 @@ mod tests {
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
             merge_bodies: false,
             openscad: None,
             assembly: None,
@@ -1028,6 +1029,7 @@ mod tests {
             b"written",
             b"source",
             Expected {
+                surfaced: 0,
                 solids: 1,
                 sheets: 0,
                 single_body_regions: 1,
@@ -1482,6 +1484,7 @@ mod tests {
             &replay,
             &source,
             Expected {
+                surfaced: 0,
                 solids: 1,
                 sheets: 0,
                 single_body_regions: 1,

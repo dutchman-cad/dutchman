@@ -15,7 +15,7 @@ use cadmpeg_ir::transform::Transform;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::units::OrthonormalFrame3;
 use dutchman_core::placement::{compose, rigid, MIRROR_X};
-use dutchman_core::{Assembly, Error, Model, Report, Severity};
+use dutchman_core::{Assembly, Error, Model, Parts, Report, Severity};
 
 // Bound expansion when both parities of nested component definitions are needed.
 const MAX_DEFINITIONS: usize = 100_000;
@@ -26,6 +26,9 @@ struct Copies<'a> {
     joints: bool,
     reflected: usize,
     definitions: usize,
+    /// The source parts already shared with the result, by address: each is shared once, so
+    /// every part of the result stays its own (progress counts parts by address).
+    shared: BTreeSet<usize>,
 }
 
 pub(crate) fn prepare(
@@ -38,6 +41,7 @@ pub(crate) fn prepare(
         joints,
         reflected: 0,
         definitions: 0,
+        shared: BTreeSet::new(),
     };
     let assembly = copies.assembly(assembly, false, 0)?;
     if copies.reflected != 0 {
@@ -86,7 +90,7 @@ impl Copies<'_> {
                 needed.insert((p.part, *mirrored));
             }
         }
-        let mut parts = Vec::new();
+        let mut parts = Parts::default();
         let mut definitions = Vec::new();
         let mut identities = Vec::new();
         let mut indices = BTreeMap::new();
@@ -105,48 +109,63 @@ impl Copies<'_> {
                         "mirrored assembly needs more than 100000 component definitions".to_owned(),
                     ));
                 }
+                // A leaf written as it is read is shared, not copied: an assembly's geometry
+                // and history are held once. A part that changes is copied: a mirrored one,
+                // one holding a sub-assembly, or one with configuration snapshots to drop.
                 // The subtree is prepared recursively below. Cloning it here would
                 // retain a complete throwaway copy while preparing another copy,
                 // repeated at every nesting level. Copy only this model's own data.
-                let mut copy = Model {
-                    ir: part.ir.clone(),
-                    fidelity: part.fidelity.clone(),
-                    name: part.name.clone(),
-                    source_file: part.source_file.clone(),
-                    assembly: None,
-                    source_step: part.source_step.clone(),
-                    configuration_geometry: Default::default(),
-                    merge_bodies: part.merge_bodies,
-                    openscad: part.openscad.clone(),
-                };
-                if mirrored {
-                    copy.name = format!("{} (mirrored)", part.name);
-                }
-                if let Some(sub) = &part.assembly {
-                    copy.assembly = Some(self.assembly(sub, mirrored, depth + 1)?);
-                } else if mirrored {
-                    if let Err(error) = reflect(&mut copy) {
-                        // Occurrences of this definition are left out by the writer.
-                        self.report.push(
-                            Severity::Dropped,
-                            "placements",
-                            format!(
-                                "{}: occurrences placed by a reflection are left out: {error}",
+                let unchanged = !mirrored
+                    && part.assembly.is_none()
+                    && part.configuration_geometry.is_empty()
+                    && self.shared.insert(std::ptr::from_ref(part) as usize);
+                let copy = if unchanged {
+                    None
+                } else {
+                    let mut copy = Model {
+                        ir: part.ir.clone(),
+                        fidelity: part.fidelity.clone(),
+                        name: part.name.clone(),
+                        source_file: part.source_file.clone(),
+                        assembly: None,
+                        source_step: part.source_step.clone(),
+                        configuration_geometry: Default::default(),
+                        preview: None,
+                        merge_bodies: part.merge_bodies,
+                        openscad: part.openscad.clone(),
+                    };
+                    if mirrored {
+                        copy.name = format!("{} (mirrored)", part.name);
+                    }
+                    if let Some(sub) = &part.assembly {
+                        copy.assembly = Some(self.assembly(sub, mirrored, depth + 1)?);
+                    } else if mirrored {
+                        if let Err(error) = reflect(&mut copy) {
+                            // Occurrences of this definition are left out by the writer.
+                            self.report.push(
+                                Severity::Dropped,
+                                "placements",
+                                format!(
+                                    "{}: occurrences placed by a reflection are left out: {error}",
+                                    part.name
+                                ),
+                            );
+                            continue;
+                        }
+                        if !part.ir.design.features.is_empty()
+                            || !part.ir.design.sketches.is_empty()
+                        {
+                            self.report.push(Severity::Degraded, "history", format!(
+                                "{}: mirrored definition written as imported geometry only; reflecting its feature history is not supported yet",
                                 part.name
-                            ),
-                        );
-                        continue;
+                            ));
+                        }
+                        copy.ir.design.features.clear();
+                        copy.ir.design.sketches.clear();
+                        copy.ir.design.parameters.clear();
                     }
-                    if !part.ir.design.features.is_empty() || !part.ir.design.sketches.is_empty() {
-                        self.report.push(Severity::Degraded, "history", format!(
-                            "{}: mirrored definition written as imported geometry only; reflecting its feature history is not supported yet",
-                            part.name
-                        ));
-                    }
-                    copy.ir.design.features.clear();
-                    copy.ir.design.sketches.clear();
-                    copy.ir.design.parameters.clear();
-                }
+                    Some(copy)
+                };
                 indices.insert((index, mirrored), parts.len());
                 definitions.push(if mirrored {
                     None
@@ -159,7 +178,10 @@ impl Copies<'_> {
                 } else {
                     identity
                 });
-                parts.push(copy);
+                match copy {
+                    Some(copy) => parts.push(copy),
+                    None => parts.push_shared(&source.parts, index),
+                }
             }
         }
         let mut placements = source.placements.clone();
@@ -593,5 +615,45 @@ mod tests {
         {
             assert_eq!(after.sense, reverse(before.sense));
         }
+    }
+
+    /// The cube placed once at `transform`.
+    fn placed(transform: [[f64; 4]; 3]) -> Assembly {
+        Assembly {
+            own_part: None,
+            parts: vec![crate::testing::cube()].into(),
+            definitions: Vec::new(),
+            identities: Vec::new(),
+            placements: vec![dutchman_core::Placement {
+                unproven: false,
+                hidden: false,
+                name: None,
+                part: 0,
+                transform,
+            }],
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_unchanged_part_is_shared_and_a_mirrored_one_is_copied() {
+        let plain = placed(dutchman_core::placement::IDENTITY);
+        let admitted = prepare(&plain, true, &mut Report::default()).unwrap();
+        assert!(std::ptr::eq(&plain.parts[0], &admitted.parts[0]));
+
+        let mirrored = placed(MIRROR_X);
+        let admitted = prepare(&mirrored, true, &mut Report::default()).unwrap();
+        // The unused original definition stays, shared; its mirrored copy is added.
+        assert_eq!(admitted.parts.len(), 2);
+        assert!(std::ptr::eq(&mirrored.parts[0], &admitted.parts[0]));
+        assert!(!std::ptr::eq(&mirrored.parts[0], &admitted.parts[1]));
+        assert_eq!(
+            admitted.parts[admitted.placements[0].part].name,
+            format!("{} (mirrored)", mirrored.parts[0].name)
+        );
     }
 }

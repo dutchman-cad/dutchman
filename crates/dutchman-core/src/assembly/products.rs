@@ -109,6 +109,15 @@ pub(crate) fn project(model: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The source identity of a later copy's occurrence, as [`Products::fresh_id`] wrote it.
+/// Design paths name the source identity in every copy.
+pub(super) fn source_id(id: &str) -> Option<String> {
+    let (pair, _) = id.rsplit_once("]:")?;
+    serde_json::from_str::<(String, usize)>(&format!("{pair}]"))
+        .ok()
+        .map(|(source, _)| source)
+}
+
 /// The scope of a Fusion native identity's namespace, the part that names the record kind
 /// (`model:component`, `xref:reference`): the namespace of an identity of the root file is
 /// `f3d:<scope>`, of one read from an archive member `f3d:<member key>@<scope>`, and of one
@@ -137,7 +146,7 @@ pub(super) fn is_member_identity(id: &str) -> bool {
             .is_some_and(|scope| scope.contains('@'))
 }
 
-/// Fusion and SolidWorks file roots are now the components themselves. Keep
+/// Fusion file roots are now the components themselves. Keep
 /// the document containers Dutchman wrote around them before cadmpeg #1465.
 /// Component identities survive the fold; Fusion archive document identities
 /// use the separate `f3d:archive:product-definition` namespace. This is a placed
@@ -197,10 +206,8 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
                 .get("occurrences")
                 .and_then(Value::as_array)
                 .is_some_and(|children| children.iter().any(|child| !stays_in_file(child)));
-        (fusion_scope(namespace) == Some("model:component")
-            || namespace == "sldprt:assembly:model"
-            || member_root)
-            && file
+        // SolidWorks already uses the file as its assembly container.
+        (fusion_scope(namespace) == Some("model:component") || member_root) && file
     };
     if !definitions.iter().any(component_file) {
         return Ok(());
@@ -306,6 +313,24 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
 
 /// Marks a placed row whose occurrence states no transform, its overrides included.
 pub(super) const UNSTATED: &str = "placement_unstated";
+
+/// Marks a placed occurrence whose definition the decoder could not resolve: the source names
+/// the component, but what it holds is not stated, and it holds no bodies, parts or children.
+pub(super) const UNRESOLVED_REFERENCE: &str = "reference_unresolved";
+
+/// Whether a definition is a reference the decoder left unresolved: its members are marked
+/// unstated and it holds nothing the assembly could place.
+fn is_unresolved_reference(definition: &Value) -> bool {
+    let empty = |key: &str| {
+        definition
+            .get(key)
+            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty) || value.is_null())
+    };
+    definition.get("unstated").and_then(Value::as_str) == Some("members")
+        && empty("bodies")
+        && empty("occurrences")
+        && empty("representations")
+}
 
 /// The placed view always carries a transform; [`UNSTATED`] tells a stand-in apart from a
 /// stated identity, so the assembly can use a displayed pose or refuse the occurrence.
@@ -486,6 +511,9 @@ impl Products<'_> {
                 .as_object_mut()
                 .ok_or("a component placement has no fields")?;
             place_at_identity_if_unstated(fields);
+            if is_unresolved_reference(prototype) {
+                fields.insert(UNRESOLVED_REFERENCE.to_owned(), json!(true));
+            }
             fields.insert("id".to_owned(), json!(id));
             fields.insert("ordinal".to_owned(), json!(self.out.len()));
             fields.insert("parent".to_owned(), self.parent_value(parent));
@@ -520,6 +548,30 @@ impl Products<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solidworks_file_root_does_not_add_an_occurrence() {
+        // Synthetic definition-owned products, with two independent part insertions.
+        // The file is the assembly container, not an additional source occurrence.
+        let mut model = json!({"product_definitions":[
+            {"id":"sldprt:assembly:model#1", "storage":{"kind":"file"},
+             "occurrences":["left","right"], "bodies":[]},
+            {"id":"part", "storage":{"kind":"external", "path":"Pin.sldprt"},
+             "occurrences":[]}
+        ], "occurrences":[
+            {"id":"left", "prototype":"part", "transform":IDENTITY},
+            {"id":"right", "prototype":"part",
+             "transform":[[1,0,0,17],[0,1,0,0],[0,0,1,0]]}
+        ]});
+        project(&mut model).unwrap();
+        let rows = model["occurrences"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row["parent"], json!({"kind":"root"}));
+            assert!(row.get("file_root_component").is_none());
+        }
+        assert_eq!(rows[1]["transform"][0][3], 17);
+    }
 
     #[test]
     fn assembly_xref_document_with_two_top_components_composes_the_instance_pose() {
