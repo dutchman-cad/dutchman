@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use dutchman_core::{
-    Check, Completeness, Error, FeatureStatus, Format, Mode, Outcome, Report, Severity, Stage,
+    Check, Completeness, Error, FeatureStatus, Format, Mode, Outcome, Report, Severity, ShapeCheck,
+    Stage,
 };
 use serde_json::{json, Map, Value};
 
@@ -1308,6 +1309,18 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
             if let (true, Some(fields)) = (feature.body_unchecked, row.as_object_mut()) {
                 fields.insert("body_unchecked".to_owned(), json!(true));
             }
+            // A row blocked for another reason says nothing about its shape.
+            let shape = feature.shape_check.filter(|check| {
+                feature.status == FeatureStatus::Mapped || *check == ShapeCheck::Differs
+            });
+            if let (Some(check), Some(fields)) = (shape, row.as_object_mut()) {
+                let check = match check {
+                    ShapeCheck::Equal => "equal",
+                    ShapeCheck::Differs => "differs",
+                    ShapeCheck::NotCompared => "not_compared",
+                };
+                fields.insert("shape_check".to_owned(), json!(check));
+            }
             if let (true, Some(fields)) = (feature.reapplied, row.as_object_mut()) {
                 fields.insert("reapplied".to_owned(), json!(true));
             }
@@ -2131,6 +2144,7 @@ mod tests {
         mapped.selected_face_ids = vec!["face-1".into()];
         mapped.profile_unverified = true;
         mapped.body_unchecked = true;
+        mapped.shape_check = Some(ShapeCheck::Equal);
         mapped.reapplied = true;
         mapped.final_body = true;
         mapped.inferred = Some(Inferred {
@@ -2584,6 +2598,7 @@ mod tests {
                 variant: Some("fillet, 1 radius group".to_owned()),
                 profile_unverified: false,
                 body_unchecked: false,
+                shape_check: None,
                 reapplied: false,
                 final_body: false,
                 inferred: None,
@@ -2926,6 +2941,7 @@ mod tests {
             variant: None,
             profile_unverified: false,
             body_unchecked: false,
+            shape_check: None,
             reapplied: false,
             final_body: false,
             inferred: None,
@@ -3247,6 +3263,7 @@ mod compact_loss_tests {
                     variant: None,
                     profile_unverified: false,
                     body_unchecked: false,
+                    shape_check: None,
                     reapplied: false,
                     final_body: false,
                     inferred: None,
@@ -3535,6 +3552,7 @@ mod output_link_tests {
                     variant: None,
                     profile_unverified: false,
                     body_unchecked: false,
+                    shape_check: None,
                     reapplied: false,
                     final_body: false,
                     inferred: None,

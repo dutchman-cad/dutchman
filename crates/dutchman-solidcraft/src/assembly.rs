@@ -967,6 +967,9 @@ fn prepare_history(
             checked = Some(verify::Outcome::Matches);
         }
     }
+    if writer.check_steps(part, &mut mapping, step, &mut part_report, progress)? {
+        checked = None;
+    }
     let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
         Some(writer.partial(
             part,
@@ -2187,6 +2190,7 @@ fn independent_sketch_outcomes(
                 variant: None,
                 profile_unverified: false,
                 body_unchecked: false,
+                shape_check: None,
                 reapplied: false,
                 final_body: false,
                 inferred: None,

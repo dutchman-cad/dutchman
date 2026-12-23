@@ -678,6 +678,17 @@ two-reading comparison is unchanged. Centroid-only region discovery is refused: 
 not prove selections for nonconvex regions or distinguish a concentric annulus and disc. Region
 discovery, mapping, and measurements share one 120 s feature deadline; late results are refused.
 
+## Each step against its stored solid
+
+Some files store the solid after each feature. Where one does, SolidCraft's timeline is rolled
+back to each kept feature in one extra run per part, and its bodies are compared with that solid
+by the same volume, area, box, and position tolerances as the finished shape. The stored solid is
+measured from its exact faces. A feature that differs stops the history before it, whether or not
+a later feature stops it too and whether or not the finished shape matches, and the reason gives
+the measures of both. Each row says how it compared in `shape_check` (see [json.md](json.md)).
+A feature with no stored solid, or one that cannot be measured, is `not_compared`: that is not a
+fault and stops nothing.
+
 ## Stored body fallback
 
 When a new-body extrude, revolve, sweep, or loft cannot map, Dutchman can keep its

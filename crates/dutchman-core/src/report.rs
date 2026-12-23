@@ -648,6 +648,17 @@ pub enum OutputMatch {
     NotWritten,
 }
 
+/// How a rebuilt step compares with the solid the source file stores right after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeCheck {
+    /// The same volume, area, and box.
+    Equal,
+    /// They differ, so the history stops before this step.
+    Differs,
+    /// The file stores no solid for the step, or one side could not be measured.
+    NotCompared,
+}
+
 /// What became of one source feature.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeatureOutcome {
@@ -678,6 +689,9 @@ pub struct FeatureOutcome {
     /// It mapped and builds or edits a body, but the history stops later and nothing confirmed
     /// the kept bodies against the source's at that point: it could sit in the wrong place.
     pub body_unchecked: bool,
+    /// For a feature that builds or edits a body: how its result compares with the solid the
+    /// source stores right after it.
+    pub shape_check: Option<ShapeCheck>,
     /// It mapped, but re-applies to a base body that already holds its result (the body as
     /// the design ends), so editing it may not change the shape: kept, not rebuilt.
     pub reapplied: bool,

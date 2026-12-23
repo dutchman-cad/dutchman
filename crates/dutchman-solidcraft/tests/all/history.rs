@@ -14,7 +14,7 @@ use crate::common;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use dutchman_core::{Check, Mode, Model, Report, Severity, Writer};
+use dutchman_core::{Check, FeatureStatus, Mode, Model, Report, Severity, ShapeCheck, Writer};
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -28288,6 +28288,142 @@ fn checkpoint_backoff_keeps_three_edits_before_the_fourth_difference() {
             }
         }
     }
+}
+
+/// The recorded evaluator, answering each rollback with the stored 10 mm block, except at the
+/// step `wrong` of the rolled-back ones, which gets half of it.
+#[derive(Debug)]
+struct RolledSteps {
+    wrong: Option<usize>,
+    inner: RecordedEvaluator,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for RolledSteps {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        self.inner.evaluate(design, timeout, label)
+    }
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if label != "steps" {
+            return self.inner.run(design, commands, timeout, label);
+        }
+        Ok((0..commands.len() / 2)
+            .flat_map(|step| {
+                let height = if self.wrong == Some(step) { 5.0 } else { 10.0 };
+                [
+                    json!({"ok": true}),
+                    json!({"bodies": [{"volume_mm3": 100.0 * height,
+                        "area_mm2": 200.0 + 40.0 * height,
+                        "bbox": {"min": [0, 0, 0], "max": [10, 10, height]}}]}),
+                ]
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn each_step_is_compared_with_the_solid_stored_after_it() {
+    let _integration_test = crate::parallel_test();
+    let mut model = partial_history_model();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let template = feature_row(&mut wire, "f3d:model:feature#4").clone();
+    let rows = wire["model"]["features"].as_array_mut().unwrap();
+    rows.retain(|row| row["id"] != "f3d:model:feature#5" && row["id"] != "f3d:model:feature#4");
+    // The first two edits have a stored solid; the third has none.
+    for n in 0..3 {
+        let mut row = template.clone();
+        row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+        row["ordinal"] = json!(n + 1);
+        row["name"] = json!(format!("Checkpoint edit {}", n + 1));
+        if n < 2 {
+            row["source_properties"] =
+                json!({"body_centers": "1:5,5,5", "body_centers_exact": "1"});
+        }
+        rows.push(row);
+    }
+    for row in rows.iter_mut() {
+        if row["id"] == "f3d:model:feature#2" || row["id"] == "f3d:model:feature#3" {
+            row["ordinal"] = json!(row["ordinal"].as_u64().unwrap() + 5);
+        }
+    }
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let checks = |wrong| {
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RolledSteps {
+            wrong,
+            inner: RecordedEvaluator::default(),
+        }));
+        let (_, report) = convert(&model, &writer);
+        report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .filter(|row| {
+                row.name
+                    .as_deref()
+                    .is_some_and(|name| name.starts_with("Checkpoint edit"))
+            })
+            .map(|row| {
+                (
+                    row.status,
+                    row.shape_check,
+                    row.reason.clone().unwrap_or_default(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let equal = checks(None);
+    assert_eq!(
+        equal.iter().map(|row| row.1).collect::<Vec<_>>(),
+        [
+            Some(ShapeCheck::Equal),
+            Some(ShapeCheck::Equal),
+            Some(ShapeCheck::NotCompared)
+        ],
+        "{equal:?}"
+    );
+    let different = checks(Some(1));
+    assert_eq!(
+        (different[0].0, different[0].1),
+        (FeatureStatus::Mapped, Some(ShapeCheck::Equal)),
+        "{different:?}"
+    );
+    assert_eq!(
+        (different[1].0, different[1].1),
+        (FeatureStatus::Blocked, Some(ShapeCheck::Differs)),
+        "{different:?}"
+    );
+    assert!(
+        different[1].2.contains("500.000 mm³") && different[1].2.contains("1000.000 mm³"),
+        "{different:?}"
+    );
+    assert_eq!(different[2].0, FeatureStatus::Blocked, "{different:?}");
+    // Without SolidCraft nothing is rebuilt, so nothing is compared or dropped.
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let features = &report.outcome().unwrap().features;
+    assert!(
+        features
+            .iter()
+            .all(|row| row.shape_check != Some(ShapeCheck::Equal)
+                && row.shape_check != Some(ShapeCheck::Differs)),
+        "{features:?}"
+    );
 }
 
 /// The recorded evaluator, except for the replay of the history through "Checkpoint edit 2":

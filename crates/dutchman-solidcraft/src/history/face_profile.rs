@@ -3191,6 +3191,7 @@ mod tests {
             variant: None,
             profile_unverified: false,
             body_unchecked: false,
+            shape_check: None,
             reapplied: false,
             final_body: false,
             inferred: None,

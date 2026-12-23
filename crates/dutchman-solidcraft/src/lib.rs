@@ -38,6 +38,7 @@ mod repeats;
 mod replay;
 mod source_params;
 mod step;
+mod step_check;
 mod tolerances;
 pub use tolerances::report as verification_tolerances;
 #[cfg(test)]
@@ -1204,7 +1205,14 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<Check, Error> {
-        let mut confirmed = history::Confirmed::new();
+        // Steps already found equal to their stored solids.
+        let mut confirmed: history::Confirmed = mapping
+            .features
+            .iter()
+            .enumerate()
+            .filter(|(_, feature)| feature.shape_check == Some(dutchman_core::ShapeCheck::Equal))
+            .map(|(row, _)| row)
+            .collect();
         let check =
             self.partial_prefix(model, mapping, step, why, report, progress, &mut confirmed)?;
         let Check::Partial(message) = check else {
@@ -2833,6 +2841,11 @@ impl SolidCraftWriter {
                     history_report = notes;
                     checked = Some(verify::Outcome::Matches);
                 }
+            }
+            // A step that differs from its stored solid ends the history before it, whatever
+            // the finished shape says.
+            if self.check_steps(model, &mut mapping, &step, report, progress)? {
+                checked = None;
             }
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
                 Some(self.partial(
