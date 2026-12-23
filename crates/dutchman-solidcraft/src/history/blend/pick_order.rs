@@ -2,11 +2,15 @@
 //!
 //! Where the face between them is narrower than the two rounds need, Fusion gives the first
 //! picked edge its whole round. SolidCraft's one fillet always gives it to the convex edge, so a
-//! concave edge picked first needs a fillet of its own before the convex one.
+//! concave edge picked first needs a fillet of its own before the convex one. Straight edges of
+//! planar faces are written that way. Coaxial circular edges are refused.
+//!
+//! Two edge sets of one fillet are already written as a fillet each, in order. Anything this
+//! can't measure is left as it is.
 
 use serde_json::Value;
 
-use super::{historical, near, sub, Input, ANGLE, TOLERANCE};
+use super::{add, circle_through, historical, near, scale, sub, Input, ANGLE, TOLERANCE};
 use crate::history::sketch::{cross, dot, number, unit, v3, V3};
 use crate::history::Context;
 
@@ -14,9 +18,10 @@ const UNORDERED: &str = "its face between a convex and a concave edge is narrowe
     rounds, so the order they were picked in shapes it, and SolidCraft's one fillet rounds the \
     convex edge first";
 
-/// Two straight picked edges, by their places in the selection, that run beside each other
-/// across a planar face.
+/// Two picked edges, by their places in the selection, that run beside each other across a
+/// face whose cross-section between them is straight.
 struct Across {
+    straight: bool,
     first: usize,
     second: usize,
     /// How far apart they are across the face.
@@ -32,16 +37,22 @@ pub(super) fn runs(feature: &Value, group: &Value, ctx: &Context) -> Result<Vec<
     let Some((ids, inputs, across)) = measured(feature, group, ctx) else {
         return Ok(vec![group.clone()]);
     };
+    let wrong = |pair: &Across| {
+        pair.convex == [false, true] && pair.reach[0] + pair.reach[1] > pair.width + TOLERANCE
+    };
+    if across.iter().any(|pair| !pair.straight && wrong(pair)) {
+        return Err(format!(
+            "{UNORDERED}; its edges are curved, and they are not yet rounded apart"
+        ));
+    }
     // Where each run of edges that one blend can take starts.
     let mut starts = vec![0];
     for at in 1..ids.len() {
         let start = starts.last().copied().unwrap_or(0);
-        if across.iter().any(|pair| {
-            pair.second == at
-                && pair.first >= start
-                && pair.convex == [false, true]
-                && pair.reach[0] + pair.reach[1] > pair.width + TOLERANCE
-        }) {
+        if across
+            .iter()
+            .any(|pair| pair.second == at && pair.first >= start && wrong(pair))
+        {
             starts.push(at);
         }
     }
@@ -87,8 +98,8 @@ pub(super) fn runs(feature: &Value, group: &Value, ctx: &Context) -> Result<Vec<
         .collect())
 }
 
-/// The edges of a constant-radius Fusion fillet and every pair of them across a planar face,
-/// from its stored input topology.
+/// The edges of a constant-radius Fusion fillet and every pair of them across a face, from its
+/// stored input topology.
 fn measured(
     feature: &Value,
     group: &Value,
@@ -121,24 +132,10 @@ fn measured(
             }
         })
         .collect();
-    // A face's outward normal, where it is a plane through `input`.
-    let normal = |face: &str, input: &Input| -> Option<V3> {
-        let row = surfaces
+    let surface = |face: &str| {
+        surfaces
             .iter()
-            .find(|row| row.get("face").and_then(Value::as_str) == Some(face))?;
-        let surface = row.get("surface")?;
-        if surface.get("kind")?.as_str()? != "plane" {
-            return None;
-        }
-        let normal = v3(surface.get("normal")).and_then(unit)?;
-        let through = dot(sub(input.point, v3(surface.get("origin"))?), normal).abs() <= TOLERANCE
-            && dot(input.tangent, normal).abs() <= ANGLE * dot(input.tangent, input.tangent).sqrt();
-        let outward = if row.get("reversed")?.as_bool()? {
-            normal.map(|part| -part)
-        } else {
-            normal
-        };
-        through.then_some(outward)
+            .find(|row| row.get("face").and_then(Value::as_str) == Some(face))
     };
     let mut across = Vec::new();
     for (second, (b, b_sides)) in inputs.iter().zip(&sides).enumerate() {
@@ -149,57 +146,178 @@ fn measured(
             let Some(face) = a_sides.iter().find(|face| b_sides.contains(face)) else {
                 continue;
             };
-            let (Some(along), Some(next)) = (unit(a.tangent), unit(b.tangent)) else {
+            let straight = a.straight && b.straight;
+            let section = if straight {
+                parallel_lines(a, b)
+            } else {
+                coaxial_arcs(a, b)
+            };
+            let Some(section) = section else {
                 continue;
             };
-            if !a.straight
-                || !b.straight
-                || dot(cross(along, next), cross(along, next)).sqrt() > ANGLE
-            {
-                continue;
-            }
-            // Their spans along the edges have to overlap, so that the face lies between them.
-            let span = |input: &Input| {
-                let (s, e) = (dot(input.ends.0, along), dot(input.ends.1, along));
-                (s.min(e), s.max(e))
-            };
-            let ((low, high), (from, to)) = (span(a), span(b));
-            if high.min(to) - low.max(from) <= TOLERANCE {
-                continue;
-            }
-            let apart = sub(b.point, a.point);
-            let run = dot(apart, along);
-            let gap = sub(apart, along.map(|part| part * run));
-            let Some(toward) = unit(gap) else {
+            let Some(toward) = unit(section.gap) else {
                 continue;
             };
-            let measure = |input: &Input, sides: &[&str; 2], toward: V3| {
-                let flat = normal(face, input)?;
+            // The reach of the round of `input` into the face, and whether its edge is convex.
+            // Its normals are turned from the cross-section at `input` into the one at `a`.
+            let measure = |input: &Input,
+                           sides: &[&str; 2],
+                           radial: Option<V3>,
+                           toward: V3|
+             -> Option<(f64, bool, V3)> {
+                let turned = |id: &str| -> Option<V3> {
+                    let normal = outward(surface(id)?, input.point, !straight)?;
+                    match (section.axis, section.radial, radial) {
+                        (Some(axis), Some(home), Some(own)) => {
+                            (dot(normal, cross(axis, own)).abs() <= ANGLE).then(|| {
+                                add(
+                                    scale(home, dot(normal, own)),
+                                    scale(axis, dot(normal, axis)),
+                                )
+                            })
+                        }
+                        _ => Some(normal),
+                    }
+                };
+                let flat = turned(face)?;
                 let beside = sides.iter().find(|side| *side != face)?;
-                let side = normal(beside, input)?;
+                let side = turned(beside)?;
                 let (turn, rise) = (dot(flat, side), dot(side, toward));
-                if 1.0 + turn <= ANGLE || rise.abs() <= ANGLE {
+                // The face runs straight from one edge to the other.
+                if dot(flat, toward).abs() > ANGLE || 1.0 + turn <= ANGLE || rise.abs() <= ANGLE {
                     return None;
                 }
                 let reach = radius * ((1.0 - turn).max(0.0) / (1.0 + turn)).sqrt();
-                Some((reach, rise < 0.0))
+                Some((reach, rise < 0.0, flat))
             };
-            let (Some((a_reach, a_convex)), Some((b_reach, b_convex))) = (
-                measure(a, a_sides, toward),
-                measure(b, b_sides, toward.map(|part| -part)),
+            let (Some((a_reach, a_convex, a_flat)), Some((b_reach, b_convex, b_flat))) = (
+                measure(a, a_sides, section.radial, toward),
+                measure(b, b_sides, section.other, toward.map(|part| -part)),
             ) else {
                 continue;
             };
+            if dot(a_flat, b_flat) < 1.0 - ANGLE {
+                continue;
+            }
             across.push(Across {
+                straight,
                 first,
                 second,
-                width: dot(gap, gap).sqrt(),
+                width: dot(section.gap, section.gap).sqrt(),
                 reach: [a_reach, b_reach],
                 convex: [a_convex, b_convex],
             });
         }
     }
     Some((ids.clone(), inputs, across))
+}
+
+/// Where edge `b` lies from edge `a`, square to both.
+struct Section {
+    gap: V3,
+    /// For circular edges, their common axis and the outward radius at each.
+    axis: Option<V3>,
+    radial: Option<V3>,
+    other: Option<V3>,
+}
+
+/// The section between two parallel lines whose spans along them overlap.
+fn parallel_lines(a: &Input, b: &Input) -> Option<Section> {
+    let (along, next) = (unit(a.tangent)?, unit(b.tangent)?);
+    if dot(cross(along, next), cross(along, next)).sqrt() > ANGLE {
+        return None;
+    }
+    let span = |input: &Input| {
+        let (s, e) = (dot(input.ends.0, along), dot(input.ends.1, along));
+        (s.min(e), s.max(e))
+    };
+    let ((low, high), (from, to)) = (span(a), span(b));
+    if high.min(to) - low.max(from) <= TOLERANCE {
+        return None;
+    }
+    let apart = sub(b.point, a.point);
+    let run = dot(apart, along);
+    Some(Section {
+        gap: sub(apart, along.map(|part| part * run)),
+        axis: None,
+        radial: None,
+        other: None,
+    })
+}
+
+/// The section between two arcs or circles about one axis whose angles overlap.
+fn coaxial_arcs(a: &Input, b: &Input) -> Option<Section> {
+    let circle = |input: &Input| -> Option<(V3, V3, f64)> {
+        if let Some((circle, _)) = &input.circle {
+            return Some((circle.center, circle.normal, circle.radius));
+        }
+        if input.straight {
+            return None;
+        }
+        let (center, normal) = circle_through(input.point, input.ends)?;
+        let out = sub(input.point, center);
+        Some((center, normal, dot(out, out).sqrt()))
+    };
+    let ((center, axis, radius), (next_center, next_axis, next_radius)) = (circle(a)?, circle(b)?);
+    let apart = sub(next_center, center);
+    let height = dot(apart, axis);
+    let off = sub(apart, scale(axis, height));
+    let skew = cross(axis, next_axis);
+    if dot(off, off).sqrt() > TOLERANCE || dot(skew, skew).sqrt() > ANGLE {
+        return None;
+    }
+    let radial = unit(sub(a.point, center))?;
+    let other = unit(sub(b.point, next_center))?;
+    let half = a.length / (2.0 * radius) + b.length / (2.0 * next_radius);
+    if dot(radial, other).clamp(-1.0, 1.0).acos() + ANGLE >= half {
+        return None;
+    }
+    Some(Section {
+        gap: add(scale(radial, next_radius - radius), scale(axis, height)),
+        axis: Some(axis),
+        radial: Some(radial),
+        other: Some(other),
+    })
+}
+
+/// The outward normal at `point` of a stored face that passes through it: a plane, or beside a
+/// circular edge a circular cylinder or cone.
+fn outward(row: &Value, point: V3, curved: bool) -> Option<V3> {
+    let surface = row.get("surface")?;
+    let origin = v3(surface.get("origin"))?;
+    let from = sub(point, origin);
+    let (natural, off) = match surface.get("kind")?.as_str()? {
+        "plane" => {
+            let normal = v3(surface.get("normal")).and_then(unit)?;
+            (normal, dot(from, normal))
+        }
+        kind @ ("cylinder" | "cone") if curved => {
+            let axis = v3(surface.get("axis")).and_then(unit)?;
+            let height = dot(from, axis);
+            let radial = sub(from, scale(axis, height));
+            let out = unit(radial)?;
+            let slope = if kind == "cone" {
+                if (number(surface.get("ratio"))? - 1.0).abs() > ANGLE {
+                    return None;
+                }
+                number(surface.get("half_angle"))?.tan()
+            } else {
+                0.0
+            };
+            let radius = number(surface.get("radius"))? + height * slope;
+            (
+                unit(sub(out, scale(axis, slope)))?,
+                dot(radial, radial).sqrt() - radius,
+            )
+        }
+        _ => return None,
+    };
+    let normal = if row.get("reversed")?.as_bool()? {
+        natural.map(|part| -part)
+    } else {
+        natural
+    };
+    (off.abs() <= TOLERANCE).then_some(normal)
 }
 
 #[cfg(test)]
@@ -241,15 +359,23 @@ mod tests {
 
     /// The edge points of each fillet written for `edges`, in order.
     fn written(top: f64, edges: &[&str]) -> Result<Vec<Value>, String> {
-        let model = model(top);
-        let definition = json!({"kind": "fillet", "value": {"groups": [{
-            "edges": {"kind": "historical",
-                "value": {"state": "st", "edges": edges, "native": "n"}},
-            "radius": {"kind": "constant", "radius": 10.0}}]}});
+        fillets(&model(top), &[edges])
+    }
+
+    fn fillets(model: &Value, sets: &[&[&str]]) -> Result<Vec<Value>, String> {
+        let groups: Vec<Value> = sets
+            .iter()
+            .map(|edges| {
+                json!({"edges": {"kind": "historical",
+                        "value": {"state": "st", "edges": edges, "native": "n"}},
+                    "radius": {"kind": "constant", "radius": 10.0}})
+            })
+            .collect();
+        let definition = json!({"kind": "fillet", "value": {"groups": groups}});
         let feature = json!({"id": "f3d:model:feature#1", "name": "Fillet",
             "definition": {"kind": "operation", "value": definition}, "dependencies": [],
             "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
-        let mut ctx = Context::testing(&model);
+        let mut ctx = Context::testing(model);
         let main = super::super::map(
             &feature,
             crate::history::operation(&feature),
@@ -262,6 +388,75 @@ mod tests {
             .chain([&main])
             .map(|fillet| fillet["edges"].clone())
             .collect())
+    }
+
+    /// The same step revolved about Y: the wall is a cylinder of radius 60, or, `flat`, a ring
+    /// `top - 20` wide in the plane Y = 0 between two cylinders.
+    fn turned(top: f64, flat: bool) -> Value {
+        let half = 0.5_f64.sqrt();
+        let arc = |edge: &str, faces: [&str; 2], radius: f64, y: f64| {
+            json!({"edge": edge, "faces": faces, "start": p([radius, y, 0.0]),
+                "end": p([0.0, y, radius]), "interior": p([radius * half, y, radius * half]),
+                "tangent": p([-half, 0.0, half])})
+        };
+        let plane = |face: &str, y: f64| {
+            json!({"face": face, "reversed": false,
+                "surface": {"kind": "plane", "origin": p([0.0, y, 0.0]),
+                    "normal": p([0.0, 1.0, 0.0])}})
+        };
+        let cylinder = |face: &str, radius: f64| {
+            json!({"face": face, "reversed": false,
+                "surface": {"kind": "cylinder", "origin": p([0.0; 3]),
+                    "axis": p([0.0, 1.0, 0.0]), "radius": radius}})
+        };
+        let (edges, faces) = if flat {
+            (
+                [
+                    arc("top", ["wall", "roof"], top, 0.0),
+                    arc("base", ["wall", "floor"], 20.0, 0.0),
+                ],
+                [
+                    plane("wall", 0.0),
+                    cylinder("roof", top),
+                    cylinder("floor", 20.0),
+                ],
+            )
+        } else {
+            (
+                [
+                    arc("top", ["wall", "roof"], 60.0, top),
+                    arc("base", ["wall", "floor"], 60.0, 20.0),
+                ],
+                [
+                    cylinder("wall", 60.0),
+                    plane("roof", top),
+                    plane("floor", 20.0),
+                ],
+            )
+        };
+        json!({"feature_input_topologies": [{"id": "st", "input_of": "f3d:model:feature#1",
+            "edges": ["top", "base"], "faces": ["wall", "roof", "floor"], "bodies": [],
+            "vertices": [], "edge_geometry": edges, "face_geometry": faces}]})
+    }
+
+    #[test]
+    fn curved_edges_of_a_narrow_wall_are_refused_only_concave_first() {
+        for flat in [false, true] {
+            let narrow = turned(38.0, flat);
+            let why = fillets(&narrow, &[&["base", "top"]]).unwrap_err();
+            assert!(why.contains("its edges are curved"), "{why}");
+            assert_eq!(fillets(&narrow, &[&["top", "base"]]).unwrap().len(), 1);
+            let wide = turned(40.0, flat);
+            assert_eq!(fillets(&wide, &[&["base", "top"]]).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn two_edge_sets_are_a_fillet_each_in_order() {
+        assert_eq!(
+            fillets(&model(38.0), &[&["base"], &["top"]]).unwrap(),
+            [json!([[60.0, 20.0, 25.0]]), json!([[60.0, 38.0, 25.0]])]
+        );
     }
 
     #[test]
