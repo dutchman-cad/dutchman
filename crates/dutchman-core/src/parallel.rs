@@ -227,6 +227,7 @@ mod tests {
 
     /// cadmpeg reads the variable once per process, so each case runs in one of its own.
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn cadmpeg_keeps_to_the_reader_thread_limit() {
         const CASE: &str = "DUTCHMAN_TEST_READER_THREADS";
         if let Ok(expected) = std::env::var(CASE) {

@@ -664,7 +664,7 @@ impl Index {
                 continue;
             };
             if let Some(found) =
-                super::profile_frame::Evidence::of(feature, &ir.design, body.id.as_str(), &records)
+                super::profile_frame::Evidence::of(feature, &ir.design, body.id.as_str(), records)
             {
                 evidence.insert(id.to_owned(), found);
             }
