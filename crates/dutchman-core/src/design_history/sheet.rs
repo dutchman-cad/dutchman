@@ -63,8 +63,9 @@ pub(super) fn project(
         .and_then(Value::as_object_mut)
         .and_then(|fields| fields.get(READ_OPTIONS).cloned())
         .unwrap_or(Value::Null);
-    // `fold` refuses every option it doesn't read.
-    if (unread_options(sheet, &read, plan) && !is_fold(sheet)) || source_settings > 0 {
+    // `fold` refuses every FreeCAD option it doesn't read.
+    let settled = is_fold(sheet) && from_freecad(sheet, feature);
+    if (unread_options(sheet, &read, plan) && !settled) || source_settings > 0 {
         if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
             fields.insert("unread_sheet_options".into(), json!(true));
             if source_settings > 0 {
@@ -680,6 +681,15 @@ fn operation(
         )),
         None => Err("a sheet-metal kind is missing".into()),
     }
+}
+
+/// Whether FreeCAD states this feature, by its id or by the settings kept with it.
+fn from_freecad(sheet: &Value, feature: &str) -> bool {
+    feature.starts_with("fcstd:")
+        || sheet
+            .get("native_options")
+            .and_then(Value::as_object)
+            .is_some_and(|options| options.keys().any(|key| key.starts_with("fcstd:")))
 }
 
 /// Whether the sheet operation bends a sheet along a line, rather than joining two plates.
@@ -1509,38 +1519,43 @@ fn fold(
     let sketch = sketches
         .sketch_of(entity)
         .ok_or("its fold line is not in a sketch of this design")?;
-    if !super::sketch::unsolved_entities(sketches, sketch).is_empty() {
-        return Err(
-            "its fold line sketch has curves without solved geometry; this is not supported yet"
-                .into(),
-        );
-    }
-    let (_, curves, _) = sketches.build(sketch)?;
-    if !curves.iter().any(|curve| {
-        text(curve, "id") == Some(entity)
-            && curve.pointer("/geometry/kind").and_then(Value::as_str) == Some("line")
-    }) {
-        return Err("a fold along anything but a sketch line is not supported yet".into());
-    }
-    // Every setting of a bend can move it, so an option that isn't read refuses it.
-    let options = sheet.get("native_options").and_then(Value::as_object);
-    if let Some(unread) = options
-        .into_iter()
-        .flat_map(|options| options.keys())
-        .find(|key| *key != "fcstd:kfactor")
-    {
-        return Err(format!(
-            "its fold setting {unread} is not supported yet; it could change the bend"
-        ));
-    }
-    let mut stated = json!({});
-    freecad_wall_options(sheet, &mut stated, binder)?;
+    let freecad = from_freecad(sheet, feature);
     let mut operands = json!({});
-    if let (Some(factor), Some(fields)) = (stated.get("neutral_factor"), operands.as_object_mut()) {
-        fields.insert("neutral_factor".into(), factor.clone());
+    if freecad {
+        if !super::sketch::unsolved_entities(sketches, sketch).is_empty() {
+            return Err(
+                "its fold line sketch has curves without solved geometry; this is not supported yet"
+                    .into(),
+            );
+        }
+        let (_, curves, _) = sketches.build(sketch)?;
+        if !curves.iter().any(|curve| {
+            text(curve, "id") == Some(entity)
+                && curve.pointer("/geometry/kind").and_then(Value::as_str) == Some("line")
+        }) {
+            return Err("a fold along anything but a sketch line is not supported yet".into());
+        }
+        // Every setting of a bend can move it, so an option that isn't read refuses it.
+        let options = sheet.get("native_options").and_then(Value::as_object);
+        if let Some(unread) = options
+            .into_iter()
+            .flat_map(|options| options.keys())
+            .find(|key| *key != "fcstd:kfactor")
+        {
+            return Err(format!(
+                "its fold setting {unread} is not supported yet; it could change the bend"
+            ));
+        }
+        let mut stated = json!({});
+        freecad_wall_options(sheet, &mut stated, binder)?;
+        if let (Some(factor), Some(fields)) =
+            (stated.get("neutral_factor"), operands.as_object_mut())
+        {
+            fields.insert("neutral_factor".into(), factor.clone());
+        }
     }
     rule(data, feature, &mut operands, plan, binder)?;
-    if operands.get("neutral_factor").is_none() {
+    if freecad && operands.get("neutral_factor").is_none() {
         return Err(
             "its fold states no K-factor, so how long the bend is flat is not known".into(),
         );

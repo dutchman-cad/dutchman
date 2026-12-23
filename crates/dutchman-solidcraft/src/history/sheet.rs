@@ -924,8 +924,9 @@ fn fold_on(
         );
     }
     // SolidCraft's default K-factor is what `rule` writes where the source gives none.
-    let factor = number(definition.get("neutral_factor")).ok_or("its K-factor is not given")?;
-    if (factor - rule.k_factor.unwrap_or(DEFAULT_K_FACTOR)).abs() > TOL {
+    if number(definition.get("neutral_factor"))
+        .is_some_and(|k| (k - rule.k_factor.unwrap_or(DEFAULT_K_FACTOR)).abs() > TOL)
+    {
         return Err(
             "its fold rule K-factor differs from the base sheet; this is not supported yet"
                 .to_owned(),

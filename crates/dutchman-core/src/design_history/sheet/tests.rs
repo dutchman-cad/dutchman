@@ -2150,7 +2150,6 @@ fn a_fold_that_leaves_something_open_is_refused_by_name() {
     assert!(
         refused(|fold| fold["kind"]["value"]["flat_length"] = number(3.0)).contains("flat length")
     );
-    assert!(refused(|fold| fold["native_options"] = json!({})).contains("K-factor"));
     assert!(refused(|fold| {
         fold["native_options"]["fcstd:other"] = json!({"kind":"real","value":number(1.0)});
     })
@@ -2168,6 +2167,29 @@ fn a_fold_that_leaves_something_open_is_refused_by_name() {
         fold["source_settings"] = json!({"synthetic:setting":true});
     })
     .contains("source_settings"));
+}
+
+#[test]
+fn only_a_freecad_fold_must_state_its_k_factor_and_every_option() {
+    let (row, _) = run(sheet("bend", complete_fold())).unwrap();
+    assert!(row["value"].get("neutral_factor").is_none());
+    assert!(row["value"].get("unread_sheet_options").is_none());
+
+    let mut other = sheet("bend", complete_fold());
+    other["native_options"] = json!({"synthetic:setting":{"kind":"real","value":number(1.0)}});
+    let (row, _) = run(other).unwrap();
+    assert_eq!(row["value"]["unread_sheet_options"], true);
+
+    let d = design();
+    let why = project(
+        &sheet("bend", complete_fold()),
+        "fcstd:design:feature#2",
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap_err();
+    assert!(why.contains("K-factor"), "{why}");
 }
 
 #[test]
