@@ -260,6 +260,7 @@ mod tests {
             json!({"kind": "native", "value": {"kind": "PartDesign::ShapeBinder", "parameters": {}}}),
             json!({"kind": "native", "value": {"kind": "CoordinateSystem", "parameters": {}}}),
             json!({"kind": "native", "value": {"kind": "JointOrigin", "parameters": {}}}),
+            json!({"kind": "native", "value": {"kind": "datum", "parameters": {}}}),
         ] {
             let helper = helper(definition);
             assert!(is_helper(&helper));

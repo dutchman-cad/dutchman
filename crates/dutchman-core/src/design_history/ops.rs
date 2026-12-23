@@ -286,6 +286,12 @@ fn project_operation(
             | "combine" | "delete_bodies",
         ) => super::body::project(operation, feature, plan, sketches, binder),
         Some("unresolved") if text(payload(operation), "family") == Some("thread") => Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".into()),
+        // Construction geometry changes no body. The writer stops only at one that a later step
+        // needs and does not carry itself.
+        Some("unresolved") if text(payload(operation), "family") == Some("datum") => Ok((
+            json!({"kind": "native", "value": {"kind": "datum", "parameters": {}}}),
+            Vec::new(),
+        )),
         Some("unresolved") => Err(super::json::kind_reason(
             "the source states only its family",
             text(payload(operation), "family"),

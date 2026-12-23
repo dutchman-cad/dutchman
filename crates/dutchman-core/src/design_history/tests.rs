@@ -4692,6 +4692,29 @@ fn a_joint_that_cannot_be_read_does_not_stop_the_history() {
 }
 
 #[test]
+fn a_datum_known_only_by_its_family_is_a_helper() {
+    let unread = json!({"kind": "unresolved", "value": {"family": "datum",
+        "native_options": {}, "source_settings": {}}});
+    let mut ir = design_only(
+        vec![
+            feature(1, "Frame", unread),
+            feature(2, "Block", extrude(1, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 2)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{report:?}");
+    let rows = rows(&ir);
+    let frame = rows.iter().find(|row| row["name"] == "Frame").unwrap();
+    assert_eq!(
+        operation(frame),
+        &json!({"kind": "native", "value": {"kind": "datum", "parameters": {}}})
+    );
+}
+
+#[test]
 fn refused_operations_name_only_the_typed_kind_or_family() {
     for (operation, expected) in [
         (

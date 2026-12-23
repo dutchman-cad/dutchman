@@ -246,10 +246,10 @@ pub fn is_native_binder(kind: &str) -> bool {
 
 /// Whether a source-native CADIR operation is a coordinate frame the source keeps only as
 /// construction references and expressions (a Fusion Coordinate System whose solved frame
-/// cadmpeg does not state, or a Fusion joint origin). It builds no geometry; like a binder
-/// it is a helper.
+/// cadmpeg does not state, or a Fusion joint origin), or construction geometry of which only
+/// the family is known (`datum`). It builds no geometry; like a binder it is a helper.
 pub fn is_native_coordinate_system(kind: &str) -> bool {
-    matches!(kind, "CoordinateSystem" | "JointOrigin")
+    matches!(kind, "CoordinateSystem" | "JointOrigin" | "datum")
 }
 
 /// The largest input file Dutchman will open, in bytes. Native CAD files beyond this are
