@@ -53,8 +53,7 @@ pub(super) fn translate(expression: &str) -> Result<String, String> {
         end = stop;
     }
     out.push_str(&separators(expression.get(end..).unwrap_or_default())?);
-    powers(&out)?;
-    Ok(out)
+    Ok(powers(&out))
 }
 
 /// The text between two words, with FreeCAD's `;` between arguments as `,`. A comma between
@@ -74,38 +73,112 @@ fn separators(text: &str) -> Result<String, String> {
     Ok(text.replace(';', ","))
 }
 
-/// Refuse a power the two programs group differently: `-a^b`, and `a^b^c`.
-fn powers(expression: &str) -> Result<(), String> {
+/// `expression` with parentheses where the two programs group a power differently. FreeCAD
+/// binds a sign tighter than `^` and takes `a^b^c` from the left, so its `-2^2` is `(-2)^2`
+/// and its `2^3^2` is `(2^3)^2`. It saves both without the parentheses.
+fn powers(expression: &str) -> String {
+    /// What the operand of the next `^` holds so far.
     #[derive(Clone, Copy, Default)]
     struct Term {
+        start: Option<usize>,
         negated: bool,
         raised: bool,
     }
     let mut open: Vec<Term> = Vec::new();
     let mut term = Term::default();
+    let mut inserted: Vec<(usize, char)> = Vec::new();
     let mut before: Option<char> = None;
-    for c in expression.chars().filter(|c| !c.is_whitespace()) {
-        let sign = before.is_none_or(|b| "(+-*/^,".contains(b));
+    // Where the text read so far ends, spaces aside.
+    let mut end = 0;
+    let mut chars = expression.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        let sign = before.is_none_or(|b| "(+-*/%^,".contains(b));
+        let mut last = (at, c);
         match c {
             '(' => {
+                term.start.get_or_insert(at);
                 open.push(term);
                 term = Term::default();
             }
             ')' => term = open.pop().unwrap_or_default(),
-            '-' if sign => term.negated = true,
-            '+' if sign => {}
-            '+' | '-' | '*' | '/' | ',' => term = Term::default(),
-            '^' if term.negated || term.raised => {
-                return Err(
-                    "FreeCAD and SolidCraft group its powers and signs differently".to_owned(),
-                );
+            '-' | '+' if sign => {
+                term.start.get_or_insert(at);
+                term.negated |= c == '-';
             }
-            '^' => term.raised = true,
-            _ => {}
+            '+' | '-' | '*' | '/' | '%' | ',' | '<' | '>' | '=' | '?' | ':'
+                if !(c == '<' && chars.peek().is_some_and(|(_, next)| *next == '<')) =>
+            {
+                term = Term::default();
+            }
+            '^' => {
+                if let Some(start) = term.start.filter(|_| term.negated || term.raised) {
+                    inserted.push((start, '('));
+                    inserted.push((end, ')'));
+                }
+                term.raised = true;
+            }
+            // A label is one name, whatever it holds.
+            '<' => {
+                term.start.get_or_insert(at);
+                for (next_at, next) in chars.by_ref() {
+                    let closed = last.1 == '>' && next == '>';
+                    last = (next_at, next);
+                    if closed {
+                        break;
+                    }
+                }
+            }
+            // A number, with the sign of its exponent.
+            _ if c.is_ascii_digit() && !before.is_some_and(|b| b.is_alphanumeric() || b == '_') => {
+                term.start.get_or_insert(at);
+                let mut exponent = false;
+                while let Some(&(next_at, next)) = chars.peek() {
+                    let part = next.is_ascii_digit()
+                        || next == '.'
+                        || matches!(next, 'e' | 'E')
+                            && expression.get(next_at + 1..).is_some_and(|rest| {
+                                rest.trim_start_matches(['+', '-'])
+                                    .starts_with(|d: char| d.is_ascii_digit())
+                            })
+                        || exponent && matches!(next, '+' | '-');
+                    if !part {
+                        break;
+                    }
+                    exponent = matches!(next, 'e' | 'E');
+                    last = (next_at, next);
+                    chars.next();
+                }
+            }
+            _ => {
+                term.start.get_or_insert(at);
+            }
         }
-        before = Some(c);
+        before = Some(last.1);
+        end = last.0 + last.1.len_utf8();
     }
-    Ok(())
+    inserted.sort_by_key(|(at, _)| *at);
+    let mut out = String::with_capacity(expression.len() + inserted.len());
+    let mut from = 0;
+    for (at, parenthesis) in inserted {
+        out.push_str(expression.get(from..at).unwrap_or_default());
+        out.push(parenthesis);
+        from = at;
+    }
+    out.push_str(expression.get(from..).unwrap_or_default());
+    out
+}
+
+/// Whether FreeCAD's rounding to a whole number can leave `expression` as it is: a number, or
+/// one name.
+fn bare(expression: &str) -> bool {
+    let text = expression.trim();
+    text.strip_prefix('-')
+        .unwrap_or(text)
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
 }
 
 /// Keep the stored value of each FreeCAD parameter whose expression gives another one in
@@ -162,6 +235,11 @@ pub(super) fn check(
             continue;
         };
         let stored = parameter.value.as_ref().and_then(amount);
+        // FreeCAD rounds what it puts in a whole-number property.
+        let whole = matches!(parameter.value, Some(ParameterValue::Integer(_))) && is(parameter);
+        if let Some(text) = expression.as_mut().ok().filter(|text| whole && !bare(text)) {
+            *text = format!("round({text})");
+        }
         let given = expression
             .as_ref()
             .ok()
@@ -226,6 +304,17 @@ mod tests {
             ("(2^3)^2", "(2^3)^2"),
             ("2^-1", "2^-1"),
             ("(-2)^2", "(-2)^2"),
+            // FreeCAD saves `(-2)^2` and `(2^3)^2` without their parentheses.
+            ("-2 ^ 2", "(-2) ^ 2"),
+            ("2 ^ 3 ^ 2", "(2 ^ 3) ^ 2"),
+            ("5 * -Width^2", "5 * (-Width)^2"),
+            ("2 ^ -2 ^ 2", "(2 ^ -2) ^ 2"),
+            ("-2^3^2", "((-2)^3)^2"),
+            ("1 - 3^2", "1 - 3^2"),
+            ("-sin(x)^2", "(-sin(x))^2"),
+            ("max(-x^2; 1)", "max((-x)^2, 1)"),
+            ("-<<My-sheet>>.x^2", "(-<<My-sheet>>.x)^2"),
+            ("-1e-3^2", "(-1e-3)^2"),
         ] {
             assert_eq!(translate(source).unwrap(), expected, "{source}");
         }
@@ -235,9 +324,6 @@ mod tests {
     fn what_solidcraft_reads_as_another_value_is_refused() {
         for (source, reason) in [
             ("mod(-7; 3)", "another sign"),
-            ("2^3^2", "group its powers"),
-            ("-2^2", "group its powers"),
-            ("5 * -Width^2", "group its powers"),
             ("sqrt(16 mm ^ 2)", "raises only the unit"),
             ("min(1,5; 2)", "two ways"),
         ] {
