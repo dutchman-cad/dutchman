@@ -599,6 +599,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .collect();
     plan.collect_pinned_faces(&outputs_index);
     plan.collect_made_flats(&outputs_index);
+    plan.collect_split_keeps(&outputs_index);
     outputs_index.release_samples();
     // Features with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated = plan
@@ -891,6 +892,8 @@ struct Plan<'a> {
     /// The flat faces of the one new solid each loft made, for lofts with a section whose
     /// source names its sketch and not the region.
     made_flats: BTreeMap<String, Vec<states::FlatFace>>,
+    /// By split by sketch curves: which stored piece keeps the body, or why that is not known.
+    split_keeps: BTreeMap<String, Result<states::SplitKeep, String>>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, &'a Value>,
@@ -955,6 +958,20 @@ impl<'a> Plan<'a> {
                     .is_some_and(loft::reads_made_solid)
             })
             .filter_map(|id| Some((id.clone(), index.new_solid_flats(id)?)))
+            .collect();
+    }
+
+    /// Reads the stored pieces of every split of one body by sketch curves.
+    fn collect_split_keeps(&mut self, index: &states::StateIndex<'_>) {
+        self.split_keeps = self
+            .order
+            .members
+            .iter()
+            .filter_map(|id| {
+                let operation = self.features.get(id)?.pointer("/definition/operation")?;
+                let body = body::curve_split_target(operation)?;
+                Some((id.clone(), index.split_keep(id, body)))
+            })
             .collect();
     }
 
@@ -1251,6 +1268,7 @@ impl<'a> Plan<'a> {
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
+            split_keeps: BTreeMap::new(),
             positions,
             order,
             features,

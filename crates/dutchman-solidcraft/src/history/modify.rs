@@ -1370,6 +1370,9 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         })
         .unwrap_or_else(|| target.clone());
     let tool = definition.get("tool").unwrap_or(&Value::Null);
+    if tool.get("kind").and_then(Value::as_str) == Some("path") {
+        return split_by_curves(source, definition, &target, &shown, given_name, ctx);
+    }
     // The source states this only for a face tool whose "Extend Splitting Tool" is on.
     let extend = definition.get("extend").and_then(Value::as_bool) == Some(true);
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
@@ -1496,19 +1499,10 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         ctx.topological_replay_required = true;
     }
     // Only one piece can be named, so which it is has to be sure.
-    let base = cut
+    let cut_off = cut
         .filter(|_| !all || pieces == 2)
-        .and_then(|(body, _)| ctx.row("bodies", body))
-        .and_then(|row| row.get("name"))
-        .and_then(Value::as_str)
-        .filter(|name| !name.trim().is_empty() && *name != target && *name != shown)
-        .map_or_else(|| format!("{shown} (split)"), str::to_owned);
-    let mut piece = base.clone();
-    let mut n = 2;
-    while ctx.body_name_taken(&piece) {
-        piece = format!("{base} ({n})");
-        n += 1;
-    }
+        .map(|(body, _)| body.as_str());
+    let piece = piece_name(cut_off, &target, &shown, ctx);
     let prior: Vec<String> = ctx
         .named_bodies
         .iter()
@@ -1572,9 +1566,279 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
     }
 }
 
+/// The name of the piece a split cuts off `target`, shown as `shown`: the source's own name
+/// for `body`, else one after the body it was cut from.
+fn piece_name(body: Option<&str>, target: &str, shown: &str, ctx: &Context) -> String {
+    let base = body
+        .and_then(|body| ctx.row("bodies", body))
+        .and_then(|row| row.get("name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty() && *name != target && *name != shown)
+        .map_or_else(|| format!("{shown} (split)"), str::to_owned);
+    let mut piece = base.clone();
+    let mut n = 2;
+    while ctx.body_name_taken(&piece) {
+        piece = format!("{base} ({n})");
+        n += 1;
+    }
+    piece
+}
+
+/// Splits one body by curves of an earlier sketch, swept along its normal. The stored result
+/// states which piece keeps the body, as a point on it.
+fn split_by_curves(
+    source: &Value,
+    definition: &Value,
+    target: &str,
+    shown: &str,
+    given_name: Option<String>,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err(format!(
+            "splitting a body by sketch curves needs SolidCraft 0.60 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let keep = definition
+        .get("keep")
+        .ok_or("which piece keeps the body is not known")?;
+    let id = |key: &str| keep.get(key).and_then(Value::as_str);
+    let (Some(body), Some(other), Some(at)) = (id("body"), id("piece"), v3(keep.get("at"))) else {
+        return Err("which piece keeps the body is not known".to_owned());
+    };
+    let selection = definition.get("targets").unwrap_or(&Value::Null);
+    if selected_id(selection).is_some_and(|selected| selected != body) {
+        return Err("its stored pieces belong to another body".to_owned());
+    }
+    // The source states whether the curves continue past their ends.
+    let extend = definition
+        .get("extend")
+        .and_then(Value::as_bool)
+        .ok_or("its splitting tool extension is not stated")?;
+    let (sketch, curves) = curve_chain(definition.pointer("/tool/value"), extend, ctx)?;
+    let (first, rest) = curves
+        .split_first()
+        .ok_or("its splitting sketch has no curves")?;
+    let piece = piece_name(Some(other), target, shown, ctx);
+    ctx.named_bodies.retain(|(_, name)| name != target);
+    ctx.generated_bodies.retain(|(_, name)| name != target);
+    ctx.named_bodies.push((body.to_owned(), target.to_owned()));
+    ctx.named_bodies.push((other.to_owned(), piece.clone()));
+    // Whether the curves cut the body through is SolidCraft's to confirm.
+    ctx.topological_replay_required = true;
+    let mut fields = json!({"body": target, "plane": {"type": "origin", "name": "XY"},
+        "sketch": sketch, "line": first, "extend": extend, "whole_curves": true,
+        "keep_name_at": at, "body_names": [piece]});
+    if let (false, Some(fields)) = (rest.is_empty(), fields.as_object_mut()) {
+        fields.insert("curves".to_owned(), json!(rest));
+    }
+    let out = feature(source, ctx, "split", fields);
+    if let (Some(given), Some(feature)) = (given_name, out.get("id").and_then(Value::as_u64)) {
+        ctx.split_names.push(super::SplitName {
+            feature,
+            made: target.to_owned(),
+            given,
+        });
+    }
+    Ok(out)
+}
+
+/// The sketch and, end to end, the curves of a tool that is one open chain of lines and arcs.
+/// SolidCraft continues an extended chain along its end tangents, as the source extends a
+/// line; how the source extends an arc is not known.
+fn curve_chain(
+    path: Option<&Value>,
+    extend: bool,
+    ctx: &Context,
+) -> Result<(u64, Vec<String>), String> {
+    const UNREAD: &str = "its splitting sketch curves are not resolved";
+    const CHAIN: &str =
+        "a splitting tool that is not one open chain of sketch curves is not supported yet";
+    let path = path.ok_or(UNREAD)?;
+    let sketch = path.pointer("/value/sketch").and_then(Value::as_str);
+    let mapped = sketch
+        .and_then(|sketch| ctx.sketches.get(sketch))
+        .ok_or("its splitting sketch is not an earlier mapped sketch")?;
+    let entities = path
+        .pointer("/value/curves")
+        .and_then(Value::as_array)
+        .filter(|curves| !curves.is_empty() && curves.len() <= MAX_TOOL_CURVES)
+        .ok_or(UNREAD)?;
+    let at = |index: Option<usize>| {
+        index
+            .and_then(|index| mapped.points.get(index))
+            .map(|(_, at)| *at)
+    };
+    // Each curve still to be joined: its id, its two ends and whether it is a line.
+    let mut left: Vec<(String, [[f64; 2]; 2], bool)> = Vec::new();
+    for entity in entities {
+        let curve = entity
+            .as_str()
+            .and_then(|entity| mapped.curve(entity))
+            .ok_or("its splitting tool uses a curve the sketch does not carry")?;
+        if !curve.pieces.is_empty() || !matches!(curve.kind, "line" | "arc") {
+            return Err(
+                "a splitting tool of curves other than lines and arcs is not supported yet"
+                    .to_owned(),
+            );
+        }
+        let (Some(start), Some(end)) = (at(curve.start), at(curve.end)) else {
+            return Err("its splitting tool has a curve whose ends are not placed".to_owned());
+        };
+        if left.iter().any(|(id, ..)| *id == curve.id) {
+            return Err(CHAIN.to_owned());
+        }
+        left.push((curve.id.clone(), [start, end], curve.kind == "line"));
+    }
+    let meet = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= TOOL_ENDS_MEET;
+    let meeting = |point: [f64; 2]| {
+        left.iter()
+            .flat_map(|(_, ends, _)| ends)
+            .filter(|other| meet(**other, point))
+            .count()
+    };
+    let mut free = Vec::new();
+    for (_, ends, line) in &left {
+        for end in ends {
+            match meeting(*end) {
+                1 => free.push((*end, *line)),
+                2 => {}
+                _ => return Err(CHAIN.to_owned()),
+            }
+        }
+    }
+    let &[(mut point, first_line), (_, last_line)] = free.as_slice() else {
+        return Err(CHAIN.to_owned());
+    };
+    if extend && !(first_line && last_line) {
+        return Err(
+            "an extended splitting tool whose open end is on an arc is not supported yet"
+                .to_owned(),
+        );
+    }
+    let mut curves = Vec::new();
+    while !left.is_empty() {
+        // Curves that close on themselves apart from the open chain are never reached.
+        let next = left
+            .iter()
+            .position(|(_, ends, _)| ends.iter().any(|end| meet(*end, point)))
+            .ok_or(CHAIN)?;
+        let (id, [start, end], _) = left.remove(next);
+        point = if meet(start, point) { end } else { start };
+        curves.push(id);
+    }
+    Ok((mapped.feature, curves))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sketch of `lines`, each between two of `points`, mapped as feature 7.
+    fn drawn(points: &[[f64; 2]], lines: &[(usize, usize)]) -> super::super::sketch::Mapped {
+        use super::super::sketch::{Curve, Mapped, Shape};
+        Mapped {
+            feature: 7,
+            normal: [0.0, 0.0, 1.0],
+            origin: [0.0; 3],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, 1.0, 0.0],
+            points: points
+                .iter()
+                .enumerate()
+                .map(|(n, at)| (format!("p{n}"), *at))
+                .collect(),
+            point_displacement: 0.0,
+            shapes: lines
+                .iter()
+                .enumerate()
+                .map(|(n, (a, b))| {
+                    let curve = Curve {
+                        pieces: Vec::new(),
+                        index: n,
+                        id: format!("l{n}"),
+                        kind: "line",
+                        start: Some(*a),
+                        end: Some(*b),
+                        center: None,
+                    };
+                    (format!("e{n}"), Shape::Curve(curve))
+                })
+                .collect(),
+        }
+    }
+
+    fn path(curves: &[&str]) -> Value {
+        json!({"kind": "sketch_curves", "value": {"sketch": "k", "curves": curves}})
+    }
+
+    #[test]
+    fn a_split_by_sketch_curves_keeps_the_body_at_its_stored_point() {
+        let model = json!({});
+        let source = json!({"id": "split", "name": "Split1"});
+        let definition = json!({"targets": {"kind": "bodies", "value": ["one"]},
+            "tool": {"kind": "path", "value": path(&["e1", "e0"])},
+            "pieces": "all", "extend": false,
+            "keep": {"body": "one", "piece": "two", "at": [1.0, 2.0, 3.0]}});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("one".into(), "Block".into()));
+        ctx.sketches.insert(
+            "k".into(),
+            drawn(&[[0.0, -1.0], [2.0, 5.0], [0.0, 11.0]], &[(0, 1), (1, 2)]),
+        );
+        let out = split(&source, &definition, &mut ctx).unwrap();
+        assert_eq!(out["type"], "split");
+        assert_eq!(out["body"], "Block");
+        assert_eq!(out["sketch"], 7);
+        // The curves are joined end to end, whatever order the source picked them in.
+        assert_eq!(out["line"], "l1");
+        assert_eq!(out["curves"], json!(["l0"]));
+        assert_eq!(out["extend"], false);
+        assert_eq!(out["keep_name_at"], json!([1.0, 2.0, 3.0]));
+        assert_eq!(out["body_names"], json!(["Block (split)"]));
+        assert_eq!(
+            ctx.named_bodies,
+            [
+                ("one".to_owned(), "Block".to_owned()),
+                ("two".to_owned(), "Block (split)".to_owned())
+            ]
+        );
+        assert!(ctx.topological_replay_required);
+
+        // Without the stored pieces, or on an older target, no body is renamed.
+        let mut unkept = definition.clone();
+        unkept.as_object_mut().unwrap().remove("keep");
+        let why = split(&source, &unkept, &mut ctx).unwrap_err();
+        assert!(why.contains("which piece keeps the body"), "{why}");
+        let mut other = definition.clone();
+        other["keep"]["body"] = json!("three");
+        let why = split(&source, &other, &mut ctx).unwrap_err();
+        assert!(why.contains("another body"), "{why}");
+        ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+        let why = split(&source, &definition, &mut ctx).unwrap_err();
+        assert!(why.contains("0.60 or newer"), "{why}");
+        assert_eq!(ctx.named_bodies.len(), 2);
+    }
+
+    #[test]
+    fn a_splitting_tool_is_one_open_chain() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        // Two curves that do not meet, a closed triangle and three curves at one point.
+        let points = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 2.0]];
+        for (lines, picked) in [
+            (vec![(0, 1), (3, 4)], vec!["e0", "e1"]),
+            (vec![(0, 1), (1, 2), (2, 0)], vec!["e0", "e1", "e2"]),
+            (vec![(0, 1), (1, 2), (1, 3)], vec!["e0", "e1", "e2"]),
+        ] {
+            ctx.sketches.insert("k".into(), drawn(&points, &lines));
+            let why = curve_chain(Some(&path(&picked)), false, &ctx).unwrap_err();
+            assert!(why.contains("one open chain"), "{why}");
+        }
+        let why = curve_chain(Some(&path(&["gone"])), false, &ctx).unwrap_err();
+        assert!(why.contains("does not carry"), "{why}");
+    }
 
     #[test]
     fn a_combine_refuses_one_body_as_target_and_tool() {
