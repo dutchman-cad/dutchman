@@ -1481,6 +1481,13 @@ the next face covers only in part. It removes a part of what through all removes
 volumes are equal bodies. The cut is then written as To Next and keeps its link to the next face.
 This applies to a cut on one side only, over one sketch or several.
 
+SolidCraft refuses To Next for a sketch that starts outside the bodies, where the source's cut
+goes on to the first stretch of material ahead. For such a cut over one sketch, Dutchman finds
+the face by replaying the cut through all from farther and farther along its direction, then
+replays it from just past that face as through all and as To Next. Equal volumes show that
+nothing lies behind the first stretch, and the cut stays written as through all. A first face
+that is slanted or curved, or not reached by the whole profile at once, proves nothing.
+
 The history stops at the cut, with the reason, when nothing proves it: other material lies behind
 the first face, To Next can't be built there, or nothing can be compared. A join to the next face without a stored body before it is never written
 as through all, because it would add material past that face. Targets older than

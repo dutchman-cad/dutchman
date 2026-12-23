@@ -71,7 +71,10 @@ pub(crate) use extrude::{
     is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
     OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
 };
-pub(crate) use next_end::{end_at_next, group_differs, material_differs, MAX_GROUP, NEXT_RESULT};
+pub(crate) use next_end::{
+    end_at_next, first_stretch_differs, group_differs, material_differs, start_at, MAX_GROUP,
+    NEXT_RESULT,
+};
 pub(crate) use open_region::{second_parts, Stop};
 pub(crate) use revolve::open::{
     contains as revolved_region_contains, is_region as is_revolved_region,
@@ -164,6 +167,9 @@ pub(crate) struct History {
     /// The cuts of each such step over several sketches, by the id of its last cut, which is
     /// the one in `next_ends`. They are proven as one step.
     pub(crate) next_groups: BTreeMap<u64, Vec<u64>>,
+    /// The sketch plane of each cut in `next_ends` over one sketch, by feature id: its origin
+    /// and unit normal.
+    pub(crate) next_planes: BTreeMap<u64, ([f64; 3], [f64; 3])>,
     /// Open profile joins with no stored body of their own, by feature id, with the source
     /// feature as the report names it. A later comparison proves them ([`late_join`]).
     pub(crate) late_joins: BTreeMap<u64, String>,
@@ -1676,6 +1682,8 @@ pub(crate) struct Context<'a> {
     params: BTreeMap<String, String>,
     /// Mapped sketches by CADIR sketch id.
     sketches: BTreeMap<String, sketch::Mapped>,
+    /// See [`History::next_planes`].
+    next_planes: BTreeMap<u64, ([f64; 3], [f64; 3])>,
     /// Where the dimensions of each mapped sketch put its points, by CADIR sketch id.
     coordinates: BTreeMap<String, Vec<[Option<chain::Coordinate>; 2]>>,
     /// Mapped 3D sketches by CADIR spatial sketch id.
@@ -1855,6 +1863,7 @@ impl<'a> Context<'a> {
             next_id: 1,
             params: BTreeMap::new(),
             sketches: BTreeMap::new(),
+            next_planes: BTreeMap::new(),
             coordinates: BTreeMap::new(),
             spatial: BTreeMap::new(),
             frozen_notes: BTreeMap::new(),
@@ -3525,6 +3534,9 @@ fn map_into(
                     if fields.remove(NEXT_RESULT).is_some() {
                         if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                             history.next_ends.insert(id, describe(feature));
+                            if let Some(plane) = ctx.next_planes.remove(&id) {
+                                history.next_planes.insert(id, plane);
+                            }
                         }
                     }
                     for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
@@ -4506,6 +4518,9 @@ pub(crate) enum ResultCheck {
     NextGroup,
     /// That the same cut, ended at the next face, leaves the body the cut through everything does.
     NextWitness,
+    /// That the same cut runs through nothing but the first stretch of material ahead of a
+    /// sketch that starts outside the bodies.
+    NextStretch,
 }
 
 /// Removes the private result samples from the rows of a history and returns them by row id.
