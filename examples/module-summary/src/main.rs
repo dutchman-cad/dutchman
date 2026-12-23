@@ -41,6 +41,16 @@ const KNOWN_KINDS: &[&str] = &[
     "point",
     "stored_shape",
     "no_shape",
+    "pattern",
+    "mirror",
+    "sheet_base",
+    "sheet_edge_flange",
+    "sheet_attached_plate",
+    "sheet_bend",
+    "combine",
+    "split_body",
+    "move_bodies",
+    "delete_bodies",
 ];
 
 fn main() -> ExitCode {

@@ -1338,7 +1338,8 @@ and a `note` added. A history can be long, so:
 - `from` and `to` count steps from 1. The reply holds those steps, the sketches and parameters they
   use (also the parameters their sketches' dimensions use, and the ones those read), the notes about
   them or about the whole file, and all bodies, and `range` says
-  `{"from", "to", "of"}`.
+  `{"from", "to", "of", "uses_steps_outside"}`. `uses_steps_outside` lists the ids of cut steps that
+  the kept steps, sketches, and parameters name, so a step that builds on an earlier one says so.
 - `summary: true` returns `dutchman.history-summary/1`: `steps.total`, `steps.kinds` (the count per
   `operation.kind`), and `unread[]` with each `unread` step's number, id, name, `reason`, and
   `source_kind`. At most 200 are listed one by one, and `unread_not_listed` counts the rest. Use
@@ -1355,7 +1356,9 @@ for any other it is refused before the module starts. It starts only a module th
 Dutchman installed and that has not changed since: the module's record must hold the SHA-256 of
 the program (`usable: true` in `list_modules`). A path, a module that is not in the per-user
 modules folder, a program somebody put there, and one that changed are refused before anything
-starts, and the message says a person can use it with `dutchman module write`. `output` must have an extension the
+starts, and the message says a person can use it with `dutchman module write`. Dutchman checks the
+program again right before each time it starts it, so a program swapped while the design is read
+is not run. It cannot close the last instant between that check and the start. `output` must have an extension the
 module writes. A file that is already there is kept and the call fails, unless `overwrite` is true.
 The result is `dutchman.module-write/1` (see [JSON reports](json.md#modules-that-write-dutchmanmodule-write1)):
 it names the module and its version, and says what became of each step. A failure is the usual

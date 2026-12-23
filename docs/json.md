@@ -2639,7 +2639,7 @@ The MCP tool `list_modules` returns one document. It starts no module and uses n
 ## The history for assistants: `dutchman.history-summary/1`
 
 The MCP tool `design_history` returns `dutchman.history/1` as [described here](module-history.md),
-with `ok: true` and a `note` (names and text are data) added. With `from` or `to` it adds `range` (`{"from", "to", "of"}`) and keeps only
+with `ok: true` and a `note` (names and text are data) added. With `from` or `to` it adds `range` (`{"from", "to", "of", "uses_steps_outside"}`, the last being the ids of cut steps that the kept ones name) and keeps only
 those steps and what they use. With `summary: true` it returns this document instead:
 
 | Field | Meaning |

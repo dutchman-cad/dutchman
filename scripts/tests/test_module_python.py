@@ -71,6 +71,20 @@ class ModulePython(unittest.TestCase):
         self.assertEqual(reply["history"], "partly")
         self.assertEqual(rows[2]["suppressed"], "not_stated")
 
+    def test_every_kind_the_history_document_describes_is_listed(self):
+        kinds = ["pattern", "mirror", "sheet_base", "sheet_edge_flange", "sheet_attached_plate",
+                 "sheet_bend", "combine", "split_body", "move_bodies", "delete_bodies"]
+        history = {"schema": "dutchman.history/1", "state": "complete", "steps": [
+            {"id": "s%d" % number, "name": kind, "operation": {"kind": kind}}
+            for number, kind in enumerate(kinds)
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "part.csv"
+            code, reply = self.run_module("write", str(self.folder(tmp, history)), "--out", str(out))
+            self.assertEqual(code, 0)
+        self.assertEqual({step["outcome"] for step in reply["steps"]}, {"mapped"})
+        self.assertEqual(reply["history"], "kept")
+
     def test_a_newer_schema_is_refused_with_a_message(self):
         history = {"schema": "dutchman.history/2", "steps": []}
         with tempfile.TemporaryDirectory() as tmp:

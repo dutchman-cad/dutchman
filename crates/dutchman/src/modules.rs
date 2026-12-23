@@ -309,7 +309,7 @@ pub fn write_with(
     limits: &module_host::WriteLimits,
 ) -> Result<Written, String> {
     let program = module_host::find(with)?;
-    write_program(input, &program, out, force, chosen, limits)
+    write_program(input, &program, out, force, chosen, limits, &|| Ok(()))
 }
 
 /// Exports the design for the module at `program`, and has it write the file.
@@ -320,8 +320,11 @@ pub fn write_program(
     force: bool,
     chosen: &mut Chosen,
     limits: &module_host::WriteLimits,
+    verify: &dyn Fn() -> Result<(), String>,
 ) -> Result<Written, String> {
     let name = module_host::program_name(program)?;
+    // Asked again right before each start, so a program swapped while the design is read is not run.
+    verify()?;
     let info = module_host::info(program, &name)?;
     chosen.module = Some(info.clone());
     let output = match out {
@@ -359,6 +362,7 @@ pub fn write_program(
         .map_err(|err| format!("could not make a temporary folder: {err}"))?;
     let folder = scratch.path().join("handover");
     let manifest = export_for(input, &folder, info.assemblies)?;
+    verify()?;
     let mut written = module_host::write(program, &info, &folder, &output, force, limits)?;
     if manifest.get("kind").and_then(Value::as_str) == Some("assembly") {
         // The module answers for the steps of the root history.json, not for those of the parts.
@@ -404,12 +408,14 @@ pub(crate) fn installed_in(folder: &Path, name: &str) -> Result<PathBuf, String>
 }
 
 /// What `module write --json` prints, for an installed module writing to `out`. Refuses an
-/// existing file unless `force`.
+/// existing file unless `force`. `verify` says whether the program is still the one that was
+/// checked; it is called right before each time the program is started.
 pub fn write_installed(
     input: &Path,
     program: &Path,
     out: &Path,
     force: bool,
+    verify: &dyn Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
     let mut chosen = Chosen::default();
     let written = write_program(
@@ -419,6 +425,7 @@ pub fn write_installed(
         force,
         &mut chosen,
         &module_host::WriteLimits::default(),
+        verify,
     )?;
     Ok(write_report(input, &chosen, &written))
 }
@@ -650,7 +657,7 @@ fn hand_over(
     // The shape is the module's check and its fallback, but a file of sketches has none.
     match dutchman_solidcraft::restate_step(model, report) {
         Ok(step) => {
-            module_shape::describe_bodies(&mut history, Some(&step));
+            module_shape::describe_bodies(&mut history, Some(step.as_str()));
             write(&out.join(SHAPE), step.as_bytes())?;
             set(&mut manifest, "shape", json!(SHAPE));
         }

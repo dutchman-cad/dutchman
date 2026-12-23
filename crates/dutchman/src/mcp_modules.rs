@@ -201,7 +201,8 @@ fn collect_strings(value: &Value, into: &mut BTreeSet<String>) {
 }
 
 /// The history with only steps `from` to `to` (counting from 1), and the sketches, parameters,
-/// and notes that belong to them. Bodies stay, and `range` says what was cut.
+/// and notes that belong to them. Bodies stay, and `range` says what was cut and which of the
+/// cut steps the others name.
 fn select(history: &Value, from: Option<usize>, to: Option<usize>) -> Result<Value, String> {
     let steps = steps_of(history);
     let total = steps.len();
@@ -276,10 +277,16 @@ fn select(history: &Value, from: Option<usize>, to: Option<usize>) -> Result<Val
         }
     }
     out.insert("sketches".to_owned(), sketches);
-    out.insert(
-        "parameters".to_owned(),
-        rows("parameters", &|row| text_in(row, "id", &kept)),
-    );
+    let parameters_kept = rows("parameters", &|row| text_in(row, "id", &kept));
+    // What the kept steps, sketches, and parameters name, among the steps that were cut.
+    let mut named = needed;
+    collect_strings(&parameters_kept, &mut named);
+    let outside: Vec<&str> = steps
+        .iter()
+        .filter_map(|step| step.get("id").and_then(Value::as_str))
+        .filter(|id| !ids.contains(*id) && named.contains(*id))
+        .collect();
+    out.insert("parameters".to_owned(), parameters_kept);
     // A note with no steps is about the file, so it can matter for any step.
     out.insert(
         "notes".to_owned(),
@@ -296,7 +303,7 @@ fn select(history: &Value, from: Option<usize>, to: Option<usize>) -> Result<Val
     );
     out.insert(
         "range".to_owned(),
-        json!({"from": first, "to": last, "of": total}),
+        json!({"from": first, "to": last, "of": total, "uses_steps_outside": outside}),
     );
     Ok(Value::Object(out))
 }
@@ -382,7 +389,20 @@ pub fn module_write(arguments: &Arguments) -> Result<Value, String> {
         None => return Err("with is required".to_owned()),
     };
     let program = crate::modules::installed_program(name)?;
-    let mut report = crate::modules::write_installed(&input, &program, &output, force)?;
+    let folder = program.parent().map(std::path::Path::to_path_buf);
+    let verify = || match &folder {
+        Some(folder) => crate::modules::installed_in(folder, name).map(|_| ()),
+        None => Err("the module's folder is not known".to_owned()),
+    };
+    let mut report = crate::modules::write_installed(&input, &program, &output, force, &verify)
+        .map_err(|message| {
+            message
+                .chars()
+                .filter(|c| !unsafe_char(*c))
+                .collect::<String>()
+        })?;
+    // Step names come from the design file, reasons and notes from the module.
+    scrub(&mut report);
     if let Some(fields) = report.as_object_mut() {
         fields.insert("note".to_owned(), json!(UNTRUSTED));
     }
@@ -463,7 +483,12 @@ mod tests {
             .map(|note| note["message"].as_str().unwrap())
             .collect();
         assert_eq!(notes, ["about the file", "about s3"]);
-        assert_eq!(cut["range"], json!({"from": 2, "to": 3, "of": 5}));
+        // s2 uses s1, which is cut: the reply says so.
+        assert_eq!(
+            cut["range"],
+            json!({"from": 2, "to": 3, "of": 5, "uses_steps_outside": ["s1"]})
+        );
+        assert_eq!(first["range"]["uses_steps_outside"], json!([]));
         assert_eq!(cut["schema"], "dutchman.history/1");
 
         let tail = select(&history(), Some(4), None).unwrap();
@@ -785,7 +810,8 @@ mod tests {
         )
         .unwrap();
         let output = dir.path().join("out.txt");
-        let report = crate::modules::write_installed(&input, &program, &output, false).unwrap();
+        let report =
+            crate::modules::write_installed(&input, &program, &output, false, &|| Ok(())).unwrap();
         assert_eq!(report["schema"], "dutchman.module-write/1");
         assert_eq!(report["ok"], true);
         assert_eq!(
@@ -803,15 +829,26 @@ mod tests {
 
         // A file that is there is kept unless the caller says otherwise.
         std::fs::write(&output, "mine").unwrap();
-        let error = crate::modules::write_installed(&input, &program, &output, false).unwrap_err();
+        let error = crate::modules::write_installed(&input, &program, &output, false, &|| Ok(()))
+            .unwrap_err();
         assert!(error.contains("already exists"), "{error}");
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "mine");
-        crate::modules::write_installed(&input, &program, &output, true).unwrap();
+        crate::modules::write_installed(&input, &program, &output, true, &|| Ok(())).unwrap();
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "done\n");
+
+        // A program that changed after the check is not started, and nothing is written.
+        let after = dir.path().join("after.txt");
+        let error = crate::modules::write_installed(&input, &program, &after, false, &|| {
+            Err("changed".to_owned())
+        })
+        .unwrap_err();
+        assert_eq!(error, "changed");
+        assert!(!after.exists());
 
         // The extension must be one the module writes.
         let wrong = dir.path().join("out.bin");
-        let error = crate::modules::write_installed(&input, &program, &wrong, false).unwrap_err();
+        let error = crate::modules::write_installed(&input, &program, &wrong, false, &|| Ok(()))
+            .unwrap_err();
         assert!(error.contains(".txt"), "{error}");
         assert!(!wrong.exists());
     }

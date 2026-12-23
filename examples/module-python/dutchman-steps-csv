@@ -34,6 +34,9 @@ KNOWN_KINDS = {
     "sketch", "extrude", "revolve", "fillet", "chamfer", "hole", "shell",
     "box", "cylinder", "cone", "sphere", "torus",
     "plane", "axis", "point", "stored_shape", "no_shape",
+    "pattern", "mirror",
+    "sheet_base", "sheet_edge_flange", "sheet_attached_plate", "sheet_bend",
+    "combine", "split_body", "move_bodies", "delete_bodies",
 }
 
 # Dutchman shows a reason of at most 500 characters.

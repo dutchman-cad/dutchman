@@ -245,14 +245,23 @@ impl Board {
     }
 }
 
+/// `text` on one line: printable, with every run of white space (line breaks too) as one space, so
+/// what a module says cannot start a line that looks like one of ours.
+fn one_line(text: &str) -> String {
+    printable(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Text from the module, or from a file it handled, as it may be shown: printable and short.
 fn shown(text: &str) -> String {
-    clip_to(&printable(text), 600)
+    clip_to(&one_line(text), 600)
 }
 
 /// A name or an id from the module or the design, as it may be shown in a sentence.
 fn short(text: &str) -> String {
-    clip_to(&printable(text), 60)
+    clip_to(&one_line(text), 60)
 }
 
 /// Writes the built-in sample design to `folder` as a handover: the manifest and the history.
@@ -746,14 +755,14 @@ fn file_points(
     file: &OsStr,
     limits: &WriteLimits,
     label: &str,
-) {
+) -> bool {
     let faults =
         match module_host::staged_faults(attempt.out_dir(), file, limits.output_bytes, label) {
             Ok(faults) => faults,
             Err(err) => {
                 board.fail("file.exists", shown(&err));
                 board.skip(&["file."], "the output folder cannot be read");
-                return;
+                return false;
             }
         };
     let fault = |wanted: StagedFault| {
@@ -977,7 +986,10 @@ fn future_points(
     scratch: &Path,
     label: &str,
 ) {
-    let run = |variant: Variant, folder: &str, steps: &[(String, Option<String>)]| {
+    let run = |variant: Variant,
+               folder: &str,
+               steps: &[(String, Option<String>)]|
+     -> Result<(Written, ReplyAudit), String> {
         let to = scratch.join(folder);
         make_variant(handover, &to, variant)?;
         let attempt = Attempt::run(program, name, &to, file, limits).map_err(|e| shown(&e))?;
