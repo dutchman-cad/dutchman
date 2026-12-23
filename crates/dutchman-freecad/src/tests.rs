@@ -656,6 +656,11 @@ fn options_the_script_would_ignore_are_refused_with_a_reason() {
     assert!(generate::history(&[tilted])
         .unwrap_err()
         .contains("other than Z"));
+    let scoped = json!({"id": 4, "name": "C", "type": "coil", "axis": [0.0, 0.0, 1.0],
+        "operation": "cut", "targets": ["Spring"]});
+    assert!(generate::history(&[scoped])
+        .unwrap_err()
+        .contains("hollow coils beside other bodies"));
     let scaled = json!({"id": 5, "name": "S", "type": "sweep", "scale": "2"});
     assert!(generate::history(&[scaled]).is_err());
 }
@@ -687,6 +692,7 @@ fn joint_model() -> Model {
                 },
             ],
             joints: vec![dutchman_core::Joint {
+                conflicting: false,
                 as_built_group: false,
                 a: vec![0],
                 b: vec![1],
@@ -1308,6 +1314,7 @@ fn nested_model() -> Model {
         transform,
     };
     let joint = |a: Vec<usize>, b: Vec<usize>, frame_a, motion| dutchman_core::Joint {
+        conflicting: false,
         as_built_group: false,
         a,
         b,
