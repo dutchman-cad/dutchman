@@ -55,13 +55,6 @@ fn quarter() -> Value {
     })
 }
 
-/// A context whose target can end an extrude at an offset surface.
-fn newer(model: &Value) -> Context<'_> {
-    let mut ctx = Context::testing(model);
-    ctx.target_version = crate::SolidCraftVersion::V0_65_0;
-    ctx
-}
-
 /// The end at the quarter face, as an offset of a coaxial cylinder of `radius`.
 fn end_from(radius: f64, distance: f64) -> Value {
     json!({"kind": "to_offset_surface", "distance": distance, "faces": [{"face": "f",
@@ -72,7 +65,7 @@ fn end_from(radius: f64, distance: f64) -> Value {
 #[test]
 fn the_offset_runs_past_the_copied_face_or_stops_short_of_it() {
     let model = quarter();
-    let ctx = newer(&model);
+    let ctx = Context::testing(&model);
     // A source of radius 2 lies 3 mm inside the end face, one of radius 8 lies 3 mm outside it.
     for (radius, travel, sign) in [
         (2.0, 1.0, 1.0),
@@ -90,13 +83,14 @@ fn the_offset_runs_past_the_copied_face_or_stops_short_of_it() {
 #[test]
 fn an_end_that_gives_no_single_face_or_side_is_refused() {
     let model = quarter();
-    let ctx = newer(&model);
+    let ctx = Context::testing(&model);
     let why = side(&end_from(2.0, 3.0), &ctx, [0.0, 0.0, 1.0]).unwrap_err();
     assert!(why.contains("along the extrusion"), "{why}");
     // The end face is not 3 mm from this source, so it copies another face.
     let why = side(&end_from(4.0, 3.0), &ctx, [1.0, 0.0, 0.0]).unwrap_err();
     assert!(why.contains("several different faces"), "{why}");
-    let older = Context::testing(&model);
+    let mut older = Context::testing(&model);
+    older.target_version = "0.64.0".parse().unwrap();
     let why = side(&end_from(2.0, 3.0), &older, [1.0, 0.0, 0.0]).unwrap_err();
     assert!(why.contains("SolidCraft 0.65"), "{why}");
 }
