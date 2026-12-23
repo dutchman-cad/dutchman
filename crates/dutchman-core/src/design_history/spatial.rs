@@ -83,6 +83,8 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
             .pointer("/definition/kind")
             .and_then(Value::as_str)
             == Some("fixed")
+            // A constraint kept by its name only states no entity.
+            && constraint.pointer("/definition/entity").is_some()
         {
             let target = constraint
                 .pointer("/definition/entity")
