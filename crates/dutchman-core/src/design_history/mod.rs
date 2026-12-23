@@ -1761,6 +1761,17 @@ impl<'a> Plan<'a> {
                     return;
                 }
                 Some("f3d:Position") => return,
+                // A grounding, a moved occurrence and the like build nothing: the row stays,
+                // under its own kind, without a reason to stop the history at it.
+                Some(item)
+                    if crate::is_native_occurrence_item(item)
+                        && ops::body_free_marker(operation).is_none() =>
+                {
+                    let mut row = out.row(&header);
+                    set_operation(&mut row, native_operation(item));
+                    out.features.push(row);
+                    return;
+                }
                 _ => {}
             }
         }

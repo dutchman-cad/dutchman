@@ -279,6 +279,7 @@ fn growth_of(feature: &Value) -> Growth {
     if feature.get("suppressed").and_then(Value::as_bool) == Some(true)
         || unchanged_geometry(feature)
         || construction_only(feature)
+        || is_occurrence_item(feature)
     {
         return Growth::Inert;
     }
@@ -6946,12 +6947,23 @@ fn is_assembly_feature(feature: &Value) -> bool {
         Some("insert_component" | "component_transfer" | "assembly_joint") => true,
         // cadmpeg retains unresolved As-built joints as native operations with a stable
         // source tag. Display names may be edited and must never identify an operation.
-        Some("native") => matches!(
-            feature.get("source_tag").and_then(Value::as_str),
-            Some("As-built" | "As-built Joint")
-        ),
+        Some("native") => {
+            matches!(
+                feature.get("source_tag").and_then(Value::as_str),
+                Some("As-built" | "As-built Joint")
+            ) || is_occurrence_item(feature)
+        }
         _ => false,
     }
+}
+
+/// A native timeline item that works on component occurrences only, as cadmpeg names it.
+fn is_occurrence_item(feature: &Value) -> bool {
+    operation_kind(feature) == Some("native")
+        && operation(feature)
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(dutchman_core::is_native_occurrence_item)
 }
 
 /// The tagged operation enum, looking through the definition wrapper.
@@ -8809,6 +8821,25 @@ mod tests {
         let statuses: Vec<_> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses, [FeatureStatus::NotNeeded; 3]);
         assert_eq!(mapping.features[1].kind, "insert_component");
+    }
+
+    #[test]
+    fn a_grounding_or_moved_occurrence_changes_no_shape() {
+        // A row as the neutral history keeps it, with the reason a refused one carries.
+        let row = |kind: &str| {
+            json!({"definition": {"kind": "operation", "value": {"kind": "native", "value": {
+                "kind": kind, "parameters": {}, "projection_reason": "not mapped"}}}})
+        };
+        for kind in ["f3d:Ground", "f3d:CutPaste"] {
+            assert_eq!(
+                shapeless(&row(kind)),
+                Some((FeatureStatus::NotNeeded, "changes no shape")),
+                "{kind}"
+            );
+        }
+        for kind in ["f3d:CutPasteBodies", "other:Ground"] {
+            assert_eq!(shapeless(&row(kind)), None, "{kind}");
+        }
     }
 
     #[test]

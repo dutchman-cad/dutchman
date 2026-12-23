@@ -1642,6 +1642,11 @@ topology their stored states share. Neither a name, nor timeline order, nor a si
 A step after a sketch is compared with the last stored state before that sketch, so it isn't
 credited with bodies that were already there.
 
+A grounding, a motion link, a geometric relationship, and a cut or copy of a component change
+no body's shape. Dutchman reports such a step as not needed, and it doesn't count it between two
+stored states, so the difference can still belong to the one step that builds something there.
+A cut or copy of bodies is a different kind of step and is not treated this way.
+
 A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
 several times. Every face of the one body it made must then lie exactly where the step's own
 position puts it. A cone that ends in a point states no direction this way and isn't given to
@@ -1651,7 +1656,9 @@ When a step of that timeline changes a part's body but can't be given to the par
 history stops at that step and the report names it with the reason. The steps before it stay.
 
 Every other step gets a row in the report with its reason: no stored state shows what it
-changes, it changes bodies of several parts, or its part sits elsewhere. Rebuilt and named
+changes, it changes bodies of several parts, or its part sits elsewhere. Where the step belongs
+to a component that holds no body in the finished design, the reason says that too: its bodies
+may have been removed or moved, and nothing stored shows which. Rebuilt and named
 rows add up to the source's steps; placements and joints are stated with the assembly.
 
 Open circular blend edges can match a complete measured partition on one rebuilt
