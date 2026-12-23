@@ -719,6 +719,36 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn unread_picks_beside_a_stated_frame_do_not_move_or_refuse_a_datum() {
+        let xyz = |x: f64, y: f64, z: f64| json!({"x":x,"y":y,"z":z});
+        let frame = json!({"origin":xyz(1.0, 2.0, 3.0),"x_axis":xyz(1.0, 0.0, 0.0),
+            "y_axis":xyz(0.0, 1.0, 0.0),"z_axis":xyz(0.0, 0.0, 1.0)});
+        for (element, resolved, kind) in [
+            ("plane", plane(), "datum_plane"),
+            ("frame", frame, "datum_frame"),
+        ] {
+            let mut wire = feature(element, resolved);
+            wire["definition"]["operation"]["value"]["element"]["value"]["inputs"] = json!([
+                {"reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                    "picks":{"kind":"unread"}}}}
+            ]);
+            wire["definition"]["operation"]["value"]["native_options"] = json!({
+                "creo:schema_class":{"kind":"integer","value":{"kind":"literal","value":923}}
+            });
+            assert_eq!(project(&wire).unwrap()["kind"], kind);
+            wire.pointer_mut("/definition/operation/value/element/value")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("resolved");
+            assert_eq!(
+                project(&wire).unwrap_err(),
+                "its construction picks were not read"
+            );
+        }
+    }
+
+    #[test]
     fn an_unresolved_datum_is_declined() {
         let mut wire = feature("plane", plane());
         wire.pointer_mut("/definition/operation/value/element/value")
