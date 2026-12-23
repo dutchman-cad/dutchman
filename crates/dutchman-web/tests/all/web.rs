@@ -885,7 +885,7 @@ async fn designs_are_also_saved_in_the_output_folder() {
         ..Config::default()
     });
     let (_, _, page) = send(&app, get("/")).await;
-    assert!(text(&page).contains("also saved in the server's output folder"));
+    assert!(text(&page).contains("also saved in the server&#39;s output folder"));
 
     let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
     let mut saved = Vec::new();
