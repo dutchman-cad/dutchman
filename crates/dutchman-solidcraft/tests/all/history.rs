@@ -16298,24 +16298,18 @@ fn attached_plates_refuse_unproven_nonrectangular_base_picks() {
 fn attached_plates_name_base_profiles_that_cannot_be_proven() {
     let _integration_test = crate::parallel_test();
     const PERIMETER: &str = "one closed, non-crossing base perimeter with distinct straight edges";
-    for (points, reason) in [
-        // Crossing perimeter. Its curves don't settle the base's holes either, so with nothing
-        // to check the result the base is cut too, and its reason is the one shown.
-        (
-            vec![[0.0, 0.0], [30.0, 30.0], [0.0, 30.0], [30.0, 0.0]],
-            "its sketch doesn't say which of its loops are holes",
-        ),
+    for points in [
+        // Crossing perimeter. Its two triangles lie beside each other, so the base holds no
+        // hole and stays; the plate is what stops.
+        vec![[0.0, 0.0], [30.0, 30.0], [0.0, 30.0], [30.0, 0.0]],
         // Two consecutive collinear sides would merge in SolidCraft.
-        (
-            vec![
-                [0.0, 0.0],
-                [15.0, 0.0],
-                [30.0, 0.0],
-                [30.0, 30.0],
-                [0.0, 30.0],
-            ],
-            PERIMETER,
-        ),
+        vec![
+            [0.0, 0.0],
+            [15.0, 0.0],
+            [30.0, 0.0],
+            [30.0, 30.0],
+            [0.0, 30.0],
+        ],
     ] {
         let model = polygon_attached_plate(&points, 0, true);
         let (_, report) = convert(
@@ -16323,7 +16317,7 @@ fn attached_plates_name_base_profiles_that_cannot_be_proven() {
             &SolidCraftWriter::new().verification(Verification::Off),
         );
         assert!(
-            history_line(&report).contains(reason),
+            history_line(&report).contains(PERIMETER),
             "{}",
             history_line(&report)
         );
