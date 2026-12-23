@@ -224,6 +224,19 @@ fn residuals(sketch: &Sketch, constraint: &Value, v: &[f64]) -> Option<Vec<f64>>
                 to[1] - (from[0] * sin + from[1] * cos) - offset[1],
             ]
         }
+        "symmetric" => {
+            let Shape::Line(x, y) = sketch.shape(index(constraint, "l")?)? else {
+                return None;
+            };
+            let d = sub(point(v, y), point(v, x));
+            let (first, second) = (point(v, p()?), point(v, q()?));
+            let middle = [(first[0] + second[0]) / 2.0, (first[1] + second[1]) / 2.0];
+            let length = norm(d).max(1e-12);
+            vec![
+                cross(d, sub(middle, point(v, x))) / length,
+                dot(d, sub(second, first)) / length,
+            ]
+        }
         "point_circle_distance" => {
             let shape = sketch.shape(index(constraint, "c")?)?;
             vec![norm(sub(point(v, p()?), point(v, centre(shape)?))) - radius(shape, v)?]

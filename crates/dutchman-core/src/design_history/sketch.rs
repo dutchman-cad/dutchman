@@ -2271,6 +2271,11 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
             curve.and_then(kind) == Some("line")
         };
         let stated = || -> Option<Value> { Some(match kind(relation)? {
+            // A mirror about a default plane names model geometry the writer can still state.
+            "symmetric" if mirror_axis(v).is_some()
+                && ["a", "b"].iter().all(|key| v.get(*key).and_then(kind) == Some("entity")) =>
+                json!({"kind":"symmetric", "first":locus("a")?, "second":locus("b")?,
+                    "axis":mirror_axis(v)?}),
             _ if outside_operand(v).is_some() => {
                 let relation = match text(v, "kind").filter(|_| kind(relation) == Some("native")) {
                     Some(native) => native,
@@ -2626,6 +2631,30 @@ fn outside_operand(relation: &Value) -> Option<&'static str> {
             _ => "geometry outside the sketch",
         },
     )
+}
+
+/// The line a symmetric relation mirrors about, where the writer can state it: a line of the
+/// sketch, one of the sketch's own axes, or a default plane.
+fn mirror_axis(relation: &Value) -> Option<Value> {
+    let about = relation.get("about")?;
+    let (form, name) = match kind(about)? {
+        // A line of the sketch is named by its id alone.
+        "entity" => return payload(about).as_str().map(|line| json!(line)),
+        "frame" => ("sketch_axis", payload(about).as_str()?),
+        "model" => {
+            let target = about.pointer("/value/picks/value/0/target")?;
+            if kind(target) != Some("principal") || payload(target).get("container").is_some() {
+                return None;
+            }
+            ("principal", text(payload(target), "entity")?)
+        }
+        _ => return None,
+    };
+    let stated = match form {
+        "sketch_axis" => matches!(name, "x_axis" | "y_axis"),
+        _ => matches!(name, "xy_plane" | "xz_plane" | "yz_plane"),
+    };
+    stated.then(|| json!({"kind":form, "value":name}))
 }
 
 /// A sketch pattern the writer can state: a full turn, or equal steps along one line, with a
@@ -3047,6 +3076,45 @@ mod curve_tests {
             relate(json!({"kind":"offset","value":{"pairs":[["a","b"]],
                 "distance":{"kind":"parameter","value":"missing"}}}))["native_kind"],
             "dimension with unresolved parameter"
+        );
+    }
+
+    #[test]
+    fn mirrors_about_a_line_a_sketch_axis_or_a_default_plane_are_stated() {
+        let principal = |name: &str| {
+            json!({"kind":"model","value":{"at":{"kind":"input"},"picks":{"kind":"named",
+                "value":[{"target":{"kind":"principal","value":{"entity":name}}}]}}})
+        };
+        let mirrored = |about: Value| {
+            relate(json!({"kind":"symmetric","value":{"a":entity_operand("p"),
+                "b":entity_operand("q"),"about":about}}))
+        };
+        for (about, axis) in [
+            (entity_operand("rail"), json!("rail")),
+            (
+                json!({"kind":"frame","value":"y_axis"}),
+                json!({"kind":"sketch_axis","value":"y_axis"}),
+            ),
+            (
+                principal("yz_plane"),
+                json!({"kind":"principal","value":"yz_plane"}),
+            ),
+        ] {
+            assert_eq!(
+                mirrored(about),
+                json!({"kind":"symmetric","first":{"kind":"entity","value":"p"},
+                    "second":{"kind":"entity","value":"q"},"axis":axis})
+            );
+        }
+        let elsewhere = json!({"kind":"model","value":{"at":{"kind":"input"},"picks":{
+            "kind":"named","value":[{"target":{"kind":"sketch_entity","value":"x"}}]}}});
+        assert_eq!(
+            mirrored(elsewhere)["native_kind"],
+            "symmetric to an entity of another sketch"
+        );
+        assert_eq!(
+            mirrored(json!({"kind":"frame","value":"origin"}))["native_kind"],
+            "symmetric"
         );
     }
 

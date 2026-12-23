@@ -58,7 +58,6 @@ pub(crate) fn map(
                         report.push(Severity::Info, label, note);
                     }
                     if let Some(fields) = constraint.as_object_mut() {
-                        fields.insert("id".to_owned(), json!(format!("k{}", out.len() + 1)));
                         if driven {
                             fields.insert("driven".to_owned(), json!(true));
                         }
@@ -84,6 +83,12 @@ pub(crate) fn map(
                     dropped.entry(kind).or_default().push(name);
                 }
             }
+        }
+    }
+    let mut out = unheld_mirrors(out);
+    for (index, constraint) in out.iter_mut().enumerate() {
+        if let Some(fields) = constraint.as_object_mut() {
+            fields.insert("id".to_owned(), json!(format!("k{}", index + 1)));
         }
     }
     if !dropped.is_empty() {
@@ -158,6 +163,14 @@ fn listed_labels(names: &[String]) -> String {
 struct Mapper<'a, 'model> {
     ctx: &'a Context<'model>,
     builder: &'a mut Builder,
+}
+
+/// What holds one entity as the mirror image of another.
+struct Mirrored {
+    /// Each point and its image.
+    points: Vec<(usize, usize)>,
+    /// The two circles, whose radii must be held equal too.
+    circles: Option<(usize, usize)>,
 }
 
 impl Mapper<'_, '_> {
@@ -290,17 +303,7 @@ impl Mapper<'_, '_> {
                 }
                 _ => None,
             },
-            "symmetric" => {
-                let p = self.point(field("first"));
-                let q = self.point(field("second"));
-                let l = self.curve(field("axis"), &["line"]);
-                match (p, q, l) {
-                    (Some(p), Some(q), Some(l)) => Some(vec![
-                        json!({"type": "symmetric", "p": p, "q": q, "l": l.index}),
-                    ]),
-                    _ => None,
-                }
-            }
+            "symmetric" => self.symmetric(definition),
             "distance_loci" | "horizontal_distance" | "vertical_distance" => {
                 self.loci_distance(kind, definition)
             }
@@ -329,6 +332,7 @@ impl Mapper<'_, '_> {
                 "group" => "SolidCraft has no source construction handle constraint",
                 "native" if definition.get("outside").is_some() =>
                     "SolidCraft holds no link from this sketch to that geometry",
+                "symmetric" => "its pair does not mirror in the solved sketch about a sketch line, or about a default plane seen edge-on",
                 "distance_loci" => "its operands or value cannot be expressed; a distance to a circle or arc must match the solved gap and needs SolidCraft 0.60.0 or newer",
                 "native" if matches!(definition.get("native_kind").and_then(Value::as_str),
                     Some("angle_difference" | "scalar_equality")) =>
@@ -686,6 +690,154 @@ impl Mapper<'_, '_> {
             }
         }
         Some(unique(out))
+    }
+
+    /// The line a mirror is about: two points of it in the sketch, and the sketch curve when
+    /// it is one.
+    fn mirror_line(&self, axis: &Value) -> Option<([P2; 2], Option<&Curve>)> {
+        // A sketch line is named by its id alone.
+        if axis.is_string() {
+            let line = self.curve(axis, &["line"])?;
+            let ends = [self.position(line.start?)?, self.position(line.end?)?];
+            return Some((ends, Some(line)));
+        }
+        let name = axis.get("value")?;
+        match axis.get("kind")?.as_str()? {
+            "sketch_axis" => {
+                let [u, v] = match name.as_str()? {
+                    "x_axis" => [1.0, 0.0],
+                    "y_axis" => [0.0, 1.0],
+                    _ => return None,
+                };
+                Some(([[u, v], [2.0 * u, 2.0 * v]], None))
+            }
+            // A default plane shows as a line where its normal lies in the sketch plane.
+            "principal" => {
+                let across = match name.as_str()? {
+                    "yz_plane" => 0,
+                    "xz_plane" => 1,
+                    "xy_plane" => 2,
+                    _ => return None,
+                };
+                let [origin, x, y] = self.builder.frame?;
+                let (o, u, v) = (*origin.get(across)?, *x.get(across)?, *y.get(across)?);
+                if (u * u + v * v - 1.0).abs() > 1e-9 {
+                    return None;
+                }
+                let foot = [-o * u, -o * v];
+                let at = |along: f64| [foot[0] - along * v, foot[1] + along * u];
+                Some(([at(1.0), at(2.0)], None))
+            }
+            _ => None,
+        }
+    }
+
+    /// What holds `first` as the mirror image of `second` in the line through `ends`, where the
+    /// solved sketch shows it.
+    fn mirrored_points(&self, first: &Value, second: &Value, ends: [P2; 2]) -> Option<Mirrored> {
+        let mirrors = |p: usize, q: usize| {
+            let (at, to) = (self.position(p)?, self.position(q)?);
+            Some(distance(reflect(at, ends)?, to) <= super::sketch::COINCIDENT)
+        };
+        let all =
+            |pairs: &[(usize, usize)]| pairs.iter().all(|&(p, q)| mirrors(p, q) == Some(true));
+        let mut circles = None;
+        let points = match (self.point(first), self.point(second)) {
+            (Some(p), Some(q)) => vec![(p, q)],
+            (None, None) => {
+                let whole = |locus: &Value| {
+                    if locus.get("kind")?.as_str()? != "entity" {
+                        return None;
+                    }
+                    self.curve(locus.get("value")?, &["line", "circle", "arc"])
+                };
+                let (a, b) = (whole(first)?, whole(second)?);
+                match (a.kind, b.kind) {
+                    ("line", "line") => {
+                        let straight = vec![(a.start?, b.start?), (a.end?, b.end?)];
+                        let turned = vec![(a.start?, b.end?), (a.end?, b.start?)];
+                        if all(&straight) {
+                            straight
+                        } else {
+                            turned
+                        }
+                    }
+                    ("circle", "circle") => {
+                        let radius = |c: &Curve| number(self.builder_curve(c.index)?.get("r"));
+                        if (radius(a)? - radius(b)?).abs() > super::sketch::COINCIDENT {
+                            return None;
+                        }
+                        circles = Some((a.index, b.index));
+                        vec![(a.center?, b.center?)]
+                    }
+                    ("arc", "arc") => {
+                        // Both run counterclockwise as written, so a mirror swaps their ends.
+                        let end = |c: &Curve, key: &str| {
+                            usize::try_from(self.builder_curve(c.index)?.get(key)?.as_u64()?).ok()
+                        };
+                        vec![
+                            (a.center?, b.center?),
+                            (end(a, "a")?, end(b, "b")?),
+                            (end(a, "b")?, end(b, "a")?),
+                        ]
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        all(&points).then_some(Mirrored { points, circles })
+    }
+
+    /// Two points, lines, circles or arcs mirrored about a line, written only where the solved
+    /// sketch shows the mirror.
+    fn symmetric(&mut self, definition: &Value) -> Option<Vec<Value>> {
+        let (ends, line) = self.mirror_line(definition.get("axis")?)?;
+        let line = line.map(|line| (line.index, line.start, line.end));
+        let mirrored =
+            self.mirrored_points(definition.get("first")?, definition.get("second")?, ends)?;
+        let (l, start, end) = match line {
+            Some(line) => line,
+            None => (self.axis(ends)?, None, None),
+        };
+        let mut out = Vec::new();
+        if let Some((a, b)) = mirrored.circles.filter(|(a, b)| a != b) {
+            out.push(json!({"type": "equal", "a": a, "b": b, "mirrored": true}));
+        }
+        for (p, q) in mirrored.points {
+            if p != q {
+                out.push(json!({"type": "symmetric", "p": p, "q": q, "l": l}));
+            } else if start != Some(p) && end != Some(p) {
+                // One point that is its own image stays on the line.
+                out.push(json!({"type": "point_on_curve", "p": p, "c": l, "mirrored": true}));
+            }
+        }
+        Some(out)
+    }
+
+    /// The fixed construction line through `ends`, drawn once.
+    fn axis(&mut self, ends: [P2; 2]) -> Option<usize> {
+        let [from, to] = ends;
+        let drawn = self.builder.axes.iter().copied().find(|&index| {
+            let Some(row) = self.builder_curve(index) else {
+                return false;
+            };
+            ["a", "b"].iter().zip([from, to]).all(|(key, at)| {
+                row.get(*key)
+                    .and_then(Value::as_u64)
+                    .and_then(|p| self.position(usize::try_from(p).ok()?))
+                    .is_some_and(|p| distance(p, at) <= super::sketch::COINCIDENT)
+            })
+        });
+        if drawn.is_some() {
+            return drawn;
+        }
+        let a = self.builder.own_point(from);
+        let b = self.builder.own_point(to);
+        let line = self.carrier(a, b)?;
+        self.builder.fix_curve(line)?;
+        self.builder.axes.push(line);
+        Some(line)
     }
 
     /// The center point and radius of the circle or arc the source entity `id` became.
@@ -1759,6 +1911,99 @@ impl Mapper<'_, '_> {
     fn builder_curve(&self, index: usize) -> Option<&Value> {
         self.builder.curve_json(index)
     }
+}
+
+/// The image of `p` in the line through `ends`.
+fn reflect(p: P2, ends: [P2; 2]) -> Option<P2> {
+    let [a, b] = ends;
+    let along = [b[0] - a[0], b[1] - a[1]];
+    let square = along[0] * along[0] + along[1] * along[1];
+    (square > 0.0).then(|| {
+        let t = ((p[0] - a[0]) * along[0] + (p[1] - a[1]) * along[1]) / square;
+        [
+            2.0 * (a[0] + along[0] * t) - p[0],
+            2.0 * (a[1] + along[1] * t) - p[1],
+        ]
+    })
+}
+
+/// The indices a constraint row holds under `first` and `second`, in ascending order.
+fn held_pair(row: &Value, first: &str, second: &str) -> Option<(u64, u64)> {
+    let a = row.get(first)?.as_u64()?;
+    let b = row.get(second)?.as_u64()?;
+    Some((a.min(b), a.max(b)))
+}
+
+/// Leaves out what a mirror would constrain a second time. A pair that a pattern holds needs no
+/// mirror, a pair made coincident is one point on the line, and two mirrors may name one pair.
+/// The `mirrored` mark is taken off the rows that stay.
+fn unheld_mirrors(rows: Vec<Value>) -> Vec<Value> {
+    let kind = |row: &Value| row.get("type").and_then(Value::as_str).map(str::to_owned);
+    let (mut patterned, mut joined, mut sized, mut lying) = (
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
+    for row in &rows {
+        if row.get("mirrored").is_some() {
+            continue;
+        }
+        match kind(row).as_deref() {
+            Some("pattern_point") => patterned.extend(held_pair(row, "p", "q")),
+            Some("coincident") => joined.extend(held_pair(row, "p", "q")),
+            Some("equal" | "pattern_radius") => sized.extend(held_pair(row, "a", "b")),
+            Some("point_on_curve") => {
+                lying.extend(
+                    row.get("p")
+                        .and_then(Value::as_u64)
+                        .zip(row.get("c").and_then(Value::as_u64)),
+                );
+            }
+            _ => {}
+        }
+    }
+    let mut mirrored = BTreeSet::new();
+    let mut out = Vec::new();
+    for mut row in rows {
+        let marked = row
+            .as_object_mut()
+            .and_then(|fields| fields.remove("mirrored"))
+            .is_some();
+        let keep = match kind(&row).as_deref() {
+            Some("symmetric") => {
+                let line = row.get("l").and_then(Value::as_u64);
+                match (held_pair(&row, "p", "q"), line) {
+                    (Some(pair), Some(line)) => {
+                        if patterned.contains(&pair) || !mirrored.insert((pair, line)) {
+                            false
+                        } else if joined.contains(&pair) {
+                            if lying.insert((pair.0, line)) {
+                                out.push(json!({"type": "point_on_curve", "p": pair.0, "c": line}));
+                            }
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    _ => true,
+                }
+            }
+            Some("equal") if marked => {
+                held_pair(&row, "a", "b").is_some_and(|pair| sized.insert(pair))
+            }
+            Some("point_on_curve") if marked => row
+                .get("p")
+                .and_then(Value::as_u64)
+                .zip(row.get("c").and_then(Value::as_u64))
+                .is_some_and(|on| lying.insert(on)),
+            _ => true,
+        };
+        if keep {
+            out.push(row);
+        }
+    }
+    out
 }
 
 /// Rows that name an end of a curve beside the curve itself would hold that point twice.
@@ -2943,5 +3188,132 @@ mod tests {
         // The conic's end and the line's end are one point already.
         assert!(report.losses().is_empty(), "{:?}", report.losses());
         assert!(out.is_empty(), "{out:?}");
+    }
+
+    fn mirrored(a: &str, b: &str, axis: Value) -> Value {
+        json!({"kind":"symmetric","first":locus("entity",a),"second":locus("entity",b),
+            "axis":axis})
+    }
+
+    fn about_line() -> Value {
+        json!("mirror")
+    }
+
+    #[test]
+    fn mirrored_points_lines_circles_and_arcs_are_held_about_their_line() {
+        let quarter = |key: &str, u: f64, start: f64| {
+            entity(
+                key,
+                json!({"kind":"arc","center":{"u":u,"v":10.0},"radius":1.0,
+                    "start_angle":start,"end_angle":start + std::f64::consts::FRAC_PI_2}),
+            )
+        };
+        let shapes = [
+            line("mirror", [0.0, -5.0], [0.0, 20.0]),
+            dot("p", -2.0, 1.0),
+            dot("q", 2.0, 1.0),
+            line("a", [-3.0, 2.0], [-4.0, 3.0]),
+            line("b", [4.0, 3.0], [3.0, 2.0]),
+            circle("c", -8.0, 0.0, 1.0),
+            circle("d", 8.0, 0.0, 1.0),
+            quarter("e", -5.0, 0.0),
+            quarter("f", 5.0, std::f64::consts::FRAC_PI_2),
+            dot("low", 2.0, 0.5),
+            circle("wide", 8.0, 0.0, 2.0),
+            line("long", [4.0, 3.0], [2.0, 1.0]),
+        ];
+        for (a, b, written) in [
+            ("p", "q", vec!["symmetric"]),
+            ("a", "b", vec!["symmetric", "symmetric"]),
+            ("c", "d", vec!["equal", "symmetric"]),
+            ("e", "f", vec!["symmetric", "symmetric", "symmetric"]),
+        ] {
+            let (out, report) = run_on(&shapes, vec![mirrored(a, b, about_line())], 0.0, "0.60.0");
+            assert!(report.losses().is_empty(), "{a} {b} {:?}", report.losses());
+            assert_eq!(types(&out), written, "{a} {b}");
+            assert!(out.iter().all(|row| row.get("mirrored").is_none()));
+        }
+        for (a, b) in [("p", "low"), ("c", "wide"), ("a", "long"), ("p", "c")] {
+            let (out, report) = run_on(&shapes, vec![mirrored(a, b, about_line())], 0.0, "0.60.0");
+            assert!(out.is_empty(), "{a} {b} {out:?}");
+            assert_eq!(report.losses().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_pair_another_relation_holds_is_not_mirrored_twice() {
+        let shapes = [
+            line("mirror", [0.0, -5.0], [0.0, 5.0]),
+            dot("p", -2.0, 1.0),
+            dot("q", 2.0, 1.0),
+            line("left", [-3.0, 3.0], [0.0, 3.0]),
+            line("right", [0.0, 3.0], [3.0, 3.0]),
+        ];
+        let once = mirrored("p", "q", about_line());
+        let back = mirrored("q", "p", about_line());
+        let (out, _) = run_on(&shapes, vec![once, back], 0.0, "0.60.0");
+        assert_eq!(types(&out), ["symmetric"]);
+        assert_eq!(out[0]["id"], "k1");
+        // Mirrored lines that meet on the line share one point, which stays on it.
+        let halves = mirrored("left", "right", about_line());
+        let (out, report) = run_on(&shapes, vec![halves], 0.0, "0.60.0");
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(types(&out), ["symmetric", "point_on_curve"]);
+        let held = [
+            json!({"type":"coincident","p":1,"q":2}),
+            json!({"type":"symmetric","p":2,"q":1,"l":0}),
+            json!({"type":"pattern_point","p":3,"q":4}),
+            json!({"type":"symmetric","p":4,"q":3,"l":0}),
+        ];
+        assert_eq!(
+            types(&unheld_mirrors(held.to_vec())),
+            ["coincident", "point_on_curve", "pattern_point"]
+        );
+    }
+
+    /// The relations `rows` in a sketch whose x runs along the model's x, three units behind
+    /// the plane x = 0.
+    fn run_on_plane(shapes: &[Value], rows: &[Value]) -> (Vec<Value>, Report, Builder) {
+        let rows: Vec<Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, definition)| {
+                json!({"id": format!("f3d:model:sketch-constraint#{i}"), "sketch": SKETCH,
+                       "definition": definition})
+            })
+            .collect();
+        let model = json!({"sketch_constraints": rows});
+        let ctx = Context::testing(&model);
+        let mut builder = Builder::on_plane([[-3.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        let mut report = Report::default();
+        for e in shapes {
+            builder.entity(e, &mut report).unwrap();
+        }
+        let out = map(SKETCH, "sketch", &ctx, &mut builder, &mut report);
+        (out, report, builder)
+    }
+
+    #[test]
+    fn a_default_plane_seen_edge_on_becomes_one_fixed_line() {
+        let shapes = [
+            dot("p", 1.0, 1.0),
+            dot("q", 5.0, 1.0),
+            dot("r", 1.0, 2.0),
+            dot("s", 5.0, 2.0),
+        ];
+        let right = json!({"kind":"principal","value":"yz_plane"});
+        let rows = [mirrored("p", "q", right.clone()), mirrored("r", "s", right)];
+        let (out, report, builder) = run_on_plane(&shapes, &rows);
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(types(&out), ["symmetric", "symmetric"]);
+        assert_eq!(out[0]["l"], out[1]["l"]);
+        assert_eq!(builder.axes.len(), 1);
+        assert_eq!(builder.curve_count(), 1);
+
+        // The plane z = 0 is the sketch's own, so it shows as no line.
+        let level = mirrored("p", "q", json!({"kind":"principal","value":"xy_plane"}));
+        let (out, report, _) = run_on_plane(&shapes, &[level]);
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(report.losses().len(), 1);
     }
 }
