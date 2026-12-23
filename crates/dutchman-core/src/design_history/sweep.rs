@@ -37,7 +37,13 @@ pub(super) fn project(
     };
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
-    let mut normalized = operation.clone();
+    // A target list this reader maps is written as it is. One it refuses can still name every
+    // input body, which needs no list; without that proof the reader keeps its own reason.
+    let mut normalized = match operation.pointer("/output/boolean/targets").map(targets) {
+        Some(Err(_)) => super::ops::unscoped_operation(operation, feature, plan)
+            .unwrap_or_else(|_| operation.clone()),
+        _ => operation.clone(),
+    };
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
             .pointer("/section/picks/kind")

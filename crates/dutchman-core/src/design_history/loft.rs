@@ -46,7 +46,8 @@ pub(super) fn project(
             .ok_or("a loft has no timeline position")?,
         input_after: plan.input_after(feature),
     };
-    let row = normalize(operation, &selections)?;
+    let unscoped = super::ops::unscoped_operation(operation, feature, plan)?;
+    let row = normalize(&unscoped, &selections)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }

@@ -799,8 +799,10 @@ earlier stored feature result are refused. This uses the existing feature status
 fields; no report fields change.
 
 Explicit sweep targets can name input bodies or all bodies. Named input bodies use the same
-body-name resolution as extrudes on supported targets. Other selections keep a reason
-that names the unsupported form, such as `its sweep target selection rule is not supported yet`. No report fields change.
+body-name resolution as extrudes on supported targets. A selection in another form is also
+accepted when it is proven to name every input body of a solid sweep. Other selections keep a
+reason that names the unsupported form, such as
+`its sweep target selection rule is not supported yet`. No report fields change.
 
 For a blocked sweep, `history.features[].reason` names the unsupported option, such as
 `sweeps with round corner transitions are not mapped yet` or

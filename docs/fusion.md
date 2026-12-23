@@ -1256,10 +1256,11 @@ member qualifier is omitted. Stored stream paths remain part of the identity, an
 ambiguous references remain unsupported. Native region text on named sketch picks
 is retained for the profile mapper. Sketch points do not partition trimmed regions.
 
-Design-history extrusions with explicit Boolean body targets can use the complete input
-body set when a unique stored input topology proves that set. A selection of only some
-input bodies is not supported yet. Symmetric amounts still require a stated total or
-per-side measure; an unstated measure is not guessed.
+Design-history extrusions, and solid revolves, lofts, and sweeps, with explicit Boolean body
+targets can use the complete input body set when a unique stored input topology proves that
+set. A selection of only some input bodies is not supported yet, except on a sweep whose
+targets are resolved without a native selection record. Symmetric amounts still require a
+stated total or per-side measure; an unstated measure is not guessed.
 
 Design-history projection indexes stored evaluations once per projection and resolves states
 only when needed for input topology or body bindings. Tool evaluations whose result is not

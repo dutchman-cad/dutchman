@@ -635,6 +635,38 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+/// The operation of a revolve, loft, or sweep without the target list of its Boolean, once the
+/// list is proven to name every input body. Any other target form stays for the operation's own
+/// reader. So does the list of a surface result: the written surface step is a body of its own,
+/// so without its list the Boolean would be lost.
+pub(super) fn unscoped_operation(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
+    let mut unscoped = operation.clone();
+    let boolean = operation.pointer("/output/boolean");
+    if operation.pointer("/output/body").and_then(kind) != Some("solid")
+        || boolean.and_then(kind) != Some("apply")
+    {
+        return Ok(unscoped);
+    }
+    let Some(targets) = boolean.and_then(|boolean| boolean.get("targets")) else {
+        return Ok(unscoped);
+    };
+    if targets.get("picks").and_then(kind) != Some("named") {
+        return Ok(unscoped);
+    }
+    all_input_bodies(targets, feature, plan)?;
+    if let Some(fields) = unscoped
+        .pointer_mut("/output/boolean")
+        .and_then(Value::as_object_mut)
+    {
+        fields.remove("targets");
+    }
+    Ok(unscoped)
+}
+
 // Keep proof collection and its sole reader on the same exact output contract.
 pub(super) fn reads_join_proof(output: &Value) -> bool {
     output
@@ -1385,7 +1417,9 @@ fn revolve(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
-    row.insert("op".to_owned(), json!(required_op(output)?));
+    let unscoped = unscoped_operation(operation, feature, plan)?;
+    let op = required_op(unscoped.get("output").unwrap_or(&Value::Null))?;
+    row.insert("op".to_owned(), json!(op));
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
 
@@ -3231,6 +3265,107 @@ mod sheet_output_tests {
 #[cfg(test)]
 mod boolean_target_tests {
     use super::*;
+
+    // Fails without `unscoped_operation`: each reader then refuses the complete list as well.
+    #[test]
+    fn revolve_loft_and_sweep_readers_accept_named_targets_only_for_every_input_body() {
+        use super::super::tests::{feature_id, sketch_id, square_sketch, whole_sketch};
+        let mut section = whole_sketch(1);
+        section["kind"] = json!("profile");
+        let mut second = whole_sketch(2);
+        second["kind"] = json!("profile");
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"cut"},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"feature_result","value":feature_id(1)},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[1]}},
+                "resolved":[{"kind":"body","value":"test:geometry:body#1"}]}]}}}});
+        let operations = [
+            (
+                "revolve",
+                "/value/op",
+                json!({"profile":whole_sketch(1),"output":output,
+                    "axis":{"inputs":[],"after":[],"resolved_in":{},"resolved":{
+                        "origin":{"x":0.0,"y":0.0,"z":0.0},"direction":{"x":0.0,"y":1.0,"z":0.0}}}}),
+            ),
+            (
+                "loft",
+                "/value/op",
+                json!({"sections":[{"form":section},{"form":second}],"cross":[],"guides":[],
+                    "shape":{},"output":output,"native_options":{},"source_settings":{}}),
+            ),
+            (
+                "sweep",
+                "/value/shape/op",
+                json!({"section":section,"path":whole_sketch(2),"controls":{},"guides":[],
+                    "limits":{},"output":output,"native_options":{},"source_settings":{}}),
+            ),
+        ];
+        let (first, mut entities) = square_sketch(1, 1);
+        let (other, more) = square_sketch(2, 2);
+        entities.extend(more);
+        for (family, op, operation) in &operations {
+            let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                    {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)},
+                    {"kind":"feature","value":feature_id(3)}]}}],
+                "features":[
+                    {"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                    {"id":feature_id(2),"definition":{"operation":{"kind":"sketch","value":sketch_id(2)}}},
+                    {"id":feature_id(3),"definition":{"operation":{"kind":family,"value":operation}}}],
+                "sketches":[first,other],"sketch_entities":entities});
+            let feature = feature_id(3);
+            let read = |operation: &Value, bodies: Value| {
+                let mut plan = Plan::new(&design).unwrap();
+                plan.input_topologies =
+                    vec![json!({"id":"input","input_of":feature,"bodies":bodies})];
+                let sketches = Sketches::new(&design);
+                let none = Value::Null;
+                let binder = Binder::new(&none);
+                match *family {
+                    "revolve" => revolve(operation, &feature, &plan, &sketches, &binder),
+                    "loft" => {
+                        super::super::loft::project(operation, &feature, &plan, &sketches, &binder)
+                    }
+                    _ => {
+                        super::super::sweep::project(operation, &feature, &plan, &sketches, &binder)
+                    }
+                }
+            };
+            let (row, _) = read(operation, json!(["test:geometry:body#1"]))
+                .unwrap_or_else(|reason| panic!("{family}: {reason}"));
+            assert_eq!(row.pointer(op), Some(&json!("cut")), "{family}: {row}");
+            assert_eq!(row.pointer("/value/targets"), None, "{family}: {row}");
+
+            let some = json!(["test:geometry:body#1", "test:geometry:body#2"]);
+            let reason = read(operation, some).unwrap_err();
+            let expected = if *family == "sweep" {
+                "its sweep target pick qualifiers are not supported yet"
+            } else {
+                "a Boolean targeting only some input bodies is not supported yet"
+            };
+            assert_eq!(reason, expected, "{family}");
+
+            // The written surface step makes its own body, so its Boolean must not disappear.
+            let mut surface = operation.clone();
+            surface["output"]["body"] = json!({"kind":"sheet"});
+            let reason = read(&surface, json!(["test:geometry:body#1"])).unwrap_err();
+            assert!(reason.contains("target"), "{family}: {reason}");
+
+            // A sweep list its own reader maps stays an explicit list.
+            if *family == "sweep" {
+                let mut explicit = operation.clone();
+                explicit["output"]["boolean"]["targets"]["picks"]["value"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("native");
+                let (row, _) = read(&explicit, json!(["test:geometry:body#1"])).unwrap();
+                assert_eq!(
+                    row.pointer("/value/targets"),
+                    Some(&json!({"kind":"bodies","value":["test:geometry:body#1"]}))
+                );
+            }
+        }
+    }
 
     #[test]
     fn all_targets_apply_to_one_or_two_input_bodies() {
