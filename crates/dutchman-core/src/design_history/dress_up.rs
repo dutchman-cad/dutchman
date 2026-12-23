@@ -138,6 +138,11 @@ pub(super) fn project(
             }
             let angle = binder.number(payload(angle))?;
             let neutral = op.get("neutral").ok_or("its neutral plane is not given")?;
+            if neutral.get("datum").is_some() {
+                let row = super::freecad::datum_draft(op, select(set.get("faces"))?, angle)
+                    .ok_or("its neutral plane is not given")?;
+                return Ok((json!({"kind": family, "value": row}), Vec::new()));
+            }
             let inputs = neutral
                 .get("inputs")
                 .and_then(Value::as_array)
