@@ -3413,8 +3413,9 @@ fn direction_matters(dimension: &Value, binder: &Binder<'_>) -> Result<bool, Str
 }
 
 /// Edge groups that state their own chamfer side become separate chamfers, so none may share
-/// an edge or a corner with a group on the other side: one chamfer's corner is not the shape two
-/// in a row cut there.
+/// an edge with a group on the other side, and a corner only where both edges are straight
+/// between flat faces. There every cut is flat and two in a row leave the same corner as one
+/// chamfer. At a curved edge they need not.
 fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result<(), String> {
     const TOUCHING: &str = "chamfer sets with different directions that share an edge or a corner are not supported yet";
     const UNTOLD: &str = "its chamfer sets have different directions, and whether they share an edge or a corner cannot be told, which is not supported yet";
@@ -3422,17 +3423,19 @@ fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result
     const CORNER: f64 = 1e-6;
     /// Most edges compared with each other.
     const EDGES: usize = 1024;
-    let mut seen: Vec<(bool, &Value, &Value, [[f64; 3]; 2])> = Vec::new();
+    let mut seen: Vec<(bool, &Value, &Value, [[f64; 3]; 2], bool)> = Vec::new();
     for row in rows {
         let Some(side) = row.get("flip_direction").and_then(Value::as_bool) else {
             continue;
         };
         let picked = row.get("edges").ok_or(UNTOLD)?;
         let state = picked.pointer("/value/state").ok_or(UNTOLD)?;
-        let samples = topologies
+        let topology = topologies
             .iter()
             .find(|topology| topology.get("id") == Some(state))
-            .and_then(|topology| topology.get("edge_geometry"))
+            .ok_or(UNTOLD)?;
+        let samples = topology
+            .get("edge_geometry")
             .and_then(Value::as_array)
             .ok_or(UNTOLD)?;
         let edges = picked
@@ -3446,7 +3449,8 @@ fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result
                 .ok_or(UNTOLD)?;
             let end = |key: &str| sample.get(key).and_then(vector).ok_or(UNTOLD);
             let ends = [end("start")?, end("end")?];
-            for &(other, other_state, other_edge, other_ends) in &seen {
+            let flat = between_flat_faces(sample, topology);
+            for &(other, other_state, other_edge, other_ends, other_flat) in &seen {
                 if other == side {
                     continue;
                 }
@@ -3458,17 +3462,31 @@ fn directions_apart(rows: &[Map<String, Value>], topologies: &[Value]) -> Result
                         .iter()
                         .any(|b| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= CORNER))
                 });
-                if other_edge == edge || corner {
+                if other_edge == edge || (corner && !(flat && other_flat)) {
                     return Err(TOUCHING.to_owned());
                 }
             }
             if seen.len() >= EDGES {
                 return Err(UNTOLD.to_owned());
             }
-            seen.push((side, state, edge, ends));
+            seen.push((side, state, edge, ends, flat));
         }
     }
     Ok(())
+}
+
+/// Whether a stored edge is a straight line between two different faces that are both planes.
+fn between_flat_faces(sample: &Value, topology: &Value) -> bool {
+    let plane = |face: &Value| {
+        let mut rows = rows(topology, "face_geometry").filter(|row| row.get("face") == Some(face));
+        let surface = rows.next().and_then(|row| row.get("surface"));
+        rows.next().is_none() && surface.and_then(kind) == Some("plane")
+    };
+    text(sample, "curve_kind") == Some("line")
+        && matches!(
+            sample.get("faces").and_then(Value::as_array).map(Vec::as_slice),
+            Some([a, b]) if a != b && plane(a) && plane(b)
+        )
 }
 
 fn section_weight(set: &Value, binder: &Binder<'_>) -> Result<Option<f64>, String> {
@@ -6756,6 +6774,43 @@ mod chamfer_direction_tests {
                 set(other, distances(1.0, 2.0), true),
             ])
             .unwrap_err();
+            assert!(error.contains("share an edge or a corner"), "{error}");
+        }
+    }
+
+    #[test]
+    fn straight_edges_between_flat_faces_may_meet_at_a_corner() {
+        let mut cube = topology();
+        for (index, side) in ["south", "north", "west"].into_iter().enumerate() {
+            let edge = &mut cube["edge_geometry"][index];
+            edge["curve_kind"] = json!("line");
+            edge["faces"] = json!(["top", side]);
+        }
+        let planes = ["top", "south", "north", "west"]
+            .map(|face| json!({"face":face,"surface":{"kind":"plane"}}));
+        cube["face_geometry"] = json!(planes);
+        let pair = |other: &str, cube: Value| {
+            let design = Value::Null;
+            let sets = [
+                set("front", distances(1.0, 3.0), false),
+                set(other, distances(1.0, 2.0), true),
+            ];
+            blend(
+                "chamfer",
+                &json!({"sets":sets}),
+                "f",
+                &[cube],
+                false,
+                &Binder::new(&design),
+            )
+        };
+        let (row, _) = pair("left", cube.clone()).unwrap();
+        assert_eq!(sides(&row["value"]), [Some(false), Some(true)]);
+        // One edge cut both ways stays refused, and so does a corner at a curved face.
+        let mut curved = cube.clone();
+        curved["face_geometry"][3]["surface"]["kind"] = json!("cylinder");
+        for (other, state) in [("front", cube), ("left", curved)] {
+            let error = pair(other, state).unwrap_err();
             assert!(error.contains("share an edge or a corner"), "{error}");
         }
     }

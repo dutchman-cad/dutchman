@@ -246,6 +246,17 @@ pub(super) fn outline_points(edges: &[Edge], normal: V3, u: V3, v: V3) -> Result
         .collect())
 }
 
+/// The area the outline encloses, with its arcs as short chords.
+pub(super) fn outline_area(edges: &[Edge], normal: V3, u: V3, v: V3) -> Result<f64, String> {
+    let points = outline_points(edges, normal, u, v)?;
+    let twice: f64 = points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| dot(cross(*a, *b), normal))
+        .sum();
+    Ok((twice / 2.0).abs())
+}
+
 /// A point well inside the outline, clear of its exact curves.
 pub(super) fn outline_interior(edges: &[Edge], normal: V3) -> Result<V3, String> {
     let origin = edges.first().ok_or(BAD)?.ends().0;
