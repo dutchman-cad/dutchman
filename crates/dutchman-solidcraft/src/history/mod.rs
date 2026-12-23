@@ -8846,6 +8846,7 @@ mod tests {
             },
             |_, _| panic!("complete picks need no comparison"),
             |_, _, _, _| Ok(infer::Fit::Unknown),
+            |_, _, _| Ok(infer::Fit::Unknown),
         );
         assert_eq!(statuses(&mapping), [true; 3], "{:?}", mapping.features);
         assert_eq!(replays, 2);
@@ -8865,6 +8866,7 @@ mod tests {
             |history, after, _| replay_witness_blends(history, after),
             |_, _| infer::Fit::Unknown,
             |_, _, _, _| Ok(infer::Fit::Unknown),
+            |_, _, _| Ok(infer::Fit::Unknown),
         );
         assert_eq!(statuses(&mapping), [true, true, false]);
         let reason = mapping.features[2].reason.as_deref().unwrap();
@@ -8913,6 +8915,7 @@ mod tests {
                     fit.clone()
                 },
                 |_, _, _, _| Ok(infer::Fit::Unknown),
+                |_, _, _| Ok(infer::Fit::Unknown),
             );
             let kept = refusal.is_none();
             assert_eq!(statuses(&mapping), [true, true, kept], "{fit:?}");
@@ -8943,6 +8946,7 @@ mod tests {
             |history, after, _| replay_witness_blends(history, after),
             |_, _| panic!("a stopped history is not compared"),
             |_, _, _, _| Ok(infer::Fit::Unknown),
+            |_, _, _| Ok(infer::Fit::Unknown),
         );
         assert_eq!(statuses(&mapping), [true, false, false]);
         let reason = mapping.features[1].reason.as_deref().unwrap();

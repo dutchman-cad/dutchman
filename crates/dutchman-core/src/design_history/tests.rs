@@ -3676,7 +3676,7 @@ fn each_remaining_taper_refusal_names_what_is_missing() {
         ),
         (
             json!({"end":lit(json!(0.1)),"neutral":"origin",
-                "holes":{"kind":"angles","value":{"end":lit(json!(0.2))}}}),
+                "holes":{"kind":"angles","end":lit(json!(0.2))}}),
             "inner loops their own angles",
         ),
     ] {
