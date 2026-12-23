@@ -364,6 +364,7 @@ pub(super) fn may_be_referenced(design: &Value, id: &str) -> bool {
     let Some(arenas) = design.as_object() else {
         return true;
     };
+    let copied = copied_sketches(design);
     arenas
         .iter()
         .filter(|(arena, _)| !matches!(arena.as_str(), "containers" | "evaluations" | "names"))
@@ -383,10 +384,51 @@ pub(super) fn may_be_referenced(design: &Value, id: &str) -> bool {
                         number.is_some_and(|number| lists_parent(row, number))
                             || feature_hides_reference(row)
                     }
-                    "sketches" | "spatial_sketches" => hides_reference(row),
+                    "sketches" | "spatial_sketches" => {
+                        !row.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|sketch| copied.contains(sketch))
+                            && hides_reference(row)
+                    }
                     _ => false,
                 }
         })
+}
+
+/// The sketches that a Creo mirrored copy holds and no feature names. The copy is its mirror
+/// step, so nothing is built from such a sketch, and what its plane did not state is not a
+/// use of a datum.
+fn copied_sketches(design: &Value) -> BTreeSet<&str> {
+    let features = || super::json::rows(design, "features");
+    let copies: BTreeSet<&str> = features()
+        .filter(|feature| {
+            let operation = |path: &str| feature.pointer(path).and_then(Value::as_str);
+            operation("/definition/operation/kind") == Some("pattern")
+                && operation("/definition/operation/value/layout/kind") == Some("mirror")
+        })
+        .filter_map(|feature| feature.get("id").and_then(Value::as_str))
+        .filter(|id| id.starts_with("creo:"))
+        .collect();
+    if copies.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut sketches: BTreeSet<&str> = super::json::rows(design, "sketches")
+        .filter(|sketch| {
+            sketch
+                .get("owner")
+                .and_then(Value::as_str)
+                .is_some_and(|owner| copies.contains(owner))
+        })
+        .filter_map(|sketch| sketch.get("id").and_then(Value::as_str))
+        .collect();
+    let mut named = Vec::new();
+    for feature in features() {
+        crate::assembly::strings(feature, &mut named);
+    }
+    for name in named {
+        sketches.remove(name);
+    }
+    sketches
 }
 
 fn names_one(value: &Value, ids: &BTreeSet<String>) -> bool {
@@ -497,6 +539,21 @@ pub(super) fn project(feature: &Value) -> Result<Value, String> {
         "points" if datum.resolved.len() == 1 => Ok(json!({"kind": "datum_point", "value": {
             "position": point(first, "point")?,
         }})),
+        // Creo's datum points only construct later geometry, and a history row that no
+        // feature uses builds nothing. Every position is kept; no one of them stands for all.
+        "points"
+            if feature
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("creo:")) =>
+        {
+            let positions = datum
+                .resolved
+                .iter()
+                .map(|position| point(position, "point"))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(json!({"kind": "datum_point", "value": {"positions": positions}}))
+        }
         "points" => Err("a datum of several points is not projected yet".to_owned()),
         // A coordinate frame (a Fusion joint origin) builds nothing; joints read their frames
         // from the design, so the history keeps it as the resolved frame only.
@@ -561,6 +618,54 @@ pub(super) mod tests {
         };
         json!({"id":"p","name":"Offset","definition":{"operation":{"kind":"datum","value":{
             "element":{"kind":element,"value":value},"native_options":{},"source_settings":{}}}}})
+    }
+
+    #[test]
+    fn several_creo_points_are_kept_as_one_construction_row() {
+        let mut wire = feature("points", json!({"x":0.0,"y":0.0,"z":0.0}));
+        let points = wire
+            .pointer_mut("/definition/operation/value/element/value")
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        let mut second = points[0].clone();
+        second["resolved"] = json!({"x":20.0,"y":0.0,"z":0.0});
+        points.push(second);
+        assert_eq!(
+            project(&wire).unwrap_err(),
+            "a datum of several points is not projected yet"
+        );
+        wire["id"] = json!("creo:model:feature#67");
+        assert_eq!(
+            project(&wire).unwrap(),
+            json!({"kind":"datum_point","value":{"positions":[
+                {"x":0.0,"y":0.0,"z":0.0},{"x":20.0,"y":0.0,"z":0.0}]}})
+        );
+        wire["definition"]["operation"]["value"]["element"]["value"][1]["resolved"] = Value::Null;
+        assert_eq!(
+            project(&wire).unwrap_err(),
+            "its datum point is not resolved"
+        );
+    }
+
+    #[test]
+    fn the_unplaced_sketch_of_a_creo_mirror_copy_uses_no_datum() {
+        let design = |source: &str, consumer: Value| {
+            let copy = format!("{source}:model:feature#107");
+            json!({"features":[
+                {"id":copy,"definition":{"operation":{"kind":"pattern","value":{
+                    "layout":{"kind":"mirror","value":{}}}}}},
+                consumer],
+                "sketches":[{"id":"sketch#107","owner":copy,"plane":{"kind":"placed",
+                    "inputs":[{"reference":{"kind":"picks","value":{"picks":{"kind":"unread"}}}}]}}]})
+        };
+        let id = "creo:model:feature#68";
+        let other = json!({"id":"other","definition":{"operation":{"kind":"datum"}}});
+        assert!(!may_be_referenced(&design("creo", other.clone()), id));
+        assert!(may_be_referenced(&design("f3d", other), id));
+        let consumer = json!({"id":"other","definition":{"operation":{"kind":"datum",
+            "value":{"profile":"sketch#107"}}}});
+        assert!(may_be_referenced(&design("creo", consumer), id));
     }
 
     fn plane() -> Value {

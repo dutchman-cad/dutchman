@@ -986,10 +986,49 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
             }
             "fillet" | "chamfer" if bodies.count == 1 => {}
             "hole" if bodies.count == 1 => bodies.may_split = true,
+            "pattern" if bodies.count == 1 => {
+                bodies.split_by_boolean |= mirrored_change(id, operation, plan)?;
+                bodies.may_split = true;
+            }
             _ => return None,
         }
     }
     Some(bodies)
+}
+
+/// A Creo mirrored copy repeats a join, a cut or a hole on the body its source changed, so it
+/// starts no body and may leave that one body in pieces. The result says whether a Boolean is
+/// repeated. `None` where the step is another pattern, or a seed is another step.
+fn mirrored_change(id: &str, operation: &Value, plan: &Plan) -> Option<bool> {
+    let layout = operation.pointer("/value/layout").and_then(kind);
+    if !id.starts_with("creo:") || layout != Some("mirror") {
+        return None;
+    }
+    let seeds = operation
+        .pointer("/value/seeds/features/picks/value")?
+        .as_array()
+        .filter(|seeds| !seeds.is_empty())?;
+    let mut by_boolean = false;
+    for seed in seeds {
+        let source = seed.pointer("/target/value")?.as_str()?;
+        if plan.positions.get(source)? >= plan.positions.get(id)? {
+            return None;
+        }
+        let source = step_operation(source, plan)?;
+        match kind(source)? {
+            "hole" => {}
+            "extrude" | "revolve" | "sweep" | "loft"
+                if matches!(
+                    source.pointer("/value/output/boolean/op").and_then(kind),
+                    Some("join" | "cut")
+                ) =>
+            {
+                by_boolean = true;
+            }
+            _ => return None,
+        }
+    }
+    Some(by_boolean)
 }
 
 fn step_operation<'p>(id: &str, plan: &'p Plan) -> Option<&'p Value> {
@@ -4121,6 +4160,33 @@ mod timeline_body_tests {
 
     fn block() -> Value {
         extrude(json!({"kind":"new_body"}))
+    }
+
+    #[test]
+    fn a_creo_mirror_of_a_join_adds_no_body() {
+        let join = extrude(json!({"kind":"apply","op":{"kind":"join"}}));
+        let mirror = |seed: &str| {
+            step(json!({"kind":"pattern","value":{
+                "layout":{"kind":"mirror","value":{}},
+                "seeds":{"kind":"features","features":{"picks":{"kind":"named",
+                    "value":[{"target":{"kind":"feature_result","value":seed}}]}}}}}))
+        };
+        // The mirror takes the identity `id` at its position before the hole.
+        let behind = |seed: &str, id: &str| {
+            let mut design = plan(vec![block(), join.clone(), mirror(seed)]);
+            design.final_body_count = Some(1);
+            let at = design.positions.remove("step2").unwrap();
+            let row = design.features.remove("step2").unwrap();
+            design.positions.insert(id.to_owned(), at);
+            design.owners.insert(id.to_owned(), None);
+            design.features.insert(id.to_owned(), row);
+            sole_body_without_state("hole", &design)
+        };
+        assert!(behind("step1", "creo:model:feature#107"));
+        // A mirrored new body, a seed that is not there, and another source are not counted.
+        assert!(!behind("step0", "creo:model:feature#107"));
+        assert!(!behind("missing", "creo:model:feature#107"));
+        assert!(!behind("step1", "f3d:model:feature#107"));
     }
 
     #[test]
