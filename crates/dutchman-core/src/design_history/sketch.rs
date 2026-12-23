@@ -393,6 +393,21 @@ impl<'a> Sketches<'a> {
                         {
                             continue;
                         }
+                        // Outlines side by side may each have holes. An outline inside
+                        // another one is nesting that the whole sketch does not settle.
+                        Ok(Loops::Regions(regions)) => {
+                            let outlines = json!(regions
+                                .iter()
+                                .flat_map(|(outer, _)| outer.as_array().into_iter().flatten())
+                                .map(|edge| json!({"entity": edge.get("entity")}))
+                                .collect::<Vec<_>>());
+                            if !matches!(
+                                self.prove_curve_boundary(sketch, &outlines),
+                                Ok(Loops::Several(_))
+                            ) {
+                                return Err("its sketch has loops nested inside holes; this is not supported yet".into());
+                            }
+                        }
                         Ok(_) => {}
                         Err(reason) => {
                             self.require_rings_or_dividers(sketch, &filtered, reason)?;
@@ -3533,7 +3548,14 @@ mod native_helper_tests {
             (doubled_side, "doubled side"),
             (open, "missing side"),
         ] {
-            assert!(selected(outline, "creo:point").is_err(), "{name}");
+            let refused = selected(outline, "creo:point");
+            assert!(refused.is_err(), "{name}");
+            if name == "nested rings" {
+                assert_eq!(
+                    refused.unwrap_err(),
+                    "its sketch has loops nested inside holes; this is not supported yet"
+                );
+            }
         }
         // A divided box beside a plain one: both are whole.
         let mut kept = [box_of("a", 0., 10.), box_of("b", 20., 30.)].concat();
