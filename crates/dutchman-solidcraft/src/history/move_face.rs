@@ -7,6 +7,7 @@
 //! For current targets, the unique earlier named body in this part scopes the pick so an
 //! overlapping local face in another part cannot capture it. Ambiguous ownership is refused.
 //! SolidCraft 0.52 adds translation and rotation of one proven planar or whole cylindrical face.
+//! Several whole cylinders that move apart from each other are translated one step each.
 
 use std::collections::BTreeSet;
 
@@ -147,11 +148,23 @@ fn map_motion(
         None
     };
     if affine {
-        let point = match points.as_slice() {
-            [point] => *point,
-            [] if carried => [0.0; 3],
-            _ => return Err("transforming several faces is not supported yet".into()),
+        let points = if !points.is_empty() {
+            points
+        } else if carried {
+            vec![[0.0; 3]]
+        } else {
+            return Err("its faces are not given".into());
         };
+        // SolidCraft's Transform Face takes one face, so several are moved one at a time.
+        let several = points.len() > 1;
+        if several && kind != Some("translate") {
+            return Err("rotating several faces is not supported yet".into());
+        }
+        if several && body.is_none() {
+            return Err(
+                "moving several faces of a body no earlier step names is not supported yet".into(),
+            );
+        }
         let mut fields = Map::new();
         fields.insert("translate".into(), json!(["0 mm", "0 mm", "0 mm"]));
         fields.insert("rotate_axis".into(), json!([0.0, 0.0, 1.0]));
@@ -166,6 +179,10 @@ fn map_motion(
             let translate = direction.map(|v| v * distance);
             if translate.iter().any(|v| !v.is_finite()) {
                 return Err("its face translation exceeds finite coordinates".into());
+            }
+            if several {
+                let value = selection.get("value").unwrap_or(&Value::Null);
+                face_profile::moves_apart(feature, value, ctx, translate)?;
             }
             fields.insert(
                 "translate".into(),
@@ -183,30 +200,50 @@ fn map_motion(
             fields.insert("angle".into(), json!(format!("{angle} rad")));
         }
         if !carried {
-            face_profile::transform_proof(
-                feature,
-                selection.get("value").unwrap_or(&Value::Null),
-                ctx,
-                if kind == Some("rotate") {
-                    "its face rotation is not proven"
-                } else {
-                    "its face translation is not proven"
-                },
-            )?;
+            let value = selection.get("value").unwrap_or(&Value::Null);
+            let what = if kind == Some("rotate") {
+                "its face rotation is not proven"
+            } else {
+                "its face translation is not proven"
+            };
+            if several {
+                for face in value
+                    .get("faces")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let one = json!({"state": value.get("state"), "faces": [face]});
+                    face_profile::transform_proof(feature, &one, ctx, what)?;
+                    // Every face is proven on the body before the first of the steps.
+                    if let Some(pending) = ctx.blends.last_mut() {
+                        pending.extra = Some(0);
+                    }
+                }
+            } else {
+                face_profile::transform_proof(feature, value, ctx, what)?;
+            }
         }
-        let id = ctx.id();
-        fields.insert("id".into(), json!(id));
-        fields.insert("type".into(), json!("transform_face"));
-        fields.insert(
-            "name".into(),
-            json!(name(feature)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("MoveFace{id}"))),
-        );
-        fields.insert("suppressed".into(), json!(false));
-        fields.insert("face".into(), json!(point));
-        fields.insert("body".into(), json!(body));
-        return Ok(Value::Object(fields));
+        let mut steps = Vec::new();
+        for point in points {
+            let mut step = fields.clone();
+            let id = ctx.id();
+            step.insert("id".into(), json!(id));
+            step.insert("type".into(), json!("transform_face"));
+            step.insert(
+                "name".into(),
+                json!(name(feature)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("MoveFace{id}"))),
+            );
+            step.insert("suppressed".into(), json!(false));
+            step.insert("face".into(), json!(point));
+            step.insert("body".into(), json!(body));
+            steps.push(Value::Object(step));
+        }
+        let last = steps.pop().ok_or("its faces are not given")?;
+        ctx.extra.extend(steps);
+        return Ok(last);
     }
     let id = ctx.id();
     let mut out = Map::new();
@@ -466,6 +503,50 @@ mod tests {
             owner_body(&feature, &selection, &[], &ctx),
             Ok(Owner::Unnamed)
         );
+    }
+
+    /// The two rims of a hole of radius 2 along z, centered at `x`.
+    fn hole(face: &str, x: f64) -> [Value; 2] {
+        [0.0, 5.0].map(|z| {
+            let at = |x: f64| json!({"x": x, "y": 0.0, "z": z});
+            json!({"edge": format!("{face}{z}"), "faces": [face], "start": at(x + 2.0),
+                "end": at(x + 2.0), "interior": at(x - 2.0),
+                "tangent": {"x": 0.0, "y": -1.0, "z": 0.0}})
+        })
+    }
+
+    #[test]
+    fn holes_that_move_apart_from_each_other_move_one_step_each() {
+        for (second, along, apart) in [
+            (20.0, [0.0, 1.0, 0.0], true),
+            (20.0, [1.0, 0.0, 0.0], true),
+            // The first hole passes over the second.
+            (8.0, [1.0, 0.0, 0.0], false),
+            (3.0, [0.0, 1.0, 0.0], false),
+        ] {
+            let edges = [hole("a", 0.0), hole("b", second)].concat();
+            let model = json!({"feature_input_topologies": [{"id": "s", "input_of": "move",
+                "bodies": ["one"], "faces": ["a", "b"], "edge_geometry": edges}]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+            ctx.named_bodies.push(("one".into(), "Body 1".into()));
+            let definition = json!({"motion": {"kind": "translate", "distance": 6.0,
+                    "direction": {"x": along[0], "y": along[1], "z": along[2]}},
+                "faces": {"kind": "historical", "value": {"state": "s", "faces": ["a", "b"]}}});
+            let found = map(&json!({"id": "move"}), &definition, &mut ctx, &[]);
+            if !apart {
+                assert!(found.unwrap_err().contains("too near each other"));
+                continue;
+            }
+            let last = found.unwrap();
+            assert_eq!(ctx.extra.len(), 1);
+            assert_eq!(last["type"], "transform_face");
+            assert_eq!(ctx.extra[0]["type"], "transform_face");
+            assert_ne!(ctx.extra[0]["face"], last["face"]);
+            assert_eq!(ctx.extra[0]["translate"], last["translate"]);
+            assert_eq!(ctx.blends.len(), 2);
+            assert!(ctx.blends.iter().all(|pending| pending.extra == Some(0)));
+        }
     }
 
     #[test]

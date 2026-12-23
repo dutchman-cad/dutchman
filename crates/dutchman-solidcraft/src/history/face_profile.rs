@@ -645,7 +645,67 @@ pub(super) fn offset_points(
     Ok(points)
 }
 
-/// Preserve the planar pick, or pick one whole periodic cylinder. A full cylinder's
+const SEVERAL: &str = "transforming several faces is not supported yet";
+
+/// Whether moving the whole cylinders `value` selects by `by`, one after another, is the same
+/// as moving them together: their axes are parallel, and seen along them, no cylinder comes
+/// near the ground another passes over.
+pub(super) fn moves_apart(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+    by: V3,
+) -> Result<(), String> {
+    let cylinders = boundaries(feature, value, ctx)?
+        .iter()
+        .map(|face| {
+            // A flat slot has the edges of a cylinder too.
+            if plane(std::slice::from_ref(face), &samples(face)).is_ok() {
+                return Err(SEVERAL.to_owned());
+            }
+            cylinder_carrier(face, false).map_err(|_| SEVERAL.to_owned())
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let axis = cylinders.first().ok_or(SEVERAL)?.axis;
+    if cylinders
+        .iter()
+        .any(|cylinder| norm(cross(axis, cylinder.axis)) > ANGLE)
+    {
+        return Err(SEVERAL.to_owned());
+    }
+    let flat = |p: V3| sub(p, scale(axis, dot(p, axis)));
+    let travel = flat(by);
+    let length = dot(travel, travel);
+    // How far a point is from the path that starts at `from`.
+    let from_path = |p: V3, from: V3| {
+        let part = if length > 0.0 {
+            (dot(sub(p, from), travel) / length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        norm(sub(p, add(from, scale(travel, part))))
+    };
+    for (index, one) in cylinders.iter().enumerate() {
+        for other in cylinders.iter().skip(index + 1) {
+            let (a, b) = (flat(one.origin), flat(other.origin));
+            // The two paths run the same way, so an end of one is nearest to the other.
+            let gap = from_path(a, b)
+                .min(from_path(add(a, travel), b))
+                .min(from_path(b, a))
+                .min(from_path(add(b, travel), a));
+            if gap <= one.radius + other.radius + NEAR {
+                return Err(
+                    "its moved faces come too near each other to move one at a time; this is \
+                     not supported yet"
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Preserve the planar pick, or pick whole periodic cylinders. A full cylinder's
 /// two rims prove its carrier without an artificial parameter seam in the source.
 pub(super) fn transform_points(
     feature: &Value,
@@ -656,14 +716,23 @@ pub(super) fn transform_points(
         return Ok(points);
     }
     let faces = boundaries(feature, value, ctx)?;
-    let [face] = faces.as_slice() else {
-        return Err("transforming several faces is not supported yet".into());
-    };
-    let cylinder = cylinder_carrier(face, false)?;
-    if !cylinder.curved.iter().all(|c| c.3) {
-        return Err("transforming part of a cylinder is not supported yet".into());
-    }
-    Ok(vec![cylinder_pick(cylinder)?])
+    let several = faces.len() > 1;
+    faces
+        .iter()
+        .map(|face| {
+            let cylinder = cylinder_carrier(face, false).map_err(|why| {
+                if several {
+                    SEVERAL.to_owned()
+                } else {
+                    why
+                }
+            })?;
+            if !cylinder.curved.iter().all(|c| c.3) {
+                return Err("transforming part of a cylinder is not supported yet".to_owned());
+            }
+            cylinder_pick(cylinder)
+        })
+        .collect()
 }
 
 /// Queue a complete-boundary replay proof for a single planar or whole cylindrical face edit.
