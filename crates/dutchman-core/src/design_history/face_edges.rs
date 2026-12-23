@@ -200,8 +200,8 @@ pub(super) fn boundary<'a>(
                     "an edge of the face {name} does not lie between two faces, which is not supported yet"
                 ));
             };
-            let smooth = surface(*first)
-                .zip(surface(*second))
+            let smooth = surface(first)
+                .zip(surface(second))
                 .and_then(|(first, second)| tangent_along(sample, first, second))
                 .ok_or_else(unknown)?;
             if smooth {

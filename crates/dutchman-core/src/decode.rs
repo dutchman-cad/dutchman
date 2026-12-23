@@ -4064,12 +4064,7 @@ fn open_losses(
 /// display name can name several: the steps the codec already keeps native are then the ones
 /// meant, unless `open`, the number of losses like this one, is more than they account for.
 /// Otherwise each of them may be meant.
-fn refused_rows(
-    rows: &[serde_json::Value],
-    subject: &str,
-    code: Option<&str>,
-    open: usize,
-) -> Vec<usize> {
+fn refused_rows(rows: &[serde_json::Value], subject: &str, open: usize) -> Vec<usize> {
     let text = |row: &serde_json::Value, key: &str| {
         row.get(key)
             .and_then(serde_json::Value::as_str)
@@ -4150,7 +4145,7 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
             };
             let code = loss.code.as_deref();
             let open = open_losses(rows, report, subject, code);
-            for index in refused_rows(rows, subject, code, open) {
+            for index in refused_rows(rows, subject, open) {
                 let Some(row) = rows.get_mut(index) else {
                     continue;
                 };
@@ -4823,19 +4818,14 @@ mod tests {
             row("onshape:design:feature#E", "Rib", "extrude"),
             row("onshape:design:feature#F", "Rib", "extrude"),
         ];
-        let refused = "onshape/history.not-supported";
-        for (subject, code, expected) in [
-            ("Fillet", refused, vec![1]),
-            ("Bore", refused, vec![2, 3]),
-            ("C", refused, vec![2]),
-            ("Rib", refused, vec![4, 5]),
-            ("Absent", refused, vec![]),
+        for (subject, expected) in [
+            ("Fillet", vec![1]),
+            ("Bore", vec![2, 3]),
+            ("C", vec![2]),
+            ("Rib", vec![4, 5]),
+            ("Absent", vec![]),
         ] {
-            assert_eq!(
-                refused_rows(&rows, subject, Some(code), 1),
-                expected,
-                "{subject}"
-            );
+            assert_eq!(refused_rows(&rows, subject, 1), expected, "{subject}");
         }
     }
 
@@ -4859,7 +4849,7 @@ mod tests {
                 );
             }
             let open = super::open_losses(&rows, &report, "Fillet", Some(code));
-            refused_rows(&rows, "Fillet", Some(code), open)
+            refused_rows(&rows, "Fillet", open)
         };
         let control = "its control is not supported yet; kept STEP geometry";
         let native = "its form is not supported yet; the design states the stored parameters \
