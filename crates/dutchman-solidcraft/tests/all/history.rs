@@ -28516,7 +28516,10 @@ fn assert_output_links(document: &Value, report: &Report) {
             let feature = features.iter().find(|feature| feature["id"] == *id);
             assert!(feature.is_some(), "missing output {id} for {row:?}");
             let feature = feature.unwrap();
-            assert_eq!(row.status, dutchman_core::FeatureStatus::Mapped);
+            assert!(matches!(
+                row.status,
+                dutchman_core::FeatureStatus::Mapped | dutchman_core::FeatureStatus::Frozen
+            ));
             assert_eq!(row.output.method, dutchman_core::OutputMatch::Emitted);
             if row.kind == "sketch" {
                 assert_eq!(feature["type"], "sketch");
@@ -38649,6 +38652,158 @@ fn a_primitive_or_coil_changes_only_the_body_it_names() {
         assert!(
             volumes.iter().any(|volume| changed.contains(volume)),
             "{kind}: {volumes:?}"
+        );
+    }
+}
+
+/// A synthetic cube, a step Dutchman cannot convert, then a second extrude that joins the same
+/// square. `stored` is the feature whose end state the source stores, when it stores one, and
+/// `later` the profile the last step sweeps.
+fn blocked_between_two_extrudes(stored: Option<usize>, later: Value) -> Model {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let mut join = features[1].clone();
+    join["id"] = json!("synthetic:join");
+    join["ordinal"] = json!(3);
+    join["name"] = json!("Join");
+    join["definition"]["value"]["value"]["op"] = json!("join");
+    join["definition"]["value"]["value"]["profile"]["value"] = later;
+    features.push(json!({
+        "id": "synthetic:unsupported", "ordinal": 2, "name": "Unsupported step",
+        "suppressed": false, "definition": {"kind": "operation", "value": {
+            "kind": "native", "value": {"kind": "Synthetic edit", "parameters": {}}
+        }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
+    }));
+    features.push(join);
+    model.ir = common::legacy::from_value(wire).unwrap();
+    let Some(stored) = stored else {
+        return model;
+    };
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let records: Value = serde_json::from_str(
+        &serde_json::to_string(&cadmpeg_ir::examples::unit_cube().unwrap().geometry)
+            .unwrap()
+            .replace("synthetic:cube:", "synthetic:stored:"),
+    )
+    .unwrap();
+    let mut delta =
+        serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+    delta["records"] = records;
+    wire["design"]["evaluations"] = json!([{
+        "id": "synthetic:evaluation#stored",
+        "scope": wire["design"]["scopes"][0]["definition"],
+        "of": {"kind": "state", "value": {"kind": "after", "value": {
+            "kind": "feature", "value": wire["design"]["features"][stored]["id"]}}},
+        "status": "current",
+        "content": {"base": {"kind": "empty"}, "delta": delta}
+    }]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_step_with_a_stored_result_stands_as_a_frozen_shape_and_history_continues() {
+    let _integration_test = crate::parallel_test();
+    let model = blocked_between_two_extrudes(
+        Some(2),
+        json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0]}}),
+    );
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().evaluator(std::sync::Arc::new(MeasuringEvaluator::default())),
+    );
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::PartialHistory, "{report:?}");
+    assert!(matches!(outcome.check, Check::Partial(_)), "{report:?}");
+    let statuses: Vec<_> = outcome.features.iter().map(|row| row.status).collect();
+    use dutchman_core::FeatureStatus::{Frozen, Mapped};
+    assert_eq!(statuses, [Mapped, Mapped, Frozen, Mapped], "{report:?}");
+    let names: Vec<_> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|feature| {
+            (
+                feature["type"].as_str().unwrap(),
+                feature["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("sketch", "Base sketch"),
+            ("extrude", "Block"),
+            ("remove", "Unsupported step (replaced body)"),
+            ("import", "Unsupported step"),
+            ("extrude", "Join"),
+        ]
+    );
+    let line = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some("history/frozen-step"))
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert!(
+        line.subject.contains("Unsupported step"),
+        "{}",
+        line.subject
+    );
+    assert!(
+        line.detail.contains("no longer change the shape after it"),
+        "{}",
+        line.detail
+    );
+    assert!(
+        history_line(&report).contains("3 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+// Each of these keeps the history stopped at the step, as it is without the frozen shape.
+#[test]
+fn a_step_stays_blocked_when_its_frozen_shape_is_not_proven() {
+    let _integration_test = crate::parallel_test();
+    let square = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0]}});
+    let absent = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [99]}});
+    for (case, stored, later, wrong) in [
+        ("no stored state", None, square.clone(), false),
+        ("the state of another step", Some(3), square.clone(), false),
+        ("a later pick does not resolve", Some(2), absent, false),
+        ("the comparison fails", Some(2), square, true),
+    ] {
+        let (document, report) = convert(
+            &blocked_between_two_extrudes(stored, later),
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(MeasuringEvaluator {
+                wrong_measurement: wrong.then_some(("volume_mm3", 2000.0)),
+                ..MeasuringEvaluator::default()
+            })),
+        );
+        assert!(
+            report
+                .outcome()
+                .unwrap()
+                .features
+                .iter()
+                .all(|row| { row.status != dutchman_core::FeatureStatus::Frozen }),
+            "{case}: {report:?}"
+        );
+        assert!(
+            report
+                .losses()
+                .iter()
+                .all(|loss| loss.code.as_deref() != Some("history/frozen-step")),
+            "{case}: {report:?}"
+        );
+        assert!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|feature| feature["name"] != "Join"),
+            "{case}: {document}"
         );
     }
 }

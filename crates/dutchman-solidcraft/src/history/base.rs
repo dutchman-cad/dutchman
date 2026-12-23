@@ -654,6 +654,67 @@ fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Resul
     Ok(text)
 }
 
+/// The body the source stores right after `feature`, as an Import in the step's own place and
+/// under its name, replacing the body the history holds so far. `None` when that state is not
+/// the complete and only result of this step, or when the body it replaces is not known to be
+/// the only one.
+pub(super) fn freeze(feature: &Value, ctx: &mut Context) -> Option<Value> {
+    let source = ctx.source?;
+    let [held] = source.ir.geometry.bodies.as_slice() else {
+        return None;
+    };
+    let held = held.id.as_str().to_owned();
+    let body = ctx.states()?.sole_result(feature.get("id")?.as_str()?)?;
+    if ctx.unnamed_bodies || !ctx.generated_bodies.is_empty() {
+        return None;
+    }
+    let names: BTreeSet<&str> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .collect();
+    let replaced = match (ctx.builds, names.len()) {
+        (false, 0) => None,
+        (true, 1) => names.first().map(|name| (*name).to_owned()),
+        _ => return None,
+    };
+    let title = name(feature).unwrap_or("Frozen shape").to_owned();
+    // Also refuses a target without history bodies, which came with body removal.
+    let text = nest_step("frozen step", &title, &body, ctx).ok()?;
+    let kept = replaced.clone().unwrap_or_else(|| unique_name(&body, ctx));
+    if replaced.is_some() {
+        let id = ctx.id();
+        ctx.extra.push(json!({
+            "id": id,
+            "name": format!("{title} (replaced body)"),
+            "type": "remove",
+            "suppressed": false,
+            "bodies": [kept],
+        }));
+    }
+    // Later features select the body by the id of the stored state or of the final geometry.
+    for id in [body.id, held] {
+        if ctx.named_bodies.iter().any(|(known, _)| *known == id) {
+            continue;
+        }
+        if ctx.named_bodies.iter().any(|(_, known)| *known == kept) {
+            ctx.body_aliases.insert(id.clone());
+        }
+        ctx.named_bodies.push((id, kept.clone()));
+    }
+    ctx.builds = true;
+    Some(json!({
+        "id": ctx.id(),
+        "name": title,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{title}.step"),
+        "step": "",
+        STEP: text,
+        "body_names": [kept],
+    }))
+}
+
 /// Imports the body a split feature works on, when it exists only earlier in the timeline:
 /// the body the source's stored state before `feature` holds and the one after it does not, as
 /// it stood before the split. The import goes in just before the split, and `target`, the body

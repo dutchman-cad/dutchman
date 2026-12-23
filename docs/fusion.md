@@ -1211,6 +1211,15 @@ occurrences plus 29 "Editable history" occurrences, and 333 bodies. TopPanel, El
 Right_Panel, Back Panel, X_Endstop_Mount, Front_Motor_Mount, Titan_Mount, 5015BlowerFan,
 Back_X_Carriage, Front_X_Carriage, 300ZL Bed, and Belt_Retainer_Clip are bodies in both.
 
+## A step kept as a frozen shape
+
+When one step of a one-body design can't be rebuilt and the file stores the shape right after
+it, Dutchman keeps that stored shape as an Import under the step's own name and carries on with
+the later steps. The report lists the step as `frozen`, with a `history/frozen-step` loss:
+parameters used before it no longer change the shape after it. The design counts as partly
+converted. [Feature history](history.md#a-step-kept-as-a-frozen-shape) gives the conditions;
+when one isn't met, the history stops at the step.
+
 ## Stored body fallback
 
 When a new-body extrude, revolve, sweep, or loft requires a profile or path absent

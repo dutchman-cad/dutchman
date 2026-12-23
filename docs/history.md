@@ -656,6 +656,27 @@ changes geometry are not supported yet; sheet rules keep SolidCraft's defaults f
 settings. The report names the first feature that stops the history; the original geometry
 is still converted.
 
+## A step kept as a frozen shape
+
+A part with one body can carry on past one step that can't be rebuilt, when the source stores
+that step's result (Fusion designs do for some steps). The step appears in the timeline under
+its own name as an Import of the body stored right after it, and the body built before it is
+removed. The report lists the step with status `frozen` and a Degraded `history/frozen-step`
+loss that says why. Parameters used before the step no longer change the shape after it.
+
+All of these must hold, and otherwise the history stops at the step as described below:
+
+- The part has exactly one body, the history before the step builds at most that body, and
+  SolidCraft is 0.40 or newer.
+- The source stores exactly one current state right after that step, holding exactly one body,
+  that the step made or changed. A state of another step, or one that repeats the final
+  geometry does not count.
+- Every later step maps, and its edges, faces, and profiles are proven against that body.
+- SolidCraft replays the whole history and it matches the original.
+
+Only one step per part is frozen. The part counts as partly converted: the frozen step is not
+counted as rebuilt.
+
 ## Partial history
 
 Roll the timeline marker back before **Remove** to see and edit the body the converted features build.

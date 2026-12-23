@@ -1925,6 +1925,67 @@ impl SolidCraftWriter {
         }
     }
 
+    /// For a part with one body whose history stops: the history with that one step held as
+    /// the body the source stores after it. Kept only when every other step maps, each later
+    /// pick is proven against that body and the complete replay matches the original;
+    /// otherwise the stopped history stands as it is.
+    fn continue_from_stored(
+        &self,
+        model: &Model,
+        stopped: &history::Mapping,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &Report,
+    ) -> Result<Option<(history::Mapping, Report)>, Error> {
+        let whole = stopped
+            .result
+            .as_ref()
+            .is_ok_and(|history| history.stop.is_none());
+        if whole
+            || model.assembly.is_some()
+            || model.source_step.is_some()
+            || model.ir.geometry.bodies.len() != 1
+            || !history::freezable(model, &stopped.features)
+        {
+            return Ok(None);
+        }
+        let mut notes = Report::default();
+        let mut mapping = history::map_frozen(
+            model,
+            &mut notes,
+            self.resolved_version(),
+            self.sketches,
+            &mut Measuring {
+                writer: self,
+                model,
+                step,
+                progress,
+            },
+            progress,
+            report.losses(),
+        );
+        if let Ok(history) = &mut mapping.result {
+            if let Err(why) = history::base::restate(history, model) {
+                mapping.result = Err(why);
+            }
+        }
+        self.prove_blends(model, &mut mapping, step, progress)?;
+        let Ok(history) = &mapping.result else {
+            return Ok(None);
+        };
+        if history.stop.is_some() || history.frozen.is_none() {
+            return Ok(None);
+        }
+        let written = self.history_design(model, history, step, Live::History, false)?;
+        let mut checks = Report::default();
+        let outcome = self.check(model, history, step, &written, progress, &mut checks)?;
+        if outcome != verify::Outcome::Matches {
+            return Ok(None);
+        }
+        notes.append(checks);
+        Ok(Some((mapping, notes)))
+    }
+
     /// Retry retained loop subsets when the decoded face cannot replay faithfully.
     /// Every candidate must be measured against the complete original shape; a
     /// center-only match cannot distinguish a bore from an annular cut.
@@ -3100,6 +3161,13 @@ impl SolidCraftWriter {
                     checked = Some(verify::Outcome::Matches);
                 }
             }
+            if let Some((continued, notes)) =
+                self.continue_from_stored(model, &mapping, &step, progress, report)?
+            {
+                mapping = continued;
+                history_report = notes;
+                checked = Some(verify::Outcome::Matches);
+            }
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
                 Some(self.partial(
                     model,
@@ -3191,6 +3259,29 @@ impl SolidCraftWriter {
                             features: mapping.features.clone(),
                         },
                     )
+                }
+                (Ok(history), _) if history.frozen.is_some() => {
+                    report.append(history_report);
+                    let written = self.history_design(
+                        model,
+                        history,
+                        &step,
+                        Live::History,
+                        self.should_stand_up(),
+                    )?;
+                    // Only a replay that matched the original gets here.
+                    let message = format!(
+                        "{}; \"{}\" is a frozen shape, not rebuilt, so parameters used before it no longer change the shape after it; the final shape is verified against the original in SolidCraft",
+                        self.history_summary(history),
+                        history.frozen.as_deref().unwrap_or_default()
+                    );
+                    report.push(Severity::Degraded, HISTORY, &message);
+                    let outcome = Outcome {
+                        mode: Mode::PartialHistory,
+                        check: Check::Partial(message),
+                        features: mapping.features.clone(),
+                    };
+                    (written, outcome)
                 }
                 (Ok(history), _) if only_stored_geometry(&mapping.features) => {
                     report.append(history_report);

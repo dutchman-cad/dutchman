@@ -161,6 +161,8 @@ pub(crate) struct History {
     /// the bar, so the document's timeline marker is written there and the body the source
     /// stores is the body at the marker. `None` when the source rolls back nothing.
     pub(crate) marker: Option<usize>,
+    /// The name of the source step held as a frozen shape ([`base::freeze`]).
+    pub(crate) frozen: Option<String>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -1999,6 +2001,7 @@ fn map_checked_until(
         target_version,
         keep_sketches,
         false,
+        false,
         check,
         progress,
         source_losses,
@@ -2024,6 +2027,7 @@ fn map_checked_until(
             target_version,
             keep_sketches,
             true,
+            false,
             check,
             progress,
             source_losses,
@@ -2111,6 +2115,61 @@ fn map_checked_until(
     discard_reference_sketches(&mut mapping);
     mapping.withdraw_notes(report);
     mapping
+}
+
+/// The mapping with the first step that can't be rebuilt held as a frozen shape
+/// ([`base::freeze`]). The caller keeps it only when every other step maps and the complete
+/// replay matches the source.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn map_frozen(
+    model: &Model,
+    report: &mut Report,
+    target_version: crate::SolidCraftVersion,
+    keep_sketches: bool,
+    check: &mut infer::Check<'_>,
+    progress: Option<&dutchman_core::Progress<'_>>,
+    source_losses: &[dutchman_core::Loss],
+) -> Mapping {
+    let mut features = Vec::new();
+    let mut references = History::default();
+    let result = map_into(
+        model,
+        report,
+        &mut features,
+        &mut references,
+        target_version,
+        keep_sketches,
+        false,
+        true,
+        check,
+        progress,
+        source_losses,
+        None,
+    );
+    let mut mapping = Mapping {
+        notes: Report::default(),
+        result,
+        features,
+        references,
+        keep_sketches,
+    };
+    discard_reference_sketches(&mut mapping);
+    mapping
+}
+
+/// Whether a stopped history has a step the source stores a complete result for.
+pub(crate) fn freezable(model: &Model, features: &[FeatureOutcome]) -> bool {
+    let mut blocked = features
+        .iter()
+        .filter(|row| row.status == FeatureStatus::Blocked)
+        .filter(|row| row.reason.as_deref() != Some(AFTER_BLOCKER))
+        .filter_map(|row| row.source_id.as_deref())
+        .peekable();
+    if blocked.peek().is_none() {
+        return false;
+    }
+    let states = dutchman_core::design_history::states::StateIndex::new(&model.ir);
+    blocked.any(|id| states.sole_result(id).is_some())
 }
 
 /// Keep only sketches that the retained body-building history references, transitively.
@@ -2347,6 +2406,7 @@ fn map_into(
     target_version: crate::SolidCraftVersion,
     keep_sketches: bool,
     confirming_consumed_bodies: bool,
+    freeze: bool,
     check: &mut infer::Check<'_>,
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
@@ -2513,6 +2573,9 @@ fn map_into(
                     FeatureStatus::LeftOut => Some("this source feature was left out".to_owned()),
                     FeatureStatus::Blocked => {
                         Some("this source feature is not supported yet".to_owned())
+                    }
+                    FeatureStatus::Frozen => {
+                        Some("this source feature is kept as a frozen shape".to_owned())
                     }
                 }),
             ordinal: feature.get("ordinal").and_then(Value::as_u64),
@@ -2768,6 +2831,44 @@ fn map_into(
             imported_body = true;
             Ok(Mapped::Feature(imported))
         });
+        // One step that can't be rebuilt may stand as the body the source stores after it.
+        let mut frozen = None;
+        let mapped = mapped.or_else(|reason| {
+            if !freeze
+                || blocked.is_some()
+                || history.frozen.is_some()
+                || operation_kind(feature) == Some("split_face")
+            {
+                return Err(reason);
+            }
+            ctx.builds = builds;
+            ctx.named_bodies.truncate(named_bodies);
+            ctx.unnamed_bodies = unnamed_bodies;
+            ctx.extra.clear();
+            ctx.blends.truncate(blends);
+            ctx.terminal_faces.truncate(terminal_faces);
+            history.features.truncate(before);
+            let Some(imported) = base::freeze(feature, &mut ctx) else {
+                return Err(reason);
+            };
+            ctx.profile_unverified = false;
+            ctx.profile_mismatch = false;
+            ctx.final_body = false;
+            ctx.inferred = None;
+            ctx.measured = None;
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/frozen-step",
+                format!(
+                    "Kept as a frozen shape, because this step can't be rebuilt ({reason}). It holds the body the file stores right after the step, and later features build on it; parameters used before it no longer change the shape after it"
+                ),
+            );
+            history.frozen = Some(name(feature).unwrap_or("an unnamed step").to_owned());
+            imported_body = true;
+            frozen = Some(reason);
+            Ok(Mapped::Feature(imported))
+        });
         match mapped {
             Ok(Mapped::Nothing) => {
                 history.mapped += 1;
@@ -2796,7 +2897,9 @@ fn map_into(
                         }
                     }
                 }
-                history.mapped += 1;
+                if frozen.is_none() {
+                    history.mapped += 1;
+                }
                 let mut extras = Vec::new();
                 for mut extra in std::mem::take(&mut ctx.extra) {
                     if let Some(fields) = extra.as_object_mut() {
@@ -2847,7 +2950,12 @@ fn map_into(
                 if let Some(fields) = mapped.as_object_mut() {
                     fields.insert("name".to_owned(), Value::String(name.clone()));
                 }
-                if let Some(id) = feature.get("id").and_then(Value::as_str) {
+                // A frozen shape repeats nothing, so no later pattern may seed it.
+                if let Some(id) = feature
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|_| frozen.is_none())
+                {
                     if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
                         ctx.feature_ids.insert(id.to_owned(), output);
                     }
@@ -2922,7 +3030,10 @@ fn map_into(
                 if let Some(note) = &note {
                     report.push(Severity::Info, describe(feature), note);
                 }
-                let mut kept = outcome(FeatureStatus::Mapped, empty_reason.or(note));
+                let mut kept = match frozen.take() {
+                    Some(reason) => outcome(FeatureStatus::Frozen, Some(reason)),
+                    None => outcome(FeatureStatus::Mapped, empty_reason.or(note)),
+                };
                 kept.output.ids = history
                     .features
                     .iter()
@@ -4263,7 +4374,11 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
     for (index, feature) in mapping.features.iter_mut().enumerate().skip(source) {
         let sketch = feature.kind == "sketch"
             || (feature.kind == "spatial_sketch" && spatial.contains(&index));
-        if feature.status == FeatureStatus::Mapped && !sketch {
+        if matches!(
+            feature.status,
+            FeatureStatus::Mapped | FeatureStatus::Frozen
+        ) && !sketch
+        {
             feature.status = FeatureStatus::Blocked;
             feature.reason = Some(reason.clone());
         }
