@@ -53,6 +53,7 @@ mod profile;
 mod reference;
 mod refusal;
 mod revolve;
+mod several_holes;
 mod several_sketches;
 mod sheet;
 mod shell;
@@ -3804,6 +3805,10 @@ fn map_into(
                     several_sketches::note(feature, written, &mut ctx);
                     next_end::note_group(&mut history, before);
                 }
+                if operation(feature).get("additional_holes").is_some() && frozen.is_none() {
+                    let written = history.features.get(before..).unwrap_or_default();
+                    several_sketches::note(feature, written, &mut ctx);
+                }
                 let note = axial_note.then(|| "Axial cylinder end written as a blind distance from its matching stored result cap; input carrier and source result require replay verification".to_owned());
                 if let Some(note) = &note {
                     report.push(Severity::Info, describe(feature), note);
@@ -6707,6 +6712,9 @@ fn map_feature(
     several_sketches::refuse_dependent(feature, ctx)?;
     if operation(feature).get("additional_sweeps").is_some() {
         return several_sketches::map(feature, ctx, report, preceding).map(Mapped::Feature);
+    }
+    if operation(feature).get("additional_holes").is_some() {
+        return several_holes::map(feature, ctx, report).map(Mapped::Feature);
     }
     if operation(feature)
         .get("unread_sheet_options")

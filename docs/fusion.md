@@ -512,6 +512,14 @@ names a region is not supported yet and receives a named refusal.
 A hole that starts on the plane of the sketch holding its points keeps those points; a start on
 another sketch's plane or axis is not supported yet.
 
+A hole whose picked points lie in several sketches becomes one hole for each sketch, so every
+point stays linked to the sketch that holds it. The last one keeps the source name, the others
+are named after their sketch number, and the report counts them as the one source step. This
+needs sketches in one plane with the same normal, a stated drilling direction, a start on that
+plane, and a stated depth or a hole through all. Holes of different sketches must not touch each
+other. Patterns of the step repeat all of its holes; another later step that names the hole is
+refused. Whole sketches picked for the points of one hole are not supported yet.
+
 A hole that names only some of the bodies it could drill is written with those bodies, on
 SolidCraft 0.69 or newer; older targets retain the original geometry. One body pick can list
 several bodies, when each is a body the model holds just before the feature.
