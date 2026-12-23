@@ -815,6 +815,7 @@ mod history_tests {
     fn history() -> History {
         History {
             split_names: Vec::new(),
+            group_names: Vec::new(),
             sketch_sources: Default::default(),
             frames: Default::default(),
             default_bodies: Default::default(),

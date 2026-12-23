@@ -100,6 +100,8 @@ const CUT_STOP: &str = "the feature where its history was cut on request";
 pub(crate) struct History {
     /// The bodies called by their source names because a split that divides them mapped.
     pub(crate) split_names: Vec<SplitName>,
+    /// Names held by bodies one step made together, each good only while its Combine is held.
+    pub(crate) group_names: Vec<body_groups::GroupNames>,
     /// Imported names that previously came from STEP rather than CADIR. They
     /// must not reserve slots in the existing explicit-name allocator.
     pub(crate) default_bodies: BTreeMap<String, String>,
@@ -1722,6 +1724,10 @@ pub(crate) struct Context<'a> {
     unnamed_bodies: bool,
     /// Bodies steps made together that a later Combine takes all at once.
     body_groups: Vec<body_groups::Group>,
+    /// The names given to each of those groups, and the Combine that consumes it.
+    group_names: Vec<body_groups::GroupNames>,
+    /// The timeline ordinal of the first feature the rollback bar leaves out.
+    rolled_back: Option<u64>,
     /// Mirrors whose copy goes without a name only because the target is too old to give it one.
     unnamed_mirror_copies: Vec<String>,
     /// The source names of split bodies whose extrude could only number them.
@@ -1889,6 +1895,8 @@ impl<'a> Context<'a> {
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
             body_groups: Vec::new(),
+            group_names: Vec::new(),
+            rolled_back: None,
             unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
@@ -3051,6 +3059,9 @@ fn map_into(
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
+    ctx.rolled_back = rollback
+        .and_then(|at| features.get(at))
+        .and_then(|feature| feature.get("ordinal").and_then(Value::as_u64));
     let last_builder = features.iter().take(live).rposition(|feature| {
         !is_sketch(feature) && !ctx.refused_reference(feature) && builds_geometry(feature)
     });
@@ -3322,7 +3333,7 @@ fn map_into(
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
-        let body_groups = ctx.body_groups.len();
+        let body_groups = ctx.body_groups.clone();
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
@@ -3354,7 +3365,7 @@ fn map_into(
                     ctx.builds = builds;
                     ctx.named_bodies.truncate(named_bodies);
                     ctx.unnamed_bodies = unnamed_bodies;
-                    ctx.body_groups.truncate(body_groups);
+                    ctx.body_groups.clone_from(&body_groups);
                     ctx.extra.clear();
                     ctx.blends.truncate(blends);
                     ctx.terminal_faces.truncate(terminal_faces);
@@ -3394,7 +3405,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
-            ctx.body_groups.truncate(body_groups);
+            ctx.body_groups.clone_from(&body_groups);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3457,7 +3468,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
-            ctx.body_groups.truncate(body_groups);
+            ctx.body_groups.clone_from(&body_groups);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -4053,6 +4064,8 @@ fn map_into(
         .collect();
     history.blends = std::mem::take(&mut ctx.blends);
     history.name_split_bodies(std::mem::take(&mut ctx.split_names));
+    history.group_names = std::mem::take(&mut ctx.group_names);
+    history.unname_body_groups(report);
     history.frozen_notes = std::mem::take(&mut ctx.frozen_notes);
     Ok(history)
 }
@@ -5577,6 +5590,7 @@ pub(crate) fn leave_out(mapping: &mut Mapping, dropped: &BTreeSet<usize>, reason
         return;
     };
     history.drop_rows(dropped);
+    history.unname_body_groups(&mut mapping.notes);
     for (index, feature) in mapping.features.iter_mut().enumerate() {
         if dropped.contains(&index) && feature.status == FeatureStatus::Mapped {
             feature.status = FeatureStatus::Blocked;
@@ -5623,6 +5637,7 @@ fn cut_at(mapping: &mut Mapping, source: usize, reason: String) {
                 .is_some_and(|row| *row < source)
     });
     history.unname_split_bodies();
+    history.unname_body_groups(&mut mapping.notes);
     // Only the 0.44 writer emits wire_constraints. Keep its independent/repaired spatial
     // sketches as reference rows, just like planar sketches, when body history stops.
     let spatial: BTreeSet<usize> = history

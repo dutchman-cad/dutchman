@@ -344,12 +344,19 @@ fn made_bodies(
 }
 
 /// Which selected body is one of several that an earlier step made at once, for the refusal:
-/// nothing then says which of the step's solids it is.
-fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
+/// nothing then says which of the step's solids it is. A body that has a name is not the one.
+pub(super) fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
     let selected = selection.pointer("/value/bodies")?.as_array()?;
     selected.iter().take(MAX_HELD).find_map(|body| {
         let body = body.as_str()?;
+        if ctx.named_bodies.iter().any(|(known, _)| known == body)
+            || ctx.generated_bodies.iter().any(|((_, local), _)| local == body)
+        {
+            return None;
+        }
         let step = maker(source, body, ctx)?;
+        let row = ctx.row("features", step)?;
+        // The step's result also lists the bodies it only changed.
         let made: std::collections::BTreeSet<&str> = ctx
             .arena("feature_result_topologies")
             .iter()
@@ -363,6 +370,7 @@ fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<Str
             })
             .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
             .filter_map(|member| member.get("id").and_then(Value::as_str))
+            .filter(|id| !had_body(row, id, ctx))
             .collect();
         let name = ctx.feature_names.get(step)?;
         (made.len() > 1).then(|| {
@@ -371,6 +379,18 @@ fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<Str
                 made.len()
             )
         })
+    })
+}
+
+/// Whether `body` was there before the step `row` ran.
+fn had_body(row: &Value, body: &str, ctx: &Context) -> bool {
+    ctx.implicit_input_states(row).any(|input| {
+        input
+            .get("bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|held| held.as_str() == Some(body))
     })
 }
 
@@ -498,15 +518,7 @@ fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
             .and_then(Value::as_u64)
             .is_some_and(|ordinal| ordinal < own);
         // A step's result also lists the bodies it only changed.
-        let had_it = ctx.implicit_input_states(row).any(|input| {
-            input
-                .get("bodies")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .any(|held| held.as_str() == Some(body))
-        });
-        if earlier && !had_it {
+        if earlier && !had_body(row, body, ctx) {
             makers.insert(step);
         }
     }
@@ -769,13 +781,18 @@ pub(super) fn combine(
     let named = ctx.named_bodies.clone();
     let generated = ctx.generated_bodies.clone();
     let groups = ctx.body_groups.clone();
-    let out = super::body_groups::release(definition, ctx)
-        .and_then(|()| combine_named(source, definition, ctx));
-    // Kept tools stay as hard to tell apart as before.
-    if out.is_err() || definition.get("keep_tools").and_then(Value::as_bool) == Some(true) {
-        ctx.named_bodies = named;
-        ctx.generated_bodies = generated;
-        ctx.body_groups = groups;
+    let released = super::body_groups::release(definition, ctx);
+    let out = combine_named(source, definition, ctx);
+    match &out {
+        Ok(built) => {
+            let id = built.get("id").and_then(Value::as_u64);
+            super::body_groups::consumed_by(&released, id, ctx);
+        }
+        Err(_) => {
+            ctx.named_bodies = named;
+            ctx.generated_bodies = generated;
+            ctx.body_groups = groups;
+        }
     }
     out
 }
