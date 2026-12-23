@@ -165,6 +165,16 @@ stored body needs a replayed body whose box center is within the larger of 0.5 m
 replayed box diagonal when the stored box is the solid's own, or 1 mm and 2% when it is a box
 over sampled points. More replayed bodies than the source lists is not a difference.
 
+**A retained prefix against the source's final shape:** when only cuts, holes, fillets, and
+chamfers follow, the final shape may not reach past the prefix by more than the larger of 0.5 mm
+and 1% of its box diagonal, nor, when none of them is a fillet or chamfer, hold over 5% more
+material. When a later feature may add material, the history stops only if no
+retained body's box shares any volume with the final shape; a touch of up to 1% of the thinner
+box and 0.01 mm counts as none. That cannot confirm a retained feature, and a body that is
+only partly out of place is not detected. Neither check runs when a later feature may move,
+split, combine, or delete a body, or when it was not read and its name in the source file does
+not say that it leaves earlier bodies in place, as `Sweep` does and a custom feature does not.
+
 **States a Fusion design stores after its steps** (a partial history against each of them):
 
 | Measure | Allowed difference |

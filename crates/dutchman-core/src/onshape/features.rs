@@ -610,6 +610,58 @@ pub(super) fn dependencies(
     Ok(result)
 }
 
+/// Options that change the shape and that `map` does not read. Each one stops its feature.
+fn refuse_unread_options(feature: &Value) -> Mapping<()> {
+    let kind = text(feature, "featureType")?;
+    let (switches, choices): (&[&str], &[(&str, &str)]) = match kind {
+        "extrude" => (
+            &["startOffset", "hasExtrudeDirection"],
+            &[("domain", "MODEL")],
+        ),
+        "revolve"
+            if !enabled(feature, "fullRevolve")?
+                && value(feature, "revolveType") != Some("FULL") =>
+        {
+            (&["hasStartBound"], &[("endBound", "BLIND")])
+        }
+        "fillet" => (
+            &["isAsymmetric", "smoothCorners"],
+            &[("blendControlType", "RADIUS")],
+        ),
+        "chamfer" => (&[], &[("chamferMethod", "FACE_OFFSET")]),
+        _ => (&[], &[]),
+    };
+    for key in switches {
+        if enabled(feature, key)? {
+            return Err(format!("{key} is not supported yet"));
+        }
+    }
+    for (key, read) in choices {
+        if let Some(choice) = value(feature, key).filter(|choice| choice != read) {
+            return Err(format!("{key} {choice} is not supported yet"));
+        }
+    }
+    Ok(())
+}
+
+/// The option, if any, that cadmpeg's design history leaves out of a feature it still states as
+/// a step. It honors or refuses the other options `refuse_unread_options` names.
+pub(super) fn dropped_by_codec(feature: &Value) -> Option<&'static str> {
+    let other = |key, read| value(feature, key).is_some_and(|choice| choice != read);
+    match text(feature, "featureType").ok()? {
+        "extrude" if other("domain", "MODEL") => Some("domain"),
+        "fillet" if enabled(feature, "smoothCorners") == Ok(true) => Some("smoothCorners"),
+        "revolve"
+            if enabled(feature, "fullRevolve") == Ok(false)
+                && value(feature, "revolveType") != Some("FULL")
+                && other("endBound", "BLIND") =>
+        {
+            Some("endBound")
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn map(
     feature: &Value,
     ordinal: usize,
@@ -670,6 +722,7 @@ pub(super) fn map(
             return Err(format!("{key} is not supported yet"));
         }
     }
+    refuse_unread_options(feature)?;
     if enabled(feature, "symmetric")? && text(feature, "featureType")? != "extrude" {
         return Err("symmetric extents for this feature are not supported yet".into());
     }
@@ -1147,5 +1200,101 @@ mod whole_sketch_tests {
         let mut other = query("query = qSketchRegion(id + \"FsketchA\", false);", None);
         other["btType"] = json!("BTMIndividualQuery-138");
         assert!(!whole_sketch_region_query(&other));
+    }
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::{dropped_by_codec, refuse_unread_options};
+    use serde_json::{json, Value};
+
+    fn feature(kind: &str, parameters: &[(&str, Value)]) -> Value {
+        let parameters: Vec<Value> = parameters
+            .iter()
+            .map(|(key, value)| json!({"parameterId": key, "value": value}))
+            .collect();
+        json!({"featureType": kind, "parameters": parameters})
+    }
+
+    #[test]
+    fn each_option_that_changes_the_shape_stops_its_feature() {
+        for (kind, key, value) in [
+            ("extrude", "startOffset", json!(true)),
+            ("extrude", "hasExtrudeDirection", json!(true)),
+            ("extrude", "domain", json!("FLAT")),
+            ("revolve", "hasStartBound", json!(true)),
+            ("revolve", "endBound", json!("UP_TO_SURFACE")),
+            ("fillet", "isAsymmetric", json!(true)),
+            ("fillet", "smoothCorners", json!(true)),
+            ("fillet", "blendControlType", json!("WIDTH")),
+            ("chamfer", "chamferMethod", json!("APEX_RANGE")),
+        ] {
+            let reason = refuse_unread_options(&feature(kind, &[(key, value)])).unwrap_err();
+            assert!(reason.starts_with(key), "{kind} {key}: {reason}");
+        }
+    }
+
+    #[test]
+    fn switched_off_and_default_options_keep_their_feature() {
+        for (kind, parameters) in [
+            (
+                "extrude",
+                vec![
+                    ("startOffset", json!(false)),
+                    ("startOffsetOppositeDirection", json!(true)),
+                    ("hasExtrudeDirection", json!(false)),
+                    ("domain", json!("MODEL")),
+                ],
+            ),
+            (
+                "revolve",
+                vec![
+                    ("fullRevolve", json!(true)),
+                    ("hasStartBound", json!(true)),
+                    ("endBound", json!("UP_TO_SURFACE")),
+                ],
+            ),
+            (
+                "revolve",
+                vec![("fullRevolve", json!(false)), ("endBound", json!("BLIND"))],
+            ),
+            (
+                "fillet",
+                vec![
+                    ("defaultsChanged", json!(true)),
+                    ("isAsymmetric", json!(false)),
+                    ("blendControlType", json!("RADIUS")),
+                ],
+            ),
+            ("chamfer", vec![("chamferMethod", json!("FACE_OFFSET"))]),
+            ("extrude", vec![]),
+        ] {
+            let feature = feature(kind, &parameters);
+            assert_eq!(refuse_unread_options(&feature), Ok(()));
+            assert_eq!(dropped_by_codec(&feature), None);
+        }
+    }
+
+    #[test]
+    fn only_options_the_codec_drops_leave_its_history() {
+        for (kind, key, value) in [
+            ("extrude", "domain", json!("FLAT")),
+            ("fillet", "smoothCorners", json!(true)),
+            ("revolve", "endBound", json!("UP_TO_SURFACE")),
+        ] {
+            let feature = feature(kind, &[(key, value)]);
+            assert_eq!(dropped_by_codec(&feature), Some(key), "{kind}");
+        }
+        for (kind, key, value) in [
+            ("extrude", "startOffset", json!(true)),
+            ("extrude", "hasExtrudeDirection", json!(true)),
+            ("revolve", "hasStartBound", json!(true)),
+            ("fillet", "isAsymmetric", json!(true)),
+            ("fillet", "blendControlType", json!("WIDTH")),
+            ("chamfer", "chamferMethod", json!("APEX_RANGE")),
+        ] {
+            let feature = feature(kind, &[(key, value)]);
+            assert_eq!(dropped_by_codec(&feature), None, "{kind} {key}");
+        }
     }
 }

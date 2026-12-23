@@ -450,6 +450,21 @@ fn admit_history(
     Ok(())
 }
 
+/// The first option stated by a feature that cadmpeg's history would leave out of its step.
+pub(crate) fn option_dropped_by_codec(
+    ctx: &cadmpeg_core::decode::DecodeContext<'_>,
+    bytes: &[u8],
+) -> Result<Option<&'static str>, Error> {
+    let bundle = Bundle::open(ctx, bytes)?;
+    let dropped = bundle
+        .feature_lists()
+        .filter_map(|response| rows(response, "features").ok())
+        .flatten()
+        .filter(|feature| suppression(feature) != Ok(true))
+        .find_map(features::dropped_by_codec);
+    Ok(dropped)
+}
+
 pub(super) fn read(
     ctx: &cadmpeg_core::decode::DecodeContext<'_>,
     path: &std::path::Path,

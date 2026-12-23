@@ -2027,6 +2027,66 @@ pub(crate) fn prefix_misses_source(
     None
 }
 
+/// Why the replay of a retained prefix is in another place than the source's final shape: no
+/// kept body shares any volume with any final body, judged by their boxes. Later features that
+/// add or cut material leave some of a body where it was, so this holds even when one of them
+/// was not read. Bodies that overlap only in part prove nothing and are not refused.
+pub(crate) fn prefix_apart_from_source(prefix: &[Extent], source: &[Extent]) -> Option<String> {
+    let apart = |kept: &Extent, last: &Extent| (0..3).any(|axis| boxes_apart(kept, last, axis));
+    if prefix.is_empty()
+        || source.is_empty()
+        || !prefix
+            .iter()
+            .all(|kept| source.iter().all(|last| apart(kept, last)))
+    {
+        return None;
+    }
+    if let ([kept], [last]) = (prefix, source) {
+        let gap = |axis: &usize| axis_overlap(kept, last, *axis);
+        if let Some(axis) = (0..3)
+            .filter(|axis| boxes_apart(kept, last, *axis))
+            .min_by(|a, b| gap(a).total_cmp(&gap(b)))
+        {
+            let span = |body: &Extent| Some((*body.bounds.0.get(axis)?, *body.bounds.1.get(axis)?));
+            let ((low, high), (last_low, last_high)) = (span(kept)?, span(last)?);
+            let name = ["X", "Y", "Z"].get(axis)?;
+            return Some(format!(
+                "the retained features' body lies outside the source's final shape: along {name} \
+                 it runs from {low:.1} to {high:.1} mm, the final shape from {last_low:.1} to \
+                 {last_high:.1} mm"
+            ));
+        }
+    }
+    Some("the retained features' bodies all lie outside the source's final shape".to_owned())
+}
+
+fn axis_overlap(a: &Extent, b: &Extent, axis: usize) -> f64 {
+    let side = |body: &Extent| {
+        body.bounds
+            .0
+            .get(axis)
+            .zip(body.bounds.1.get(axis))
+            .map(|(low, high)| (*low, *high))
+    };
+    match (side(a), side(b)) {
+        (Some((a_low, a_high)), Some((b_low, b_high))) => a_high.min(b_high) - a_low.max(b_low),
+        _ => f64::NAN,
+    }
+}
+
+/// Whether two boxes are apart along `axis` or touch there. An overlap below 1% of the thinner
+/// box, and at most 0.01 mm, is a touch. A flat sheet has no thickness to share, so it must be
+/// clear of the other box.
+fn boxes_apart(a: &Extent, b: &Extent, axis: usize) -> bool {
+    let thin = axis_overlap(a, a, axis).min(axis_overlap(b, b, axis));
+    let touch = if thin > 1e-6 {
+        (thin * 0.01).min(0.01)
+    } else {
+        -0.01
+    };
+    axis_overlap(a, b, axis) <= touch
+}
+
 /// The source's solid and a candidate's replay compared directly in one SolidCraft session:
 /// the largest distance between their surfaces and each one's face count.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -4154,6 +4214,40 @@ mod tests {
             super::prefix_misses_source(&[cube(15.0)], &[cube(10.0)], false),
             None
         );
+    }
+
+    #[test]
+    fn a_prefix_is_refuted_before_an_unread_feature_only_when_it_lies_apart() {
+        let slab = |low: f64, high: f64| super::Extent {
+            volume: 300.0 * (high - low),
+            bounds: ([0.0, 0.0, low], [60.0, 5.0, high]),
+        };
+        let apart = super::prefix_apart_from_source;
+        // Extruded to the wrong side of its sketch: the bodies touch at the sketch plane only.
+        let why = apart(&[slab(0.0, 40.0)], &[slab(-40.0, 0.0)]).unwrap();
+        assert!(
+            why.contains("along Z it runs from 0.0 to 40.0 mm, the final shape from -40.0 to 0.0"),
+            "{why}"
+        );
+        assert!(apart(&[slab(0.0, 40.0)], &[slab(-40.0, -1.0)]).is_some());
+        // In place, extended by an unread feature, or cut down by one.
+        assert_eq!(apart(&[slab(0.0, 40.0)], &[slab(0.0, 40.0)]), None);
+        assert_eq!(apart(&[slab(0.0, 40.0)], &[slab(-5.0, 45.0)]), None);
+        assert_eq!(apart(&[slab(0.0, 40.0)], &[slab(39.0, 40.0)]), None);
+        // This check does not detect a body 2 mm off its place: an unread feature may have added
+        // one side and cut the other.
+        assert_eq!(apart(&[slab(2.0, 42.0)], &[slab(0.0, 40.0)]), None);
+        // One body in place is enough to keep several.
+        assert_eq!(
+            apart(&[slab(0.0, 40.0), slab(90.0, 99.0)], &[slab(0.0, 40.0)]),
+            None
+        );
+        assert!(apart(&[slab(50.0, 60.0), slab(90.0, 99.0)], &[slab(0.0, 40.0)]).is_some());
+        // A thin plate overlaps by its whole thickness; a flat sheet inside a body is not apart.
+        assert_eq!(apart(&[slab(0.0, 0.05)], &[slab(0.0, 40.0)]), None);
+        assert_eq!(apart(&[slab(20.0, 20.0)], &[slab(0.0, 40.0)]), None);
+        assert_eq!(apart(&[], &[slab(0.0, 40.0)]), None);
+        assert_eq!(apart(&[slab(0.0, 40.0)], &[]), None);
     }
 
     #[test]

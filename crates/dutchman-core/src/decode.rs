@@ -808,7 +808,16 @@ fn decode_onshape(
                         | Some("onshape/history.not-supported")
                 )
             });
-            if !incomplete {
+            // Some options are left out of cadmpeg's history without refusing their step.
+            let dropped = {
+                let arena = DecodeArena::new();
+                let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy)
+                    .map_err(onshape_failure)?;
+                let dropped = crate::onshape::option_dropped_by_codec(&ctx, bytes);
+                ctx.finish_session().map_err(onshape_failure)?;
+                dropped?
+            };
+            if !incomplete && dropped.is_none() {
                 return Ok(model);
             }
             // The file states no rollback position: that holds whichever reader is used. The
@@ -820,11 +829,15 @@ fn decode_onshape(
                 .cloned()
                 .collect();
             *report = original_report;
+            let why = match dropped {
+                Some(option) => format!("cadmpeg's history leaves out the option {option}"),
+                None => "cadmpeg's history does not state complete rollback evidence".to_owned(),
+            };
             report.push_at(
                 Stage::Decode,
                 Severity::Info,
                 "history",
-                "cadmpeg's history does not state complete rollback evidence; the Part Studio history is read by Dutchman's own Onshape reader instead",
+                format!("{why}; the Part Studio history is read by Dutchman's own Onshape reader instead"),
             );
             let mut fallback = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
             for loss in history_losses {
