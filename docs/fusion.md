@@ -1537,9 +1537,13 @@ replaced when no edge afterward runs through its middle and one new face lies al
 edge beside it on each of the two faces the old edge was between. Picks that list the same
 candidates take the replaced ones when their number matches, within one set of equal size. One
 pick takes several when they are every candidate and meet end to end on one line or circle. A
-pick with no candidate takes what is left of the input edges. Otherwise the feature stays blocked,
-and the reason gives the number of candidates. Lines and circles are compared; other curves prove
-nothing, and nothing is read without both states.
+pick with no candidate takes what is left of the input edges. An edge is compared only with its own
+body after the feature, so an edge of a touching body in the same place does not count as the picked
+one. When as many picks list the same candidates as there are candidates, they take all of them once
+every one is gone and has a new face beside it, also where that face is not shown to replace just
+that edge; spline and elliptical edges can only be read this way. Otherwise the feature stays
+blocked, and the reason gives the number of candidates. A face beside the edge that cannot be read
+afterward proves nothing, and nothing is read without both states.
 
 When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
 come from an earlier stored state. Every state in between must record that nothing changed; a
