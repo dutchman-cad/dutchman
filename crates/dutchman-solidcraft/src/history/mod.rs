@@ -18,6 +18,8 @@ mod chain;
 mod circular_section;
 mod constraints;
 mod corner_join;
+#[cfg(test)]
+mod creo_step_tests;
 mod crossing;
 mod datum;
 mod delete_face;

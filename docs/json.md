@@ -3364,6 +3364,11 @@ every saved body is a solid, and reports the Info code
 `design-history/body-form-unstated`, with the feature name as subject. It needs the same
 verification.
 
+A Creo loft without guide rails states the sections it runs through, not which points of one
+join the next. SolidCraft chooses them, the Info code
+`design-history/loft-correspondence-unstated` reports it, with the feature name as subject, and
+the result needs the same verification.
+
 The `design-history/construction-unstated` informational note also applies to 3D
 sketches. Its detail is "the source did not state which sketch entities are
 construction geometry; they were read as profile geometry". The projected

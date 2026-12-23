@@ -836,6 +836,9 @@ A ruled solid loft through more than two sections is written as one two-section 
 pair of neighboring sections, named "... segment N" but for the last, which keeps the feature's
 name. A later mirror or pattern of the loft repeats all of them. A FreeCAD solid loft section
 stored as one edge of a sketch is read as that sketch's one closed outline.
+A Creo loft without guide rails states the sections it runs through, not which points of one join
+the next. SolidCraft chooses them, the report says so, and the history stands only when the
+rebuilt geometry matches the original.
 A loft section that takes several loops of one sketch (the whole sketch, or a list of its
 profiles) is not mapped yet either: the source can loft the filled outer loop where the loops
 read as a ring, so whether an inner loop is a hole is not known.

@@ -213,6 +213,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "Dutchman worked out which two edges a flange with a corner is on, and its bend position or width where those weren't read, and the result matched the source; check it if the shape looks wrong.",
         Shown::Yes,
     ),
+    coded(
+        "design-history/loft-correspondence-unstated",
+        "The file doesn't say which points of a loft's sections connect, so SolidCraft chose them; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
     // Folders in the timeline: a way the converted design is laid out, not something lost.
     uncoded(
         "timeline folders",

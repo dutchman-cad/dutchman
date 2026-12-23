@@ -1,0 +1,393 @@
+{
+ "features": [
+  {
+   "id": "creo:model:feature#1",
+   "suppressed": {
+    "kind": "literal",
+    "value": false
+   },
+   "definition": {
+    "operation": {
+     "kind": "loft",
+     "value": {
+      "sections": [
+       {
+        "form": {
+         "kind": "profile",
+         "at": {
+          "kind": "input"
+         },
+         "picks": {
+          "kind": "named",
+          "value": [
+           {
+            "target": {
+             "kind": "sketch",
+             "value": "creo:model:sketch#1"
+            }
+           }
+          ]
+         }
+        }
+       },
+       {
+        "form": {
+         "kind": "profile",
+         "at": {
+          "kind": "input"
+         },
+         "picks": {
+          "kind": "named",
+          "value": [
+           {
+            "target": {
+             "kind": "sketch",
+             "value": "creo:model:sketch#2"
+            }
+           }
+          ]
+         }
+        }
+       }
+      ],
+      "cross": [],
+      "guides": [],
+      "shape": {},
+      "output": {
+       "body": {
+        "kind": "solid"
+       },
+       "boolean": {
+        "kind": "new_body"
+       }
+      },
+      "native_options": {
+       "creo:generated_entities": {
+        "kind": "list",
+        "value": []
+       },
+       "creo:row_classes": {
+        "kind": "integer",
+        "value": {
+         "kind": "literal",
+         "value": 917
+        }
+       },
+       "creo:schema_class": {
+        "kind": "integer",
+        "value": {
+         "kind": "literal",
+         "value": 917
+        }
+       }
+      },
+      "source_settings": {}
+     }
+    }
+   },
+   "unstated": "members"
+  }
+ ],
+ "sketches": [
+  {
+   "id": "creo:model:sketch#1",
+   "owner": "creo:model:feature#1",
+   "plane": {
+    "kind": "placed",
+    "inputs": [],
+    "after": [],
+    "resolved_in": {},
+    "resolved": {
+     "origin": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0
+     },
+     "x_axis": {
+      "x": 1.0,
+      "y": 0.0,
+      "z": 0.0
+     },
+     "y_axis": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": -1.0
+     },
+     "z_axis": {
+      "x": 0.0,
+      "y": 1.0,
+      "z": 0.0
+     }
+    }
+   },
+   "solve": {
+    "status": "current"
+   },
+   "loops": [],
+   "native_options": {},
+   "source_settings": {}
+  },
+  {
+   "id": "creo:model:sketch#2",
+   "owner": "creo:model:feature#1",
+   "plane": {
+    "kind": "placed",
+    "inputs": [],
+    "after": [],
+    "resolved_in": {},
+    "resolved": {
+     "origin": {
+      "x": 0.0,
+      "y": 12.0,
+      "z": 0.0
+     },
+     "x_axis": {
+      "x": 1.0,
+      "y": 0.0,
+      "z": 0.0
+     },
+     "y_axis": {
+      "x": 0.0,
+      "y": 0.0,
+      "z": -1.0
+     },
+     "z_axis": {
+      "x": 0.0,
+      "y": 1.0,
+      "z": 0.0
+     }
+    }
+   },
+   "solve": {
+    "status": "current"
+   },
+   "loops": [],
+   "native_options": {},
+   "source_settings": {}
+  }
+ ],
+ "sketch_entities": [
+  {
+   "id": "creo:featdefs:sketch_entity#1:1",
+   "sketch": "creo:model:sketch#1",
+   "definition": {
+    "kind": "free",
+    "value": {
+     "kind": "line",
+     "value": {
+      "start": {
+       "u": -8.0,
+       "v": 8.0
+      },
+      "end": {
+       "u": 8.0,
+       "v": 8.0
+      }
+     }
+    }
+   },
+   "roles": [],
+   "construction": false,
+   "native_options": {},
+   "source_settings": {}
+  },
+  {
+   "id": "creo:featdefs:sketch_entity#1:2",
+   "sketch": "creo:model:sketch#1",
+   "definition": {
+    "kind": "free",
+    "value": {
+     "kind": "line",
+     "value": {
+      "start": {
+       "u": 8.0,
+       "v": 8.0
+      },
+      "end": {
+       "u": 8.0,
+       "v": -8.0
+      }
+     }
+    }
+   },
+   "roles": [],
+   "construction": false,
+   "native_options": {},
+   "source_settings": {}
+  },
+  {
+   "id": "creo:featdefs:sketch_entity#1:3",
+   "sketch": "creo:model:sketch#1",
+   "definition": {
+    "kind": "free",
+    "value": {
+     "kind": "line",
+     "value": {
+      "start": {
+       "u": 8.0,
+       "v": -8.0
+      },
+      "end": {
+       "u": -8.0,
+       "v": -8.0
+      }
+     }
+    }
+   },
+   "roles": [],
+   "construction": false,
+   "native_options": {},
+   "source_settings": {}
+  },
+  {
+   "id": "creo:featdefs:sketch_entity#1:4",
+   "sketch": "creo:model:sketch#1",
+   "definition": {
+    "kind": "free",
+    "value": {
+     "kind": "line",
+     "value": {
+      "start": {
+       "u": -8.0,
+       "v": -8.0
+      },
+      "end": {
+       "u": -8.0,
+       "v": 8.0
+      }
+     }
+    }
+   },
+   "roles": [],
+   "construction": false,
+   "native_options": {},
+   "source_settings": {}
+  },
+  {
+   "id": "creo:featdefs:sketch_entity#1:9",
+   "sketch": "creo:model:sketch#1",
+   "definition": {
+    "kind": "defined",
+    "value": {
+     "form": {
+      "kind": "native",
+      "value": "creo:line"
+     }
+    }
+   },
+   "roles": [],
+   "construction": true,
+   "native_options": {},
+   "source_settings": {}
+  },
+  {
+   "id": "creo:featdefs:sketch_entity#2:1",
+   "sketch": "creo:model:sketch#2",
+   "definition": {
+    "kind": "free",
+    "value": {
+     "kind": "arc",
+     "value": {
+      "center": {
+       "u": 0.0,
+       "v": 0.0
+      },
+      "radius": 3.0,
+      "start": 2.356194490192345,
+      "end": 3.9269908169872414
+     }
+    }
+   },
+   "roles": [],
+   "construction": false,
+   "native_options": {},
+   "source_settings": {}
+  },
+  {
+   "id": "creo:featdefs:sketch_entity#2:2",
+   "sketch": "creo:model:sketch#2",
+   "definition": {
+    "kind": "free",
+    "value": {
+     "kind": "arc",
+     "value": {
+      "center": {
+       "u": 0.0,
+       "v": 0.0
+      },
+      "radius": 3.0,
+      "start": 0.7853981633974483,
+      "end": 2.356194490192345
+     }
+    }
+   },
+   "roles": [],
+   "construction": false,
+   "native_options": {},
+   "source_settings": {}
+  },
+  {
+   "id": "creo:featdefs:sketch_entity#2:3",
+   "sketch": "creo:model:sketch#2",
+   "definition": {
+    "kind": "free",
+    "value": {
+     "kind": "arc",
+     "value": {
+      "center": {
+       "u": 0.0,
+       "v": 0.0
+      },
+      "radius": 3.0,
+      "start": -0.7853981633974483,
+      "end": 0.7853981633974483
+     }
+    }
+   },
+   "roles": [],
+   "construction": false,
+   "native_options": {},
+   "source_settings": {}
+  },
+  {
+   "id": "creo:featdefs:sketch_entity#2:4",
+   "sketch": "creo:model:sketch#2",
+   "definition": {
+    "kind": "free",
+    "value": {
+     "kind": "arc",
+     "value": {
+      "center": {
+       "u": 0.0,
+       "v": 0.0
+      },
+      "radius": 3.0,
+      "start": 3.9269908169872414,
+      "end": 5.497787143782138
+     }
+    }
+   },
+   "roles": [],
+   "construction": false,
+   "native_options": {},
+   "source_settings": {}
+  },
+  {
+   "id": "creo:featdefs:sketch_entity#2:9",
+   "sketch": "creo:model:sketch#2",
+   "definition": {
+    "kind": "defined",
+    "value": {
+     "form": {
+      "kind": "native",
+      "value": "creo:line"
+     }
+    }
+   },
+   "roles": [],
+   "construction": true,
+   "native_options": {},
+   "source_settings": {}
+  }
+ ]
+}
