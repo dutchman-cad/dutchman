@@ -34,6 +34,12 @@ type LoopTable = Vec<(Value, Option<Value>, Option<Value>)>;
 
 impl<'a> Sketches<'a> {
     pub(super) fn new(design: &'a Value) -> Self {
+        Self::with_linked_planes(design, &BTreeMap::new())
+    }
+
+    /// The sketches of `design`. `linked` holds, by its place in the design's feature list, each
+    /// datum feature to read a plane from in place of the design's own row.
+    pub(super) fn with_linked_planes(design: &'a Value, linked: &BTreeMap<usize, Value>) -> Self {
         let sketches = rows(design, "sketches")
             .filter_map(|sketch| Some((text(sketch, "id")?, sketch)))
             .collect();
@@ -75,7 +81,9 @@ impl<'a> Sketches<'a> {
             }
         }
         let planes = rows(design, "features")
-            .filter_map(|feature| {
+            .enumerate()
+            .filter_map(|(index, row)| {
+                let feature = linked.get(&index).unwrap_or(row);
                 let construction = feature.pointer("/definition/operation/value/element")?;
                 if kind(construction)? != "plane" {
                     return None;
@@ -84,10 +92,7 @@ impl<'a> Sketches<'a> {
                 // does not establish a sketch's in-plane origin and axes.
                 super::datum::principal_frame(payload(construction))?;
                 let projected = super::datum::project(feature).ok()?;
-                Some((
-                    text(feature, "id")?,
-                    projected.pointer("/value/frame")?.clone(),
-                ))
+                Some((text(row, "id")?, projected.pointer("/value/frame")?.clone()))
             })
             .collect();
         Self {

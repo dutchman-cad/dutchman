@@ -330,6 +330,13 @@ rebuilt edges, from `prove_blends`.
 A join whose target body the file doesn't name takes it from the stored states just before and
 after the step, when exactly one body changed between them. Only such joins read the stored states
 for this; every other step skips them, because comparing them takes minutes in a large design.
+
+One projection serializes the design once, and most readers of the history borrow that copy. It states
+of an evaluation only what it evaluates; the stored states of the whole history are read typed, one
+record at a time. The index over those states (`design_history/states.rs`) lists names, evaluations,
+and the faces of the final geometry by id only. It is built once for each projection and dropped
+with it.
+
 Curves that bound a selected trimmed sketch region stay solid (not
 construction), so SolidCraft splits the sketch there and sweeps that region, not the merged
 area around it. Complete-loop extrudes whose regions those curves subdivide use an editable
