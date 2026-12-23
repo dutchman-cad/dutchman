@@ -19,7 +19,7 @@ files and JSON with it. How that works is still a draft: see
 and tell us there what you need.
 
 If you write Python, start from
-[`examples/module-python`](../../examples/module-python/README.md): one file, standard library
+[`examples/module-python`](https://github.com/dutchman-cad/dutchman/blob/main/examples/module-python/README.md): one file, standard library
 only, with a README on making one program for each system.
 
 ## What is here
