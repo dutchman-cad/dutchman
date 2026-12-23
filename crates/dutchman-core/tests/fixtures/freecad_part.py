@@ -132,7 +132,8 @@ try:
     common = placed(boolean(doc, "Common", "Common", a, b), (40, 0, 0))
     save(doc, "part-reuse", [cut, common], 3000 + 1000)
 
-    # Whole solids off the model axes, a compound, a revolved sketch, and a turned result.
+    # Whole solids off the model axes, a turned cone, a compound, a revolved sketch, and a
+    # turned result.
     doc = App.newDocument("Solids")
     tilted = box(doc, "Tilted", (10, 10, 10), (20, 0, 0), App.Rotation(V(1, 1, 0), 40))
     compound = doc.addObject("Part::Compound", "Compound")
@@ -143,16 +144,19 @@ try:
     sphere = doc.addObject("Part::Sphere", "Sphere")
     sphere.Radius = 6
     placed(sphere, (80, 0, 0))
+    cone = doc.addObject("Part::Cone", "Cone")
+    cone.Radius1, cone.Radius2, cone.Height = 5, 2, 9
+    placed(cone, (110, 0, 0), App.Rotation(V(1, 0, 0), 90))
     sketch = placed(doc.addObject("Sketcher::SketchObject", "Sketch"), (0, 0, 0),
                     App.Rotation(V(1, 0, 0), 90))
     rectangle(sketch, (15, 20), (18, 26))
     ring = doc.addObject("Part::Revolution", "Revolve")
     ring.Source, ring.Axis, ring.Base = sketch, V(0, 0, 1), V(0, 0, 0)
     ring.Angle, ring.Solid = 360, True
-    fused = placed(multi(doc, "MultiFuse", "Fusion", [compound, torus, sphere, ring]),
+    fused = placed(multi(doc, "MultiFuse", "Fusion", [compound, torus, sphere, ring, cone]),
                    (1, 2, 3), App.Rotation(V(0, 0, 1), 90))
     save(doc, "part-solids", [fused], 2000 + 2 * math.pi ** 2 * 9 * 4 + 288 * math.pi
-         + math.pi * (18 ** 2 - 15 ** 2) * 6)
+         + math.pi * (18 ** 2 - 15 ** 2) * 6 + 117 * math.pi)
 
     # A fillet Dutchman cannot rebuild, listed before a cut that it can.
     doc = App.newDocument("Refused")

@@ -213,7 +213,7 @@ fn part_documents_replay_with_their_own_volumes() {
         ("part-extrude.FCStd", &[3201.530995059227][..]),
         ("part-nested.FCStd", &[5696.81421051076][..]),
         ("part-reuse.FCStd", &[1000.0, 3000.0][..]),
-        ("part-solids.FCStd", &[5481.496237344635][..]),
+        ("part-solids.FCStd", &[5849.062577814639][..]),
     ] {
         let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
         let (design, report) = write(&read(file), &writer);

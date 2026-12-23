@@ -161,7 +161,7 @@ app leaves them. The files are CC0-1.0.
 | `part-extrude.FCStd` | A 24 × 16 mm sketch with a round hole, extruded 9 mm. | 3201.530995 | `8d6b94aabc868cd607cfe79a1f3cfe285c9477f033abb9ec2a4978da3427017d` |
 | `part-nested.FCStd` | A common of a cut of a multi-fuse; the result sorts before some of its inputs by name. | 5696.814211 | `9f69094e546d47726d9f5ef51f74825b3c124692ce56eb5c0a8eb530e2d154f1` |
 | `part-reuse.FCStd` | A cut and a common of the same two boxes, the common placed 40 mm along X. | 3000 and 1000 | `d2b23c55555cec15fea8dff59d489b52c67aeb5ba86450d678ea3dd6e60ab184` |
-| `part-solids.FCStd` | A turned box, a torus about Y, a sphere, a compound, and a full revolution, fused and placed with a quarter turn. | 5481.496237 | `a3dedbce8a4ab887d5a4f223673af021704760f8b6d61f8ac7cb010f0da3a9ec` |
+| `part-solids.FCStd` | A turned box, a torus about Y, a sphere, a turned cone, a compound, and a full revolution, fused and placed with a quarter turn. | 5849.062578 | `d53ea92924a78a82674050aff6f9dd407eb79dbf800eb45911499d8661a360a6` |
 | `part-refused.FCStd` | A cut, and a filleted box whose edge pick is not supported yet. | 3717.256661 and 991.415927 | `a1fd6db94da6bb5d6eae3c2801eaba90ed4b6811d4fa7b21fc12f30721c47a42` |
 | `part-failed.FCStd` | A cut, and a shown fillet that FreeCAD fails to compute. | 750 | `9f712f4caf98625c8430f9cc8ac53b4acf9033dd8f65a9008c0e236944d91286` |
 | `part-overlap.FCStd` | A compound of two overlapping boxes, with a square hole cut from it. | 1960 | `e70de4767b0485f22aa562a2a151d258fb0b5ca49525dc446be18cdbcc1f9d30` |

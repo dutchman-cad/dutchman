@@ -82,6 +82,7 @@ fn part_trees_become_histories_in_the_order_their_objects_need() {
             "part-solids.FCStd",
             &[
                 "Box",
+                "Cone",
                 "Sketch",
                 "Revolve",
                 "Sphere",
