@@ -152,7 +152,7 @@ fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>
     let main = match kind {
         "offset" | "move" => move_face::map(&feature, definition, &mut ctx),
         "delete" => delete_face::map(&feature, definition, &mut ctx),
-        "shell" => shell::map(&feature, definition, &mut ctx),
+        "shell" => shell::map(&feature, definition, &mut ctx, std::slice::from_ref(&first)),
         _ => extrude::map(&feature, definition, &mut ctx, std::slice::from_ref(&first)),
     }?;
     let mut features = vec![first];

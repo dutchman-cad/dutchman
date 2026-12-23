@@ -2684,7 +2684,10 @@ fn map_into(
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
-    let last_builder = features.iter().take(live).rposition(builds_geometry);
+    let last_builder = features
+        .iter()
+        .take(live)
+        .rposition(|feature| !is_sketch(feature) && builds_geometry(feature));
     let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
@@ -5775,15 +5778,14 @@ fn unchanged_geometry(feature: &Value) -> bool {
 }
 
 /// Whether `feature` can change the source's bodies, so that no earlier feature's state is
-/// the final one.
+/// the final one. The caller leaves sketches out: which rows are one depends on the target.
 fn builds_geometry(feature: &Value) -> bool {
     let kind = kind(feature);
     feature.get("suppressed").and_then(Value::as_bool) != Some(true)
         && !unchanged_geometry(feature)
         && !is_flat_pattern(feature)
         && !construction_only(feature)
-        && !(is_sketch(feature)
-            || kind.starts_with("datum")
+        && !(kind.starts_with("datum")
             || matches!(kind.as_str(), "tree_node" | "reference_image")
             || is_assembly_feature(feature)
             || helpers::is_helper(feature))
@@ -6027,7 +6029,7 @@ fn map_feature(
         Some("helical_sweep") => helix::map(feature, definition, ctx, report, preceding).map(Mapped::Feature),
         Some("primitive") => primitive::placed(feature, definition, ctx).map(Mapped::Feature),
         Some("block") => primitive::block(feature, definition, ctx).map(Mapped::Feature),
-        Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("shell") => shell::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
         Some("split_face") => modify::split_face(feature, definition, ctx, preceding).map(Mapped::Feature),
@@ -8382,6 +8384,7 @@ mod tests {
             &json!({"id": "shell", "name": "Shell"}),
             &definition,
             &mut ctx,
+            &[],
         )
         .unwrap();
         assert_eq!(row["faces"][0][2], 4.0);
@@ -8395,10 +8398,105 @@ mod tests {
             &json!({"id": "shell", "name": "Shell"}),
             &definition,
             &mut ctx,
+            &[],
         )
         .unwrap();
         assert_eq!(row["thickness"], "1 mm");
         assert_eq!(row[live::NAMES]["thickness"], "wall");
+    }
+
+    /// A shell of a side face of a 10 mm square that a sketch extrudes 4 mm, before any step has
+    /// named a body. `beside` adds a second square, apart from the first, to the sketch, and
+    /// `later` the written steps between the extrude and the shell.
+    fn shell_of_an_unnamed_body(
+        format: &str,
+        beside: bool,
+        later: &[Value],
+    ) -> Result<Value, String> {
+        let mut entities = Vec::new();
+        let mut profiles = Vec::new();
+        for (square, left) in [0.0, 20.0]
+            .into_iter()
+            .take(1 + usize::from(beside))
+            .enumerate()
+        {
+            let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+            let mut ring = Vec::new();
+            for (i, (a, b)) in corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .enumerate()
+            {
+                let id = format!("side{square}{i}");
+                ring.push(json!({"entity": id}));
+                entities.push(json!({"id": id, "sketch": "a", "construction": false,
+                    "geometry": {"kind": "line", "start": {"u": a[0] + left, "v": a[1]},
+                        "end": {"u": b[0] + left, "v": b[1]}}}));
+            }
+            profiles.push(json!(ring));
+        }
+        let source = json!({"sketches": [{"id": "a", "profiles": profiles}],
+            "sketch_entities": entities});
+        let model = crate::testing::from_format(format);
+        let mut ctx = with_sketches(&source, &[("a", 1)]);
+        let definition = json!({"profile": {"kind": "sketch", "value": "a"},
+            "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+            "extent": {"kind": "one_sided",
+                "side": {"termination": {"kind": "blind", "length": 4.0}}},
+            "op": "new_body"});
+        let block = extrude::map(
+            &json!({"id": "block", "name": "Block"}),
+            &definition,
+            &mut ctx,
+            &[],
+        )
+        .unwrap();
+        assert!(ctx.unnamed_bodies && ctx.named_bodies.is_empty());
+        ctx.feature_ids
+            .insert("block".to_owned(), block["id"].as_u64().unwrap());
+        ctx.source = Some(&model);
+        let mut preceding = vec![json!({"id": 1, "type": "sketch"}), block];
+        preceding.extend(later.iter().cloned());
+        let side = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let definition = json!({"thickness": 1.0, "outward": false,
+            "removed_faces": {"kind": "produced", "value": {"feature": "block",
+                "surfaces": [side], "reach": 0.0, "square_only": false}}});
+        shell::map(
+            &json!({"id": "shell", "name": "Shell"}),
+            &definition,
+            &mut ctx,
+            &preceding,
+        )
+    }
+
+    #[test]
+    fn a_creo_shell_after_one_extrude_needs_no_body_name() {
+        let edge = json!({"id": 90, "type": "fillet"});
+        for later in [vec![], vec![json!({"id": 91, "type": "sketch"}), edge]] {
+            let row = shell_of_an_unnamed_body("creo", false, &later).unwrap();
+            assert_eq!(row["faces"], json!([[0.0, 5.0, 2.0]]));
+            assert_eq!(row["direction"], "inside");
+            // SolidCraft takes the only body there is.
+            assert!(row.get("body").is_none());
+        }
+    }
+
+    #[test]
+    fn a_shell_that_could_mean_another_body_is_refused() {
+        let refused = Err("its shell target is not a unique earlier named body".to_owned());
+        // Another format states the bodies its steps make; one it leaves out stays unread.
+        assert_eq!(shell_of_an_unnamed_body("f3d", false, &[]), refused);
+        // Two squares apart make two bodies.
+        assert_eq!(shell_of_an_unnamed_body("creo", true, &[]), refused);
+        for step in [
+            json!({"id": 90, "type": "extrude", "operation": "new_body"}),
+            json!({"id": 90, "type": "extrude", "operation": "cut"}),
+            json!({"id": 90, "type": "import"}),
+            json!({"id": 90, "type": "mirror"}),
+        ] {
+            assert_eq!(shell_of_an_unnamed_body("creo", false, &[step]), refused);
+        }
     }
 
     #[test]

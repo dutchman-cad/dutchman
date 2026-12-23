@@ -41831,3 +41831,106 @@ fn onshape_variable_assignment_keeps_live_extrude_expression() {
         "{report:?}"
     );
 }
+
+/// A synthetic part laid out as a Creo file states one: a rectangle with its section's points
+/// and two diagonals, one blind extrude, and a shell that names its removed face by the extrude
+/// and the plane at height `top`. No step says which body it makes.
+fn creo_shell(diagonals_are_construction: bool, top: f64) -> Model {
+    let shell = json!({"kind": "shell", "value": {
+        "removed": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "entity", "value": {"kind": "generated",
+                "value": {"kind": "face", "feature": "se:design:feature#1"}}},
+            "native": {"codec": "creo", "value": {"kind": "integers", "value": [7]}},
+            "witness": {"curves": [], "surface": {"kind": "plane",
+                "origin": {"x": 0.0, "y": 0.0, "z": top},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}]}},
+        "thickness": {"kind": "one_side", "value": {
+            "value": {"kind": "literal", "value": 1.0}, "side": {"kind": "inside"}}},
+        "faces": [], "native_options": {}, "source_settings": {}}});
+    let block = design_extrude(
+        1,
+        design_span(json!({"kind": "at_origin"}), design_amount(10.0)),
+        json!({"kind": "new_body"}),
+    );
+    let model = design_cube(
+        vec![
+            design_feature(1, "Block", block),
+            design_feature(2, "Shell", shell),
+        ],
+        &[(1, 1)],
+        None,
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+    for side in entities.iter_mut() {
+        side["construction"] = json!(false);
+    }
+    for (i, start, end) in [(0, [0., 0.], [10., 10.]), (1, [10., 0.], [0., 10.])] {
+        let mut diagonal = entities[0].clone();
+        diagonal["id"] = json!(format!("se:design:sketch-entity#diagonal{i}"));
+        diagonal["construction"] = json!(diagonals_are_construction);
+        diagonal["definition"]["value"]["value"] = json!({
+            "start": {"u": start[0], "v": start[1]}, "end": {"u": end[0], "v": end[1]}});
+        entities.push(diagonal);
+    }
+    entities.push(
+        json!({"id": "se:design:sketch-entity#corner", "sketch": "se:design:sketch#1",
+        "definition": {"kind": "free", "value": {"kind": "point", "value": {"u": 0.0, "v": 0.0}}},
+        "roles": [{"of": "se:design:sketch-entity#10", "role": {"kind": "start"}}],
+        "native_options": {}, "source_settings": {}}),
+    );
+    wire["source"] = json!({"identity": {"kind": "unclassified", "format": "creo"},
+        "attributes": {}});
+    let wire = wire.to_string().replace("se:design:", "creo:model:");
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire).unwrap(),
+        source_file: Some("cube.prt".to_owned()),
+        ..model
+    }
+}
+
+#[test]
+fn a_creo_shell_opens_the_cap_at_the_stated_depth() {
+    let _integration_test = crate::parallel_test();
+    for top in [10.0, 0.0] {
+        let model = creo_shell(true, top);
+        let (document, report) = projected(model.clone());
+        let shell = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "shell")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        assert_eq!(shell["faces"].as_array().unwrap().len(), 1);
+        assert_eq!(shell["faces"][0][2], top);
+        assert_eq!(shell["direction"], "inside");
+        assert_eq!(shell["thickness"], "1 mm");
+        assert!(shell.get("body").is_none(), "{shell}");
+        if let Some(cli) = solidcraft() {
+            let writer = SolidCraftWriter::new().verification(Verification::Off);
+            let got = volumes(&cli, &written_with(&model, &writer).0);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!((got[0] - (1000.0 - 8.0 * 8.0 * 9.0)).abs() < 1.0, "{got:?}");
+        }
+    }
+}
+
+#[test]
+fn a_creo_shell_whose_face_is_not_settled_is_left_out() {
+    let _integration_test = crate::parallel_test();
+    // Diagonals that are part of the profile divide the cap; a plane at half the depth is
+    // no face of the extrude.
+    for model in [creo_shell(false, 10.0), creo_shell(true, 5.0)] {
+        let (document, report) = projected(model);
+        assert!(
+            !document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "shell"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}

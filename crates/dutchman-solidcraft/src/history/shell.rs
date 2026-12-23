@@ -6,7 +6,12 @@ use super::live::Slot;
 use super::sketch::number;
 use super::{face_profile, name, Context};
 
-pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+pub(super) fn map(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Value, String> {
     let selection = definition
         .get("removed_faces")
         .ok_or("its removed faces are not given")?;
@@ -80,6 +85,8 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             .collect();
         match names.into_iter().collect::<Vec<_>>().as_slice() {
             [name] => Some((*name).clone()),
+            // No name to state, and no other body that could be meant.
+            [] if on_the_only_body(selection, ctx, preceding) => None,
             _ => return Err("its shell target is not a unique earlier named body".to_owned()),
         }
     };
@@ -97,6 +104,43 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         super::live::offer(fields, "thickness", name);
     }
     Ok(out)
+}
+
+/// Whether a Creo shell whose removed faces are named by their extrude can only mean the body of
+/// that extrude. Creo files don't say which body a step makes, so the extrude leaves its body
+/// without a name. Its profile must be one region, and nothing else before the shell may make,
+/// join, cut or split a body.
+fn on_the_only_body(selection: &Value, ctx: &Context, preceding: &[Value]) -> bool {
+    if !super::sheet::from_creo(ctx)
+        || selection.get("kind").and_then(Value::as_str) != Some("produced")
+    {
+        return false;
+    }
+    let value = selection.get("value").unwrap_or(&Value::Null);
+    let Some(extrude) = value
+        .get("feature")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.feature_ids.get(id))
+    else {
+        return false;
+    };
+    let mut made = false;
+    for step in preceding {
+        match step.get("type").and_then(Value::as_str) {
+            Some("fillet" | "chamfer") => {}
+            Some("extrude")
+                if !made
+                    && step.get("id").and_then(Value::as_u64) == Some(*extrude)
+                    && step.get("operation").and_then(Value::as_str) == Some("new_body")
+                    && step.get("suppressed").and_then(Value::as_bool) != Some(true) =>
+            {
+                made = true;
+            }
+            _ if super::keeps_bodies(step) => {}
+            _ => return false,
+        }
+    }
+    made && super::produced::one_region(value, ctx)
 }
 
 /// Queues the faces of a `carrier_face` selection for a shell.
@@ -130,7 +174,7 @@ mod tests {
                     "value": {"faces": [{"plane": {
                         "origin": [0.0, 0.0, 4.0], "normal": [0.0, 0.0, 1.0]}}]}});
             }
-            let mapped = map(&json!({}), &definition, &mut ctx);
+            let mapped = map(&json!({}), &definition, &mut ctx, &[]);
             (mapped, ctx.blends.len())
         };
         let (mapped, queued) = shell(true);

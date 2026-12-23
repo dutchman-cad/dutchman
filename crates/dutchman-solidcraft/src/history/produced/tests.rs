@@ -104,6 +104,35 @@ fn a_surface_that_fits_two_faces_is_refused() {
     assert_eq!(cap, Err(MANY.to_owned()));
 }
 
+#[test]
+fn a_cap_is_told_from_the_other_one_by_its_depth_or_not_at_all() {
+    let (sketch, entities, mut swept) = square();
+    let entities: Vec<&Value> = entities.iter().collect();
+    let mut cap = |base: f64, height: f64, at: f64| {
+        swept.base = base;
+        swept.end.height = height;
+        let surface = plane([0.0, 0.0, at], [0.0, 0.0, 1.0]);
+        point(&surface, &sketch, &entities, &swept, Trim::default()).map(|p| p[2])
+    };
+    // An extrude against its sketch's normal ends below the sketch.
+    assert_eq!(cap(0.0, -4.0, -4.0), Ok(-4.0));
+    assert_eq!(cap(0.0, -4.0, 0.0), Ok(0.0));
+    assert_eq!(cap(0.0, -4.0, 4.0), Err(NONE.to_owned()));
+    // Both caps lie on the stated plane as far as it can be told.
+    assert_eq!(cap(0.0, NEAR / 2.0, 0.0), Err(MANY.to_owned()));
+}
+
+#[test]
+fn a_cap_without_a_stated_outline_is_refused() {
+    let cap = found(plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0]), |sketch, _| {
+        sketch["profiles"] = json!([]);
+    });
+    assert_eq!(
+        cap,
+        Err("its extrude's end cap can't be told from its profile".to_owned())
+    );
+}
+
 /// A side face of a sweep that runs to both sides of its sketch.
 #[test]
 fn a_side_of_a_symmetric_sweep_is_picked_at_its_middle() {
