@@ -4,6 +4,9 @@ use super::{parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+
+mod entries;
+
 type Projection = Result<(Value, Vec<String>), String>;
 
 pub(super) fn project(
@@ -22,10 +25,18 @@ pub(super) fn project(
             let label = kind(&normalized).ok_or("its split kind is missing")?;
             let mut row = payload(&normalized).clone();
             if label == "combine" {
-                let (target, target_dependencies) =
-                    combine_selection(row.pointer("/operands/target"), feature, plan)?;
-                let (tools, tool_dependencies) =
-                    combine_selection(row.pointer("/operands/tools"), feature, plan)?;
+                let (target, target_dependencies) = combine_selection(
+                    row.pointer("/operands/target"),
+                    feature,
+                    plan,
+                    input_bodies,
+                )?;
+                let (tools, tool_dependencies) = combine_selection(
+                    row.pointer("/operands/tools"),
+                    feature,
+                    plan,
+                    input_body_list,
+                )?;
                 dependencies.extend(target_dependencies);
                 dependencies.extend(tool_dependencies);
                 if let Some(fields) = row.as_object_mut() {
@@ -105,7 +116,8 @@ pub(super) fn project(
                     let selection = row.get("targets").ok_or("its split targets are missing")?;
                     let resolved = producer_bodies(selection, feature, plan)
                         .ok_or("its split producer target is not a plain pick of an earlier feature with one stored body")?;
-                    let (targets, deps) = combine_selection(Some(&resolved), feature, plan)?;
+                    let (targets, deps) =
+                        combine_selection(Some(&resolved), feature, plan, input_bodies)?;
                     dependencies.extend(deps);
                     targets
                 } else {
@@ -270,6 +282,33 @@ pub(super) fn project(
             }
             json!({"kind":label,"value":row})
         }
+        "delete_bodies" => {
+            super::ops::refuse_stated(
+                value,
+                &["bodies", "retain", "native_options", "source_settings"],
+                &[],
+            )?;
+            match text(value, "retain") {
+                Some("delete_selected") => {}
+                Some(mode) => return Err(format!("body removal mode {mode} is not supported yet")),
+                None => return Err("its body removal retain mode is missing".into()),
+            }
+            let bodies = input_bodies(
+                value
+                    .get("bodies")
+                    .ok_or("its removed bodies are not given")?,
+                feature,
+                plan,
+            )?;
+            let state = plan
+                .input_topologies
+                .iter()
+                .find(|state| super::implicit_input_of(state, feature))
+                .ok_or("its input topology is missing")?;
+            json!({"kind":"delete_body","value":{
+                "mode":"delete_selected","bodies":{"kind":"historical",
+                    "value":{"state":state.get("id"),"bodies":bodies}}}})
+        }
         "transform_bodies" => {
             super::ops::refuse_stated(
                 value,
@@ -282,7 +321,28 @@ pub(super) fn project(
                 ],
                 &[],
             )?;
-            let bodies = moved_bodies(value.get("bodies"), feature, plan)?;
+            let picked = value.get("bodies");
+            let native = picked
+                .and_then(|bodies| bodies.pointer("/picks/value"))
+                .and_then(Value::as_array)
+                .is_some_and(|picks| {
+                    picks.iter().any(|pick| {
+                        pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                    })
+                });
+            // A pick the source resolves can name a body by an identity other than its
+            // stored one; the mapper matches it to a live body. Any other pick needs the
+            // body to be proven in this feature's input state.
+            let (bodies, proven) = match (moved_bodies(picked, feature, plan), picked) {
+                (Ok(bodies), _) => (bodies, native),
+                (Err(_), Some(picked)) if native => (input_bodies(picked, feature, plan)?, true),
+                (Err(reason), picked) => (
+                    picked
+                        .and_then(|picked| input_bodies(picked, feature, plan).ok())
+                        .ok_or(reason)?,
+                    true,
+                ),
+            };
             let mode = value
                 .get("mode")
                 .ok_or("its move or copy mode is not resolved")?;
@@ -310,19 +370,21 @@ pub(super) fn project(
                     .ok_or("its body transform is absent")?,
             )?;
             let mut selection = json!({"kind":"bodies","value":bodies});
-            // A sole captured input can carry a local identity distinct from its
-            // producer's result. Keep that state binding for the body mapper.
+            // A sole captured input, or a body proven in the input state, can carry a local
+            // identity distinct from its producer's result. Keep that state binding for the
+            // body mapper.
             if let Some(state) = plan.input_topologies.iter().find(|state| {
                 super::implicit_input_of(state, feature)
-                    && state
-                        .get("bodies")
-                        .and_then(Value::as_array)
-                        .is_some_and(|held| {
-                            held.len() == 1
-                                && bodies.len() == 1
-                                && held.first().and_then(Value::as_str)
-                                    == bodies.first().map(String::as_str)
-                        })
+                    && (proven
+                        || state
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(|held| {
+                                held.len() == 1
+                                    && bodies.len() == 1
+                                    && held.first().and_then(Value::as_str)
+                                        == bodies.first().map(String::as_str)
+                            }))
             }) {
                 selection =
                     json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
@@ -424,11 +486,22 @@ pub(super) fn historical(
             .and_then(Value::as_array)
             .is_some_and(|picks| picks.iter().any(recorded))
     }) {
-        return super::extent::input_faces(selection, feature, std::slice::from_ref(state))
+        let row = super::extent::input_faces(selection, feature, std::slice::from_ref(state))
             .map_err(|_| {
                 "one of its face picks has neither a resolved input face nor a surface that only one input face has"
                     .to_owned()
-            });
+            })?;
+        let differs = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .is_some_and(|picks| picks.iter().any(|pick| cached_surface_differs(pick, state)));
+        if differs {
+            return Err(
+                "the surface the source cached for a picked face differs from that face in its input topology"
+                    .into(),
+            );
+        }
+        return Ok(row);
     }
     let faces = named_with_resolved_native(
         selection,
@@ -446,26 +519,6 @@ pub(super) fn historical(
         .any(|id| !held.iter().any(|v| v.as_str() == Some(id)))
     {
         return Err("some of its faces are not resolved in its input topology".into());
-    }
-    // `faces` holds one face per pick, in pick order.
-    let picks = selection
-        .and_then(|selection| selection.pointer("/picks/value"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten();
-    for (pick, face) in picks.zip(&faces) {
-        let cached = pick
-            .pointer("/witness/surface")
-            .filter(|surface| !surface.is_null());
-        if cached
-            .zip(input_surface(state, face))
-            .is_some_and(|(cached, held)| !same_surface(cached, held))
-        {
-            return Err(
-                "the surface the source cached for a picked face differs from that face in its input topology"
-                    .into(),
-            );
-        }
     }
     Ok(
         json!({"kind":"historical","value":{"state":state.get("id"),"faces":faces,"native":"design input faces"}}),
@@ -485,6 +538,32 @@ fn historical_or_carried(
         Some(faces) => faces,
         None => historical(selection, feature, plan),
     }
+}
+
+/// Whether a pick resolves to one face of the input and caches another surface than the
+/// state holds for it. A witness the native pick proof accepts does not differ.
+fn cached_surface_differs(pick: &Value, state: &Value) -> bool {
+    let Some(cached) = pick
+        .pointer("/witness/surface")
+        .filter(|surface| !surface.is_null())
+    else {
+        return false;
+    };
+    let face = match pick
+        .get("resolved")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    {
+        Some([face]) if kind(face) == Some("face") => payload(face).as_str(),
+        _ => None,
+    };
+    face.is_some_and(|face| {
+        state
+            .get("faces")
+            .and_then(Value::as_array)
+            .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(face)))
+            && input_surface(state, face).is_some_and(|held| !same_surface(cached, held))
+    }) && super::native_picks::resolve_members(pick, state, Some("face"), true).is_none()
 }
 
 /// The surface the input topology states for `face`, where it states one.
@@ -555,6 +634,8 @@ pub(super) fn require_planar(selection: &Value, feature: &str, plan: &Plan) -> R
     }
     Ok(())
 }
+
+/// The moved bodies by the one identity the source resolves each pick to.
 fn moved_bodies(value: Option<&Value>, feature: &str, plan: &Plan) -> Result<Vec<String>, String> {
     let value = value.ok_or("its moved bodies are not given")?;
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
@@ -597,20 +678,19 @@ fn moved_bodies(value: Option<&Value>, feature: &str, plan: &Plan) -> Result<Vec
             .and_then(Value::as_array)
             .filter(|v| !v.is_empty())
             .ok_or("its moved body identities are not resolved")?;
-        for body in resolved {
-            if kind(body) != Some("body") {
-                return Err("its selection does not resolve only to bodies".into());
-            }
-            let id = payload(body)
-                .as_str()
-                .ok_or("its moved body identity is absent")?;
-            // A pick with several resolutions never collapses: the mapper refuses a
-            // body it then finds twice.
-            if resolved.len() == 1 && repeats.repeats(pick, id)? {
-                continue;
-            }
-            bodies.push(id.to_owned());
+        let [body] = resolved.as_slice() else {
+            return Err("its body pick must resolve to one identity".into());
+        };
+        if kind(body) != Some("body") {
+            return Err("its selection does not resolve only to bodies".into());
         }
+        let id = payload(body)
+            .as_str()
+            .ok_or("its moved body identity is absent")?;
+        if repeats.repeats(pick, id)? {
+            continue;
+        }
+        bodies.push(id.to_owned());
     }
     // Existing generated references are proved against earlier named bodies by
     // the writer. Newly admitted native picks need their own stored input state.
@@ -668,7 +748,7 @@ fn comes_earlier(producer: &str, feature: &str, plan: &Plan) -> bool {
 }
 
 /// The one body an earlier feature made, while the consumer's input still holds it.
-fn feature_body<'a>(
+pub(super) fn feature_body<'a>(
     producer: &str,
     feature: &str,
     held: &[Value],
@@ -1022,49 +1102,54 @@ fn check_count(picks: &[Value]) -> Result<(), String> {
     }
 }
 
-/// The bodies of one pick whose source record stands for a whole list. Each has to be a body
-/// the input state holds once; geometry beside the list cannot say which body it is of.
-fn listed_bodies<'a>(
-    pick: &Value,
-    listed: &'a [Value],
-    held: &[Value],
-) -> Result<Vec<&'a str>, String> {
-    if listed.is_empty()
-        || listed.len() > 256
-        || pick.get("witness").is_some()
-        || !matches!(pick.get("target").and_then(kind), Some("native" | "entity"))
-    {
-        return Err("its body pick must resolve to one identity".into());
-    }
-    listed
-        .iter()
-        .map(|entity| {
-            (kind(entity) == Some("body"))
-                .then(|| payload(entity).as_str())
-                .flatten()
-                .filter(|id| held.iter().filter(|v| v.as_str() == Some(*id)).count() == 1)
-                .ok_or_else(|| {
-                    "its body pick lists something that is not a body of its input state".to_owned()
-                })
-        })
-        .collect()
-}
-
 /// Resolve operands against the consumer's exact stored evaluation. Native text is
 /// provenance; only resolved topology or an edge/face witness can prove ownership.
+/// Each pick must lead to one body, in however many entries it resolves to.
 pub(super) fn input_bodies(
     value: &Value,
     feature: &str,
     plan: &Plan,
 ) -> Result<Vec<String>, String> {
+    picked_bodies(value, feature, plan, false)
+}
+
+/// [`input_bodies`] for an operand that takes a list of bodies: one pick may name several.
+pub(super) fn input_body_list(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Vec<String>, String> {
+    picked_bodies(value, feature, plan, true)
+}
+
+/// The picked bodies in the order the selection states them.
+fn picked_bodies(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+    list: bool,
+) -> Result<Vec<String>, String> {
     let (state, held, picks) = input_picks(value, feature, plan)?;
     let refusal = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
-    let mut bodies = BTreeSet::new();
+    let mut bodies = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut add = |body: &str| {
+        if seen.insert(body.to_owned()) {
+            bodies.push(body.to_owned());
+        }
+    };
     let mut repeats = Repeats::default();
     for stated in picks {
         let pick = without_alias(stated, picks);
         let pick = pick.as_ref();
         super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
+        // An instance pick stays one even where it states nothing further.
+        if ["context", "domain"]
+            .iter()
+            .any(|key| pick.get(*key).is_some_and(|value| !value.is_null()))
+        {
+            return Err("body instances are not supported yet".into());
+        }
         if let Some(producer) = named_feature(pick).filter(|_| pick.get("witness").is_none()) {
             // A producer that made no new body can still state one body as its result.
             let body = match feature_body(producer, feature, held, plan) {
@@ -1074,18 +1159,23 @@ pub(super) fn input_bodies(
                     .ok_or(why)?,
             };
             repeats.repeats(pick, &body)?;
-            bodies.insert(body);
+            add(&body);
             continue;
         }
         let resolved = pick.get("resolved").and_then(Value::as_array);
         let entity = match resolved.map(Vec::as_slice) {
             Some([entity]) => Some(entity),
-            Some(listed) => {
-                for id in listed_bodies(pick, listed, held)? {
-                    if !repeats.lists(id) {
-                        return Err(AMBIGUOUS_REPEAT.into());
-                    }
-                    bodies.insert(id.to_owned());
+            Some(several) => {
+                let found = entries::bodies(several, state, held)?;
+                if found.len() > 1 && !list {
+                    return Err(format!(
+                        "its body pick resolves to {} different bodies where one is expected; this is not supported yet",
+                        found.len()
+                    ));
+                }
+                for body in found {
+                    repeats.repeats(pick, body)?;
+                    add(body);
                 }
                 continue;
             }
@@ -1096,6 +1186,32 @@ pub(super) fn input_bodies(
             .then(|| payload(entity).as_str())
             .flatten()
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)));
+        if kind(entity) == Some("native")
+            && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape")
+            && entity.pointer("/value/within/kind").and_then(Value::as_str) != Some("feature")
+        {
+            return Err("its native body has no proved producer; an explicit producer contradicts stored topology or remains unresolved".into());
+        }
+        // A native pick names the body by the source's own id in the input state's names.
+        if body.is_none() && kind(entity) == Some("native") {
+            if let Some(native) = pick.get("native").filter(|name| !name.is_null()) {
+                let named: Vec<&str> = state
+                    .get("entity_names")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| {
+                        row.pointer("/entity/kind").and_then(Value::as_str) == Some("body")
+                            && row.get("native") == Some(native)
+                    })
+                    .filter_map(|row| row.pointer("/entity/value").and_then(Value::as_str))
+                    .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
+                    .collect();
+                if let [id] = named.as_slice() {
+                    body = Some(*id);
+                }
+            }
+        }
         if body.is_none() && kind(entity) == Some("face") {
             body = sole_owner(state, Some(payload(entity)));
         }
@@ -1103,8 +1219,9 @@ pub(super) fn input_bodies(
             let face_selection =
                 json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
             if let Ok(faces) = super::extent::plan_input_faces(&face_selection, feature, plan) {
-                let face = faces.pointer("/value/faces/0");
-                body = sole_owner(state, face);
+                body = faces
+                    .pointer("/value/faces/0")
+                    .and_then(|face| sole_owner(state, Some(face)));
             }
         }
         if body.is_none() {
@@ -1114,26 +1231,7 @@ pub(super) fn input_bodies(
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             if let Ok(edge) = super::ops::resolve_blend_edge(pick, state, edges) {
-                let faces = state
-                    .get("edge_geometry")
-                    .and_then(Value::as_array)
-                    .and_then(|rows| rows.iter().find(|r| text(r, "edge") == Some(edge)))
-                    .and_then(|r| r.get("faces"))
-                    .and_then(Value::as_array);
-                let owners: BTreeSet<_> = state
-                    .get("face_owners")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|row| {
-                        faces
-                            .is_some_and(|faces| row.get("face").is_some_and(|f| faces.contains(f)))
-                    })
-                    .filter_map(|row| text(row, "body"))
-                    .collect();
-                if owners.len() == 1 {
-                    body = owners.into_iter().next();
-                }
+                body = entries::edge_body(edge, state);
             }
         }
         let Some(body) = body.filter(|id| held.iter().any(|v| v.as_str() == Some(id))) else {
@@ -1143,10 +1241,50 @@ pub(super) fn input_bodies(
                 refusal.into()
             });
         };
+        let mut producers: Vec<String> = entity
+            .pointer("/value/within/value")
+            .and_then(Value::as_str)
+            .map(|id| vec![id.to_owned()])
+            .unwrap_or_default();
+        if feature.starts_with("onshape:") {
+            if let Some(operations) = plan.features.get(feature)
+                .and_then(|row| row.pointer("/definition/operation/value/source_settings/onshape:dependency_operation_ids/value"))
+                .and_then(Value::as_array)
+            {
+                for operation in operations.iter().take(10_000) {
+                    if let Some((native, _)) = operation.pointer("/value/value").and_then(Value::as_str).and_then(|op| op.rsplit_once('.')) {
+                        let id = format!("onshape:model:feature#{}", cadmpeg_ir::ids::IdentityKey::encode_key_text(native));
+                        if plan.features.get(&id).is_some_and(|row| !super::timeline::independent_group_feature(row)) {
+                            if !plan.creation_proofs.contains(body) {
+                                return Err("its explicit producer contradicts stored topology: the body's creation transition is ambiguous".into());
+                            }
+                            producers.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        for producer in producers {
+            if let (Some(created), Some(current)) =
+                (plan.positions.get(&producer), plan.positions.get(feature))
+            {
+                if plan.input_topologies.iter().any(|earlier| {
+                    text(earlier, "input_of")
+                        .and_then(|id| plan.positions.get(id))
+                        .is_some_and(|position| position > created && position < current)
+                        && earlier
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(|held| !held.iter().any(|id| id.as_str() == Some(body)))
+                }) {
+                    return Err("its explicit producer contradicts stored topology: the body disappeared before this input".into());
+                }
+            }
+        }
         repeats.repeats(pick, body)?;
-        bodies.insert(body.to_owned());
+        add(body);
     }
-    Ok(bodies.into_iter().collect())
+    Ok(bodies)
 }
 
 /// The body the stored result of the pick's producer states, when it states exactly one.
@@ -1168,6 +1306,46 @@ fn sole_owner<'a>(state: &'a Value, face: Option<&Value>) -> Option<&'a str> {
         .filter_map(|row| text(row, "body"));
     let first = owners.next()?;
     owners.all(|owner| owner == first).then_some(first)
+}
+
+/// A reused native identity or a snapshot gap cannot establish a created body.
+pub(super) fn body_creation_producer(body: &str, plan: &Plan, states: &[Value]) -> Option<String> {
+    let mut absent = None;
+    for state in states {
+        let Some(position) = text(state, "input_of").and_then(|id| plan.positions.get(id)) else {
+            continue;
+        };
+        let Some(bodies) = state.get("bodies").and_then(Value::as_array) else {
+            continue;
+        };
+        if !bodies.iter().any(|id| id.as_str() == Some(body)) {
+            absent = Some(*position);
+            continue;
+        }
+        let start = absent?;
+        let count = position.checked_sub(start)?;
+        let candidates: Vec<_> = plan
+            .order
+            .members
+            .iter()
+            .skip(start)
+            .take(count)
+            .filter(|id| {
+                plan.features.get(*id).is_some_and(|feature| {
+                    !super::timeline::independent_group_feature(feature)
+                        && feature
+                            .pointer("/definition/operation/kind")
+                            .and_then(Value::as_str)
+                            != Some("datum")
+                })
+            })
+            .collect();
+        return match candidates.as_slice() {
+            [producer] => Some((*producer).clone()),
+            _ => None,
+        };
+    }
+    None
 }
 
 pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
@@ -1199,12 +1377,6 @@ impl Repeats {
             Entry::Occupied(entry) if other || *entry.get() => Err(AMBIGUOUS_REPEAT.into()),
             Entry::Occupied(_) => Ok(true),
         }
-    }
-
-    /// Records a body of a pick that lists several. `false` when another pick, or the same
-    /// one, already named it; a later pick of it is refused as well.
-    fn lists(&mut self, id: &str) -> bool {
-        self.0.insert(id.to_owned(), true).is_none()
     }
 }
 
@@ -1507,10 +1679,16 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             .get(key)
             .and_then(Value::as_object)
             .ok_or_else(|| format!("split {key} is not supported yet"))?;
-        // The source's other settings have no design effect, so whatever they hold is ignored.
+        // A split takes a setting only when its meaning is known. A Boolean's other source
+        // settings have no design effect, so whatever they hold is ignored.
         if let Some((name, _)) = options.iter().find(|(name, option)| {
-            (key == "native_options" || name.as_str() == EXTEND_TOOL)
-                && !(by_plane && key == "source_settings" && extends_plane(name, option))
+            if key == "native_options" {
+                return true;
+            }
+            if name.as_str() == EXTEND_TOOL {
+                return !(by_plane && extends_plane(name, option));
+            }
+            kind(&operation) == Some("split") && !dependency_identities(name, option)
         }) {
             if key == "source_settings" && name == EXTEND_TOOL {
                 return Err(if by_plane {
@@ -1704,14 +1882,20 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         }
         _ => return Err("its splitting tool is not supported yet".into()),
     };
-    let extend = match tools.get("extend") {
-        Some(v) if v == &json!({"kind":"extended"}) => true,
-        Some(v) if v == &json!({"kind":"off"}) => false,
-        _ => return Err("its splitting tool extension is not supported yet".into()),
-    };
+    // A projected split states no extension, so its method is what stops it.
     if !crosses {
         return Err("its split method is not supported yet".into());
     }
+    let extend = match tools.get("extend") {
+        Some(v) if v == &json!({"kind":"extended"}) => true,
+        Some(v) if v == &json!({"kind":"off"}) => false,
+        _ => {
+            return Err(
+                "its \"Extend Splitting Tool\" setting is not supported yet: it is not read as on or off"
+                    .into(),
+            )
+        }
+    };
     let mut mapped = json!({"targets":targets,"tool":tool});
     if let Some(fields) = mapped.as_object_mut() {
         if pieces.is_some() {
@@ -1763,6 +1947,19 @@ fn extends_plane(name: &str, option: &Value) -> bool {
     name == EXTEND_TOOL
         && kind(option) == Some("bool")
         && super::json::literal(payload(option)).is_some_and(Value::is_boolean)
+}
+
+/// Whether the source setting `name` only lists the identities of the features the split
+/// depends on, as cadmpeg states them for Onshape. They say where the operands come from; the
+/// stated targets and tool alone decide what is cut.
+fn dependency_identities(name: &str, option: &Value) -> bool {
+    matches!(
+        name,
+        "onshape:dependency_feature_ids" | "onshape:dependency_operation_ids"
+    ) && kind(option) == Some("list")
+        && payload(option)
+            .as_array()
+            .is_some_and(|items| items.iter().all(|item| kind(item) == Some("text")))
 }
 
 /// The tool of a split by one whole plane: a datum feature by its id, or an origin plane of
@@ -2129,11 +2326,14 @@ mod topology_target_tests {
 mod tests;
 
 /// Bind combine operands to stored result identities, never to display names or
-/// a guessed single output. The downstream mapper proves the producer replayed.
+/// a guessed single output. The downstream mapper proves the producer replayed. `resolve`
+/// reads the operand from the input state: [`input_bodies`] for the one target,
+/// [`input_body_list`] for the tools.
 fn combine_selection(
     value: Option<&Value>,
     feature: &str,
     plan: &Plan,
+    resolve: fn(&Value, &str, &Plan) -> Result<Vec<String>, String>,
 ) -> Result<(Value, Vec<String>), String> {
     let refusal = "a named combine body has no unique earlier stored result";
     let value = value.ok_or(refusal)?;
@@ -2161,15 +2361,17 @@ fn combine_selection(
         .pointer("/picks/value")
         .and_then(Value::as_array)
         .is_some_and(|picks| picks.iter().any(|pick| named_feature(pick).is_some()));
-    let held = input_bodies(value, feature, plan);
-    // A pick that names its body only by a feature has no other reading below, so the reason
-    // about that feature stands.
-    if let Err(why) = &held {
-        if names_a_feature && !witnessed {
-            return Err(why.clone());
+    let resolved = resolve(value, feature, plan);
+    if let Err(reason) = &resolved {
+        // The fallback below reads one identity per pick and only typed targets, so it
+        // cannot restate these reasons. A pick that names its body only by a feature has no
+        // other reading below, so the reason about that feature stands as well.
+        if reason == AMBIGUOUS_REPEAT || entries::several(value) || (names_a_feature && !witnessed)
+        {
+            return Err(reason.clone());
         }
     }
-    if let Ok(bodies) = held {
+    if let Ok(bodies) = resolved {
         let state = plan
             .input_topologies
             .iter()

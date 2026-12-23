@@ -777,7 +777,7 @@ fn labeled_and_witnessed_points_keep_the_positions_and_qualifiers_still_refuse()
     let plan = super::Plan::new(Box::leak(Box::new(json!({"scopes": [{"definition": "part", "roots": ["root"]}],
         "containers": [{"kind": "ordered", "value": {"id": "root", "kind": "timeline", "members": []}}]}))))
     .unwrap();
-    for field in ["context", "domain", "resolved", "resolution", "other"] {
+    for field in ["context", "domain", "resolution", "other"] {
         let mut pick =
             annotate(json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#21"}));
         pick[field] = json!({});
@@ -791,7 +791,7 @@ fn labeled_and_witnessed_points_keep_the_positions_and_qualifiers_still_refuse()
                 &mut serde_json::Map::new()
             )
             .unwrap_err(),
-            "a point pick states more than its target, which is not projected yet",
+            format!("a point pick states its {field}, which is not projected yet"),
             "{field}"
         );
     }

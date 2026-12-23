@@ -340,6 +340,9 @@ enum Command {
     /// Install the export add-ins that run inside Fusion and Inventor.
     #[command(verbatim_doc_comment)]
     Addin(dutchman::addins::Command),
+    /// Work with modules: separate programs that add a file format.
+    #[command(verbatim_doc_comment)]
+    Module(dutchman::modules::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
@@ -622,6 +625,28 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     }
 }
 
+/// `--version --verbose`, in either order: the line `--version` prints, then the commit the
+/// program was built from. The parser answers `--version` before it reads anything else, so
+/// this is answered first; every other command line is left to the parser.
+fn verbose_version(args: &[OsString]) -> Option<String> {
+    let mut version = false;
+    let mut verbose = false;
+    for arg in args {
+        match arg.to_str() {
+            Some("--version" | "-V") => version = true,
+            Some("--verbose") => verbose = true,
+            _ => return None,
+        }
+    }
+    (version && verbose).then(|| {
+        format!(
+            "dutchman {}\ncommit {}",
+            dutchman::BUILD_VERSION,
+            dutchman::identity::stated_commit().unwrap_or("unknown")
+        )
+    })
+}
+
 // Keep CLI paths accepted by --solidcraft, and accept a release as a target shortcut.
 fn solidcraft_version_alias(args: &mut [OsString]) {
     for index in 0..args.len() {
@@ -662,6 +687,10 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         return code;
     }
     quiet_when_stdout_closes();
+    if let Some(text) = verbose_version(args.get(1..).unwrap_or_default()) {
+        println!("{text}");
+        return ExitCode::SUCCESS;
+    }
     let cli_args = args.clone();
     solidcraft_version_alias(&mut args);
     json_after_command(&mut args);
@@ -1198,6 +1227,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             Ok(false) => ExitCode::FAILURE,
             Err(err) => {
                 eprintln!("dutchman: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Module(command) => match dutchman::modules::run(&command) {
+            Ok(done) => {
+                println!("{done}");
+                ExitCode::SUCCESS
+            }
+            Err(failure) => {
+                match failure.json {
+                    Some(json) => println!("{json}"),
+                    None => eprintln!("dutchman: {}", failure.message),
+                }
                 ExitCode::FAILURE
             }
         },
@@ -2328,6 +2370,7 @@ fn inspect(
                 FeatureStatus::NotNeeded => "not needed",
                 FeatureStatus::LeftOut => "left out",
                 FeatureStatus::Blocked => "blocked",
+                FeatureStatus::Frozen => "frozen",
             };
             let name = feature.name.as_deref().unwrap_or("(unnamed)");
             match &feature.reason {

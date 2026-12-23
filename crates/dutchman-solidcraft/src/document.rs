@@ -352,6 +352,11 @@ pub(crate) fn history_design(
         kept.extend(moved);
         features = kept;
     }
+    debug_assert_eq!(
+        crate::history::order::forward(&features),
+        None,
+        "a step is written before what it uses"
+    );
     let next_id = if let Some(occ) = orig_occurrence {
         occ.saturating_add(1)
     } else if live == Live::Whole && wrap_in_occurrence {
@@ -716,7 +721,7 @@ mod tests {
         let part = model.clone();
         model.assembly = Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part],
+            parts: vec![part].into(),
             definitions: vec![],
             identities: vec![],
             placements: vec![],
@@ -812,6 +817,8 @@ mod history_tests {
             frames: Default::default(),
             default_bodies: Default::default(),
             stored_bodies: Default::default(),
+            stored_results: Default::default(),
+            stored_states: Default::default(),
             params: vec![json!({"name": "d1", "expr": "10 mm", "unit": "mm", "model": true})],
             features: vec![
                 json!({"id": 1, "name": "Sketch1", "type": "sketch", "suppressed": false}),
@@ -836,13 +843,17 @@ mod history_tests {
             hidden_bodies: Vec::new(),
             unconfirmed: Default::default(),
             only_bodies: Default::default(),
+            unsided: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,
+            frozen: None,
             stop: None,
             replayed_bodies: None,
             rest_from: None,
             sources: Default::default(),
+            next_ends: Default::default(),
+            frozen: None,
         }
     }
 
@@ -1449,6 +1460,9 @@ fn strip_outside_marks(features: &mut [Value]) {
     for fields in features.iter_mut().filter_map(Value::as_object_mut) {
         fields.remove(crate::history::OUTSIDE_BOUNDS);
         fields.remove(crate::history::OUTSIDE_TARGETS);
+        fields.remove(crate::history::SEVERAL_RESULT);
+        fields.remove(crate::history::OUTSIDE_NOTE);
+        fields.remove(crate::history::NEXT_RESULT);
     }
 }
 
@@ -1457,7 +1471,7 @@ mod outside_mark_tests {
     #[test]
     fn designs_carry_no_outside_marks_and_keep_linked_data() {
         let mut features = vec![serde_json::json!({"_outside_bounds": {},
-            "_outside_targets": [], "_linked_design": {"hex": "00"}, "id": 1})];
+            "_outside_targets": [], "_several_result": true, "_outside_note": "", "_next_result": true, "_linked_design": {"hex": "00"}, "id": 1})];
         super::strip_outside_marks(&mut features);
         assert_eq!(
             features,

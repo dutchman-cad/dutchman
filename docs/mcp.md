@@ -363,10 +363,13 @@ sketches remain available; a successfully replayed body cannot stay merely becau
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
 
-Face extrusions on imported bases require a matching final source result after the
-input face is proved. An intermediate result, an unavailable check, or a measured
-mismatch keeps the final imported shape and reports
-`a face extrude on an imported base is not supported yet without a matching source result check`.
+Face extrusions on imported bases require a matching source result after the input
+face is proved. Earlier extrusions are checked against the stored result after that
+feature, with the same body measurements and surface tolerance as the final check.
+Without a stored result, Dutchman keeps the final imported shape and reports
+`the source states no result after this feature`. Unavailable checks and measured
+mismatches also keep the final imported shape. Surface checks cover up to eight bodies;
+larger states remain refused.
 
 Assembly visibility reports count source-hidden placements separately from retained
 editable history. An Info `visibility` note, `N editable-history component placements
@@ -629,6 +632,8 @@ the Split. When a Base Feature already imported that same body, the Split reuses
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
+
+A Split that states a setting with an unknown meaning stops with a reason that names the setting.
 
 SolidCraft assembly conversions retain reflections through shared mirrored component
 geometry, including nested placements. Mirrored copies use imported geometry only;
@@ -1757,9 +1762,11 @@ Multiple unnamed producers, intervening body operations, and stored result bodie
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
-the existing boundary and outward-normal replay checks still apply. Other
-face-profile object starts and ends retain `history/face-extrude-object`. Older
-targets retain both previous refusals and the original geometry.
+the existing boundary and outward-normal replay checks still apply. On
+SolidCraft 0.52 and newer a face profile can also start at another face and end
+at a face or a parallel work plane. Older targets, and an object end after a
+starting face with an offset, retain `history/face-extrude-object` and the
+original geometry.
 
 Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
 writes datums, parameters, and mapped features as history; it reports

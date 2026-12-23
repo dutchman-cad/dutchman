@@ -143,6 +143,7 @@ SolidWorks set:
 | Extrudes | Typed thin walls with a whole-sketch projection carry their decoded inside/outside thickness to SolidCraft 0.44 or newer. Directional left/right walls remain unsupported. Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
 | Revolves | "its revolve profile is not resolved" (or its axis). | [#787](https://github.com/dutchman-cad/dutchman/issues/787) |
 | Holes | "its face is not resolved". | [#868](https://github.com/dutchman-cad/dutchman/issues/868) |
+| Sketches | "the lines of its outline cross each other: its corners were read in the wrong order". The reader joined the stored corners of an outline out of order. A rectangle whose two horizontal and two vertical lines the file states is put back in order and rebuilt. Lines that were drawn crossing keep their step. | cadmpeg |
 | Sketch blocks | Definitions build no geometry. Resolved instances insert lines and points into their explicitly dependent host sketch with affine translation, rotation, and scale; circles support similarity placements. Reader-assembled profiles are preserved. Missing definitions or placements, out-of-plane or collapsed placements, and unsupported transformed curves report a named reason. | cadmpeg / Dutchman |
 | Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
 | Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
@@ -342,9 +343,11 @@ Multiple unnamed producers, intervening body operations, and stored result bodie
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
-the existing boundary and outward-normal replay checks still apply. Other
-face-profile object starts and ends retain `history/face-extrude-object`. Older
-targets retain both previous refusals and the original geometry.
+the existing boundary and outward-normal replay checks still apply. On
+SolidCraft 0.52 and newer a face profile can also start at another face and end
+at a face or a parallel work plane. Older targets, and an object end after a
+starting face with an offset, retain `history/face-extrude-object` and the
+original geometry.
 
 Through-next extrudes can use a planar face from the feature's stored input
 geometry on SolidCraft 0.52 or newer. The current search accepts 2 to 64 input
@@ -355,10 +358,12 @@ profile's interior. Ambiguous or overlapping bounds keep the original geometry.
 
 Replay must match every stored input face to a distinct face before the feature
 and account for all faces there. A separate replay must also match the stored
-source result before the feature is kept editable. Missing or incomplete input
-geometry, unsupported curve bounds, and unverified results keep the original
-geometry. Final geometry alone cannot identify the next face in an earlier
-feature's input.
+source result before the feature is kept editable. Incomplete input geometry,
+unsupported curve bounds, and unverified results keep the original geometry.
+Final geometry alone cannot identify the next face in an earlier feature's input.
+Without stored input geometry, a cut can still be kept as through all when the
+source's bodies prove the same shape; see
+[History](history.md#cuts-to-the-next-face). A join keeps the original geometry.
 
 When SolidCraft is available, the geometry import check reports body counts that
 differ from the decoded source and volumes that cannot be measured as finite.

@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// many times can be reached many ways.
 const MAX_HIDDEN_PATHS: usize = 4096;
 
+use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::placement::{compose, rigid, IDENTITY};
 use dutchman_core::{Assembly, Motion};
 use dutchman_core::{
@@ -198,13 +199,14 @@ pub(crate) fn write(
     if let Some(p) = progress {
         p.begin_assembly_for(0, &model.name, assembly.parts.len() as u64);
     }
-    let prepared =
-        prepare_parts(writer, assembly, &repeats, &source_losses, report, progress).into_iter();
+    let stored = DesignStates::new(model, &source_losses, true);
+    let prepared = prepare_parts(writer, assembly, &repeats, report);
     let mut builder = Builder {
         progress,
         source_losses,
         design_file: model.source_file.clone(),
         writer,
+        design: &stored,
         prepared,
         container: Container::empty(),
         report,
@@ -280,21 +282,24 @@ pub(crate) fn write(
         "format": FORMAT,
         "name": model.name,
         "units": "mm",
-        "params": builder.params,
+        // Filled in last, by moving the rows: `json!` would copy them.
+        "params": null,
         "next_id": builder.next_id,
-        "components": builder.components,
-        "occurrences": builder.occurrences,
-        "features": builder.features,
+        "components": null,
+        "occurrences": null,
+        "features": null,
     });
     let mut appearances = serde_json::Map::new();
     if let (false, Some(fields)) = (groups.is_empty(), doc.as_object_mut()) {
         fields.insert("timeline_groups".to_owned(), json!(groups));
     }
     if !builder.looks.is_empty() {
-        appearances.insert("bodies".to_owned(), json!(builder.looks));
+        let looks = std::mem::take(&mut builder.looks).into_iter().collect();
+        appearances.insert("bodies".to_owned(), Value::Object(looks));
     }
     if !builder.face_looks.is_empty() {
-        appearances.insert("faces".to_owned(), json!(builder.face_looks));
+        let faces = std::mem::take(&mut builder.face_looks);
+        appearances.insert("faces".to_owned(), Value::Array(faces));
     }
     if let (false, Some(fields)) = (appearances.is_empty(), doc.as_object_mut()) {
         fields.insert("appearances".to_owned(), Value::Object(appearances));
@@ -392,6 +397,16 @@ pub(crate) fn write(
     );
     crate::state_tolerances(builder.report, &result);
     builder.report.set_outcome(result);
+    if let Some(fields) = doc.as_object_mut() {
+        for (name, rows) in [
+            ("params", builder.params),
+            ("components", builder.components),
+            ("occurrences", builder.occurrences),
+            ("features", builder.features),
+        ] {
+            fields.insert(name.to_owned(), Value::Array(rows));
+        }
+    }
     builder.container.finish(&doc)
 }
 
@@ -993,12 +1008,22 @@ fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::
 
 fn prepare_history(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     part: &Model,
     step: &str,
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedHistory, Error> {
     let mut part_report = Report::default();
+    // A slice of the design shares the design's states with every other slice. A part read from
+    // a file of its own has its own.
+    let own;
+    let stored = if part.ir.fragment {
+        design
+    } else {
+        own = DesignStates::new(part, source_losses, false);
+        &own
+    };
     let mut mapping = history::map_with_source_profile_check(
         part,
         &mut part_report,
@@ -1009,6 +1034,7 @@ fn prepare_history(
             model: part,
             step,
             progress,
+            stored,
         },
         progress,
         &own_losses(&part.name, source_losses),
@@ -1041,6 +1067,7 @@ fn prepare_history(
             checked = Some(verify::Outcome::Matches);
         }
     }
+    writer.measure_states(&mut mapping, checked.as_ref(), stored, part);
     let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
         Some(writer.partial(
             part,
@@ -1056,6 +1083,7 @@ fn prepare_history(
         None
     };
 
+    part_report.append(std::mem::take(&mut mapping.notes));
     crate::note_circle_lofts(part, &mapping, checked.as_ref(), &mut part_report);
     mapping.withdraw_notes(&mut part_report);
     crate::report_sketches(&mapping.features, &mut part_report);
@@ -1120,6 +1148,7 @@ fn state_body_names(
 
 fn prepare_part(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     part: &Model,
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
@@ -1136,6 +1165,7 @@ fn prepare_part(
     let history = match &step {
         Some(step) if !writer.import_only => Some(prepare_history(
             writer,
+            design,
             part,
             step,
             source_losses,
@@ -1158,23 +1188,21 @@ fn prepare_part(
     })
 }
 
-fn prepare_parts(
+fn prepare_parts<'a>(
     writer: &SolidCraftWriter,
-    assembly: &Assembly,
+    assembly: &'a Assembly,
     repeats: &BTreeMap<PartPath, PartPath>,
-    source_losses: &[dutchman_core::Loss],
     report: &mut Report,
-    progress: Option<&dutchman_core::Progress<'_>>,
-) -> Vec<Option<PreparedPart>> {
+) -> Ahead<'a> {
     if writer.threads == 1 {
         report.set_threads(1, 1);
-        return Vec::new();
+        return Ahead::default();
     }
     let mut parts = Vec::new();
     repeats::leaves(assembly, repeats, &mut Vec::new(), &mut parts);
     // Include geometry density, not just bodies: preparing one detailed body can keep
     // STEP, history and a replay child alive together. Prepared results stay resident
-    // until the coordinator writes them, so also budget the whole retained queue.
+    // until the coordinator writes them ([`Ahead`] bounds how many).
     let peaks: Vec<_> = parts
         .iter()
         .map(|part| {
@@ -1218,25 +1246,76 @@ fn prepare_parts(
     };
     report.set_threads(writer.threads, workers);
     if workers == 1 {
-        return Vec::new();
+        return Ahead::default();
     }
     if !writer.import_only {
         // Initialize version detection on the coordinator; workers only read the cache.
         writer.resolved_version();
     }
-    dutchman_core::parallel::prepare_ordered(&parts, workers, |part| {
-        #[cfg(test)]
-        if let Some(hook) = writer.prepare_hook {
-            hook(part);
+    Ahead {
+        parts,
+        taken: 0,
+        workers,
+        ready: Vec::new().into_iter(),
+    }
+}
+
+/// Prepared parts that may wait for the coordinator, for each worker.
+const AHEAD_PER_WORKER: usize = 4;
+
+/// The leaf parts prepared on workers ahead of the coordinator, a few at a time, in the order
+/// they are written. Each prepared part holds its STEP text and mapped history until it is
+/// written, so preparing them all first would hold every component's at once. Empty when the
+/// coordinator prepares each part itself.
+#[derive(Default)]
+struct Ahead<'a> {
+    parts: Vec<&'a Model>,
+    /// How many of `parts` have been handed to workers.
+    taken: usize,
+    workers: usize,
+    ready: std::vec::IntoIter<Option<PreparedPart>>,
+}
+
+impl Ahead<'_> {
+    /// The next part's preparation; `None` when the coordinator must prepare it.
+    fn take_next(
+        &mut self,
+        writer: &SolidCraftWriter,
+        design: &DesignStates<'_>,
+        source_losses: &[dutchman_core::Loss],
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Option<PreparedPart> {
+        if let Some(prepared) = self.ready.next() {
+            return prepared;
         }
-        let result = prepare_part(writer, part, source_losses, progress);
-        if result.is_ok() {
-            if let Some(p) = progress {
-                p.finish_work_for(part, (part.ir.design.features.len() as u64).max(1));
+        let count = self.workers.saturating_mul(AHEAD_PER_WORKER);
+        let parts: Vec<&Model> = self
+            .parts
+            .iter()
+            .skip(self.taken)
+            .take(count)
+            .copied()
+            .collect();
+        if parts.is_empty() {
+            return None;
+        }
+        self.taken += parts.len();
+        self.ready = dutchman_core::parallel::prepare_ordered(&parts, self.workers, |part| {
+            #[cfg(test)]
+            if let Some(hook) = writer.prepare_hook {
+                hook(part);
             }
-        }
-        result
-    })
+            let result = prepare_part(writer, design, part, source_losses, progress);
+            if result.is_ok() {
+                if let Some(p) = progress {
+                    p.finish_work_for(part, (part.ir.design.features.len() as u64).max(1));
+                }
+            }
+            result
+        })
+        .into_iter();
+        self.ready.next().flatten()
+    }
 }
 
 /// The design's components, occurrences and Import features as they are built.
@@ -1246,8 +1325,10 @@ struct Builder<'r> {
     source_losses: Vec<dutchman_core::Loss>,
     /// The design's own source file, which the components embedded in it share.
     design_file: Option<String>,
-    prepared: std::vec::IntoIter<Option<PreparedPart>>,
+    prepared: Ahead<'r>,
     writer: &'r SolidCraftWriter,
+    /// The states the design stores, which describe all of its components.
+    design: &'r DesignStates<'r>,
     container: Container,
     report: &'r mut Report,
     next_id: u64,
@@ -1633,6 +1714,12 @@ impl Builder<'_> {
     /// geometry SolidCraft cannot show and is left out. A part with no bodies at all, as a
     /// component empty in its source, becomes an empty component, so joints to it still hold.
     fn part(&mut self, part: &Model, parent: u64) -> Result<Option<(u64, String)>, Error> {
+        let prepared = if part.assembly.is_none() {
+            self.prepared
+                .take_next(self.writer, self.design, &self.source_losses, self.progress)
+        } else {
+            None
+        };
         let _preparing = self.progress.map(|p| {
             p.step(
                 dutchman_core::StepKind::Preparing,
@@ -1641,11 +1728,6 @@ impl Builder<'_> {
                 None,
             )
         });
-        let prepared = if part.assembly.is_none() {
-            self.prepared.next().flatten()
-        } else {
-            None
-        };
         #[cfg(all(debug_assertions, not(target_family = "wasm")))]
         if prepared.is_none() && part.assembly.is_none() {
             crate::slow_part(&part.name);
@@ -1823,7 +1905,14 @@ impl Builder<'_> {
             partial_check,
         } = match prepared {
             Some(prepared) => prepared,
-            None => prepare_history(self.writer, part, step, &self.source_losses, self.progress)?,
+            None => prepare_history(
+                self.writer,
+                self.design,
+                part,
+                step,
+                &self.source_losses,
+                self.progress,
+            )?,
         };
         let outcome_start = self.outcomes.len();
         self.outcomes
@@ -2045,6 +2134,11 @@ impl Builder<'_> {
                 .map(|body| (component, body.clone())),
         );
         self.next_id = history.next_id;
+        debug_assert_eq!(
+            history::order::forward(&history.features),
+            None,
+            "a step is written before what it uses"
+        );
         self.features.append(&mut history.features);
         if let Some(bodies) = history
             .replayed_bodies
@@ -2741,8 +2835,8 @@ mod prepare_tests {
             part,
             transform: IDENTITY,
         };
-        let holding = |parts, placements| Assembly {
-            parts,
+        let holding = |parts: Vec<Model>, placements| Assembly {
+            parts: parts.into(),
             placements,
             own_part: None,
             joints: Vec::new(),
@@ -2778,7 +2872,7 @@ mod prepare_tests {
         let mut second = part.clone();
         second.name = "Forced panic".to_owned();
         model.assembly = Some(Assembly {
-            parts: vec![part, second],
+            parts: vec![part, second].into(),
             placements: vec![
                 dutchman_core::Placement {
                     unproven: false,
@@ -2872,7 +2966,7 @@ mod prepare_tests {
         let mut second = part.clone();
         second.name = "Right".to_owned();
         model.assembly = Some(Assembly {
-            parts: vec![part, second],
+            parts: vec![part, second].into(),
             placements: vec![
                 dutchman_core::Placement {
                     unproven: false,
@@ -2902,7 +2996,7 @@ mod prepare_tests {
         model.name = "Box".into();
         let mut nested = model.clone();
         nested.name = "Frame".into();
-        model.assembly.as_mut().unwrap().parts = vec![nested];
+        model.assembly.as_mut().unwrap().parts = vec![nested].into();
         model.assembly.as_mut().unwrap().placements.truncate(1);
         for threads in [1, 4] {
             let events = std::sync::Mutex::new(Vec::new());

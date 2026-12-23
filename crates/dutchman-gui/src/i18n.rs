@@ -87,6 +87,7 @@ texts! {
     ResultHistoryPartial => "result.history_partial" [rebuilt, total],
     ResultHistoryPartialReapplied => "result.history_partial_reapplied" [rebuilt, total, count],
     ResultHistoryPartialBare => "result.history_partial_bare",
+    ResultHistoryPartialFrozen => "result.history_partial_frozen" [rebuilt, total],
     ResultConvertedIntro => "result.converted_intro",
     ResultStatusFailed => "result.status_failed",
     ResultStatusNotSupported => "result.status_not_supported",
@@ -1273,6 +1274,92 @@ texts! {
     AddinsWriteFailed => "addins.write_failed" [detail],
     AddinsInUse => "addins.in_use" [program],
     AddinsScript => "addins.script" [detail],
+    ModulesHeading => "modules.heading",
+    ModulesExplain => "modules.explain",
+    ModulesSearchHint => "modules.search_hint",
+    ModulesSearchLabel => "modules.search_label",
+    ModulesCheckAgain => "modules.check_again",
+    ModulesLoading => "modules.loading",
+    ModulesDownloadsOffSaved => "modules.downloads_off_saved" [variable, age],
+    ModulesDownloadsOffNone => "modules.downloads_off_none" [variable],
+    ModulesSavedCopy => "modules.saved_copy" [age],
+    ModulesListFailed => "modules.list_failed" [detail],
+    ModulesAgeLess => "modules.age_less",
+    ModulesAgeMinute => "modules.age_minute" [count],
+    ModulesAgeMinutes => "modules.age_minutes" [count],
+    ModulesAgeHour => "modules.age_hour" [count],
+    ModulesAgeHours => "modules.age_hours" [count],
+    ModulesAgeDay => "modules.age_day" [count],
+    ModulesAgeDays => "modules.age_days" [count],
+    ModulesLeftOut => "modules.left_out" [note],
+    ModulesEmpty => "modules.empty",
+    ModulesNoMatch => "modules.no_match",
+    ModulesByLine => "modules.by_line" [version, author],
+    ModulesStandingLine => "modules.standing_line" [standing],
+    ModulesStandingOfficial => "modules.standing_official",
+    ModulesStandingCommunity => "modules.standing_community",
+    ModulesStandingUnverified => "modules.standing_unverified",
+    ModulesReads => "modules.reads" [list],
+    ModulesWrites => "modules.writes" [list],
+    ModulesNothing => "modules.nothing",
+    ModulesRepository => "modules.repository",
+    ModulesRepositoryAccessible => "modules.repository_accessible" [name],
+    ModulesInstalled => "modules.installed" [version],
+    ModulesInstalledNoVersion => "modules.installed_no_version",
+    ModulesUpdateAvailable => "modules.update_available" [version],
+    ModulesWithdrawnRow => "modules.withdrawn_row" [reason],
+    ModulesWithdrawnWarning => "modules.withdrawn_warning" [name],
+    ModulesWithdrawnAdvice => "modules.withdrawn_advice",
+    ModulesCannotOther => "modules.cannot_other",
+    ModulesCannotNoDownload => "modules.cannot_no_download",
+    ModulesCannotNeedsList => "modules.cannot_needs_list",
+    ModulesNotOurs => "modules.not_ours" [name],
+    ModulesNotOursRemove => "modules.not_ours_remove" [name],
+    ModulesInstall => "modules.install",
+    ModulesInstallAccessible => "modules.install_accessible" [name],
+    ModulesUpdate => "modules.update",
+    ModulesUpdateAccessible => "modules.update_accessible" [name],
+    ModulesRemove => "modules.remove",
+    ModulesRemoveAccessible => "modules.remove_accessible" [name],
+    ModulesUnlistedHeading => "modules.unlisted_heading",
+    ModulesUnlistedVersion => "modules.unlisted_version" [name, version],
+    ModulesUnlistedNoVersion => "modules.unlisted_no_version" [name],
+    ModulesElectronicsNote => "modules.electronics_note",
+    ModulesConfirmInstallTitle => "modules.confirm_install_title" [name],
+    ModulesConfirmUpdateTitle => "modules.confirm_update_title" [name],
+    ModulesConfirmRemoveTitle => "modules.confirm_remove_title" [name],
+    ModulesFactVersion => "modules.fact_version" [value],
+    ModulesFactMadeBy => "modules.fact_made_by" [value],
+    ModulesFactRepository => "modules.fact_repository" [value],
+    ModulesFactLicense => "modules.fact_license" [value],
+    ModulesFactDownload => "modules.fact_download" [size],
+    ModulesFactReplaces => "modules.fact_replaces" [version],
+    ModulesBefore => "modules.before",
+    ModulesWarningOfficial => "modules.warning_official",
+    ModulesWarningOther => "modules.warning_other",
+    ModulesRemoveBody => "modules.remove_body",
+    ModulesCancel => "modules.cancel",
+    ModulesChecking => "modules.checking" [name],
+    ModulesInstalling => "modules.installing" [name],
+    ModulesRemoving => "modules.removing" [name],
+    ModulesDoneInstalled => "modules.done_installed" [name, version],
+    ModulesDoneUpdated => "modules.done_updated" [name, old, version],
+    ModulesNotRecorded => "modules.not_recorded" [name],
+    ModulesDoneRemoved => "modules.done_removed" [name],
+    ModulesDoneCurrent => "modules.done_current" [name, installed, listed],
+    ModulesFailedInstall => "modules.failed_install" [name, detail],
+    ModulesFailedRemove => "modules.failed_remove" [name, detail],
+    ModulesStopped => "modules.stopped",
+    ModulesNoFolder => "modules.no_folder",
+    ModulesChangedRemove => "modules.changed_remove" [name],
+    ModulesDownloadsOffInstall => "modules.downloads_off_install" [variable],
+    ModulesReasonNoConnection => "modules.reason_no_connection",
+    ModulesReasonListNoConnection => "modules.reason_list_no_connection",
+    ModulesReasonMismatch => "modules.reason_mismatch",
+    ModulesReasonChanged => "modules.reason_changed",
+    ModulesDetailEnglish => "modules.detail_english" [detail],
+    ModulesWaitBusy => "modules.wait_busy",
+    ModulesCheckAgainOff => "modules.check_again_off" [variable],
 
     Activity => "activity.title",
     OpenActivityLog => "activity.open_file",
@@ -1847,9 +1934,21 @@ fn history_summary_in(locale: Locale, source: &str) -> Option<String> {
     if source == text(Locale::En, Text::ResultHistoryPartialBare) {
         return Some(text(locale, Text::ResultHistoryPartialBare).to_owned());
     }
-    let counts = source
-        .strip_prefix("Partial editable history, ")?
-        .strip_suffix("; the rest is one imported body.")?;
+    let counts = source.strip_prefix("Partial editable history, ")?;
+    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    if let Some(counts) = counts.strip_suffix("; one step is a frozen shape.") {
+        let (rebuilt, total) = counts
+            .strip_suffix(" features rebuilt")?
+            .split_once(" of ")?;
+        return (numeric(rebuilt) && numeric(total)).then(|| {
+            format(
+                locale,
+                Text::ResultHistoryPartialFrozen,
+                &[("rebuilt", rebuilt), ("total", total)],
+            )
+        });
+    }
+    let counts = counts.strip_suffix("; the rest is one imported body.")?;
     let (counts, reapplied) = match counts.split_once(", ") {
         Some((counts, tail)) => (
             counts,
@@ -1860,7 +1959,6 @@ fn history_summary_in(locale: Locale, source: &str) -> Option<String> {
     let (rebuilt, total) = counts
         .strip_suffix(" features rebuilt")?
         .split_once(" of ")?;
-    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
     if !numeric(rebuilt) || !numeric(total) {
         return None;
     }
@@ -2033,6 +2131,7 @@ mod tests {
             "Partial editable history, 2 of 3 features rebuilt; the rest is one imported body.",
             "Partial editable history, 43 of 235 features rebuilt, 76 kept and re-applied to the final body; the rest is one imported body.",
             "Partial editable history; the rest is one imported body.",
+            "Partial editable history, 2 of 3 features rebuilt; one step is a frozen shape.",
             dutchman::present::SEND_CONVERTED_INTRO,
         ] {
             assert_eq!(result_text_in(Locale::En, source), source);

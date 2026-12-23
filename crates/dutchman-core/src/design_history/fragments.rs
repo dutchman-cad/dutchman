@@ -1753,13 +1753,28 @@ mod tests {
             ("right".into(), line((6., 0.), (6., 2.))),
             ("top".into(), line((6., 2.), (2., 0.))),
         ]);
+        // The whole of `long` runs further than `short`: the two name different paths.
         let reason = ring(
-            &json!([edge("long", 1, 2), edge("short", 0, 1),
+            &json!([{"entity":"long"}, edge("short", 0, 1),
                 {"entity":"right"}, {"entity":"top"}]),
             &curves,
         )
         .unwrap_err();
         assert!(reason.contains("two picked pieces run along one stretch"));
+        // The second piece of `long` is exactly `short`: one edge of the boundary.
+        let shared = ring(
+            &json!([edge("long", 1, 2), edge("short", 0, 1),
+                {"entity":"right"}, {"entity":"top"}]),
+            &curves,
+        )
+        .unwrap();
+        let picked: Vec<_> = shared
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["entity"].as_str().unwrap())
+            .collect();
+        assert_eq!(picked, ["long", "right", "top"]);
     }
 
     #[test]

@@ -403,10 +403,11 @@ outward end cap can confirm the selection without a SolidCraft replay. This requ
 new-body extrude or a final body that every later operation provably leaves untouched. Holes,
 curved or disconnected edges, transforms, or several matching regions still require replay.
 
-When a history stops early, Dutchman compares the kept features with the bodies the source stores
-at that point. Many files store only the final shape, so the kept features can't be confirmed. The
-report then says for how many rebuilt features that holds: they replay, but could be in the wrong
-place or have the wrong shape. The imported final shape is not affected.
+When a history stops early, Dutchman compares the kept features with the bodies the source
+stores at that point, and in a Fusion design also with those stored right after each feature.
+Many files store only the final shape, so the kept features can't be confirmed. The report then
+says for how many rebuilt features that holds: they replay, but could be in the wrong place or
+have the wrong shape. The imported final shape is not affected.
 
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
@@ -414,17 +415,19 @@ candidate matches, the report gives the closest candidate's failure: the one tha
 the most checks (body count, position, box, volume, area, then surface). This is
 diagnostic evidence, not proof that the other candidates failed the same check.
 
-A Fusion base body stored only at the end can retain its timeline position when
-later operations only read it: new-body extrudes, revolves, sweeps and lofts,
-or resolved moves that copy it or select another body. A decoded input retained
-at the first later writer can supply the earlier shape when only explicit readers
-or construction helpers intervene. Unknown operations, ambiguous captures and
-opaque payload references cannot establish that shape and still stop history.
+Face extrusions on imported bases require a matching source result after the input
+face is proved. Earlier extrusions are checked against the stored result after that
+feature, with the same body measurements and surface tolerance as the final check.
+Without a stored result, Dutchman keeps the final imported shape and reports
+`the source states no result after this feature`. Unavailable checks and measured
+mismatches also keep the final imported shape. Surface checks cover up to eight bodies;
+larger states remain refused.
 
-Face extrusions on imported bases require a matching final source result after the
-input face is proved. An intermediate result, an unavailable check, or a measured
-mismatch keeps the final imported shape and reports
-`a face extrude on an imported base is not supported yet without a matching source result check`.
+Reading a design has a memory limit of its own: half of the memory free on the computer, at
+least 4 GiB and at most 32 GiB. A design that needs more stops with a message naming the limit
+and the free memory. Close other programs, use a computer with more memory, or export the
+design from Fusion in smaller pieces (the designs of a `.f3z`, or a design's components, as
+separate `.f3d` files). `--part` does not help here, because the whole design is read first.
 
 History checks stay on by default and fit themselves to free memory. If a second build
 will not fit after reading the design, the built file is still written and verification
@@ -664,6 +667,17 @@ geometry with a named version reason.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
+
+A hole can also start or end on a flat face that the source names in the finished part, when
+that face is an end of the extrusion just before the hole. Its outline may have straight
+edges, circular arcs, or be a full circle. Dutchman compares the outline with the extruded
+sketch edge by edge: line ends, and for arcs also the center, the radius, and the way they
+bulge. If no end matches, or both do, the hole stays blocked. The hole's position follows its
+sketch, or stays fixed when the source gives only a point or an axis, as on straight-edged
+faces. A face with any other kind of edge, such as a spline, is refused with that kind named.
+Faces with circular edges need a target of SolidCraft 0.40.0 or newer.
+
+A Split that states a setting with an unknown meaning stops with a reason that names the setting.
 
 A hole on a planar face can retain its history even when that face has a rounded corner or
 an earlier circular hole. Dutchman checks the source boundary and asks SolidCraft to prove
@@ -1169,11 +1183,13 @@ Older targets keep the previous point-only representation.
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and one earlier named body. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
-faces cannot establish which face existed before shelling.
+faces cannot establish which face existed before shelling. A face that the source names only
+by its own identity is found by the plane or cylinder that the pick states, when exactly one
+face of the input lies on it.
 
 Some files (Creo parts) store no model before a shell and name the removed face only by the
 feature that made it. Dutchman rebuilds such a shell when the only step before it that builds
-geometry is a blind extrude of a sketch, one-sided or symmetric, making a new body, and the surface the file
+geometry, apart from fillets and chamfers, is a blind extrude of a sketch, one-sided or symmetric, making a new body, and the surface the file
 states for the face fits exactly one of that extrude's faces: its end cap, its start cap, or
 the side made from one line, arc, or circle. The report says the face was found this way. A
 later step other than a hole, fillet, or chamfer, or a surface that fits no face or two
@@ -1677,7 +1693,8 @@ a proven chain direction: their radius stations are not bound to a source start 
 which is not supported yet`. Mapping a radius law requires
 an ordered, directed input chain with its radius positions bound to that traversal.
 Carrier sample order alone does not supply that binding. The editable prefix and original
-final geometry are retained when the direction is unresolved.
+final geometry are retained when the direction is unresolved. A radius law that runs along
+one picked edge needs no separate start: it starts where the edge's own direction starts.
 
 The SolidCraft plugin checks estimated memory and time before native decoding. When it
 says the design is too large to open inside SolidCraft, use the
@@ -1872,9 +1889,11 @@ If the face replay differs or cannot be mapped, Dutchman can try up to seven sub
 loop list (at most three loops). Only a unique complete-shape match replaces the
 face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
 measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
-`history/profile-selection-confirmed`. Other
-face-profile object starts and ends retain `history/face-extrude-object`. Older
-targets retain both previous refusals and the original geometry.
+`history/profile-selection-confirmed`. On
+SolidCraft 0.52 and newer a face profile can also start at another face and end
+at a face or a parallel work plane. Older targets, and an object end after a
+starting face with an offset, retain `history/face-extrude-object` and the
+original geometry.
 
 Historical blend edges may match a complete, non-overlapping chain of straight rebuilt
 edges on one body, including source edges split across rebuilt faces. Fillets,
@@ -2009,6 +2028,10 @@ Changed notes naming only internal face, edge, or decoder identities are collect
 as **Developer details (N)**. This group starts collapsed in the desktop app and HTML;
 text reports and CLI summaries show one count line. Expand the group for the individual
 notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
+
+When only some bodies of a design fail the model checks, Dutchman leaves those bodies out and
+converts the rest. The report names each body left out and the check it failed. When every body
+fails, or a check doesn't say which body it means, the conversion still stops.
 
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
 

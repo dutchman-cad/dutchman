@@ -52,6 +52,7 @@ fn found(surface: Value, change: impl FnOnce(&mut Value, &mut Vec<Value>)) -> Re
         &sketch,
         &entities.iter().collect::<Vec<_>>(),
         &swept,
+        Trim::default(),
     )
 }
 
@@ -111,12 +112,48 @@ fn a_side_of_a_symmetric_sweep_is_picked_at_its_middle() {
     let entities: Vec<&Value> = entities.iter().collect();
     let side = plane([0.0, 10.0, 0.0], [0.0, 1.0, 0.0]);
     assert_eq!(
-        point(&side, &sketch, &entities, &swept),
+        point(&side, &sketch, &entities, &swept, Trim::default()),
         Ok([5.0, 10.0, 0.0])
     );
     let cap = plane([0.0, 0.0, -4.0], [0.0, 0.0, 1.0]);
     assert_eq!(
-        point(&cap, &sketch, &entities, &swept).map(|p| p[2]),
+        point(&cap, &sketch, &entities, &swept, Trim::default()).map(|p| p[2]),
         Ok(-4.0)
     );
+}
+
+#[test]
+fn a_point_a_blend_may_have_trimmed_is_refused() {
+    let (sketch, entities, swept) = square();
+    let entities: Vec<&Value> = entities.iter().collect();
+    let trimmed = |surface: Value, reach: f64| {
+        let trim = Trim {
+            reach,
+            square_only: true,
+        };
+        point(&surface, &sketch, &entities, &swept, trim)
+    };
+    // The side's point is 2 from both caps and 5 from its ends.
+    let side = plane([10.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(trimmed(side.clone(), 1.9), Ok([10.0, 5.0, 2.0]));
+    assert_eq!(trimmed(side, 2.0), Err(TRIMMED.to_owned()));
+    // The cap's point stands between the square's edges and the hole.
+    let cap = plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0]);
+    assert!(trimmed(cap.clone(), 0.5).is_ok());
+    assert_eq!(trimmed(cap, 4.0), Err(TRIMMED.to_owned()));
+}
+
+#[test]
+fn a_sharp_corner_lengthens_what_a_blend_reaches() {
+    let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]];
+    let sides: Vec<Value> = (0..3)
+        .map(|i| line("l", corners[i], corners[(i + 1) % 3]))
+        .collect();
+    let profile: Vec<&Value> = sides.iter().map(|side| &side["geometry"]).collect();
+    // The sharpest corner is 45 degrees.
+    let factor = corner_factor(&profile, false).unwrap();
+    assert!((factor - 1.0 / (std::f64::consts::FRAC_PI_8).tan()).abs() < 1e-9);
+    assert_eq!(corner_factor(&profile, true), None);
+    // An open profile has ends with no corner to measure.
+    assert_eq!(corner_factor(&profile[..2], false), None);
 }

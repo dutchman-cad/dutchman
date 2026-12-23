@@ -25,6 +25,10 @@ fn document() -> Value {
 }
 
 fn operand(doc: &Value) -> Result<Value, String> {
+    operand_with(doc, &[])
+}
+
+fn operand_with(doc: &Value, own: &[String]) -> Result<Value, String> {
     let design = &doc["design"];
     let sketches_rows: Vec<Value> = super::super::json::rows(design, "sketches")
         .cloned()
@@ -35,6 +39,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let projected = Sketches::new(design);
     let selections = Selections {
         input_after: None,
+        own,
         profile: &|_| Err("this document has no mapped profile".to_owned()),
         faces: &|_| Err("this document has no input topology".to_owned()),
         projected: &projected,
@@ -48,6 +53,31 @@ fn operand(doc: &Value) -> Result<Value, String> {
 }
 
 #[test]
+fn a_loft_takes_its_own_sketches_that_no_timeline_feature_carries() {
+    let mut doc = document();
+    for sketch in [0, 1] {
+        doc["design"]["sketches"][sketch]["owner"] = json!("loft");
+    }
+    let own = |doc: &Value| Plan::new(&doc["design"]).unwrap().owned.remove("loft");
+    assert_eq!(
+        own(&doc).unwrap(),
+        ["test:design:sketch#1", "test:design:sketch#2"]
+    );
+    assert!(operand_with(&doc, &own(&doc).unwrap()).is_ok());
+    // One carried by a timeline feature keeps the order check, and so does one it does not own.
+    let mut carried = doc.clone();
+    carried["design"]["features"][1]["definition"]["operation"]["value"] =
+        json!("test:design:sketch#2");
+    carried["design"]["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":"a"},{"kind":"feature","value":"loft"},
+        {"kind":"feature","value":"b"}]);
+    assert_eq!(own(&carried).unwrap(), ["test:design:sketch#1"]);
+    assert!(operand_with(&carried, &own(&carried).unwrap())
+        .unwrap_err()
+        .contains("not available before"));
+}
+
+#[test]
 fn projects_source_operands_and_refuses_unknown_settings() {
     let doc = document();
     let row = operand(&doc).unwrap();
@@ -56,6 +86,15 @@ fn projects_source_operands_and_refuses_unknown_settings() {
     doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
         json!({"unknown":true});
     assert!(operand(&doc).is_err());
+}
+
+#[test]
+fn recorded_dependencies_do_not_stop_a_loft() {
+    let mut doc = document();
+    let plain = operand(&doc).unwrap();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"onshape:dependency_operation_ids":{"kind":"list","value":[]}});
+    assert_eq!(operand(&doc).unwrap(), plain);
 }
 
 #[test]
@@ -121,6 +160,7 @@ fn named_native_regions_reuse_the_extrude_profile_proof() {
     };
     let selections = Selections {
         input_after: None,
+        own: &[],
         profile: &profile,
         faces: &|_| Err("no topology".into()),
         projected: &projected,
@@ -149,6 +189,7 @@ fn a_named_native_section_stays_native_but_a_context_stops() {
     let projected_document = document();
     let projected = crate::design_history::sketch::Sketches::new(&projected_document);
     let selections = Selections {
+        own: &[],
         input_after: None,
         profile: &profile,
         faces: &|_| Err("no topology".into()),
@@ -183,6 +224,7 @@ fn a_native_face_pick_is_a_loft_face_section() {
     let projected_document = document();
     let projected = crate::design_history::sketch::Sketches::new(&projected_document);
     let selections = Selections {
+        own: &[],
         input_after: None,
         profile: &profile,
         faces: &faces,
@@ -274,6 +316,7 @@ fn native_sketch_sections_use_the_shared_region_proof_before_faces() {
             Ok(projected.selected(&normalized, &sketch_id(1)))
         };
         let selections = Selections {
+            own: &[],
             input_after: None,
             profile: &profile,
             faces: &|_| {
@@ -363,6 +406,15 @@ fn loft_region_inner_loop_survives_projection() {
     assert_eq!(
         row["sections"][0]["value"]["value"]["regions"][0]["holes"],
         json!([1])
+    );
+    // The same two circles stated as one boundary: the hole is only read, not stated.
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"]
+        ["picks"]["value"][0]["target"]["value"]["region"] = json!({
+        "outer":[{"entity":"test:design:sketch-entity#1"},{"entity":"test:design:sketch-entity#2"}],
+        "holes":[]});
+    assert_eq!(
+        operand(&doc).unwrap_err(),
+        "loft regions with holes are not supported yet"
     );
 }
 
@@ -497,4 +549,55 @@ fn only_a_default_section_condition_is_dropped() {
         operation,
         json!({"sections":[{},{"condition":{"kind":"free"}}]})
     );
+}
+
+#[test]
+fn a_loft_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+        "kind":"apply","op":{"kind":"join"},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    let design = &doc["design"];
+    let (row, _) = super::project(
+        &design["features"][2]["definition"]["operation"]["value"],
+        "loft",
+        &Plan::new(design).unwrap(),
+        &Sketches::new(design),
+        &super::super::parameters::Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["op"], "new_body");
+}
+
+fn with(path: &str, value: Value) -> Result<Value, String> {
+    let mut doc = document();
+    let loft = &mut doc["design"]["features"][2]["definition"]["operation"]["value"];
+    let (parent, key) = path.rsplit_once('/').expect("a path below the loft");
+    loft.pointer_mut(parent).expect("the parent is in the loft")[key] = value;
+    operand(&doc)
+}
+
+fn literal(state: bool) -> Value {
+    json!({"kind":"literal","value":state})
+}
+
+#[test]
+fn controls_that_state_the_plain_loft_are_accepted() {
+    let plain = operand(&document()).unwrap();
+    for (path, value) in [
+        ("/shape/relimit", literal(true)),
+        ("/shape/smoothing", json!({})),
+        ("/sections/0/flip", literal(false)),
+        ("/sections/0/trim_support", literal(false)),
+        ("/sections/1/condition", json!({"kind":"free"})),
+        ("/correspondence", json!({"connectors":[]})),
+    ] {
+        assert_eq!(with(path, value).as_ref(), Ok(&plain), "{path}");
+    }
+}
+
+#[test]
+fn a_loft_along_a_spine_is_refused() {
+    let refusal = with("/spine", json!({"kind":"computed"})).unwrap_err();
+    assert!(refusal.contains("spine control"), "{refusal}");
 }

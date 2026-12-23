@@ -8,6 +8,7 @@ use crate::SolidCraftEvaluator;
 pub(crate) mod checkpoints;
 mod evidence;
 mod regions;
+pub(crate) mod states;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
 #[cfg(not(target_family = "wasm"))]
@@ -949,8 +950,9 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
-    /// Oldest release that keeps an imported result of an adjusted pattern.
+    /// First release that imports the retained result of an adjusted pattern.
     pub const V0_58_0: Self = Self([0, 58, 0]);
+
     /// Oldest release supported by shell-direction inference.
     pub const V0_58_3: Self = Self([0, 58, 3]);
     /// Release used to prove cosmetic thread face resizing from class diameters.
@@ -2041,6 +2043,66 @@ pub(crate) fn prefix_misses_source(
     None
 }
 
+/// Why the replay of a retained prefix is in another place than the source's final shape: no
+/// kept body shares any volume with any final body, judged by their boxes. Later features that
+/// add or cut material leave some of a body where it was, so this holds even when one of them
+/// was not read. Bodies that overlap only in part prove nothing and are not refused.
+pub(crate) fn prefix_apart_from_source(prefix: &[Extent], source: &[Extent]) -> Option<String> {
+    let apart = |kept: &Extent, last: &Extent| (0..3).any(|axis| boxes_apart(kept, last, axis));
+    if prefix.is_empty()
+        || source.is_empty()
+        || !prefix
+            .iter()
+            .all(|kept| source.iter().all(|last| apart(kept, last)))
+    {
+        return None;
+    }
+    if let ([kept], [last]) = (prefix, source) {
+        let gap = |axis: &usize| axis_overlap(kept, last, *axis);
+        if let Some(axis) = (0..3)
+            .filter(|axis| boxes_apart(kept, last, *axis))
+            .min_by(|a, b| gap(a).total_cmp(&gap(b)))
+        {
+            let span = |body: &Extent| Some((*body.bounds.0.get(axis)?, *body.bounds.1.get(axis)?));
+            let ((low, high), (last_low, last_high)) = (span(kept)?, span(last)?);
+            let name = ["X", "Y", "Z"].get(axis)?;
+            return Some(format!(
+                "the retained features' body lies outside the source's final shape: along {name} \
+                 it runs from {low:.1} to {high:.1} mm, the final shape from {last_low:.1} to \
+                 {last_high:.1} mm"
+            ));
+        }
+    }
+    Some("the retained features' bodies all lie outside the source's final shape".to_owned())
+}
+
+fn axis_overlap(a: &Extent, b: &Extent, axis: usize) -> f64 {
+    let side = |body: &Extent| {
+        body.bounds
+            .0
+            .get(axis)
+            .zip(body.bounds.1.get(axis))
+            .map(|(low, high)| (*low, *high))
+    };
+    match (side(a), side(b)) {
+        (Some((a_low, a_high)), Some((b_low, b_high))) => a_high.min(b_high) - a_low.max(b_low),
+        _ => f64::NAN,
+    }
+}
+
+/// Whether two boxes are apart along `axis` or touch there. An overlap below 1% of the thinner
+/// box, and at most 0.01 mm, is a touch. A flat sheet has no thickness to share, so it must be
+/// clear of the other box.
+fn boxes_apart(a: &Extent, b: &Extent, axis: usize) -> bool {
+    let thin = axis_overlap(a, a, axis).min(axis_overlap(b, b, axis));
+    let touch = if thin > 1e-6 {
+        (thin * 0.01).min(0.01)
+    } else {
+        -0.01
+    };
+    axis_overlap(a, b, axis) <= touch
+}
+
 /// The source's solid and a candidate's replay compared directly in one SolidCraft session:
 /// the largest distance between their surfaces and each one's face count.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2688,6 +2750,35 @@ pub(crate) fn recorded_shape_matches(
         free.remove(slot);
     }
     profile_bodies_differ(stored, replayed).is_none()
+}
+
+/// How the material a step leaves differs from the bodies the source stores after it. Centers
+/// alone cannot show a small cut through a second wall, so every body needs a volume on both
+/// sides; `Err` when one has none.
+pub(crate) fn stored_material_differs(
+    stored: &[StoredBody],
+    replayed: Option<&[Placed]>,
+) -> Result<Option<String>, String> {
+    let replayed = replayed.ok_or("no replayed result bodies are available")?;
+    if stored.is_empty()
+        || stored.iter().any(|body| body.volume.is_none())
+        || replayed
+            .iter()
+            .any(|body| body.volume.is_none() || body.center.is_none() || body.size.is_none())
+    {
+        return Err("a result body has no measured volume at this step".to_owned());
+    }
+    if stored.len() != replayed.len() {
+        return Ok(Some(
+            "the body count differs from the recorded result at this step".to_owned(),
+        ));
+    }
+    Ok(
+        profile_bodies_differ(Some(stored), Some(replayed)).or_else(|| {
+            (!recorded_shape_matches(Some(stored), Some(replayed)))
+                .then(|| "a body's box differs from the recorded result at this step".to_owned())
+        }),
+    )
 }
 
 fn box_lengths(bounds: Option<([f64; 3], [f64; 3])>) -> Option<[f64; 3]> {
@@ -4171,6 +4262,40 @@ mod tests {
     }
 
     #[test]
+    fn a_prefix_is_refuted_before_an_unread_feature_only_when_it_lies_apart() {
+        let slab = |low: f64, high: f64| super::Extent {
+            volume: 300.0 * (high - low),
+            bounds: ([0.0, 0.0, low], [60.0, 5.0, high]),
+        };
+        let apart = super::prefix_apart_from_source;
+        // Extruded to the wrong side of its sketch: the bodies touch at the sketch plane only.
+        let why = apart(&[slab(0.0, 40.0)], &[slab(-40.0, 0.0)]).unwrap();
+        assert!(
+            why.contains("along Z it runs from 0.0 to 40.0 mm, the final shape from -40.0 to 0.0"),
+            "{why}"
+        );
+        assert!(apart(&[slab(0.0, 40.0)], &[slab(-40.0, -1.0)]).is_some());
+        // In place, extended by an unread feature, or cut down by one.
+        assert_eq!(apart(&[slab(0.0, 40.0)], &[slab(0.0, 40.0)]), None);
+        assert_eq!(apart(&[slab(0.0, 40.0)], &[slab(-5.0, 45.0)]), None);
+        assert_eq!(apart(&[slab(0.0, 40.0)], &[slab(39.0, 40.0)]), None);
+        // This check does not detect a body 2 mm off its place: an unread feature may have added
+        // one side and cut the other.
+        assert_eq!(apart(&[slab(2.0, 42.0)], &[slab(0.0, 40.0)]), None);
+        // One body in place is enough to keep several.
+        assert_eq!(
+            apart(&[slab(0.0, 40.0), slab(90.0, 99.0)], &[slab(0.0, 40.0)]),
+            None
+        );
+        assert!(apart(&[slab(50.0, 60.0), slab(90.0, 99.0)], &[slab(0.0, 40.0)]).is_some());
+        // A thin plate overlaps by its whole thickness; a flat sheet inside a body is not apart.
+        assert_eq!(apart(&[slab(0.0, 0.05)], &[slab(0.0, 40.0)]), None);
+        assert_eq!(apart(&[slab(20.0, 20.0)], &[slab(0.0, 40.0)]), None);
+        assert_eq!(apart(&[], &[slab(0.0, 40.0)]), None);
+        assert_eq!(apart(&[slab(0.0, 40.0)], &[]), None);
+    }
+
+    #[test]
     fn a_prefix_short_of_material_is_refused_only_when_later_features_remove() {
         let hollow = super::Extent {
             volume: 600.0,
@@ -4213,6 +4338,51 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn stored_material_needs_equal_volumes_on_both_sides() {
+        let stored = StoredBody {
+            center: [0.0; 3],
+            lengths: Some([10.0; 3]),
+            exact: true,
+            volume: Some(900.0),
+            faces: None,
+        };
+        let right = Placed {
+            center: Some([0.0; 3]),
+            lengths: Some([10.0; 3]),
+            size: Some(18.0),
+            volume: Some(900.0),
+            faces: None,
+        };
+        let differs = |stored: StoredBody, replayed: &[Placed]| {
+            stored_material_differs(&[stored], Some(replayed))
+        };
+        assert_eq!(differs(stored, &[right]), Ok(None));
+        // The cut also went through a second wall: same place and box, less material.
+        let further = Placed {
+            volume: Some(890.0),
+            ..right
+        };
+        assert!(differs(stored, &[further]).unwrap().is_some());
+        assert!(differs(stored, &[right, right]).unwrap().is_some());
+        let longer = Placed {
+            lengths: Some([20.0, 10.0, 10.0]),
+            ..right
+        };
+        assert!(differs(stored, &[longer]).unwrap().is_some());
+        let unmeasured = Placed {
+            volume: None,
+            ..right
+        };
+        assert!(differs(stored, &[unmeasured]).is_err());
+        let placed_only = StoredBody {
+            volume: None,
+            ..stored
+        };
+        assert!(differs(placed_only, &[right]).is_err());
+        assert!(stored_material_differs(&[stored], None).is_err());
+    }
 
     #[test]
     fn outside_results_require_the_paired_box_and_body_count() {

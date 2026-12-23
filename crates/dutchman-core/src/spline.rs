@@ -146,11 +146,21 @@ pub fn clamped(curve: &serde_json::Value) -> Result<Option<serde_json::Value>, S
     let (Some(&low), Some(&high)) = (knots.first(), knots.last()) else {
         return Err(fail());
     };
+    let rational = curve.pointer("/poles/kind").and_then(Value::as_str) == Some("rational");
+    // Refuse a bad weight also when the knots need no work.
+    if rational
+        && rows.iter().any(|row| {
+            row.get("weight")
+                .and_then(Value::as_f64)
+                .is_some_and(|weight| !weight.is_finite() || weight <= 0.0)
+        })
+    {
+        return Err("its spline weights must be positive and finite".into());
+    }
     let near = REPEATED * (high - low);
     if start - low <= near && high - end <= near {
         return Ok(None);
     }
-    let rational = curve.pointer("/poles/kind").and_then(Value::as_str) == Some("rational");
     let points = rows
         .iter()
         .map(|row| {
@@ -159,9 +169,6 @@ pub fn clamped(curve: &serde_json::Value) -> Result<Option<serde_json::Value>, S
             } else {
                 1.0
             };
-            if !weight.is_finite() || weight <= 0.0 {
-                return Err("its spline weights must be positive and finite".to_owned());
-            }
             let point = if rational {
                 row.get("point").ok_or_else(fail)?
             } else {

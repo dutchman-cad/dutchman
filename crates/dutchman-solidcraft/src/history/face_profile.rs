@@ -41,7 +41,7 @@ const TAU: f64 = std::f64::consts::TAU;
 
 /// One boundary edge of a face, as its samples describe it.
 #[derive(Clone, Debug)]
-enum Edge {
+pub(super) enum Edge {
     Line {
         start: V3,
         end: V3,
@@ -95,6 +95,233 @@ impl Edge {
     }
 }
 
+/// Compare complete ordered boundaries, allowing a cyclic start and reversed traversal.
+pub(super) fn same_outline(a: &[Edge], b: &[Edge]) -> bool {
+    let equal = |a: &Edge, b: &Edge| {
+        let (a0, a1) = a.ends();
+        let (b0, b1) = b.ends();
+        // Keep the original polygon cap's endpoint tolerance.
+        let near = |a: V3, b: V3| dot(sub(a, b), sub(a, b)) < 1e-16;
+        let ends = (near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0));
+        match (a, b) {
+            (Edge::Line { .. }, Edge::Line { .. }) => ends,
+            (
+                Edge::Arc {
+                    center: ac,
+                    radius: ar,
+                    mid: am,
+                    ..
+                },
+                Edge::Arc {
+                    center: bc,
+                    radius: br,
+                    mid: bm,
+                    ..
+                },
+            ) => ends && close(*ac, *bc) && (ar - br).abs() < NEAR && close(*am, *bm),
+            (
+                Edge::Circle {
+                    center: ac,
+                    radius: ar,
+                    axis: aa,
+                    ..
+                },
+                Edge::Circle {
+                    center: bc,
+                    radius: br,
+                    axis: ba,
+                    ..
+                },
+            ) => close(*ac, *bc) && (ar - br).abs() < NEAR && dot(*aa, *ba).abs() > 1.0 - ANGLE,
+            _ => false,
+        }
+    };
+    let (Ok(ar), Ok(br)) = (loops(a), loops(b)) else {
+        return false;
+    };
+    let ([ar], [br]) = (ar.as_slice(), br.as_slice()) else {
+        return false;
+    };
+    let n = br.len();
+    if ar.len() != n || n == 0 {
+        return false;
+    }
+    let matches = |offset: usize, reverse: bool| {
+        ar.iter().enumerate().all(|(i, &(ai, _))| {
+            let j = if reverse { n - i } else { i };
+            br.get((offset + j) % n)
+                .and_then(|&(bi, _)| a.get(ai).zip(b.get(bi)))
+                .is_some_and(|(a, b)| equal(a, b))
+        })
+    };
+    (0..n).any(|offset| matches(offset, false) || matches(offset, true))
+}
+
+/// A supported final-topology edge, expressed with the same samples as face picks.
+pub(super) fn resolved_edge(edge_row: &Value, ctx: &Context) -> Result<Edge, String> {
+    let geometry = edge_row
+        .pointer("/carrier/curve")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("curves", id))
+        .and_then(|row| row.pointer("/geometry/value"))
+        .ok_or("its face's curve is missing")?;
+    let kind = geometry
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("unresolved");
+    let vertex = |end: &str| {
+        edge_row
+            .get("ends")
+            .and_then(|ends| ends.get(end))
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.row("vertices", id))
+            .and_then(|row| row.get("point"))
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.row("points", id))
+            .and_then(|row| v3(row.get("position")))
+    };
+    if kind == "line" {
+        let start = vertex("start").ok_or(BAD)?;
+        let end = vertex("end").ok_or(BAD)?;
+        return Ok(Edge::Line { start, end });
+    }
+    if kind != "circle" {
+        return Err(format!(
+            "a hole referring to a face with an edge of curve kind {kind} is not mapped yet"
+        ));
+    }
+    let center = v3(geometry.get("center")).ok_or(BAD)?;
+    let axis = v3(geometry.get("axis")).and_then(unit).ok_or(BAD)?;
+    let x = v3(geometry.get("ref_direction"))
+        .and_then(unit)
+        .ok_or("a circular edge of its face has no start direction")?;
+    let y = cross(axis, x);
+    let radius = geometry
+        .get("radius")
+        .and_then(Value::as_f64)
+        .filter(|radius| *radius > NEAR)
+        .ok_or(BAD)?;
+    let range = edge_row
+        .pointer("/carrier/param_range")
+        .and_then(Value::as_array)
+        .ok_or(BAD)?;
+    let a = range.first().and_then(Value::as_f64).ok_or(BAD)?;
+    let b = range.get(1).and_then(Value::as_f64).ok_or(BAD)?;
+    if !a.is_finite() || !b.is_finite() || (b - a).abs() > TAU + ANGLE {
+        return Err(BAD.to_owned());
+    }
+    let at = |t: f64| {
+        let radial = add(scale(x, t.cos()), scale(y, t.sin()));
+        add(center, scale(radial, radius))
+    };
+    if vertex("start").is_some_and(|p| !close(p, at(a)))
+        || vertex("end").is_some_and(|p| !close(p, at(b)))
+    {
+        return Err("its circular edge ends do not agree with its carrier".to_owned());
+    }
+    let mid = (a + b) / 2.0;
+    let tangent = add(scale(x, -mid.sin()), scale(y, mid.cos()));
+    let vector = |p: V3| json!({"x": p[0], "y": p[1], "z": p[2]});
+    edge(&json!({"start": vector(at(a)), "end": vector(at(b)),
+        "interior": vector(at(mid)), "tangent": vector(tangent)}))
+}
+
+/// Whether any edge of an outline is curved.
+pub(super) fn is_curved(edges: &[Edge]) -> bool {
+    edges.iter().any(|edge| !matches!(edge, Edge::Line { .. }))
+}
+
+/// The outline as a polygon inscribed in it. Matching uses the exact edges, and
+/// [`outline_contains`] corrects the chords.
+pub(super) fn outline_points(edges: &[Edge], normal: V3, u: V3, v: V3) -> Result<Vec<V3>, String> {
+    let face = outline(edges);
+    let origin = edges.first().ok_or(BAD)?.ends().0;
+    let rings = planar_rings(&face, origin, normal, u, v)?;
+    let [ring] = rings.as_slice() else {
+        return Err("a face with several outer boundaries is not mapped yet".to_owned());
+    };
+    Ok(ring
+        .iter()
+        .map(|p| add(origin, add(scale(u, p[0]), scale(v, p[1]))))
+        .collect())
+}
+
+/// A point well inside the outline, clear of its exact curves.
+pub(super) fn outline_interior(edges: &[Edge], normal: V3) -> Result<V3, String> {
+    let origin = edges.first().ok_or(BAD)?.ends().0;
+    planar_point_with_clearance(&outline(edges), origin, normal, true)
+}
+
+fn outline(edges: &[Edge]) -> Boundary {
+    Boundary {
+        source_id: None,
+        edges: edges.to_vec(),
+        area: 0.0,
+    }
+}
+
+/// Whether `point`, on the face's plane, is inside its exact outline. `corners` are the
+/// [`outline_points`] of the same edges: each of their chords cuts a sliver off its circle,
+/// and a point in a sliver is on the other side of the outline than the polygon says.
+pub(super) fn outline_contains(edges: &[Edge], corners: &[V3], u: V3, v: V3, point: V3) -> bool {
+    let flat = |p: V3| [dot(p, u), dot(p, v)];
+    let polygon: Vec<[f64; 2]> = corners.iter().map(|p| flat(*p)).collect();
+    let p = flat(point);
+    let side = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| {
+        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+    };
+    let mut within = inside(&polygon, p);
+    for edge in edges {
+        match edge {
+            Edge::Line { .. } => {}
+            Edge::Circle { center, radius, .. } => {
+                let c = flat(*center);
+                return (p[0] - c[0]).hypot(p[1] - c[1]) < *radius;
+            }
+            Edge::Arc {
+                start,
+                center,
+                radius,
+                axis,
+                ..
+            } => {
+                let c = flat(*center);
+                if (p[0] - c[0]).hypot(p[1] - c[1]) >= *radius {
+                    continue;
+                }
+                let (x, sweep) = (sub(*start, *center), edge_sweep(edge));
+                let y = cross(*axis, x);
+                let at = |k: u32| {
+                    let turn = sweep * f64::from(k) / f64::from(ARC_STEPS);
+                    let radial = add(scale(x, turn.cos()), scale(y, turn.sin()));
+                    flat(add(*center, radial))
+                };
+                for k in 0..ARC_STEPS {
+                    let (a, b) = (at(k), at(k + 1));
+                    if side(a, b, p) * side(a, b, c) < 0.0 {
+                        within = !within;
+                    }
+                }
+            }
+        }
+    }
+    within
+}
+
+/// Holes on faces with circular boundaries extend what maps only within the current release
+/// window; older targets keep their original geometry with a named blocker.
+pub(super) fn circular_boundary_supported(ctx: &Context) -> Result<(), String> {
+    let minimum: crate::SolidCraftVersion = "0.40.0".parse()?;
+    if ctx.target_version < minimum {
+        return Err(format!(
+            "holes on planar faces with circular boundaries need SolidCraft {minimum} or newer \
+             (target SolidCraft {})",
+            ctx.target_version
+        ));
+    }
+    Ok(())
+}
+
 /// The boundary of one selected face.
 #[derive(Clone, Debug)]
 struct Boundary {
@@ -121,6 +348,11 @@ pub(crate) struct Proof {
     cylindrical_terminal: bool,
     /// Face transforms keep their original refusal if proof fails and need no profile sketch.
     pub(crate) transform_refusal: Option<&'static str>,
+    /// The start offset to write when the sketch is mirrored, for an extrude that starts at a
+    /// plane: the plane stays where it is while the direction offsets are measured in turns.
+    pub(crate) mirrored_start: Option<f64>,
+    /// An extrude whose travel was read toward a fixed end: it turns when the sketch mirrors.
+    pub(crate) world_side: bool,
     /// Through-next needs a bijection with every face of the replayed input.
     input_faces: Vec<Proof>,
     pub(crate) inferred_target: bool,
@@ -193,6 +425,8 @@ pub(super) fn map(
         placements: Vec::new(),
         cylindrical_terminal: false,
         transform_refusal: None,
+        mirrored_start: None,
+        world_side: false,
         input_faces: Vec::new(),
         inferred_target: false,
         inferred_body: false,
@@ -216,6 +450,7 @@ pub(super) fn map(
         named_edges: Vec::new(),
         carriers: Vec::new(),
         angle_chamfer: false,
+        offset_chamfer: false,
         curvature: false,
         square_faces: false,
         unequal: None,
@@ -425,6 +660,8 @@ pub(super) fn transform_proof(
                 placements: Vec::new(),
                 cylindrical_terminal: cylindrical,
                 transform_refusal: Some(refusal),
+                mirrored_start: None,
+                world_side: false,
                 input_faces: Vec::new(),
                 inferred_target: false,
                 inferred_body: false,
@@ -819,6 +1056,7 @@ impl EntryFace {
             named_edges: Vec::new(),
             carriers: Vec::new(),
             angle_chamfer: false,
+            offset_chamfer: false,
             curvature: false,
             square_faces: false,
             unequal: None,
@@ -872,16 +1110,7 @@ fn entry_face(
     {
         return Ok(None);
     }
-    // This extends feature admission only within the current release window;
-    // older targets keep their original geometry with a named blocker.
-    let minimum: crate::SolidCraftVersion = "0.40.0".parse()?;
-    if ctx.target_version < minimum {
-        return Err(format!(
-            "holes on planar faces with circular boundaries need SolidCraft {minimum} or newer \
-             (target SolidCraft {})",
-            ctx.target_version
-        ));
-    }
+    circular_boundary_supported(ctx)?;
     let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         .into_iter()
         .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
@@ -923,6 +1152,8 @@ fn entry_face(
             placements: Vec::new(),
             cylindrical_terminal: false,
             transform_refusal: None,
+            mirrored_start: None,
+            world_side: false,
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
@@ -1428,6 +1659,10 @@ pub(super) fn axial_cylinder_end(
         .and_then(|s| s.records(capture.id.as_str()))
         .ok_or_else(|| format!("{why}: stored result topology is missing"))?;
     if records.bodies.len() != 1
+        || ctx.source.is_some_and(|source| {
+            dutchman_core::design_history::omitted::OmittedBodies::of(&source.ir)
+                .hides(capture.scope.as_str(), &records)
+        })
         || records.faces.len() > 10_000
         || records.surfaces.len() > 10_000
         || records.edges.len() > 10_000
@@ -1572,6 +1807,8 @@ pub(super) fn cylinder_end(
         placements: Vec::new(),
         cylindrical_terminal: true,
         transform_refusal: None,
+        mirrored_start: None,
+        world_side: false,
         input_faces: Vec::new(),
         inferred_target: false,
         inferred_body: false,
@@ -2623,6 +2860,139 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resolved_circular_edges_use_face_pick_samples() {
+        let model = json!({"curves": [{"id": "rim", "geometry": {"kind": "solved", "value": {
+            "kind": "circle", "center": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "radius": 3.0}}}]});
+        let ctx = Context::testing(&model);
+        let turned = |end: f64| {
+            let row = json!({"carrier": {"curve": "rim", "param_range": [0.0, end]}});
+            resolved_edge(&row, &ctx).unwrap()
+        };
+        assert!(matches!(turned(TAU), Edge::Circle { .. }));
+        let top = turned(std::f64::consts::PI);
+        let bottom = turned(-std::f64::consts::PI);
+        let (start, end) = ([3.0, 0.0, 0.0], [-3.0, 0.0, 0.0]);
+        let line = Edge::Line { start, end };
+        assert!(!same_outline(&[top, line.clone()], &[bottom, line]));
+    }
+
+    #[test]
+    fn complete_outlines_keep_arc_bulges_and_circle_carriers() {
+        let (start, end) = ([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let arc = |mid| Edge::Arc {
+            start,
+            mid,
+            end,
+            center: [0.0; 3],
+            radius: 1.0,
+            axis: [0.0, 0.0, 1.0],
+        };
+        let line = Edge::Line { start, end };
+        let upper = vec![arc([0.0, 1.0, 0.0]), line.clone()];
+        let lower = vec![arc([0.0, -1.0, 0.0]), line];
+        assert!(same_outline(&upper, &upper));
+        assert!(!same_outline(&upper, &lower));
+        let circle = |radius: f64| Edge::Circle {
+            start: [radius, 0.0, 0.0],
+            mid: [-radius, 0.0, 0.0],
+            center: [0.0; 3],
+            radius,
+            axis: [0.0, 0.0, 1.0],
+        };
+        assert!(same_outline(&[circle(2.0)], &[circle(2.0)]));
+        assert!(!same_outline(&[circle(2.0)], &[circle(3.0)]));
+        let model = json!({"curves": [
+            {"id": "s", "geometry": {"kind": "solved", "value": {"kind": "nurbs"}}}]});
+        let ctx = Context::testing(&model);
+        let reason = resolved_edge(&json!({"carrier": {"curve": "s"}}), &ctx).unwrap_err();
+        assert!(reason.contains("nurbs"));
+    }
+
+    #[test]
+    fn outline_containment_follows_the_arcs_rather_than_their_chords() {
+        let normal = [0.0, 0.0, 1.0];
+        let (u, v) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        // A 20 x 15 plate whose top side is a half circle that bulges out of it or into it.
+        let line = |start: V3, end: V3| Edge::Line { start, end };
+        let plate = |bulge: f64| {
+            vec![
+                line([-10.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+                line([10.0, 0.0, 0.0], [10.0, 15.0, 0.0]),
+                Edge::Arc {
+                    start: [10.0, 15.0, 0.0],
+                    mid: [0.0, 15.0 + 10.0 * bulge, 0.0],
+                    end: [-10.0, 15.0, 0.0],
+                    center: [0.0, 15.0, 0.0],
+                    radius: 10.0,
+                    axis: [0.0, 0.0, bulge],
+                },
+                line([-10.0, 15.0, 0.0], [-10.0, 0.0, 0.0]),
+            ]
+        };
+        // Halfway along the first chord, just outside it: between the chord and the arc.
+        let turn = std::f64::consts::PI / f64::from(ARC_STEPS) / 2.0;
+        let depth = 10.0 * (1.0 + turn.cos()) / 2.0;
+        for (bulge, expected) in [(1.0, true), (-1.0, false)] {
+            let edges = plate(bulge);
+            let corners = outline_points(&edges, normal, u, v).unwrap();
+            let contains = |p: V3| outline_contains(&edges, &corners, u, v, p);
+            let sliver = [depth * turn.cos(), 15.0 + bulge * depth * turn.sin(), 0.0];
+            assert_eq!(contains(sliver), expected, "bulge {bulge}");
+            assert!(contains([0.0, 2.0, 0.0]));
+            assert!(!contains([0.0, 26.0, 0.0]));
+            assert_eq!(contains([0.0, 20.0, 0.0]), expected);
+            let point = outline_interior(&edges, normal).unwrap();
+            assert!(contains(point), "{point:?}");
+        }
+        let circle = [Edge::Circle {
+            start: [5.0, 0.0, 0.0],
+            mid: [-5.0, 0.0, 0.0],
+            center: [0.0; 3],
+            radius: 5.0,
+            axis: normal,
+        }];
+        let point = outline_interior(&circle, normal).unwrap();
+        // Well clear of the rim, where the side face begins.
+        assert!(norm(point) < 2.5, "{point:?}");
+    }
+
+    #[test]
+    fn rounded_rectangle_matches_only_its_ordered_complete_boundary() {
+        let mut edges = Vec::new();
+        for i in 0..4 {
+            let (sin, cos) = (f64::from(i) * std::f64::consts::FRAC_PI_2).sin_cos();
+            let rotate = |x: f64, y: f64| [x * cos - y * sin, x * sin + y * cos, 0.0];
+            let (start, end) = (rotate(2.0, -1.0), rotate(2.0, 1.0));
+            edges.push(Edge::Line { start, end });
+            let middle = 1.0 + 0.5_f64.sqrt();
+            edges.push(Edge::Arc {
+                start: end,
+                mid: rotate(middle, middle),
+                end: rotate(1.0, 2.0),
+                center: rotate(1.0, 1.0),
+                radius: 1.0,
+                axis: [0.0, 0.0, 1.0],
+            });
+        }
+        assert!(same_outline(&edges, &edges));
+        let (normal, u, v) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let points = outline_points(&edges, normal, u, v).unwrap();
+        assert!(points.len() > edges.len());
+        assert!(outline_contains(&edges, &points, u, v, [0.0; 3]));
+        assert!(!outline_contains(&edges, &points, u, v, [3.0, 3.0, 0.0]));
+        let mut reversed = edges.clone();
+        reversed.reverse();
+        assert!(same_outline(&edges, &reversed));
+        let mut wrong = edges.clone();
+        if let Some(Edge::Arc { mid, .. }) = wrong.get_mut(1) {
+            *mid = [0.0; 3];
+        }
+        assert!(!same_outline(&edges, &wrong));
+    }
+
+    #[test]
     fn next_face_coverage_checks_the_profile_interior() {
         let rectangle = |z: f64, low: f64, high: f64| {
             let corners = [
@@ -2657,6 +3027,8 @@ mod tests {
                     placements: Vec::new(),
                     cylindrical_terminal: false,
                     transform_refusal: None,
+                    mirrored_start: None,
+                    world_side: false,
                     input_faces: Vec::new(),
                     inferred_target: false,
                     inferred_body: false,
@@ -3167,6 +3539,8 @@ mod tests {
             placements: Vec::new(),
             cylindrical_terminal: true,
             transform_refusal: None,
+            mirrored_start: None,
+            world_side: false,
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
@@ -3443,6 +3817,8 @@ mod tests {
             placements: Vec::new(),
             cylindrical_terminal: false,
             transform_refusal: None,
+            mirrored_start: None,
+            world_side: false,
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
@@ -3602,6 +3978,8 @@ mod tests {
             placements: Vec::new(),
             cylindrical_terminal: false,
             transform_refusal: None,
+            mirrored_start: None,
+            world_side: false,
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
@@ -3884,6 +4262,8 @@ pub(super) fn inferred_hole_target(placements: &[Value]) -> Result<super::blend:
         placements: points,
         cylindrical_terminal: false,
         transform_refusal: None,
+        mirrored_start: None,
+        world_side: false,
         input_faces: Vec::new(),
         inferred_target: true,
         inferred_body: false,

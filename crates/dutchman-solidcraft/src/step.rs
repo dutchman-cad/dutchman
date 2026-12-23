@@ -339,12 +339,8 @@ pub(crate) fn recover_voids(model: &Model, report: &mut Report) -> Option<Model>
             {
                 if let Some(part) = visit(part, report, depth + 1, budget) {
                     let target = reduced.get_or_insert_with(|| model.clone());
-                    if let Some(slot) = target
-                        .assembly
-                        .as_mut()
-                        .and_then(|assembly| assembly.parts.get_mut(index))
-                    {
-                        *slot = part;
+                    if let Some(assembly) = target.assembly.as_mut() {
+                        assembly.parts.set(index, part);
                     }
                 }
             }
@@ -1083,7 +1079,7 @@ mod tests {
         let mut root = crate::testing::cube();
         root.assembly = Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![bad, good],
+            parts: vec![bad, good].into(),
             definitions: vec![],
             identities: vec![],
             placements: placements.clone(),

@@ -590,7 +590,7 @@ fn shell_absent_side_can_be_proven_but_directional_rules_cannot() {
         "shell",
         &op,
         "f",
-        &[state.clone()],
+        std::slice::from_ref(&state),
         false,
         None,
         &Binder::new(&json!({}))
@@ -602,7 +602,7 @@ fn shell_absent_side_can_be_proven_but_directional_rules_cannot() {
             "shell",
             &op,
             "f",
-            &[state.clone()],
+            std::slice::from_ref(&state),
             false,
             None,
             &Binder::new(&json!({}))
@@ -707,13 +707,17 @@ fn produced(change: impl FnOnce(&mut Value)) -> Result<(Value, Vec<String>), Str
             "normal":{"x":0.0,"y":0.0,"z":1.0}}}}]}});
     change(&mut op);
     let design = json!({});
+    let block = Producer {
+        id: "block",
+        trim: Some((0.0, false)),
+    };
     project(
         "shell",
         &op,
         "f",
         &[],
         false,
-        Some("block"),
+        Some(&block),
         &Binder::new(&design),
     )
 }
@@ -782,6 +786,124 @@ fn only_solidworks_carries_an_unstated_shell_direction() {
     assert!(row["value"]["outward"].is_null());
     assert_eq!(
         project("shell", &op, "f", &[state()], false, None, &binder).unwrap_err(),
-        "its shell direction is not resolved"
+        "its shell input surfaces are incomplete"
     );
+}
+
+#[test]
+fn a_named_face_is_refused_when_a_blend_before_the_shell_has_an_unread_size() {
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"face","feature":"block"}}},
+        "witness":{"surface":{"kind":"plane","origin":{"x":0.0,"y":0.0,"z":4.0},
+            "normal":{"x":0.0,"y":0.0,"z":1.0}}}}]}});
+    let mut op = operands("shell");
+    op["removed"] = selection;
+    let block = Producer {
+        id: "block",
+        trim: None,
+    };
+    let why = project(
+        "shell",
+        &op,
+        "f",
+        &[],
+        false,
+        Some(&block),
+        &Binder::new(&json!({})),
+    )
+    .unwrap_err();
+    assert!(why.contains("a size that is not read"), "{why}");
+}
+
+#[test]
+fn without_stored_states_a_plane_decides_and_a_curved_face_takes_its_extrude() {
+    let shell = |surface: Value| {
+        let mut op = operands("shell");
+        op["removed"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"entity","value":{"kind":"generated",
+                "value":{"kind":"face","feature":"block"}}},
+            "witness":{"surface":surface}}]}});
+        op
+    };
+    let plane = shell(json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":4.0},
+        "normal":{"x":0.0,"y":0.0,"z":1.0}}));
+    let cylinder = shell(json!({"kind":"cylinder","origin":{"x":0.0,"y":0.0,"z":0.0},
+        "axis":{"x":0.0,"y":0.0,"z":1.0},"radius":2.0}));
+    let block = Producer {
+        id: "block",
+        trim: Some((0.0, false)),
+    };
+    let read = |op: &Value, producer: Option<&Producer<'_>>| {
+        let design = json!({});
+        project("shell", op, "f", &[], true, producer, &Binder::new(&design))
+    };
+    let (row, _) = read(&plane, Some(&block)).unwrap();
+    assert_eq!(row["value"]["removed_faces"]["kind"], "carrier_face");
+    let (row, _) = read(&cylinder, Some(&block)).unwrap();
+    assert_eq!(row["value"]["removed_faces"]["kind"], "produced");
+    assert!(read(&cylinder, None)
+        .unwrap_err()
+        .contains("only a curved surface"));
+}
+
+/// An open box input: two parallel faces 10 mm apart and one cylinder, each with the plane
+/// or axis that its surface states.
+fn box_state() -> Value {
+    let up = json!({"x":0.0,"y":0.0,"z":1.0});
+    let plane = |z: f64| json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":z},"normal":up.clone(),"u_axis":{"x":1.0,"y":0.0,"z":0.0}});
+    json!({"id":"f:design-input","input_of":"f","faces":["low","top","round"],"bodies":["body"],"face_geometry":[
+        {"face":"low","surface":plane(0.0),"reversed":true},
+        {"face":"top","surface":plane(10.0),"reversed":false},
+        {"face":"round","surface":{"kind":"cylinder","origin":{"x":5.0,"y":5.0,"z":0.0},"axis":up.clone(),"ref_direction":{"x":1.0,"y":0.0,"z":0.0},"radius":2.0},"reversed":false}]})
+}
+
+fn named(point: [f64; 3], direction: [f64; 3]) -> Value {
+    let xyz = |v: [f64; 3]| json!({"x":v[0],"y":v[1],"z":v[2]});
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"onshape","value":{"kind":"text","value":"JHO"}},
+        "witness":{"point":xyz(point),"direction":xyz(direction)}}]}})
+}
+
+#[test]
+fn a_native_face_pick_is_the_one_face_its_witness_lies_on() {
+    for (point, direction, face) in [
+        ([3.0, 4.0, 10.0], [0.0, 0.0, 1.0], "top"),
+        ([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], "low"),
+        ([5.0, 5.0, 7.0], [0.0, 0.0, 1.0], "round"),
+    ] {
+        let row = selection_ids(&named(point, direction), "face", &box_state(), "f").unwrap();
+        assert_eq!(row["value"]["faces"], json!([face]));
+    }
+}
+
+#[test]
+fn a_native_face_pick_without_one_proven_face_is_refused() {
+    for point in [[0.0, 0.0, 4.0], [1.0, 0.0, 10.5]] {
+        assert!(
+            selection_ids(&named(point, [0.0, 0.0, 1.0]), "face", &box_state(), "f")
+                .unwrap_err()
+                .contains("matches no face")
+        );
+    }
+    let mut twice = box_state();
+    let copy = twice["face_geometry"][1].clone();
+    twice["face_geometry"][0] = copy;
+    twice["face_geometry"][0]["face"] = json!("low");
+    assert!(selection_ids(
+        &named([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]),
+        "face",
+        &twice,
+        "f"
+    )
+    .unwrap_err()
+    .contains("more than one"));
+    let mut bare = named([0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
+    bare["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("witness");
+    assert!(selection_ids(&bare, "face", &box_state(), "f")
+        .unwrap_err()
+        .contains("no resolved input face"));
 }

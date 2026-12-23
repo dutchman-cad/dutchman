@@ -331,6 +331,7 @@ fn feature(feature: &Value) -> (Kind, Outcome, Reason) {
         Some("mapped") => (Outcome::Mapped, Reason::None),
         Some("not_needed") => (Outcome::Mapped, Reason::NotNeeded),
         Some("left_out") => (Outcome::Dropped, Reason::LeftOut),
+        Some("frozen") => (Outcome::Changed, Reason::MappingLimit),
         Some("blocked") if field(feature, "/category").is_some() => {
             (Outcome::Stopped, Reason::Replay)
         }
@@ -451,6 +452,7 @@ mod tests {
             FeatureStatus::NotNeeded,
             FeatureStatus::LeftOut,
             FeatureStatus::Blocked,
+            FeatureStatus::Frozen,
         ] {
             // Exhaustive matches intentionally fail compilation when the converter grows.
             let word = match status {
@@ -458,6 +460,7 @@ mod tests {
                 FeatureStatus::NotNeeded => "not_needed",
                 FeatureStatus::LeftOut => "left_out",
                 FeatureStatus::Blocked => "blocked",
+                FeatureStatus::Frozen => "frozen",
             };
             assert_ne!(feature(&json!({"status": word})).1, Outcome::Unknown);
         }

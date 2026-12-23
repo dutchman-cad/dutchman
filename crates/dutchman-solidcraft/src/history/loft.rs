@@ -12,7 +12,7 @@
 
 use serde_json::{json, Value};
 
-use super::extrude::{body_names, operation};
+use super::extrude::{body_names, first_body, operation};
 use super::profile::{profile, profile_count};
 use super::sketch::v3;
 use super::sketch::{Mapped, Shape};
@@ -293,7 +293,7 @@ pub(crate) fn map(
     let operation = if surface {
         "new_body"
     } else {
-        operation(definition.get("op"))?
+        first_body(operation(definition.get("op"))?, ctx)
     };
     let body_names = body_names(feature, ctx, operation);
 

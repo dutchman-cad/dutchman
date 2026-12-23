@@ -50,7 +50,9 @@ arcs, circles, and ellipses are mapped when no three curve ends meet at one poin
 open end is on a line; when the tool picks some of a sketch's curves, a copy of the sketch
 keeps only those curves solid. A sketch tool that is not extended is mapped too when its
 curves close into loops with no open end, since a closed loop has nothing to extend; an
-unextended tool with an open end or a face is left out. Branching curves, open chains that end on an arc, splines,
+unextended tool with an open end or a face is left out, and the reason names "Extend Splitting
+Tool". With the setting on, a curved face, faces on several planes, or a surface body as the tool
+is left out with a reason that names it too. Branching curves, open chains that end on an arc, splines,
 3D sketch, edge, and curved-face tools, several planes, and incomplete face selections are
 left out with a named reason; a Split Face changes no shape, so the features after it keep
 their editable history on the unpartitioned faces.
@@ -138,6 +140,9 @@ An output missing from current geometry can bind to its exact producer's unique
 historical body. A component with no current bodies retains its last proved
 historical output, including its own bodies when it also holds child components.
 Ambiguous history states are left unresolved.
+Where the reader states that the stored states leave out the bodies of part of
+the history, such a state proves no body absent and none the only one. A body or
+face it does hold is still used.
 
 A mirror of one body names its single new output for later combines.
 A generated selection can resolve through its earlier producer when that
@@ -549,12 +554,20 @@ rebuilt faces (same plane, same area, every boundary edge on it and named for it
 a curved edge from its mesh, so an arc counts as found when the pieces it reports, a single chord
 for a small rounded corner, span the arc's whole turn about its center) and mirrors the
 sketch if it was written on the inner side; fillets and chamfers after a mirrored sketch are then
-proven on a fresh replay that has the extrude on its outward side. A face it cannot find exactly once, an edge that is
+proven on a fresh replay that has the extrude on its outward side. An extrude that starts at a
+plane parallel to the face starts on that plane whichever side the sketch was first written on:
+its start offset is restated along the outward normal. A face it cannot find exactly once, an edge that is
 not a line or circular arc, a boundary that does not close or is not flat, an input topology
-without edge geometry for the face, a direction of its own, ends to or from an object, and
+without edge geometry for the face, a direction of its own, unresolved object ends or starts, and
 an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the
 face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
 SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
+
+On SolidCraft 0.52 and newer, face profiles can end at a resolved face or parallel work plane
+and start from a resolved face. A start at a parallel plane is a start offset, on every target.
+Object travel and plane start offsets stay in world space when replay mirrors the profile
+sketch. An object end after a starting face with an offset, object ends that need the two sides
+written as two features, and body targets with multiple candidate faces remain unsupported.
 
 ### Faces stated only by their planes
 
@@ -582,7 +595,7 @@ the step takes that face. The comparison of the finished shape with the source i
 
 Not supported yet for these designs: picks that state only a curved surface, a Shell that also
 names its bodies, an extrude of several faces, an extrude of a face that starts at a plane or has
-two sides with an end that is not a set distance, and a Draft, which needs the outward side of its
+two sides with an end that is not a set distance, an extrude of a face to or from an object, and a Draft, which needs the outward side of its
 neutral face from a stored state. A design that stores states keeps using them: a pick they do not
 resolve is still refused. The finished shape is compared with the source as for any other history.
 
@@ -627,6 +640,8 @@ has a placement of its own is placed by it first, so a piece of a moved body is 
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
+
+A Split that states a setting with an unknown meaning stops with a reason that names the setting.
 
 The mapper uses only cadmpeg's resolved plane, input face boundaries, and nested
 `history_bodies` (`produced_by` / `consumed_by`). It does not infer a splitting plane
@@ -827,14 +842,20 @@ Each candidate is mapped normally and replayed in
 SolidCraft against the original final shape: body count, box, volume, and area within the check's
 tolerances, both face counts, and the largest distance between the two surfaces from
 `inspect.compare` with the source loaded beside the replay, within the box allowance of 0.01 mm
-or 2e-4 of the body's diagonal. New measured regions are tried only at the last body-building
-feature; stored body centers alone cannot prove an earlier region's shape. Exactly one match is kept, with
+or 2e-4 of the body's diagonal. When a later feature builds geometry, the same comparison uses
+the body the source stores right after this feature instead of the final shape. That needs
+exactly one body, made or changed by this feature, in exactly one current stored state. When the
+state is missing, stored twice, or belongs to another feature, the feature stays blocked; the
+final body is never used in its place, and a stored body center alone never proves a new
+region. Exactly one match is kept, with
 `history/profile-region-measured`. Of several, the one alone with the source solid's face count is
 kept; otherwise it is a tie and the feature stays blocked, as it does when none matches or any
-candidate cannot be measured. New final-shape inferences require a one-body part and a successful
+candidate cannot be measured; the reason then says how many candidates remain. New final-shape inferences require a one-body part and a successful
 surface comparison with both face counts. Every source and replayed body must also have
 finite volume, area, complete bounds, and derived placement; unavailable comparisons or missing
-measurements keep the refusal. The earlier two-reading comparison stays permissive. A final shape that later differs from the source cuts the timeline
+measurements keep the refusal. The earlier two-reading comparison stays permissive, except that
+when the source stores only a body's center after the feature, both readings are tried and two
+that share that center keep the feature blocked. A final shape that later differs from the source cuts the timeline
 before the first measured feature, so it never keeps fewer features than without measuring.
 
 The same applies to the last fillet or chamfer of a history when its input edges cannot be proven
@@ -1087,7 +1108,12 @@ transform, and each component as a product definition.
   instead. A part inside a design inserted into a component, which Fusion names by its key
   alone, is found inside that component. A joint whose path ends in such keys is written when the
   keys, taken together, fit exactly one placement; else the report says that the file doesn't
-  hold the component, or doesn't say which placement of it is meant. A component empty in its source becomes an empty
+  hold the component, or doesn't say which placement of it is meant.
+  A rigid group holds a part inside a linked design too,
+  also where that design is inserted more than once: the joint goes to the copy the group names,
+  and holds that whole copy as above when the other side is outside it. A member that no part
+  matches, or that more than one part matches, is left out, and the report says which of the two
+  it is. A component empty in its source becomes an empty
   SolidCraft component, so the joints to it are kept. A joint is left out, and reported as
   Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
   another design, or grounds a part inside a component placed more than once (grounding it would
@@ -1231,6 +1257,15 @@ occurrences plus 29 "Editable history" occurrences, and 333 bodies. TopPanel, El
 Right_Panel, Back Panel, X_Endstop_Mount, Front_Motor_Mount, Titan_Mount, 5015BlowerFan,
 Back_X_Carriage, Front_X_Carriage, 300ZL Bed, and Belt_Retainer_Clip are bodies in both.
 
+## A step kept as a frozen shape
+
+When one step of a one-body design can't be rebuilt and the file stores the shape right after
+it, Dutchman keeps that stored shape as an Import under the step's own name and carries on with
+the later steps. The report lists the step as `frozen`, with a `history/frozen-step` loss:
+parameters used before it no longer change the shape after it. The design counts as partly
+converted. [Feature history](history.md#a-step-kept-as-a-frozen-shape) gives the conditions;
+when one isn't met, the history stops at the step.
+
 ## Stored body fallback
 
 When a new-body extrude, revolve, sweep, or loft requires a profile or path absent
@@ -1307,6 +1342,10 @@ faces) arrives as an unresolved Thread. The history stops there with "threads wh
 construction is unresolved are not supported yet", now followed by what is missing: the
 source does not say whether the thread is cosmetic or modeled, so Dutchman cannot map it.
 The fix is in the decoder, which has to recognize that thread's record layout.
+
+Where the file doesn't settle which component owns a body, cadmpeg lists the body in a part of
+its own, placed at the origin. Its features keep the sketches of the component they belong to
+where that component has them, since the stored body is in the same coordinates.
 
 Unreadable local and xref positions, including local stored-frame fallbacks and
 positions assumed to be the identity, count
@@ -1389,11 +1428,18 @@ just before the extrude. Dutchman then takes the plane that face has in the pinn
 the extrude starts or ends on that plane, whether or not the face is still there. The face's
 plane in the stored state and the plane the pick records must agree; when only one of the two
 is there, it is used. An end becomes a distance from the start, so it does not follow later
-edits to the face. The history still stops, with its reason, when the pinned feature does not
-come before the extrude in the same timeline, when neither plane is there, when the two or
-several picked faces do not lie on one plane, for a face that is not planar, on a moved body,
-or in a component occurrence, for an offset from the face, and for a plane that is not
-parallel to the sketch.
+edits to the face.
+
+The pinned state can also come after the extrude, in the same timeline. Then both the plane
+the pick records and the face in the stored state at that position must be there, and they
+must agree. The extrude starts or ends on that fixed plane, and the report says for that
+feature that it does not follow the later step.
+
+The history still stops, with its reason, when the pin is to the extrude itself, or to a
+feature of another component or timeline, when neither plane is there (for a later step, when
+either one is missing), when the two or several picked faces do not lie on one plane, for a
+face that is not planar, on a moved body, or in a component occurrence, for an offset from the
+face, and for a plane that is not parallel to the sketch.
 
 Design-history sketch projection preserves unique entity references when an assembly
 member qualifier is omitted. Stored stream paths remain part of the identity, and
@@ -1401,9 +1447,17 @@ ambiguous references remain unsupported. Native region text on named sketch pick
 is retained for the profile mapper. Sketch points do not partition trimmed regions.
 
 Design-history extrusions with explicit Boolean body targets can use the complete input
-body set when a unique stored input topology proves that set. A selection of only some
-input bodies is not supported yet. Symmetric amounts still require a stated total or
+body set when a unique stored input topology proves that set. An extrusion that names only
+some input bodies is not supported yet. Symmetric amounts still require a stated total or
 per-side measure; an unstated measure is not guessed.
+
+A sweep, a helical sweep, a coil, or a solid primitive (box, cylinder, cone, sphere, or torus)
+can join, cut, or intersect only the bodies it names. Each named body must be in the
+feature's own stored input state and must have a name from an earlier feature. A list of
+every input body is written as before, without a list. A list of some bodies needs
+SolidCraft 0.60 or newer: sweeps and coils keep it as their target bodies, and primitives
+keep it as the feature's participants. A body that is unknown, already used up, or ambiguous
+stops the history with a reason; the step never changes other bodies instead.
 
 Design-history projection indexes stored evaluations once per projection and resolves states
 only when needed for input topology or body bindings. Tool evaluations whose result is not
@@ -1438,6 +1492,18 @@ a repeat that names one body and resolves to another, and a repeated pattern see
 A body pattern takes its picked body also when its input holds several bodies. A circular
 pattern over a whole turn spaces its copies evenly around the circle; over any other span the
 last copy stands at the end of the span.
+
+One body pick can resolve to several entries, for example a body and some of its faces.
+In a Combine and in the targets of a Boolean or a hole, Dutchman follows each entry to its
+body in the shape stored just before the step: a body by its own identity there, a face
+through the body that owns it, and an edge through the body that owns the faces beside it.
+Entries that all lead to the same body count as that body. When they lead to different
+bodies, a list (the tools of a Combine, or the targets of a Boolean or a hole) uses each
+body once, in the order the pick states them; the target of a Combine must be one body, so
+the step is refused with the number of bodies. An entry that the stored shape does not hold,
+an edge shared by two bodies, and an entry that is not a body, face, or edge are refused with
+separate reasons. A Boolean or hole that would then act on only some of the bodies present
+stays refused.
 
 Whole selected design-layer profile boundaries read only their named carriers.
 An unrelated curve does not block that boundary's projection. Fragment selections
@@ -1542,3 +1608,19 @@ identifiers. Line–circle touches within the arrangement's positional tolerance
 count once; distinct crossings still count twice. Bounded carrier checks, stated
 fragment counts, and unique boundary closure remain required. Explicit fragment
 ends continue to select their stated spans and traversal direction.
+
+A Remove step that deletes chosen bodies is rebuilt when each of those bodies is found in
+the shape Fusion stored just before the step. A removal that keeps the chosen bodies and
+deletes the rest, or that does not state which it does, is not supported yet. A later step
+that names a removed body is refused with "it selects a body that an earlier step removed".
+
+A Move or Remove can pick a body by a reference only Fusion understands. Dutchman then needs
+either the body that reference resolves to, or one face or edge that belongs to a single body
+in the stored shape before the step. A pick of a body inside a component instance, a pick
+that fits no body or several, and a body missing from that stored shape are not supported
+yet. Dutchman never chooses a body by its name, order or position.
+
+Normal offsets of object extent planes follow the selected face's oriented normal,
+independently of extrusion travel. Parallel input planes are supported, on SolidCraft 0.46
+and newer after earlier geometry; curved, unresolved and slanted plane normal offsets remain
+unsupported with a stated reason.

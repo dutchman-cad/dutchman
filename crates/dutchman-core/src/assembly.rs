@@ -9,6 +9,7 @@
 mod export;
 mod freecad;
 mod history_slice;
+mod part_list;
 mod poses;
 mod position_bounds;
 mod position_skeleton;
@@ -19,12 +20,15 @@ mod slicing;
 mod solidworks;
 mod stored_states;
 
+pub use part_list::Parts;
+
 pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;
 pub(crate) use poses::flattened_completeness;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde_json::Value;
 
@@ -53,7 +57,7 @@ pub struct Assembly {
     pub own_part: Option<usize>,
     /// Each part, read from its own file, in the order first placed. A sub-assembly is a part
     /// whose model has an assembly of its own.
-    pub parts: Vec<Model>,
+    pub parts: Parts,
     /// The component definition (CADIR product definition id) each part was built from, by
     /// index in `parts`, when it names one; may be shorter than `parts`.
     pub definitions: Vec<Option<String>>,
@@ -478,6 +482,7 @@ pub(crate) fn read(
         &mut SolidWorksReads::new(),
         None,
     )
+    .map(Rc::unwrap_or_clone)
 }
 
 /// Release saved display meshes after decode validation, before any conversion-side
@@ -535,38 +540,44 @@ fn read_cached(
     open: &mut Vec<PathBuf>,
     reads: &mut SolidWorksReads,
     configuration: Option<&str>,
-) -> Result<Model, Error> {
+) -> Result<Rc<Model>, Error> {
     let key = input.canonicalize().unwrap_or_else(|_| input.to_path_buf());
     let cache_key = (key.clone(), configuration.map(str::to_owned));
+    let cacheable = matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly);
     let mut model = match reads.get(&cache_key) {
-        Some(Ok(source)) => source.as_ref().clone(),
+        Some(Ok(source)) => Rc::clone(source),
         _ => {
             let base_key = (key.clone(), None);
-            let mut model = match reads.get(&base_key) {
-                Some(Ok(source)) => source.as_ref().clone(),
+            let source = match reads.get(&base_key) {
+                Some(Ok(source)) => Rc::clone(source),
                 _ => {
                     let mut source = decode(format, input, report)?;
-                    if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
+                    if cacheable {
                         release_solidworks_display(&mut source, report);
-                        reads
-                            .entry(base_key)
-                            .or_insert_with(|| Ok(std::rc::Rc::new(source.clone())));
+                    }
+                    let source = Rc::new(source);
+                    if cacheable {
+                        reads.insert(base_key, Ok(Rc::clone(&source)));
                     }
                     source
                 }
             };
-            if let Some(requested) = configuration {
-                solidworks::select_configuration(&mut model, requested, report);
+            let selected = configuration
+                .and_then(|requested| solidworks::select_configuration(&source, requested, report));
+            let model = selected
+                .map(|mut selected| {
+                    if cacheable {
+                        release_solidworks_display(&mut selected, report);
+                    }
+                    Rc::new(selected)
+                })
+                .unwrap_or(source);
+            if cacheable {
+                reads.insert(cache_key, Ok(Rc::clone(&model)));
             }
             model
         }
     };
-    if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
-        release_solidworks_display(&mut model, report);
-        reads
-            .entry(cache_key)
-            .or_insert_with(|| Ok(std::rc::Rc::new(model.clone())));
-    }
     if format.is_assembly() || format == Format::FreeCadDocument {
         if open.contains(&key) {
             return Err(Error::Assembly(
@@ -579,7 +590,7 @@ fn read_cached(
             )));
         }
         if format == Format::FreeCadDocument {
-            freecad::keep_loose_bodies_as_a_part(&mut model)?;
+            freecad::keep_loose_bodies_as_a_part(Rc::make_mut(&mut model))?;
         }
         open.push(key);
         let resolved = if format == Format::FreeCadDocument {
@@ -590,7 +601,7 @@ fn read_cached(
             resolve(&model, input, report, decode, finder, open).map(Some)
         };
         open.pop();
-        model.assembly = resolved?;
+        Rc::make_mut(&mut model).assembly = resolved?;
     }
     Ok(model)
 }
@@ -900,7 +911,7 @@ pub(crate) fn resolve(
     }
     Ok(Assembly {
         own_part: None,
-        parts,
+        parts: parts.into(),
         placements,
         joints: Vec::new(),
         left_out,
@@ -1032,6 +1043,9 @@ fn local_components_with_threads(
     let packed = crate::ir_wire::to_string(&model.ir).map_err(|err| err.to_string())?;
     let source = slicing::Packed::read(&packed)?;
     let mut document = source.document()?;
+    if studio_of_loose_parts(&document) {
+        return Ok(None);
+    }
     restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
@@ -1039,6 +1053,36 @@ fn local_components_with_threads(
     local_components_in_document(
         model, external, threads, positions, report, &source, document,
     )
+}
+
+/// Whether this is an Onshape Part Studio whose STEP export lists several parts as products
+/// that nothing places. Its parts share one history: a split, shell, cut or pattern belongs to
+/// no single part's product, so a history cut up by product would lose it.
+fn studio_of_loose_parts(document: &Value) -> bool {
+    let arena = |name: &str| {
+        document
+            .get("model")
+            .and_then(|model| model.get(name))
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    arena("occurrences").is_empty()
+        && arena("features").iter().any(|feature| {
+            feature
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("onshape:"))
+        })
+        && arena("product_definitions")
+            .iter()
+            .filter(|definition| {
+                definition
+                    .get("bodies")
+                    .and_then(Value::as_array)
+                    .is_some_and(|bodies| !bodies.is_empty())
+            })
+            .nth(1)
+            .is_some()
 }
 
 /// Takes out each Fusion occurrence that states no placement: no transform of its own and no
@@ -1597,7 +1641,7 @@ fn local_components_in_document(
         .collect();
     let mut assembly = Assembly {
         own_part,
-        parts,
+        parts: parts.into(),
         placements,
         joints,
         left_out: tree.left_out,
@@ -1954,13 +1998,15 @@ fn joint_container_frames(
                     unresolved = true;
                     continue;
                 };
-                let bound = paths.get(key).is_some_and(|path| path.own == located.own)
-                    || aliases.iter().any(|(alias, actual)| {
-                        alias.rsplit('#').next() == Some(key)
-                            && paths
-                                .get(actual.as_str())
-                                .is_some_and(|path| path.own == located.own)
-                    });
+                let bound = paths.iter().any(|(id, path)| {
+                    path.own == located.own
+                        && (*id == key || products::source_id(id).as_deref() == Some(key))
+                }) || aliases.iter().any(|(alias, actual)| {
+                    alias.rsplit('#').next() == Some(key)
+                        && paths
+                            .get(actual.as_str())
+                            .is_some_and(|path| path.own == located.own)
+                });
                 if !bound {
                     unresolved = true;
                     continue;
@@ -3820,11 +3866,24 @@ fn side_path(
                     .get_key_value(key)
                     .filter(|(_, located)| within(located))
                     .map(|(id, _)| *id);
-                let nested = exact.or_else(|| match (found.next(), found.next()) {
-                    (Some((nested, _)), None) => Some(*nested),
-                    (None, None) => prefixed,
-                    _ => None,
-                });
+                // In a later copy of a component, the occurrence a path names by its source
+                // identity has an identity of its own.
+                let copy = || {
+                    let mut copies = paths.iter().filter(|(nested, located)| {
+                        within(located) && products::source_id(nested).as_deref() == Some(key)
+                    });
+                    match (copies.next(), copies.next()) {
+                        (Some((nested, _)), None) => Some(*nested),
+                        _ => None,
+                    }
+                };
+                let nested = exact
+                    .or_else(copy)
+                    .or_else(|| match (found.next(), found.next()) {
+                        (Some((nested, _)), None) => Some(*nested),
+                        (None, None) => prefixed,
+                        _ => None,
+                    });
                 if let Some(nested) = nested {
                     named = nested;
                 }
@@ -4455,7 +4514,7 @@ impl<'a> Tree<'a> {
             let mut holder = self.sliced(Slice::Empty, &[], name)?;
             holder.assembly = Some(Assembly {
                 own_part,
-                parts,
+                parts: parts.into(),
                 placements,
                 joints: Vec::new(),
                 left_out: std::mem::replace(&mut self.left_out, outer_left_out),
@@ -4705,6 +4764,11 @@ fn slice(
         HistoryOwner::Definition(id) => Some(id).filter(|id| !root_definitions.contains(id)),
         HistoryOwner::Root | HistoryOwner::Unknown => None,
     };
+    // The component whose coordinates this part's bodies and features are in.
+    let frame_of = match owner {
+        HistoryOwner::Definition(id) => HistoryOwner::Definition(stored_frame_component(wire, id)),
+        owner => owner,
+    };
     // A Fusion root component folded into an embedded part has a file container beside it
     // (see `products::file_containers`). cadmpeg leaves the history of the document root
     // unowned. That history has exactly one owner: the folded root's slice when that slice
@@ -4812,7 +4876,7 @@ fn slice(
         }
         single_world(occurrences, Some(id))
     };
-    let here_world = match owner {
+    let here_world = match frame_of {
         HistoryOwner::Definition(id) => world(id),
         HistoryOwner::Root => Some(IDENTITY),
         HistoryOwner::Unknown => None,
@@ -5074,8 +5138,16 @@ fn slice(
             let [there] = owners.as_slice() else {
                 continue;
             };
-            let Some(there) = there.as_deref().map_or(Some(IDENTITY), world) else {
-                continue;
+            let there = there.as_deref();
+            // The part's own component: one frame, wherever and however often it is placed.
+            let same = matches!((frame_of, there), (HistoryOwner::Definition(here), Some(there)) if here == there);
+            let there = if same {
+                None
+            } else {
+                match there.map_or(Some(IDENTITY), world) {
+                    Some(there) => Some(there),
+                    None => continue,
+                }
             };
             let resolved = rows
                 .get(sketch)
@@ -5088,12 +5160,13 @@ fn slice(
             if !movable {
                 continue;
             }
-            let movement = match here {
-                Some(here) => Some(compose(&inverse(&here), &there)),
-                None => sketch_instance::choose(
+            let movement = match (here, there) {
+                (_, None) => Some(IDENTITY),
+                (Some(here), Some(there)) => Some(compose(&inverse(&here), &there)),
+                (None, Some(there)) => sketch_instance::choose(
                     slices,
                     bodies,
-                    owner,
+                    frame_of,
                     occurrences,
                     &there,
                     resolved.as_ref().map(|row| row.as_ref()),
@@ -5307,6 +5380,27 @@ pub fn unclaimed_steps(ir: &cadmpeg_ir::CadIr, steps: &[String]) -> BTreeMap<Str
         .collect()
 }
 
+/// The component whose coordinates `definition`'s bodies are in: itself, but for the part cadmpeg
+/// makes of a Fusion component's bodies whose owner it could not settle. Those bodies, and the
+/// features that build them, stay in that component's coordinates; the part's own placement, at
+/// the origin, is an assumption.
+fn stored_frame_component<'a>(
+    wire: &serde_json::Map<String, Value>,
+    definition: &'a str,
+) -> &'a str {
+    definition
+        .strip_suffix("/stored-frame")
+        .filter(|component| component.starts_with("f3d:"))
+        .filter(|component| {
+            wire.get("product_definitions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|row| row.get("id").and_then(Value::as_str) == Some(component))
+        })
+        .unwrap_or(definition)
+}
+
 /// Where the one instance of component `definition` sits in the world, when the design has
 /// exactly one: one local occurrence places it, and one places each component around it.
 /// `None` for a component placed more than once (or not at all), whose instances differ, or
@@ -5399,6 +5493,85 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn cached_part(reads: &mut SolidWorksReads, decodes: &std::cell::Cell<usize>) -> Rc<Model> {
+        read_cached(
+            Format::SolidWorksPart,
+            Path::new("synthetic-cache-part.sldprt"),
+            &mut Report::default(),
+            &|_, _, _| {
+                decodes.set(decodes.get() + 1);
+                Ok(Model {
+                    ir: cadmpeg_ir::CadIr::empty(),
+                    fidelity: None,
+                    name: "Synthetic part".to_owned(),
+                    source_file: None,
+                    assembly: None,
+                    source_step: None,
+                    merge_bodies: false,
+                    openscad: None,
+                    configuration_geometry: BTreeMap::new(),
+                    preview: None,
+                })
+            },
+            &Finder::new(&PartSearch::default()),
+            &mut Vec::new(),
+            reads,
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn cached_reads_share_the_decoded_model() {
+        let mut reads = SolidWorksReads::new();
+        let decodes = std::cell::Cell::new(0);
+        let first = cached_part(&mut reads, &decodes);
+        let second = cached_part(&mut reads, &decodes);
+        assert!(Rc::ptr_eq(&first, &second));
+        assert_eq!(decodes.get(), 1);
+    }
+
+    #[test]
+    fn mutating_a_shared_read_leaves_the_cached_model_unchanged() {
+        let mut reads = SolidWorksReads::new();
+        let decodes = std::cell::Cell::new(0);
+        let original = cached_part(&mut reads, &decodes);
+        let mut changed = cached_part(&mut reads, &decodes);
+        Rc::make_mut(&mut changed).name = "Selected configuration".to_owned();
+        let next = cached_part(&mut reads, &decodes);
+        assert!(Rc::ptr_eq(&original, &next));
+        assert!(!Rc::ptr_eq(&changed, &next));
+        assert_eq!(next.name, "Synthetic part");
+        assert_eq!(decodes.get(), 1);
+    }
+
+    #[test]
+    fn a_part_studio_with_unplaced_parts_keeps_one_history() {
+        let studio = |feature: &str, occurrences: Value| {
+            json!({"model": {
+                "features": [{"id": feature}],
+                "occurrences": occurrences,
+                "product_definitions": [
+                    {"id": "first", "bodies": ["a"]},
+                    {"id": "second", "bodies": ["b"]}
+                ]
+            }})
+        };
+        assert!(studio_of_loose_parts(&studio(
+            "onshape:model:feature#split",
+            json!([])
+        )));
+        // Placed parts are an assembly, and other sources keep their parts' own histories.
+        assert!(!studio_of_loose_parts(&studio(
+            "onshape:model:feature#split",
+            json!([{"id": "placed"}])
+        )));
+        assert!(!studio_of_loose_parts(&studio(
+            "f3d:public@model:feature#split",
+            json!([])
+        )));
+    }
 
     #[test]
     fn native_occurrence_order_survives_uuid_order_and_preserves_names() {
@@ -7481,6 +7654,97 @@ mod tests {
         let kept = crate::ir_wire::to_value(&part.ir).unwrap();
         assert!(frame(&kept).is_object());
         assert_eq!(frame(&kept), frame(&document));
+    }
+
+    #[test]
+    fn a_part_of_unsettled_bodies_keeps_its_own_components_sketch_in_place() {
+        // cadmpeg places such a part at the origin, wherever and however often its component is.
+        for extra in [0, 1] {
+            let (model, builder) = with_layout_sketch(extra);
+            let before = crate::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"][0]
+                ["placement"]["frame"]
+                .clone();
+            let wire = serde_json::to_string(&model.ir)
+                .unwrap()
+                .replace("component#block", "component#layout/stored-frame");
+            let model = Model {
+                ir: crate::ir_wire::from_str(&wire).unwrap(),
+                ..model
+            };
+            let assembly = local_assembly(&model).unwrap().unwrap();
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == "Block")
+                .unwrap();
+            assert!(feature_ids(part).contains(&builder), "{extra}");
+            let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+            let after = &wire["model"]["sketches"][0]["placement"]["frame"];
+            assert_eq!(*after, before, "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_part_of_unsettled_bodies_takes_another_components_sketch_at_its_place() {
+        // Block's component stands at x = 10, Layout's at x = 30. The part of Block's unsettled
+        // bodies stands at the origin, but its bodies are in the coordinates of its component.
+        let (model, builder) = with_layout_sketch(0);
+        let frame = |ir: &cadmpeg_ir::CadIr| {
+            crate::ir_wire::to_value(ir).unwrap()["model"]["sketches"][0]["placement"]["frame"]
+                .clone()
+        };
+        let before = frame(&model.ir);
+        let block = "f3d:model:component#block";
+        let wire = serde_json::to_string(&model.ir)
+            .unwrap()
+            .replace(block, &format!("{block}/stored-frame"));
+        let mut wire: Value = serde_json::from_str(&wire).unwrap();
+        // The component itself, without bodies, placed beside the part.
+        let part = format!("{block}/stored-frame");
+        let rows = wire["model"]["occurrences"].as_array_mut().unwrap();
+        let mut placed = rows
+            .iter()
+            .find(|row| row["prototype"] == part.as_str())
+            .unwrap()
+            .clone();
+        let there = std::mem::replace(&mut placed["id"], json!("f3d:model:occurrence#9"));
+        placed["prototype"] = json!(block);
+        placed["transform"][0][3] = json!(10.0);
+        rows.push(placed);
+        let definitions = wire["model"]["product_definitions"].as_array_mut().unwrap();
+        for definition in definitions.iter_mut() {
+            if let Some(children) = definition["occurrences"].as_array_mut() {
+                if children.contains(&there) {
+                    children.push(json!("f3d:model:occurrence#9"));
+                }
+            }
+        }
+        let mut own = definitions
+            .iter()
+            .find(|row| row["id"] == part.as_str())
+            .unwrap()
+            .clone();
+        own["id"] = json!(block);
+        own["bodies"] = json!([]);
+        definitions.push(own);
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let part = assembly
+            .parts
+            .iter()
+            .find(|part| {
+                feature_ids(part).contains(&builder) && !part.ir.geometry.bodies.is_empty()
+            })
+            .expect("the sketch feature is carried in");
+        let after = frame(&part.ir);
+        let x = |frame: &Value| frame["origin"]["x"].as_f64().unwrap();
+        assert!(
+            (x(&after) - x(&before) - 20.0).abs() < 1e-9,
+            "{before} {after}"
+        );
     }
 
     /// Hand-written CADIR: a root rectangle at x = 10 and a vertex-bounded part.

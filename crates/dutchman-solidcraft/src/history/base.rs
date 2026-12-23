@@ -444,7 +444,7 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     // Ambiguous history bodies cannot establish which result belongs here.
     if feature.get("id").and_then(Value::as_str).is_some_and(|id| {
         ctx.states()
-            .is_some_and(|states| !states.made_by(id).is_empty())
+            .is_some_and(|states| states.omits_bodies(id) || !states.made_by(id).is_empty())
     }) || feature.get("ordinal").and_then(Value::as_u64).is_none()
     {
         return Err("its unchanged result body is not available".to_owned());
@@ -471,9 +471,9 @@ enum Stored {
 /// body. None for a base feature of several bodies, or when the source keeps none or more
 /// than one.
 fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
-    let [body] = ids else {
+    if ids.len() != 1 {
         return None;
-    };
+    }
     match stored_bodies(feature, ids, ctx).pop() {
         Some(Stored::Proven(nest)) => Some(nest),
         _ => None,
@@ -788,11 +788,20 @@ fn nested_model(
         .states()
         .and_then(|states| states.topology(nest))
         .ok_or("its stored state does not resolve")?;
+    Ok(records_model(model, records, name))
+}
+
+/// A model holding only `records`, with `model`'s source and tolerances.
+pub(crate) fn records_model(
+    model: &Model,
+    records: cadmpeg_ir::document::Topology,
+    name: &str,
+) -> Model {
     let mut ir = cadmpeg_ir::CadIr::empty();
     ir.source.clone_from(&model.ir.source);
     ir.tolerances.clone_from(&model.ir.tolerances);
     ir.geometry = records;
-    Ok(Model {
+    Model {
         ir,
         fidelity: None,
         name: name.to_owned(),
@@ -803,7 +812,7 @@ fn nested_model(
         preview: None,
         merge_bodies: false,
         openscad: None,
-    })
+    }
 }
 
 /// The body names taken, and the next suffix to try for each name claimed.
@@ -901,6 +910,67 @@ fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Resul
         ));
     }
     Ok(text)
+}
+
+/// The body the source stores right after `feature`, as an Import in the step's own place and
+/// under its name, replacing the body the history holds so far. `None` when that state is not
+/// the complete and only result of this step, or when the body it replaces is not known to be
+/// the only one.
+pub(super) fn freeze(feature: &Value, ctx: &mut Context) -> Option<Value> {
+    let source = ctx.source?;
+    let [held] = source.ir.geometry.bodies.as_slice() else {
+        return None;
+    };
+    let held = held.id.as_str().to_owned();
+    let body = ctx.states()?.sole_result(feature.get("id")?.as_str()?)?;
+    if ctx.unnamed_bodies || !ctx.generated_bodies.is_empty() {
+        return None;
+    }
+    let names: BTreeSet<&str> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .collect();
+    let replaced = match (ctx.builds, names.len()) {
+        (false, 0) => None,
+        (true, 1) => names.first().map(|name| (*name).to_owned()),
+        _ => return None,
+    };
+    let title = name(feature).unwrap_or("Frozen shape").to_owned();
+    // Also refuses a target without history bodies, which came with body removal.
+    let text = nest_step("frozen step", &title, &body, ctx).ok()?;
+    let kept = replaced.clone().unwrap_or_else(|| unique_name(&body, ctx));
+    if replaced.is_some() {
+        let id = ctx.id();
+        ctx.extra.push(json!({
+            "id": id,
+            "name": format!("{title} (replaced body)"),
+            "type": "remove",
+            "suppressed": false,
+            "bodies": [kept],
+        }));
+    }
+    // Later features select the body by the id of the stored state or of the final geometry.
+    for id in [body.id, held] {
+        if ctx.named_bodies.iter().any(|(known, _)| *known == id) {
+            continue;
+        }
+        if ctx.named_bodies.iter().any(|(_, known)| *known == kept) {
+            ctx.body_aliases.insert(id.clone());
+        }
+        ctx.named_bodies.push((id, kept.clone()));
+    }
+    ctx.builds = true;
+    Some(json!({
+        "id": ctx.id(),
+        "name": title,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{title}.step"),
+        "step": "",
+        STEP: text,
+        "body_names": [kept],
+    }))
 }
 
 /// Imports the body a split feature works on, when it exists only earlier in the timeline:
@@ -1173,6 +1243,16 @@ pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Val
     ctx.extra.extend(mapped);
     ctx.builds = true;
     Ok(last)
+}
+
+/// The source bodies an emitted feature imports as the design ends with them.
+pub(super) fn finished_bodies(feature: &Value) -> impl Iterator<Item = &str> {
+    feature
+        .get(BODIES)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
 }
 
 /// Restates the bodies of each base feature in `history` as STEP, from `model`, the design

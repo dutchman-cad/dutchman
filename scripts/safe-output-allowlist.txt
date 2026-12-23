@@ -40,6 +40,7 @@ crates/dutchman/src/diagnostics/location.rs	3	diagnostic log appended to a path 
 crates/dutchman/src/from_solidcraft.rs	1	forgets its own link-locations entry for an output that was deleted (Dutchman's configuration folder)
 crates/dutchman/src/investigate.rs	2	the investigation folder Dutchman made, private to it
 crates/dutchman/src/investigate/compare.rs	4	the investigation folder Dutchman made, private to it
+crates/dutchman/src/module_list.rs	4	a module program downloaded and installed into the per-user modules folder (staged, checked, then renamed over the old one), and removal of a program Dutchman installed itself, and of its own temporary files a stopped install left there
 crates/dutchman/src/onshape/auth.rs	3	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/onshape/export.rs	1	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/onshape/mod.rs	4	Onshape bundle cache and credentials Dutchman owns, and the STEP it extracts beside a bundle Dutchman fetched (written atomically, never replacing an existing file)

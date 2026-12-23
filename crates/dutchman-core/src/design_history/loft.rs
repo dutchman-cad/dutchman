@@ -48,6 +48,7 @@ pub(super) fn project(
             .get(feature)
             .ok_or("a loft has no timeline position")?,
         input_after: plan.input_after(feature),
+        own: plan.owned.get(feature).map_or(&[][..], Vec::as_slice),
     };
     let mut operation = operation.clone();
     if let Some(output) = operation.get("output") {
@@ -86,6 +87,9 @@ struct Selections<'a> {
     consumer: usize,
     /// The feature the consumer's stored input state follows.
     input_after: Option<&'a str>,
+    /// The sketches the consumer owns that no timeline feature carries. Each gets its own row,
+    /// written just before the consumer.
+    own: &'a [String],
 }
 
 impl Selections<'_> {
@@ -95,6 +99,9 @@ impl Selections<'_> {
             .get(id)
             .ok_or("a loft section or path sketch is missing")?;
         let owner = text(row, "owner").ok_or("a loft sketch owner is missing")?;
+        if self.own.iter().any(|own| own == id) {
+            return Ok(());
+        }
         let producer = self
             .positions
             .get(owner)
@@ -220,14 +227,21 @@ impl Selections<'_> {
                 }
                 let selected = self.projected.selected(selection, owner);
                 // One stated boundary can turn out to be an outline with holes in it.
-                if selected
+                // Holes are kept only when the pick states them.
+                let count =
+                    |holes: Option<&Value>| holes.and_then(Value::as_array).map_or(0, Vec::len);
+                let read: Vec<usize> = selected
                     .pointer("/value/regions")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .filter_map(|r| r.get("holes").or_else(|| r.get("hole_boundaries")))
-                    .any(|holes| holes.as_array().is_some_and(|holes| !holes.is_empty()))
-                {
+                    .map(|r| count(r.get("holes").or_else(|| r.get("hole_boundaries"))))
+                    .collect();
+                let stated: Vec<usize> = picks
+                    .iter()
+                    .map(|p| count(p.pointer("/target/value/region/holes")))
+                    .collect();
+                if read.iter().any(|holes| *holes > 0) && read != stated {
                     return Err("loft regions with holes are not supported yet".into());
                 }
                 return Ok(super::sketch::whole_loops_as_profiles(selected));
@@ -310,6 +324,15 @@ fn drop_default_conditions(operation: &mut Value) {
     }
 }
 
+/// `value` without the settings that state what the plain loft does.
+fn without_plain(value: &Value, plain: impl Fn(&str, &Value) -> bool) -> Value {
+    let mut value = value.clone();
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|key, stated| !plain(key, stated));
+    }
+    value
+}
+
 /// Refuses the first of `keys` that `value` states as a control, by its name and value kind.
 fn absent(value: &Value, part: &str, keys: &[&str]) -> Result<(), String> {
     for key in keys {
@@ -385,10 +408,21 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     {
         return Err("cross loft sections are not supported yet".into());
     }
-    absent(value, "vertex", &["correspondence"])?;
+    let coupled = without_plain(value, |key, stated| {
+        key == "correspondence"
+            && stated.get("mode").is_none()
+            && stated
+                .get("connectors")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+    });
+    absent(&coupled, "vertex", &["correspondence"])?;
     let mut sections = Vec::new();
     let point = |p: &Value| -> Result<Value, String> {
-        absent(p, "point", &["condition"])?;
+        let sharp = without_plain(p, |key, stated| {
+            key == "condition" && kind(stated) == Some("sharp")
+        });
+        absent(&sharp, "point", &["condition"])?;
         let p = p.get("point").ok_or("a loft point is missing")?;
         if p.get("resolved_in")
             .and_then(Value::as_object)
@@ -413,8 +447,13 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         .and_then(Value::as_array)
         .ok_or("loft sections are missing")?
     {
+        let plain = without_plain(section, |key, stated| match key {
+            "flip" | "trim_support" => literal(stated).and_then(Value::as_bool) == Some(false),
+            "condition" => kind(stated) == Some("free"),
+            _ => false,
+        });
         absent(
-            section,
+            &plain,
             "section",
             &["flip", "seam", "condition", "trim_support", "spine_point"],
         )?;
@@ -443,9 +482,13 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     if let Some(settings) = value
         .get("source_settings")
         .and_then(Value::as_object)
-        .filter(|m| !m.is_empty())
+        .filter(|m| m.keys().any(|key| !super::json::records_dependencies(key)))
     {
-        let names: Vec<&str> = settings.keys().map(String::as_str).collect();
+        let names: Vec<&str> = settings
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !super::json::records_dependencies(key))
+            .collect();
         return Err(format!(
             "its loft source setting control ({}) is not supported yet",
             names.join(", ")
@@ -455,8 +498,11 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     let shape = value
         .get("shape")
         .ok_or("loft shape controls are missing")?;
+    let smoothed = without_plain(shape, |key, stated| {
+        key == "smoothing" && stated.as_object().is_some_and(|set| set.is_empty())
+    });
     absent(
-        shape,
+        &smoothed,
         "shape",
         &["style", "rebuild", "smoothing", "section_law"],
     )?;
@@ -508,9 +554,15 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         .ok_or("loft guides are missing")?;
     let mut rails = Vec::new();
     for guide in guides {
-        absent(guide, "guide", &["tangency", "influence"])?;
+        let plain = without_plain(guide, |key, stated| match key {
+            "tangency" => matches!(kind(stated), Some("free" | "default")),
+            "influence" => stated.as_str() == Some("global"),
+            _ => false,
+        });
+        absent(&plain, "guide", &["tangency", "influence"])?;
         rails.push(selections.selection(guide.get("path").ok_or("a loft path is missing")?, true)?);
     }
+    // A spine changes the surface between the sections.
     if let Some(spine) = value.get("spine") {
         return Err(match kind(spine) {
             Some("centerline") => "lofts along a centerline are not mapped yet".into(),

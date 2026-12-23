@@ -109,6 +109,15 @@ pub(crate) fn project(model: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The source identity of a later copy's occurrence, as [`Products::fresh_id`] wrote it.
+/// Design paths name the source identity in every copy.
+pub(super) fn source_id(id: &str) -> Option<String> {
+    let (pair, _) = id.rsplit_once("]:")?;
+    serde_json::from_str::<(String, usize)>(&format!("{pair}]"))
+        .ok()
+        .map(|(source, _)| source)
+}
+
 /// The scope of a Fusion native identity's namespace, the part that names the record kind
 /// (`model:component`, `xref:reference`): the namespace of an identity of the root file is
 /// `f3d:<scope>`, of one read from an archive member `f3d:<member key>@<scope>`, and of one

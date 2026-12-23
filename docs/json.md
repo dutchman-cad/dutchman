@@ -120,8 +120,17 @@ Malformed or repeated Boolean operands, unresolved latest variable bindings,
 face/cap sketch attachments without a stored complete frame, up-to-next extents without
 exact stored-target coverage, ambiguous directed region boundaries
 and missing required hole facts retain `onshape/history.not-supported` with a specific
-reason. A dropped sketch dimension instead uses
+reason. `onshape/history.hole-default-assumed` means the hole's record leaves out a value, such
+as its drill point angle or threaded depth, and Onshape's default was read instead; the hole stays
+native in the projected history unless it goes through the whole part. `onshape/record.malformed`
+means a stored record is unreadable, contradicts another record, or repeats an earlier feature; the
+loss names the record. A repeated feature stays native in the projected history. A dropped sketch dimension instead uses
 `onshape/sketch.constraint-not-supported`, preserving the solved geometry.
+Codec admission findings survive later reconstruction of history views as a typed
+`dutchman:projection_refusal` text entry in the operation's `source_settings`.
+The operation and its decoded values remain available for inspection. Holes with
+`unstated` controls also remain native in the projected history; assumed values
+are not presented as explicit settings. Report schemas and fields are unchanged.
 Blind holes need an explicit unique tip angle; angled bottoms also need Boolean
 `depthToTip`. Hole standards need explicit hand and modeled/cosmetic facts.
 Inspect these losses before relying on editable history; the final STEP shape remains.
@@ -473,14 +482,14 @@ Explicit output paths keep their given extension. The container format stays `so
 | `output.format` | The SolidCraft design format written. |
 | `mode` | `history`: editable feature history, with the original geometry kept beside it, suppressed. A sketch-only design also uses `history`, with sketches and parameters and no bodies or STEP fallback; sketches need no source timeline row. When undecoded native timeline operations remain, sketch-only output uses `partial_history` with `verification.status: partial`; its reason states whether the retained sketches replayed, and no STEP Import is written because there are no source bodies. Its `verification.status` is `verified` when SolidCraft replays it without errors and creates no bodies, or `not_applicable` with a reason when replay is unavailable. `partial_history`: the retained editable features, a Remove of the bodies they make, then one Import of the rest of the design (the history object's `rest_imported_from` names the first feature not converted). `import`: geometry, possibly with reference sketches. |
 | `retried_after_low_memory` | Present and `true` when a batch file stopped for low memory alongside other files and was converted again alone at the end of the batch. The report is of that second try: if it converted, an Info line under `memory` says so; if not, `error` holds the memory stop. |
-| `verification_tolerances` | Present when a SolidCraft history check ran: the history verified, partly kept (`partial`), or rebuilt and found to differ (`flattened` with a reason beginning `replay differs`). Absent when the check did not run (`unverified`, `not_applicable`, `--no-verify`), for geometry-only output, and for other output formats. The same object in the CLI's `--json`, the MCP tools and batch results. `version` is `1`. `replay`: `volume_relative` (1e-4), `area_relative` (1e-3), `position_min_mm` (0.01) and `position_diagonal_relative` (2e-4) for the box center and corners, `mesh_chord_relative` (5e-5) and `mesh_chord_floor_mm` (1e-4) for the measuring mesh's allowance in volume, and the text fields `bodies`, `face_count`, and `center` saying what is and is not compared. `stored_bodies`: `exact_box_min_mm` (0.5), `exact_box_diagonal_relative` (0.01), `sampled_box_min_mm` (1.0), `sampled_box_diagonal_relative` (0.02). `import`: `no_volume_mm3` (1e-6); `no_cavity_mm` (1e-3), the size below which a flat-sided cavity SolidCraft leaves out is not missing. `edge_proof`: `position_mm` (1e-6), `direction` (1e-6), `blame_distance_mm` (0.01). `face_proof`: `position_mm` (1e-5), `direction` (1e-5), `area_relative_straight` (1e-4), `area_relative_curved` (0.02), `plane_mm` (1e-4), `line_cover_relative` (1e-4), `arc_radius_relative` (1e-3), `turn_rad` (2e-3). `cap_proof`: `area_min_mm2` (1.0), `area_relative` (0.03), `plane_mm` (1e-4). `preview`, for a part against the mesh its file keeps for the screen (see [Missing geometry](#missing-geometry)): `size_min_mm` (0.01), `size_diagonal_relative` (0.01), `area_relative` (0.02), and `corner_mm` (0.01), how near the mesh must pass to a corner of the part to count as going through it. What each compares is in [How a history is checked](history.md#verification-tolerances). Fields are only added within `version`. |
+| `verification_tolerances` | Present when a SolidCraft history check ran: the history verified, partly kept (`partial`), or rebuilt and found to differ (`flattened` with a reason beginning `replay differs`). Absent when the check did not run (`unverified`, `not_applicable`, `--no-verify`), for geometry-only output, and for other output formats. The same object in the CLI's `--json`, the MCP tools and batch results. `version` is `1`. `replay`: `volume_relative` (1e-4), `area_relative` (1e-3), `position_min_mm` (0.01) and `position_diagonal_relative` (2e-4) for the box center and corners, `mesh_chord_relative` (5e-5) and `mesh_chord_floor_mm` (1e-4) for the measuring mesh's allowance in volume, and the text fields `bodies`, `face_count`, and `center` saying what is and is not compared. `stored_bodies`: `exact_box_min_mm` (0.5), `exact_box_diagonal_relative` (0.01), `sampled_box_min_mm` (1.0), `sampled_box_diagonal_relative` (0.02), `step_volume_relative` (1e-4), and the text fields `step_box`, `step_volume`, `step_centroid`, and `step_face_count` for a Fusion design's stored states. `import`: `no_volume_mm3` (1e-6); `no_cavity_mm` (1e-3), the size below which a flat-sided cavity SolidCraft leaves out is not missing. `edge_proof`: `position_mm` (1e-6), `direction` (1e-6), `blame_distance_mm` (0.01). `face_proof`: `position_mm` (1e-5), `direction` (1e-5), `area_relative_straight` (1e-4), `area_relative_curved` (0.02), `plane_mm` (1e-4), `line_cover_relative` (1e-4), `arc_radius_relative` (1e-3), `turn_rad` (2e-3). `cap_proof`: `area_min_mm2` (1.0), `area_relative` (0.03), `plane_mm` (1e-4). `preview`, for a part against the mesh its file keeps for the screen (see [Missing geometry](#missing-geometry)): `size_min_mm` (0.01), `size_diagonal_relative` (0.01), `area_relative` (0.02), and `corner_mm` (0.01), how near the mesh must pass to a corner of the part to count as going through it. What each compares is in [How a history is checked](history.md#verification-tolerances). Fields are only added within `version`. |
 | `history_check_skipped` | Optional object when a requested SolidCraft check was skipped for memory: `needed_bytes`, `available_bytes`, and `reason` (`History check skipped: needs about N GB, M GB free`). The built file is kept with `ok: true`; verification is incomplete. Time and memory limits never remove written features. Applies to batch result objects and MCP as well. |
 | `source_errors` | Present only when a FreeCAD file already had features that failed in FreeCAD itself before Dutchman read it: FreeCAD saves a failed feature as `Invalid` with its error message. Object with `program` (`FreeCAD`), `count` (all such features), `features` (up to 200 of `{name, label, error}`: the internal name, the label FreeCAD shows, and FreeCAD's own message or null) and `message`, the sentence shown to people: `This file already had errors in FreeCAD before converting: Pad001, Fillet (fix them in FreeCAD for a full conversion).` These are not Dutchman's own `losses`, are never counted in them, and a feature only pending a recompute (`Touched`) is not listed. In an assembly, labels start with the part's file name. The [anonymous report](report-anon.md) leaves this out. |
 | `verification.status` | `verified`: the history was replayed in SolidCraft, or the FreeCAD output was measured, and matches the original. `differs`: a FreeCAD rebuild differs or restored STEP (`reason` names the part). `unverified`: the history was written without that check (`reason` says why: no `solidcraft-cli`, a timeout, `--no-verify`). `partial`: only partial history is retained; `reason` names the blocker, gives kept/total source feature counts, and states whether retained features replayed or remain unverified. This never claims the full history matches the original. `flattened`: the source has a feature history and no body-building prefix of it was retained (`reason`: the blocker or replay failure, including a history cadmpeg keeps entirely in native form or holds only in its design layer, a history left out because the full model failed cadmpeg's checks and the geometry was written alone (loss code `history/left-out-for-checks`), and, for an assembly, each part named with its blocker). `not_applicable`: there was no history to write (none in the source), or `--import-only` (the SolidCraft plugin's report says `Keep editable history is turned off` instead). A source with a feature history never reports `not_applicable`: when nothing of it is rebuilt, the status is `flattened` and the reason says why. For an assembly, `unverified` names each part whose history was not checked, and why. |
-| `history.features` | Every source feature in timeline order. `status`: `mapped`, `not_needed` (the target needs no feature, e.g. a principal datum plane, a structural tree node such as equations or a folder, or an unused construction helper), `left_out` (suppressed in the source, changes no geometry in the source, a reference sketch omitted by choice, a sketch whose plane or 3D curves the source does not state, a Fusion Sketch item with no plane or curves that could be read, or an unnamed opaque Fusion operation with no stored result or later input consumers), `blocked` (does not map; `reason` says why). Every non-mapped history row has a nonempty `reason`, including `not_needed` rows. Each feature also has `ordinal` (its position number in the design's timeline, as the source model numbers it; null when it has none) and `variant` (a short form such as `extrude, to a plane`, or null for kinds without one). `profile_unverified: true` appears on a `mapped` extrude whose profile region could not be checked by the source end-cap area or boundary proof: it is kept, but that proof did not establish the region it swept. An extrude whose profile region does not match the source is `blocked` with a `reason` of `its profile region doesn't match the source (swept A mm², the source B mm²)` and a loss with code `history/profile-region-mismatch`. `inferred` appears on a `mapped` feature whose profile region, blend edges, or shell direction the source does not record and Dutchman inferred by comparing candidate boundaries with stored geometry or measuring candidates in SolidCraft; it is never an exact reading of the source: `selection` (`profile_region`, `edges`, or `shell_direction`), `candidates` (how many were considered), `matches` (how many matched the source's measures; above 1 when the face count alone chose one), `measured_against` (`original_shape`: the source's final solid; `stored_bodies`: the centers of the bodies the source stores right after the feature) and `deviation_mm` (the largest distance between the kept candidate's surface and the source's, when the two solids were compared directly, else null). Absent on every other feature. |
+| `history.features` | Every source feature in timeline order. `status`: `mapped`, `not_needed` (the target needs no feature, e.g. a principal datum plane, a structural tree node such as equations or a folder, or an unused construction helper), `left_out` (suppressed in the source, changes no geometry in the source, makes construction geometry only and no later feature uses it, a reference sketch omitted by choice, a sketch whose plane or 3D curves the source does not state, a Fusion Sketch item with no plane or curves that could be read, or an unnamed opaque Fusion operation with no stored result or later input consumers), `blocked` (does not map; `reason` says why), `frozen` (can't be rebuilt, so it holds the body the source stores right after it and later features build on that; `reason` says why it can't be rebuilt, and `mode` is then `partial_history`). Every non-mapped history row has a nonempty `reason`, including `not_needed` rows. Each feature also has `ordinal` (its position number in the design's timeline, as the source model numbers it; null when it has none) and `variant` (a short form such as `extrude, to a plane`, or null for kinds without one). `profile_unverified: true` appears on a `mapped` extrude whose profile region could not be checked by the source end-cap area or boundary proof: it is kept, but that proof did not establish the region it swept. An extrude whose profile region does not match the source is `blocked` with a `reason` of `its profile region doesn't match the source (swept A mm², the source B mm²)` and a loss with code `history/profile-region-mismatch`. `inferred` appears on a `mapped` feature whose profile region, blend edges, or shell direction the source does not record and Dutchman inferred by comparing candidate boundaries with stored geometry or measuring candidates in SolidCraft; it is never an exact reading of the source: `selection` (`profile_region`, `edges`, or `shell_direction`), `candidates` (how many were considered), `matches` (how many matched the source's measures; above 1 when the face count alone chose one), `measured_against` (`original_shape`: the source's final solid; `stored_bodies`: the centers of the bodies the source stores right after the feature) and `deviation_mm` (the largest distance between the kept candidate's surface and the source's, when the two solids were compared directly, else null). Absent on every other feature. |
 | `history.rebuilt`, `history.needing` | Features that became SolidCraft features, out of those that need one: all but left-out and not-needed ones. These are the counts to quote. |
 | `history.reapplied` | Kept features that re-apply to a base body Fusion stores only as the design ends (a join, cut or intersection after it), so editing them may not change the shape. They are mapped, but not counted in `history.rebuilt`. |
-| `history.unchecked`, `history.features[].body_unchecked` | Of the features `history.rebuilt` counts in a partial history, those that build or edit a body whose position and shape could not be confirmed against the original; `body_unchecked: true` marks each one and is absent otherwise. Confirming it needs the bodies the source stores at the point where the history stops, and many files store only the final shape. Such a feature replays, but its shape may be in the wrong place. Sketches are never counted: they make no body. |
+| `history.unchecked`, `history.features[].body_unchecked` | Of the features `history.rebuilt` counts in a partial history, those that build or edit a body whose position and shape could not be confirmed against the original; `body_unchecked: true` marks each one and is absent otherwise. Confirming it needs the bodies the source stores at the point where the history stops or, in a Fusion design, right after the feature. Many files store only the final shape. Where Fusion can store a pattern, a mirror, or an import of several bodies without its last changes, a measured difference leaves the feature marked, and `verification.reason` states it. Such a feature replays, but its shape may be in the wrong place. Sketches are never counted: they make no body. |
 | `history.rest_imported_from` | With `mode: partial_history`: the name of the first source feature that is not converted. The converted features before it are live in the part's timeline; from it on, the part is one imported body. Absent otherwise. |
 | `history.features[].reapplied`, `final_body` | `true` on such a kept feature, and on the base feature written with its final body. Absent otherwise. |
 | `history.mapped`, `history.total` | Mapped or not-needed features, out of all but left-out ones. `mapped` counts features that needed nothing, such as component inserts and joints, so it isn't a count of editable features. |
@@ -559,10 +568,12 @@ source's stored state after it is the body before later features changed it.
 A base feature written with its own body as the source keeps it (a history body) is compared
 like any other feature.
 
-Face extrusions on imported bases require a matching final source result after the
-input face is proved. An intermediate result, an unavailable check, or a measured
-mismatch keeps the final imported shape and reports
-`a face extrude on an imported base is not supported yet without a matching source result check`.
+Face extrusions on imported bases require a matching source result after the input face
+is proved: the design's final shape for the last body-building feature, otherwise the
+result the source stores after that feature. A missing result, an unavailable check, or a
+measured mismatch keeps the final imported shape and reports
+`a face extrude on an imported base is not supported yet without a matching source result check`,
+followed by the measured difference or `the source states no result after this feature`.
 
 A mapped Split can emit an extra Import for its consumed history body; `history.features`
 still has one outcome per source feature. Unsupported splitting faces name the missing input
@@ -1065,7 +1076,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `history.features[].selected_face_ids` | array of strings | Unresolved source face IDs. | Only when the corresponding evidence, true flag, or classified refusal is available. |
 | `history.features[].source` | string | solidcraft for a classified replay refusal. | Only when the corresponding evidence, true flag, or classified refusal is available. |
 | `history.features[].source_id` | string | Source feature ID. | Only when the corresponding evidence, true flag, or classified refusal is available. |
-| `history.features[].status` | string | mapped, not_needed, left_out, or blocked. | Always per feature. |
+| `history.features[].status` | string | mapped, not_needed, left_out, blocked, or frozen. | Always per feature. |
 | `history.features[].upstream` | string or null | Upstream refusal owner. | Only when the corresponding evidence, true flag, or classified refusal is available. |
 | `history.features[].variant` | string or null | Feature form description. | Always per feature. |
 | `history.mapped` | unsigned integer | History mapped count; see count definitions below. | When history is reported. |
@@ -1256,6 +1267,7 @@ variant. Outcome and reason pairs are:
 | Left out | `dropped` | `left_out` |
 | Blocked with a replay category | `stopped` | `replay` |
 | Other blocked feature | `stopped` | `mapping_limit` |
+| Kept as a frozen shape | `changed` | `mapping_limit` |
 | Unrecognized or absent status | `unknown` | `unknown` |
 
 Reasons are broad categories of recorded outcomes. Free-form explanations and replay
@@ -2606,6 +2618,74 @@ add-in was installed:
 | `next_step` | When `ok`: what to do in the program to start the add-in. |
 | `message` | When not `ok`: why nothing was installed, and what to do. |
 
+## Modules that write: `dutchman.module-write/1`
+
+`dutchman module write FILE --with MODULE --json` prints one object, and exits 0 only when the
+file was written. See [Modules that write](modules.md#modules-that-write).
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-write/1`. |
+| `ok` | True when the file was written. |
+| `module` | `{"name", "version"}` of the module, or null when it was not found or did not answer. |
+| `input` | The design file. |
+| `output` | The file written (or that would have been), or null when none was chosen. |
+| `message` | When not `ok`: why nothing was written, and what to do. |
+| `history` | When `ok`: `kept`, `partly`, or `none`. |
+| `counts` | When `ok`: `{"mapped", "frozen", "dropped", "not_reported"}`, the number of steps that ended each way. |
+| `steps` | When `ok`: every step of the history, in its order, as `{"id", "name", "outcome", "reason"?}`. `outcome` is `mapped`, `frozen`, `dropped`, or `not_reported`. `name` is null when the history has none. |
+| `notes` | When `ok`: `{"severity", "message"}`, with `severity` `Info`, `Degraded`, or `Dropped`: the module's own notes, then Dutchman's about its reply. |
+
+```json
+{
+  "schema": "dutchman.module-write/1",
+  "ok": true,
+  "module": {"name": "summary", "version": "0.6.2"},
+  "input": "plate.FCStd",
+  "output": "plate.txt",
+  "history": "partly",
+  "counts": {"mapped": 2, "frozen": 0, "dropped": 1, "not_reported": 0},
+  "steps": [
+    {"id": "s1", "name": "Sketch", "outcome": "mapped"},
+    {"id": "s2", "name": "Pad", "outcome": "mapped"},
+    {"id": "s3", "name": "Loft", "outcome": "dropped", "reason": "lofts are not read yet"}
+  ],
+  "notes": [{"severity": "Info", "message": "A summary is plain text and holds no geometry."}]
+}
+```
+
+## Community modules: `dutchman.modules/1`
+
+`dutchman module list --json` prints one document:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.modules/1`. |
+| `source.saved_copy` | True when the list shown is the copy saved earlier, because a fresh one could not be fetched or used. |
+| `source.age_seconds` | How old the saved copy is; null for a fresh list. |
+| `source.problem` | Why a fresh list was not used; null when it was. |
+| `modules[]` | Every module the list holds, in the list's order. |
+| `modules[].name`, `display_name`, `description`, `author`, `repository`, `license` | As in the list. |
+| `modules[].standing` | `official`, `community`, or `unverified`. |
+| `modules[].reads`, `writes` | The extensions, without the dot. |
+| `modules[].interface`, `version` | The module interface and the version the list holds. |
+| `modules[].installed` | True when a program of this name is installed. |
+| `modules[].installed_version` | Its version, as recorded when Dutchman installed it; null when it is not installed, Dutchman did not install it, or it changed since. |
+| `modules[].update_available` | True when a newer version is listed and can be installed on this computer. |
+| `modules[].available_here` | True when the list has a download for this computer and this Dutchman's interface. |
+| `modules[].withdrawn` | `{"reason"}` when the module was withdrawn; otherwise null. |
+| `installed_not_listed[]` | Installed modules the list does not hold: `name`, `version` (null when unknown), `path`, `problem` (null, or why the version is not known). |
+| `withdrawn_installed[]` | Installed modules the list withdrew: `name`, `reason`. |
+| `notes[]` | One sentence for each entry that was left out of the list, and why. |
+
+The list itself is `dutchman.module-list/1`, described by
+[dutchman.module-list-1.schema.json](schemas/dutchman.module-list-1.schema.json). What
+`dutchman module install` installed is recorded in `modules-installed.json` in the per-user
+modules folder as `dutchman.modules-installed/1`: `modules[]` with `name`, `version`, `sha256` (of
+the installed program), `repository`, and `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`). Dutchman keeps
+the last good list in its cache folder as `module-list.json` (`dutchman.module-list-cache/1`) for
+use without a connection.
+
 ## Preflight
 
 `dutchman preflight <file> --json` returns `dutchman.preflight/1`.
@@ -2863,6 +2943,16 @@ When checkpoint replay locates a partial-history difference, the existing
 `history/body-mismatch` loss and feature reason say
 the recorded step name and `body differs from the source after this feature`, followed by the measured difference.
 When no step can be identified, the reason says the difference is in the whole history.
+In a Fusion design, a step of a partial history is also compared with the state Fusion stored
+after it: both corners of each body's box, its volume, and its center of mass. Steps are left unchecked where the file stores no state, where cadmpeg reports that it
+inferred the state, and where a body can't be measured. A step that differs stops the history
+after the last step that was compared without a conflict, with the same loss and reason. The
+reason also names the first step in between that could not be checked. A later step that agrees
+doesn't excuse a difference. A pattern, a mirror, or an import of several bodies can be stored
+without its last changes, so a difference there counts only if the next step compared differs
+too. Otherwise that step stays, marked `body_unchecked`, and the reason states the difference.
+An unchecked step stops nothing by itself.
+When only the whole replay differs, the history stops after the last step that was confirmed.
 The conservative removal boundary does not identify the step that caused the difference.
 Earlier edits remain only when their source checkpoints pass: each stored body center has a
 measured replayed body within tolerance. A checkpoint that is missing, whose replay fails, or
@@ -2935,9 +3025,11 @@ Multiple unnamed producers, intervening body operations, and stored result bodie
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
-the existing boundary and outward-normal replay checks still apply. Other
-face-profile object starts and ends retain `history/face-extrude-object`. Older
-targets retain both previous refusals and the original geometry.
+the existing boundary and outward-normal replay checks still apply. On
+SolidCraft 0.52 and newer a face profile can also start at another face and end
+at a face or a parallel work plane. Older targets, and an object end after a
+starting face with an offset, retain `history/face-extrude-object` and the
+original geometry.
 
 Placed-parts package `models` entries accept an optional `format` string, defaulting
 to `step`; supported embedded alternatives are `sldprt` and `sat`. Modules advertise
@@ -2957,6 +3049,8 @@ history, sketches, and parameters are not transferred. When datums, parameters a
 mapped features are written as history, a feature that stops the history has its own loss.
 
 Conversion, batch, diagnose, and doctor reports add top-level `version` (Dutchman build version), `commit` (short build hash, or `unknown`), `solidcraft_target` (version string, or null before a target is chosen), `os`, and `arch` fields. Diagnostic JSONL start records include a human-readable `header`, `commit`, `arch`, and `solidcraft_target` alongside their existing version and OS fields.
+`commit` is the first seven characters of the `DUTCHMAN_COMMIT` the program was built with
+(7 to 40 lowercase hex characters), and `unknown` when the build gave none.
 
 Link records (`dutchman.link/1`) add `options.layers`: an array of
 `{"source":"Mechanical 10","role":"silkscreen-top"}` entries, retained in order
@@ -3034,6 +3128,13 @@ the detail lists the option keys.
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.
+It is also reported for an assembly bundle, whose Part Studios that reader places.
+
+The loss code `body.check-failed` has stage `project` and severity `dropped`.
+Its subject names the omitted body (its CADIR identity if unnamed); its detail says
+`left out: <check> failed; not supported yet`. It is emitted once per omitted body,
+only after the retained model passes cadmpeg's checks. Multiple failed checks for one
+body are listed together. No report fields are added.
 
 STEP restatement diagnostics use existing `losses` entries, with stage `write` and
 subject `geometry`; no report fields are added. A Degraded entry counts closed shells
@@ -3120,7 +3221,21 @@ history, the hole takes the only body that the earlier steps leave. `losses[]` t
 `Info` note with code `design-history/target-body-inferred` and the hole's name in `subject`.
 The schema is unchanged. The hole stops with a reason when the earlier steps leave several
 bodies, when one of them doesn't say whether it is active, or when another component builds a
-body.
+body. A step that states a surface result ends the proof. So does a saved sheet body after a
+possible split, unless every step that starts a body states a solid. A saved body that is not
+proven to be a solid or a sheet counts as a possible solid, and after a possible split it keeps
+the target unread. A later hole also keeps the target unread when a join, cut, or intersection
+could have split the body. Where only holes could have split it, Dutchman assumes that no later
+hole removes one of the pieces completely.
+
+The Info code `design-history/plane-limit-fixed`, with the feature name as subject, says
+that an extrude ends at a plane made from other geometry or placement steps. The plane
+keeps its stored position; the link to what it was made from is not kept.
+
+The Info code `history/next-end-as-all`, with the feature name as subject, says that a cut
+ends at the next face in the source and is written as a cut through everything. A comparison
+with the source's bodies confirmed the same shape. The link to the next face is not kept, so
+material added behind the cut later is cut too. The report fields are unchanged.
 
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
@@ -3153,6 +3268,17 @@ this joint can't be read yet. It changes no body, but parts may not sit where th
 joint puts them." The subject is the feature name. A suppressed or rolled back step
 gets no loss. In an assembly the joint list also names the step, in quotes:
 `joint 3 ("Rigid 1"): what it holds together can't be read yet`.
+
+The `design-history/unplaced-plane-left-out` informational note names a datum plane left
+out because its position could not be read and nothing in the design refers to it. A
+plane that a feature, sketch, or parent list names is still refused, as is one that a
+reference the reader did not read could name. Edge selections cannot name a plane.
+
+The `design-history/construction-step` informational note identifies a step left out
+because it makes construction geometry only and changes no solid. The subject is the
+feature name, and the feature's row has the status `left_out`. The rebuilt part must
+match the original before the history is shown. A later step that uses the construction
+geometry has the status `blocked`, and its reason names the construction step.
 
 Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys
@@ -3406,3 +3532,9 @@ feature's existing `source_properties` map includes `block_expansion_note`, stat
 that the target stores expanded geometry without a reusable block definition.
 Unresolved placement or unsupported internal constraint placement retains the named
 sketch refusal.
+
+A projected extrude face termination may include `offset_kind: "distance"`: the signed
+offset follows the selected face's oriented normal (CADIR LimitOffset::Distance).
+Without this field, the existing offset follows span travel. Normal offsets currently
+require a resolved input plane parallel to the profile; curved and unresolved carriers
+retain a named refusal.

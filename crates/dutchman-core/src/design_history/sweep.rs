@@ -1,6 +1,6 @@
 //! Design operands projected for the existing history mapper.
 use super::json::{kind, number, payload, text, vector, xyz};
-use super::{parameters::Binder, sketch::Sketches, Plan};
+use super::{boolean_scope, parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn project(
@@ -40,12 +40,12 @@ pub(super) fn project(
     };
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
-    let mut normalized = operation.clone();
-    if let Some(output) = operation.get("output") {
+    let (mut normalized, scope) = scoped(operation, feature, plan)?;
+    if let Some(output) = normalized.get("output").cloned() {
         if let Some(fields) = normalized.as_object_mut() {
             fields.insert(
                 "output".into(),
-                super::ops::first_body_output(output, feature, plan),
+                super::ops::first_body_output(&output, feature, plan),
             );
         }
     }
@@ -72,6 +72,7 @@ pub(super) fn project(
         None
     };
     let mut row = normalize(&normalized, &selections)?;
+    boolean_scope::insert(&mut row, scope);
     if let Some(section) = section {
         if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
             shape.insert("section".into(), section);
@@ -132,6 +133,40 @@ pub(super) fn project(
         dependencies,
     ))
 }
+/// A target list the sweep's own reader does not take, such as a native reference with a resolved
+/// body, resolves in the sweep's input state instead. Lists that reader takes stay as they are,
+/// and so do those of a sheet, whose row has no Boolean to scope.
+fn scoped(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, Option<Value>), String> {
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    let unread = output
+        .pointer("/boolean/targets")
+        .is_some_and(|list| targets(list).is_err());
+    let stored = plan
+        .input_topologies
+        .iter()
+        .any(|state| super::implicit_input_of(state, feature));
+    if unread && stored && output.get("body").and_then(kind) == Some("solid") {
+        match boolean_scope::named(output, feature, plan) {
+            Ok(Some((_, targets))) => {
+                return Ok((boolean_scope::unscoped_operation(operation), targets));
+            }
+            Ok(None) => {}
+            // What the list reader refuses can still be resolved member by member, in
+            // `Selections::targets`.
+            Err(reason) => {
+                let resolves = output.pointer("/boolean/targets").is_some_and(|list| {
+                    member_targets(list, &plan.input_topologies, feature)
+                        .is_some_and(|bodies| bodies.is_ok())
+                });
+                if !resolves {
+                    return Err(reason);
+                }
+            }
+        }
+    }
+    Ok((operation.clone(), None))
+}
+
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
     for row in rows {
@@ -158,44 +193,10 @@ const MAX_STATES: usize = 10_000;
 
 impl Selections<'_> {
     fn targets(&self, value: &Value) -> Result<Option<Value>, String> {
-        let picks = value.pointer("/picks/value").and_then(Value::as_array);
-        if value.pointer("/at/kind").and_then(Value::as_str) == Some("input")
-            && picks.is_some_and(|picks| {
-                picks.iter().any(|pick| {
-                    matches!(pick.get("target").and_then(kind), Some("native" | "entity"))
-                })
-            })
-        {
-            let mut states = self
-                .topologies
-                .iter()
-                .filter(|state| super::implicit_input_of(state, self.consumer));
-            let Some(state) = states.next() else {
-                return targets(value);
-            };
-            if states.next().is_some() {
-                return targets(value);
-            }
-            let mut bodies = Vec::new();
-            for pick in picks.ok_or("its sweep targets are not resolved")? {
-                let Some(resolved) =
-                    super::native_picks::resolve_members(pick, state, Some("body"), true)
-                else {
-                    return targets(value);
-                };
-                for entity in resolved {
-                    let id = payload(&entity)
-                        .as_str()
-                        .ok_or("its sweep target body identity is not readable")?
-                        .to_owned();
-                    if !bodies.contains(&id) {
-                        bodies.push(id);
-                    }
-                }
-            }
-            return Ok(Some(json!({"kind":"bodies","value":bodies})));
+        match member_targets(value, self.topologies, self.consumer) {
+            Some(bodies) => Ok(Some(json!({"kind":"bodies","value":bodies?}))),
+            None => targets(value),
         }
-        targets(value)
     }
 
     /// A path of whole named edges of the sweep's own input state, as the history row states
@@ -453,6 +454,9 @@ fn native_options(op: &Value) -> Result<(), String> {
             .and_then(Value::as_object)
             .ok_or("its sweep options are unreadable")?;
         for (key, option) in options {
+            if arena == "source_settings" && super::json::records_dependencies(key) {
+                continue;
+            }
             let value = option
                 .get("value")
                 .and_then(super::json::literal)
@@ -484,6 +488,44 @@ fn native_options(op: &Value) -> Result<(), String> {
 
 /// Project explicit, unoriented bodies at the feature input. "All" omits the
 /// list because an unscoped SolidCraft sweep acts on every body at that step.
+/// The bodies of a target list with native or entity picks, each resolved member by member in
+/// the consumer's one input state. `None` when that reading does not apply.
+fn member_targets(
+    value: &Value,
+    topologies: &[Value],
+    consumer: &str,
+) -> Option<Result<Vec<String>, String>> {
+    let picks = value.pointer("/picks/value").and_then(Value::as_array)?;
+    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || !picks
+            .iter()
+            .any(|pick| matches!(pick.get("target").and_then(kind), Some("native" | "entity")))
+    {
+        return None;
+    }
+    let mut states = topologies
+        .iter()
+        .filter(|state| super::implicit_input_of(state, consumer));
+    let state = states.next()?;
+    if states.next().is_some() {
+        return None;
+    }
+    let mut bodies = Vec::new();
+    for pick in picks {
+        for entity in super::native_picks::resolve_members(pick, state, Some("body"), true)? {
+            let Some(id) = payload(&entity).as_str() else {
+                return Some(Err(
+                    "its sweep target body identity is not readable".to_owned()
+                ));
+            };
+            if !bodies.iter().any(|body| body == id) {
+                bodies.push(id.to_owned());
+            }
+        }
+    }
+    Some(Ok(bodies))
+}
+
 fn targets(value: &Value) -> Result<Option<Value>, String> {
     let refusal = "its sweep target form is not supported yet";
     if kind(value) == Some("all") {

@@ -62,7 +62,11 @@ fn bodies(
             .named_bodies
             .iter()
             .find(|(known, _)| known == id)
-            .ok_or("it selects a body that an earlier feature has not named")?;
+            .ok_or(if ctx.removed_bodies.contains(id) {
+                "it selects a body that an earlier step removed"
+            } else {
+                "it selects a body that an earlier feature has not named"
+            })?;
         if ctx.body_name_shared(id, name) {
             return Err("its body name is not unique".to_owned());
         }
@@ -154,6 +158,16 @@ fn generated_names(
         ) else {
             return Err("its generated body reference is malformed".to_owned());
         };
+        // A decoded input identity can alias an already named final body.
+        // Legacy whole-body naming needs no scoped-body feature, but still
+        // requires the sole-result proof below and a globally unique name.
+        let named_alias = source.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with("onshape:"))
+            && ctx.row("features", feature).and_then(|row| row.get("outputs"))
+                .and_then(Value::as_array).is_some_and(|outputs| {
+                    matches!(outputs.as_slice(), [output] if output.as_str().is_some_and(|id| {
+                        ctx.named_bodies.iter().any(|(known, name)| known == id && !ctx.body_name_shared(id, name))
+                    }))
+                });
         let resolved = if let Some((_, name)) = ctx
             .generated_bodies
             .iter()
@@ -173,15 +187,14 @@ fn generated_names(
                 .next()
                 .ok_or("it selects no generated bodies")?
         } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
-            let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
-            generated_output_bodies(source, &selected, ctx)?
-                .into_iter()
-                .next()
-                .ok_or("its generated body has no single named output")?
+            sole_output_body(source, body, ctx)?
         } else {
-            return Err(
-                "it selects a body made by an earlier feature that did not name it".to_owned(),
-            );
+            if !named_alias {
+                return Err(
+                    "it selects a body made by an earlier feature that did not name it".to_owned(),
+                );
+            }
+            sole_output_body(source, body, ctx)?
         };
         if names.iter().any(|(_, known)| known == &resolved.1) {
             return Err("it selects one body twice".to_owned());
@@ -217,6 +230,15 @@ fn input_state_body(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    // Exact live identities need no inferred correspondence between stored slots.
+    if let Some(selected) = selection.pointer("/value/bodies").and_then(Value::as_array) {
+        let direct = json!({"kind":"bodies","value":selected});
+        if !selected.is_empty() && selected.iter().all(|body| held_bodies.contains(body)) {
+            if let Ok(named) = bodies(source, &direct, ctx) {
+                return Ok(named);
+            }
+        }
+    }
     if held_bodies.len() > 1 {
         return slot_bodies(source, held_bodies, selection, ctx)
             .ok_or_else(|| UNSUPPORTED.to_owned());
@@ -346,10 +368,28 @@ pub(super) fn remove(
         ctx,
     )?;
     let out = feature(source, ctx, "remove", json!({"bodies": bodies}));
-    ctx.named_bodies.retain(|(_, name)| !bodies.contains(name));
+    let (gone, live): (Vec<_>, Vec<_>) = std::mem::take(&mut ctx.named_bodies)
+        .into_iter()
+        .partition(|(_, name)| bodies.contains(name));
+    ctx.named_bodies = live;
+    ctx.removed_bodies
+        .extend(gone.into_iter().map(|(id, _)| id));
     ctx.generated_bodies
         .retain(|(_, name)| !bodies.contains(name));
     Ok(out)
+}
+
+/// The named output of the feature that made one generated body.
+fn sole_output_body(
+    source: &Value,
+    body: &Value,
+    ctx: &Context,
+) -> Result<(Option<String>, String), String> {
+    let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
+    generated_output_bodies(source, &selected, ctx)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "its generated body has no single named output".to_owned())
 }
 
 /// A single generated body can be identified with its producer's single named output.
@@ -817,6 +857,7 @@ pub(super) fn split_face(
         return Err("splitting input faces needs SolidCraft 0.52 or newer; not supported yet on this target".to_owned());
     }
     const METHOD: &str = "splitting input faces requires a resolved surface intersection with an extended tool; other projection methods are not supported yet";
+    const UNEXTENDED: &str = "\"Extend Splitting Tool\" is off for its splitting tool, so the tool cuts only where it is; splitting input faces that way is not supported yet, and neither are other projection methods";
     if definition.pointer("/method/kind").and_then(Value::as_str) != Some("surface_intersection") {
         return Err(METHOD.to_owned());
     }
@@ -827,8 +868,13 @@ pub(super) fn split_face(
     let tool = definition.get("tool").unwrap_or(&Value::Null);
     // An unextended tool cuts only where it is; that is the extended cut only for a tool of
     // closed sketch loops, which has no ends to extend.
-    if !extend && tool.get("kind").and_then(Value::as_str) != Some("path") {
-        return Err(METHOD.to_owned());
+    let tool_kind = tool.get("kind").and_then(Value::as_str);
+    if !extend && tool_kind != Some("path") {
+        return Err(match tool_kind {
+            Some("faces" | "body") => UNEXTENDED,
+            _ => METHOD,
+        }
+        .to_owned());
     }
     let selection = definition.get("targets").unwrap_or(&Value::Null);
     let points = match selection.get("kind").and_then(Value::as_str) {
@@ -867,7 +913,10 @@ pub(super) fn split_face(
             tool.get("value").unwrap_or(&Value::Null),
             ctx,
             "input faces",
-        )?,
+        )
+        .map_err(|why| {
+            format!("{why}; with \"Extend Splitting Tool\" on, only flat faces on one plane are supported")
+        })?,
         // SolidCraft sweeps the sketch's curves along its normal; its plane is written too.
         Some("path") => {
             let found = sketch_tool(tool.get("value"), extend, ctx, preceding)?;
@@ -875,6 +924,8 @@ pub(super) fn split_face(
             by_sketch = Some(found);
             at
         }
+        // The extension of a surface body is not a plane that is proven by its stored faces.
+        Some("body") => return Err("splitting input faces by a surface body with \"Extend Splitting Tool\" on is not supported yet, only by one datum plane, flat faces, or sketch curves".to_owned()),
         _ => return Err("splitting input faces by tools other than one datum plane, flat faces, or sketch curves is not supported yet".to_owned()),
     };
     let plane = plane(origin, normal)?;

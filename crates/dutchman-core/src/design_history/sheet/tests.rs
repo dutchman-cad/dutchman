@@ -148,6 +148,19 @@ fn flange_uses_only_its_own_input_edges() {
     assert_eq!(row["value"]["thickness"], 1.5);
     assert_eq!(row["value"]["bend_radius"], 1.0);
     assert_eq!(row["value"]["edges"]["value"]["state"], "before");
+    // A radius of 0 the flange states itself is no reason to use its rule's.
+    let mut sharp = value.clone();
+    sharp["kind"]["value"]["bend"] = json!({"radius_side":"inside"});
+    sharp["native_options"]["f3d:bend_radius"] =
+        json!({"kind":"length","value":{"kind":"parameter","value":"test:design:parameter#1"}});
+    let refused = project(
+        &sharp,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    );
+    assert!(refused.unwrap_err().contains("sharp bend"));
     plan.input_topologies[0]["input_of"] = json!(feature_id(1));
     assert!(project(
         &value,
@@ -243,6 +256,11 @@ fn referenced_rule_keeps_neutral_factor_and_checks_conflicts() {
     let mut operands = json!({"thickness":2.0,"bend_radius":2.0});
     rule(&data, &mut operands, &plan, &Binder::new(&d)).unwrap();
     assert_eq!(operands["neutral_factor"], 0.4);
+    // The operation's own radius is used in place of the rule's.
+    let mut own = json!({"thickness":2.0,"bend_radius":5.0});
+    rule(&data, &mut own, &plan, &Binder::new(&d)).unwrap();
+    assert_eq!(own["bend_radius"], 5.0);
+    assert_eq!(own["neutral_factor"], 0.4);
     operands["thickness"] = json!(3.0);
     assert!(rule(&data, &mut operands, &plan, &Binder::new(&d))
         .unwrap_err()
@@ -1135,7 +1153,7 @@ fn labeled_sheet_profiles_keep_their_target_and_qualifiers_still_refuse() {
     for field in ["context", "domain", "resolved", "resolution", "other"] {
         assert_eq!(
             wall(annotated(whole.clone(), Some(field))).unwrap_err(),
-            "its sheet profile is not one whole sketch",
+            "its profile picks are not boundaries of one sketch",
             "{field}"
         );
         assert_eq!(
@@ -1182,4 +1200,89 @@ fn labeled_flange_edges_keep_their_identity_and_qualifiers_still_refuse() {
         read(annotated(other, None)).unwrap_err(),
         "its selected flange edge does not belong to its input body"
     );
+}
+
+fn onshape_plate(thickness: f64) -> Value {
+    let (mut sketch, mut entities) = square_sketch(1, 1);
+    sketch["id"] = json!("onshape:model:sketch#s");
+    sketch["owner"] = json!("onshape:model:feature#sketch");
+    for entity in &mut entities {
+        entity["sketch"] = json!("onshape:model:sketch#s");
+    }
+    json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+            {"kind":"feature","value":"onshape:model:feature#sketch"},
+            {"kind":"feature","value":"onshape:model:feature#wall"}]}}],
+        "features":[
+            {"id":"onshape:model:feature#sketch","definition":{"operation":{"kind":"sketch","value":"onshape:model:sketch#s"}}},
+            {"id":"onshape:model:feature#wall","definition":{"operation":{"kind":"sheet_metal","value":sheet("flat_pattern",json!({}))}}}],
+        "sheet_metal_rules":[{"id":"r","thickness":{"kind":"literal","value":thickness},
+            "bend":{"radius":{"kind":"literal","value":1.0},"radius_side":"inside",
+                "relief":{"shape":{"kind":"obround"}}},
+            "allowance":{"kind":"k_factor","value":{"kind":"literal","value":0.4}}}],
+        "sketches":[sketch],"sketch_entities":entities})
+}
+
+fn onshape_wall(d: &Value) -> Result<(Value, Vec<String>), String> {
+    let wall = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":"onshape:model:sketch#s"})),
+            "thickness":{"kind":"literal","value":2.0},"side":"along","rule":"r"}),
+    );
+    project(
+        &wall,
+        "onshape:model:feature#wall",
+        &Plan::new(d).unwrap(),
+        &Sketches::new(d),
+        &Binder::new(&Value::Null),
+    )
+}
+
+#[test]
+fn an_onshape_wall_keeps_its_rule_and_names_the_relief_shape() {
+    let (row, _) = onshape_wall(&onshape_plate(2.0)).unwrap();
+    assert_eq!(row["value"]["bend_radius"], 1.0);
+    assert_eq!(row["value"]["neutral_factor"], 0.4);
+    assert_eq!(row["value"]["unread_bend_relief"], "obround");
+}
+
+#[test]
+fn an_onshape_relief_with_a_size_is_not_dropped() {
+    let mut d = onshape_plate(2.0);
+    d["sheet_metal_rules"][0]["bend"]["relief"]["width"] = json!({"kind":"literal","value":3.0});
+    assert!(onshape_wall(&d).unwrap_err().contains("bend relief"));
+}
+
+fn input_edge(id: &str, y: f64) -> Value {
+    json!({"edge":id,"curve_kind":"line",
+        "start":{"x":10.0,"y":y,"z":2.0},"end":{"x":0.0,"y":y,"z":2.0},
+        "interior":{"x":5.0,"y":y,"z":2.0},"tangent":{"x":-1.0,"y":0.0,"z":0.0}})
+}
+
+#[test]
+fn an_onshape_edge_pick_is_the_input_edge_its_witness_lies_on() {
+    let state = json!({"edge_geometry":[input_edge("near", 0.0), input_edge("far", 10.0)]});
+    let members = [json!("near"), json!("far")];
+    let sample = input_edge("far", 10.0);
+    let pick = json!({"target":{"kind":"native","value":{}},"witness":{
+        "point":sample["interior"],"direction":sample["tangent"],
+        "endpoints":[sample["end"], sample["start"]],"curves":[]}});
+    assert_eq!(
+        super::super::ops::witnessed_edge(&pick, &state, &members),
+        Ok("far")
+    );
+    let twice = json!({"edge_geometry":[input_edge("near", 10.0), sample]});
+    assert!(super::super::ops::witnessed_edge(&pick, &twice, &members).is_err());
+    assert!(super::super::ops::witnessed_edge(&json!({}), &state, &members).is_err());
+}
+
+#[test]
+fn only_the_sheet_replay_diagnostic_refuses_no_step() {
+    let replay = super::super::replay_only_diagnostic;
+    assert!(replay(
+        "sheet-metal stored geometry replay is unresolved; design controls are projected separately; kept the final STEP geometry; subject: Wall"
+    ));
+    assert!(!replay(
+        "loft: stored geometry replay is unresolved; design sections are projected separately; subject: Loft"
+    ));
 }

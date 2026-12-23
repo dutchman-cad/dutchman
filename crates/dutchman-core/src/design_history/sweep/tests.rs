@@ -350,3 +350,34 @@ fn a_path_across_sketches_keeps_each_curve_with_its_sketch() {
         .unwrap_err()
         .contains("not available at input"));
 }
+
+#[test]
+fn a_sweep_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
+    let mut doc = document();
+    doc["design"]["features"][1] = json!({"id":"sk","definition":{"operation":{"kind":"sketch"}}});
+    doc["design"]["containers"] = json!([{"kind":"ordered","value":{"id":"t","kind":"timeline",
+        "members":[{"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}]);
+    doc["design"].as_object_mut().unwrap().remove("evaluations");
+    let operation = &mut doc["design"]["features"][0]["definition"]["operation"]["value"];
+    operation["section"] = json!({"kind":"generated","shape":{"kind":"circle","value":{}}});
+    operation["output"]["boolean"] = json!({"kind":"apply","op":{"kind":"join"},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    let design = &doc["design"];
+    let (row, _) = super::project(
+        &design["features"][0]["definition"]["operation"]["value"],
+        "sw",
+        &Plan::new(design).unwrap(),
+        &Sketches::new(design),
+        &super::super::parameters::Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["shape"]["op"], "new_body");
+}
+
+#[test]
+fn recorded_dependencies_are_no_sweep_option() {
+    let ids = json!({"onshape:dependency_feature_ids":{"kind":"list","value":[]},
+        "onshape:dependency_operation_ids":{"kind":"list","value":[]}});
+    assert!(native_options(&json!({"native_options":{},"source_settings":ids})).is_ok());
+    assert!(native_options(&json!({"native_options":ids,"source_settings":{}})).is_err());
+}

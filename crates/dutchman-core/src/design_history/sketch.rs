@@ -377,6 +377,11 @@ impl<'a> Sketches<'a> {
                     return Err("a boundary curve has no solved geometry".into());
                 }
                 if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
+                    // Only points or helpers are left: no loop was asked for by number,
+                    // so say what the sketch lacks.
+                    if filtered.as_array().is_some_and(Vec::is_empty) {
+                        return Err("its sketch has no curve that can bound a profile".into());
+                    }
                     // Before point filtering, whole-sketch picks reached the writer
                     // unchanged. That stays right for a divided outline and for
                     // separate rings, whose whole area the sketch shows.
@@ -387,6 +392,21 @@ impl<'a> Sketches<'a> {
                                 .is_ok() =>
                         {
                             continue;
+                        }
+                        // Outlines side by side may each have holes. An outline inside
+                        // another one is nesting that the whole sketch does not settle.
+                        Ok(Loops::Regions(regions)) => {
+                            let outlines = json!(regions
+                                .iter()
+                                .flat_map(|(outer, _)| outer.as_array().into_iter().flatten())
+                                .map(|edge| json!({"entity": edge.get("entity")}))
+                                .collect::<Vec<_>>());
+                            if !matches!(
+                                self.prove_curve_boundary(sketch, &outlines),
+                                Ok(Loops::Several(_))
+                            ) {
+                                return Err("its sketch has loops nested inside holes; this is not supported yet".into());
+                            }
                         }
                         Ok(_) => {}
                         Err(reason) => {
@@ -794,6 +814,11 @@ impl<'a> Sketches<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the design holds a sketch with this id.
+    pub(super) fn stated(&self, sketch: &str) -> bool {
+        self.sketches.contains_key(sketch)
     }
 
     /// The name the design gives a sketch.
@@ -3313,6 +3338,69 @@ mod curve_kind_audit_tests {
 mod native_helper_tests {
     use super::*;
 
+    fn pick(entities: Vec<Value>, target: Value) -> Result<Value, String> {
+        let id = super::super::tests::sketch_id(1);
+        let design = json!({"sketches":[{"id":id,"loops":[]}],"sketch_entities":entities});
+        Sketches::new(&design).profile_selection(
+            &json!({"picks":{"kind":"named","value":[{"target":target}]}}),
+            &id,
+        )
+    }
+
+    /// A square with one point on its first corner, so the whole-sketch pick is filtered.
+    fn square_and_point() -> Vec<Value> {
+        let (_, mut entities) = super::super::tests::square_sketch(1, 1);
+        let mut point = entities[0].clone();
+        point["id"] = json!("point");
+        point["construction"] = Value::Null;
+        point["definition"] =
+            json!({"kind":"free","value":{"kind":"point","value":{"u":0.,"v":0.}}});
+        entities.push(point);
+        entities
+    }
+
+    #[test]
+    fn a_sketch_of_construction_curves_and_points_says_it_has_no_bounding_curve() {
+        let mut entities = square_and_point();
+        for entity in entities.iter_mut().take(3) {
+            entity["construction"] = json!(true);
+        }
+        entities[3]["construction"] = json!(true);
+        entities[3]["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"},"solved":null}});
+        let whole = json!({"kind":"sketch","value":super::super::tests::sketch_id(1)});
+        assert_eq!(
+            pick(entities, whole).unwrap_err(),
+            "its sketch has no curve that can bound a profile"
+        );
+    }
+
+    #[test]
+    fn a_loop_the_sketch_lacks_is_refused() {
+        let region = json!({"kind":"sketch_loop_region","value":{
+            "sketch":super::super::tests::sketch_id(1),"outer":1,"holes":[]}});
+        assert_eq!(
+            pick(square_and_point(), region).unwrap_err(),
+            "it selects a sketch profile that does not exist"
+        );
+    }
+
+    #[test]
+    fn an_outline_whose_sides_cross_is_refused() {
+        let mut entities = square_and_point();
+        for (entity, (start, end)) in entities.iter_mut().zip([
+            ([0., 0.], [10., 10.]),
+            ([10., 10.], [10., 0.]),
+            ([10., 0.], [0., 10.]),
+            ([0., 10.], [0., 0.]),
+        ]) {
+            entity["definition"]["value"]["value"] = json!({
+                "start":{"u":start[0],"v":start[1]},"end":{"u":end[0],"v":end[1]}});
+        }
+        let whole = json!({"kind":"sketch","value":super::super::tests::sketch_id(1)});
+        assert!(pick(entities, whole).is_err());
+    }
+
     fn selected(mut entities: Vec<Value>, form: &str) -> Result<Value, String> {
         entities.push(
             json!({"id":"helper", "sketch":super::super::tests::sketch_id(1),
@@ -3460,7 +3548,14 @@ mod native_helper_tests {
             (doubled_side, "doubled side"),
             (open, "missing side"),
         ] {
-            assert!(selected(outline, "creo:point").is_err(), "{name}");
+            let refused = selected(outline, "creo:point");
+            assert!(refused.is_err(), "{name}");
+            if name == "nested rings" {
+                assert_eq!(
+                    refused.unwrap_err(),
+                    "its sketch has loops nested inside holes; this is not supported yet"
+                );
+            }
         }
         // A divided box beside a plain one: both are whole.
         let mut kept = [box_of("a", 0., 10.), box_of("b", 20., 30.)].concat();

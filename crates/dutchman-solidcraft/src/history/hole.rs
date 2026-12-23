@@ -1567,6 +1567,8 @@ struct PlanarFace {
     u: V3,
     v: V3,
     corners: Vec<V3>,
+    /// The exact outline, when the source states it. `corners` then only approximates arcs.
+    edges: Option<Vec<super::face_profile::Edge>>,
     entry: Option<super::face_profile::EntryFace>,
 }
 
@@ -1578,6 +1580,15 @@ impl PlanarFace {
         if self.corners.is_empty() {
             // A stated plane whose boundary the input does not carry: any point on it.
             return true;
+        }
+        if let Some(edges) = &self.edges {
+            return super::face_profile::outline_contains(
+                edges,
+                &self.corners,
+                self.u,
+                self.v,
+                point,
+            );
         }
         let flat = |p: V3| [dot(p, self.u), dot(p, self.v)];
         let polygon: Vec<[f64; 2]> = self.corners.iter().map(|p| flat(*p)).collect();
@@ -1673,6 +1684,7 @@ fn start_face(
                 u,
                 v,
                 corners: Vec::new(),
+                edges: None,
                 entry: None,
             })
         }
@@ -1688,6 +1700,7 @@ fn replayed(entry: super::face_profile::EntryFace) -> PlanarFace {
         u: [0.0; 3],
         v: [0.0; 3],
         corners: Vec::new(),
+        edges: None,
         entry: Some(entry),
     }
 }
@@ -1715,6 +1728,7 @@ fn earlier_face(
                 u,
                 v,
                 corners,
+                edges: None,
                 entry: None,
             },
             ctx,
@@ -1782,51 +1796,40 @@ fn earlier_face(
         .and_then(Value::as_array)
         .filter(|rows| rows.len() <= 4096)
         .ok_or("its face's polygonal boundary is not resolved")?;
-    let mut corners = Vec::new();
+    let mut edges = Vec::new();
+    let mut straight_corners = Vec::new();
     for id in coedges {
         let coedge = id
             .as_str()
             .and_then(|id| ctx.row("coedges", id))
             .ok_or("its face's boundary is missing")?;
-        let edge = coedge
+        let row = coedge
             .get("edge")
             .and_then(Value::as_str)
             .and_then(|id| ctx.row("edges", id))
             .ok_or("its face's edge is missing")?;
-        // A curved edge's endpoints do not describe the boundary polygon.
-        let curve = edge
-            .pointer("/carrier/curve")
-            .and_then(Value::as_str)
-            .and_then(|id| ctx.row("curves", id));
-        if curve
-            .and_then(|row| row.pointer("/geometry/value/kind"))
-            .and_then(Value::as_str)
-            != Some("line")
-        {
-            return Err(
-                "a hole referring to a face with curved edges is not mapped yet".to_owned(),
-            );
+        let edge = super::face_profile::resolved_edge(row, ctx)?;
+        if let super::face_profile::Edge::Line { start, end } = &edge {
+            let reversed = coedge.get("sense").and_then(Value::as_str) == Some("reversed");
+            straight_corners.push(if reversed { *end } else { *start });
         }
-        let reversed = coedge.get("sense").and_then(Value::as_str) == Some("reversed");
-        let vertex = edge
-            .get("ends")
-            .and_then(|ends| ends.get(if reversed { "end" } else { "start" }))
-            .and_then(Value::as_str)
-            .and_then(|id| ctx.row("vertices", id))
-            .ok_or("its face's vertex is missing")?;
-        let point = vertex
-            .get("point")
-            .and_then(Value::as_str)
-            .and_then(|id| ctx.row("points", id))
-            .and_then(|row| v3(row.get("position")))
-            .ok_or("its face's point is missing")?;
-        if dot(sub(point, origin), normal).abs() > 1e-7 {
-            return Err("its face's boundary is not on its plane".to_owned());
-        }
-        corners.push(point);
+        edges.push(edge);
     }
-    if corners.len() < 3 {
-        return Err("its face has no polygonal boundary".to_owned());
+    // Preserve the polygon path's chosen plane point and serialized placement.
+    let corners = if straight_corners.len() == edges.len() {
+        if straight_corners.len() < 3 {
+            return Err("its face has no polygonal boundary".to_owned());
+        }
+        straight_corners
+    } else {
+        super::face_profile::circular_boundary_supported(ctx)?;
+        super::face_profile::outline_points(&edges, normal, u, v)?
+    };
+    if corners
+        .iter()
+        .any(|p| dot(sub(*p, origin), normal).abs() > 1e-7)
+    {
+        return Err("its face's boundary is not on its plane".to_owned());
     }
     let (mut planar, _) = interior(
         feature,
@@ -1836,6 +1839,7 @@ fn earlier_face(
             u,
             v,
             corners,
+            edges: Some(edges),
             entry: None,
         },
         ctx,
@@ -1854,39 +1858,49 @@ fn interior(
     mut planar: PlanarFace,
     ctx: &Context,
 ) -> Result<(PlanarFace, V3), String> {
-    let outer = &planar.corners;
-    // As in faces.rs, choose the centroid of a nondegenerate corner triangle
-    // inside the earlier cap's filled outline.
-    let point = (0..outer.len())
-        .find_map(|i| {
-            let a = *outer.get((i + outer.len() - 1) % outer.len())?;
-            let b = *outer.get(i)?;
-            let c = *outer.get((i + 1) % outer.len())?;
-            let centre = [
-                (a[0] + b[0] + c[0]) / 3.0,
-                (a[1] + b[1] + c[1]) / 3.0,
-                (a[2] + b[2] + c[2]) / 3.0,
-            ];
-            let ab = sub(b, a);
-            let ac = sub(c, a);
-            let area = [
-                ab[1] * ac[2] - ab[2] * ac[1],
-                ab[2] * ac[0] - ab[0] * ac[2],
-                ab[0] * ac[1] - ab[1] * ac[0],
-            ];
-            (dot(area, area) > 1e-18 && planar.contains(centre)).then_some(centre)
-        })
-        .ok_or("its face has no resolved interior point")?;
+    let curved = planar
+        .edges
+        .as_deref()
+        .filter(|edges| super::face_profile::is_curved(edges));
+    let point = if let Some(edges) = curved {
+        // Triangles of neighboring arc samples hug the rim; take a point clear of it.
+        super::face_profile::outline_interior(edges, planar.normal)?
+    } else {
+        // As in faces.rs, choose the centroid of a nondegenerate corner triangle
+        // inside the earlier cap's filled outline.
+        let outer = &planar.corners;
+        (0..outer.len())
+            .find_map(|i| {
+                let a = *outer.get((i + outer.len() - 1) % outer.len())?;
+                let b = *outer.get(i)?;
+                let c = *outer.get((i + 1) % outer.len())?;
+                let centre = [
+                    (a[0] + b[0] + c[0]) / 3.0,
+                    (a[1] + b[1] + c[1]) / 3.0,
+                    (a[2] + b[2] + c[2]) / 3.0,
+                ];
+                let ab = sub(b, a);
+                let ac = sub(c, a);
+                let area = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                (dot(area, area) > 1e-18 && planar.contains(centre)).then_some(centre)
+            })
+            .ok_or("its face has no resolved interior point")?
+    };
     planar.point = point;
     let outward = earlier_cap(feature, &planar, ctx)
         .ok_or("its face is not proven to exist before the hole")?;
     Ok((planar, outward))
 }
 
-/// A deliberately narrow proof: one polygonal profile, extruded as a new body,
-/// with no intervening solid operation. Matching the cap's entire outer boundary
+/// A deliberately narrow proof: one line/circular profile, extruded as a new body,
+/// with no intervening solid operation. Matching the cap's ordered outer edges
 /// rules out a blind bottom or shoulder introduced by this hole or a later cut.
 fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> {
+    use super::face_profile::{same_outline, Edge};
     let previous = ctx
         .arena("features")
         .iter()
@@ -1895,6 +1909,10 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
                 .and_then(Value::as_str)
                 .is_some_and(|id| ctx.feature_names.contains_key(id))
                 && super::operation_kind(row) != Some("sketch")
+                // Proven holes only remove material from the same bounded body;
+                // they cannot reverse the original extrusion's inward side.
+                && !(super::operation_kind(row) == Some("hole")
+                    && super::operation(row).get("prove_design_entry").and_then(Value::as_bool) == Some(true))
                 && row.get("ordinal").and_then(Value::as_u64)
                     < feature.get("ordinal").and_then(Value::as_u64)
         })
@@ -1992,7 +2010,8 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
         }
     }
     let outer = &face.corners;
-    if uses.len() != outer.len() || dot(face.normal, sketch.normal).abs() < 1.0 - 1e-9 {
+    let count = face.edges.as_ref().map_or(outer.len(), Vec::len);
+    if uses.len() != count || dot(face.normal, sketch.normal).abs() < 1.0 - 1e-9 {
         return None;
     }
     let unique: BTreeSet<_> = uses
@@ -2003,41 +2022,74 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
         return None;
     }
     let direction = extrusion_sign(op, sketch.normal)?;
-    [0.0, direction * length].into_iter().find_map(|height| {
-        let mut matched = BTreeSet::new();
-        let all = uses.iter().all(|entry| {
-            let Some(curve) = entry
-                .get("entity")
-                .and_then(Value::as_str)
-                .and_then(|id| sketch.curve(id))
-            else {
-                return false;
-            };
-            if curve.kind != "line" {
-                return false;
-            }
-            let Some((_, start)) = curve.start.and_then(|i| sketch.points.get(i)) else {
-                return false;
-            };
-            let Some((_, end)) = curve.end.and_then(|i| sketch.points.get(i)) else {
-                return false;
-            };
-            let start = add(sketch.world(*start), sketch.normal, height);
-            let end = add(sketch.world(*end), sketch.normal, height);
-            let close = |a: V3, b: V3| dot(sub(a, b), sub(a, b)) < 1e-16;
-            outer.iter().enumerate().any(|(i, a)| {
-                outer.get((i + 1) % outer.len()).is_some_and(|b| {
-                    ((close(start, *a) && close(end, *b)) || (close(start, *b) && close(end, *a)))
-                        && matched.insert(i)
-                })
-            })
-        });
-        // The cap at the start faces back against the extrusion, the one at the end ahead.
-        all.then(|| {
+    let mut caps = [0.0, direction * length].into_iter().filter_map(|height| {
+        let lift = |p: [f64; 2]| add(sketch.world(p), sketch.normal, height);
+        let mut boundary = Vec::new();
+        for entry in uses {
+            let id = entry.get("entity")?.as_str()?;
+            boundary.push(sketch_edge(id, sketch, lift, ctx)?);
+        }
+        let polygon: Vec<Edge>;
+        let expected = if let Some(edges) = &face.edges {
+            edges
+        } else {
+            polygon = outer
+                .iter()
+                .zip(outer.iter().cycle().skip(1))
+                .map(|(&start, &end)| Edge::Line { start, end })
+                .collect();
+            &polygon
+        };
+        same_outline(expected, &boundary).then(|| {
             let along = if height == 0.0 { -direction } else { direction };
             sketch.normal.map(|c| c * along)
         })
-    })
+    });
+    let cap = caps.next()?;
+    caps.next().is_none().then_some(cap)
+}
+
+/// One line, arc or circle of a sketch, placed in space by `lift`.
+fn sketch_edge(
+    id: &str,
+    sketch: &Mapped,
+    lift: impl Fn([f64; 2]) -> V3,
+    ctx: &Context,
+) -> Option<super::face_profile::Edge> {
+    use super::face_profile::Edge;
+    let curve = sketch.curve(id)?;
+    if curve.kind == "line" {
+        let point = |index: usize| sketch.points.get(index).map(|(_, p)| lift(*p));
+        let (start, end) = (point(curve.start?)?, point(curve.end?)?);
+        return Some(Edge::Line { start, end });
+    }
+    let geometry = ctx.row("sketch_entities", id)?.get("geometry")?;
+    let c = super::sketch::p2(geometry.get("center"))?;
+    let radius = number(geometry.get("radius"))?;
+    let at = |angle: f64| lift([c[0] + radius * angle.cos(), c[1] + radius * angle.sin()]);
+    match curve.kind {
+        "circle" => Some(Edge::Circle {
+            start: at(0.0),
+            mid: at(std::f64::consts::PI),
+            center: lift(c),
+            radius,
+            axis: sketch.normal,
+        }),
+        "arc" => {
+            // The angles keep their signed sweep, so their mean is on the arc's own side.
+            let a = number(geometry.get("start_angle"))?;
+            let b = number(geometry.get("end_angle"))?;
+            Some(Edge::Arc {
+                start: at(a),
+                mid: at((a + b) / 2.0),
+                end: at(b),
+                center: lift(c),
+                radius,
+                axis: sketch.normal.map(|n| n * (b - a).signum()),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Resolve the same perpendicular explicit directions the extrusion mapper accepts.
@@ -2202,7 +2254,12 @@ fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<Plana
         if entity.get("construction").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        let curve = base.curve(entity.get("id")?.as_str()?)?;
+        let entity_id = entity.get("id")?.as_str()?;
+        // Isolated sketch points locate geometry but do not bound an extrusion.
+        if matches!(base.shapes.get(entity_id), Some(Shape::Point(_))) {
+            continue;
+        }
+        let curve = base.curve(entity_id)?;
         if curve.kind != "line" {
             return None;
         }
@@ -2232,6 +2289,7 @@ fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<Plana
         u: sketch.x_dir,
         v: sketch.y_dir,
         corners,
+        edges: None,
         entry: None,
     };
     face.normal = earlier_cap(feature, &face, ctx)?;
@@ -2592,6 +2650,148 @@ mod tests {
         )
     }
 
+    /// A new body extruded 10 mm (or `length`) from the whole sketch `s`.
+    fn extruded(length: f64, profiles: &Value, entities: &Value) -> Value {
+        json!({"features": [{"id": "base", "ordinal": 0, "definition": {"kind": "operation",
+            "value": {"kind": "extrude", "value": {"op": "new_body",
+                "profile": {"kind": "sketch", "value": "s"},
+                "extent": {"kind": "one_sided", "side": {"termination": {
+                    "kind": "blind", "length": length}}}}}}}],
+            "sketches": [{"id": "s", "profiles": profiles}], "sketch_entities": entities})
+    }
+
+    fn flat_face(edges: Vec<super::super::face_profile::Edge>, corners: Vec<V3>) -> PlanarFace {
+        PlanarFace {
+            point: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            u: [1.0, 0.0, 0.0],
+            v: [0.0, 1.0, 0.0],
+            corners,
+            edges: Some(edges),
+            entry: None,
+        }
+    }
+
+    #[test]
+    fn rounded_rectangle_face_matches_the_extruded_arc_profile() {
+        use super::super::face_profile::{outline_points, Edge};
+        use super::super::sketch::Curve;
+        use std::f64::consts::FRAC_PI_2;
+        let mut entities = Vec::new();
+        let mut uses = Vec::new();
+        let mut boundary = Vec::new();
+        let mut mapped = sketch();
+        mapped.origin = [0.0; 3];
+        mapped.points.clear();
+        mapped.shapes.clear();
+        for index in 0..8 {
+            let angle = f64::from(index / 2) * FRAC_PI_2;
+            let (sin, cos) = angle.sin_cos();
+            let rotate = |x: f64, y: f64| [x * cos - y * sin, x * sin + y * cos];
+            let world = |p: [f64; 2]| [p[0], p[1], 10.0];
+            let arc = index % 2 == 1;
+            let (start, end) = if arc {
+                (rotate(2.0, 1.0), rotate(1.0, 2.0))
+            } else {
+                (rotate(2.0, -1.0), rotate(2.0, 1.0))
+            };
+            let center = rotate(1.0, 1.0);
+            let id = format!("edge{index}");
+            let first = mapped.points.len();
+            for (n, p) in [start, end, center].into_iter().enumerate() {
+                mapped.points.push((format!("p{}", first + n), p));
+            }
+            let geometry = if arc {
+                json!({"kind": "arc", "center": {"u": center[0], "v": center[1]},
+                    "radius": 1.0, "start_angle": angle, "end_angle": angle + FRAC_PI_2})
+            } else {
+                json!({"kind": "line"})
+            };
+            entities.push(json!({"id": id, "sketch": "s", "geometry": geometry}));
+            uses.push(json!({"entity": id}));
+            let curve = Curve {
+                pieces: Vec::new(),
+                index: entities.len() - 1,
+                id: format!("c{index}"),
+                kind: if arc { "arc" } else { "line" },
+                start: Some(first),
+                end: Some(first + 1),
+                center: arc.then_some(first + 2),
+            };
+            mapped.shapes.insert(id, Shape::Curve(curve));
+            let (start, end) = (world(start), world(end));
+            let middle = 1.0 + 0.5_f64.sqrt();
+            boundary.push(if arc {
+                Edge::Arc {
+                    start,
+                    mid: world(rotate(middle, middle)),
+                    end,
+                    center: world(center),
+                    radius: 1.0,
+                    axis: [0.0, 0.0, 1.0],
+                }
+            } else {
+                Edge::Line { start, end }
+            });
+        }
+        let model = extruded(10.0, &json!([uses]), &json!(entities));
+        let mut ctx = Context::testing(&model);
+        ctx.sketches.insert("s".to_owned(), mapped);
+        ctx.feature_names
+            .insert("base".to_owned(), "Base".to_owned());
+        let (normal, u, v) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let corners = outline_points(&boundary, normal, u, v).unwrap();
+        let face = flat_face(boundary, corners);
+        let (face, outward) = interior(&json!({"ordinal": 1}), face, &ctx).unwrap();
+        assert_eq!(outward, normal);
+        assert!(face.contains([0.0, 0.0, 10.0]));
+    }
+
+    #[test]
+    fn circular_caps_match_uniquely_without_corners() {
+        use super::super::face_profile::Edge;
+        use super::super::sketch::Curve;
+        let rim = json!([{"id": "rim", "sketch": "s", "geometry": {"kind": "circle",
+            "center": {"u": 0.0, "v": 0.0}, "radius": 5.0}}]);
+        let once = json!([[{"entity": "rim"}]]);
+        let twice = json!([[{"entity": "rim"}], [{"entity": "rim"}]]);
+        // With no length both ends are the same face, so neither one is proven.
+        for (length, profiles, proven) in [
+            (0.0, &once, false),
+            (10.0, &once, true),
+            (10.0, &twice, false),
+        ] {
+            let model = extruded(length, profiles, &rim);
+            let mut ctx = Context::testing(&model);
+            ctx.feature_names
+                .insert("base".to_owned(), "Base".to_owned());
+            let mut mapped = sketch();
+            mapped.origin = [0.0; 3];
+            mapped.shapes.clear();
+            let curve = Curve {
+                pieces: Vec::new(),
+                index: 0,
+                id: "c0".to_owned(),
+                kind: "circle",
+                start: None,
+                end: None,
+                center: None,
+            };
+            mapped.shapes.insert("rim".to_owned(), Shape::Curve(curve));
+            ctx.sketches.insert("s".to_owned(), mapped);
+            let circle = Edge::Circle {
+                start: [5.0, 0.0, length],
+                mid: [-5.0, 0.0, length],
+                center: [0.0, 0.0, length],
+                radius: 5.0,
+                axis: [0.0, 0.0, 1.0],
+            };
+            let face = flat_face(vec![circle], Vec::new());
+            let cap = earlier_cap(&json!({"ordinal": 1}), &face, &ctx);
+            assert_eq!(cap.is_some(), proven, "{length} {profiles}");
+        }
+    }
+
     fn mapped_for(version: &str, definition: &Value) -> Result<Value, String> {
         let model = json!({});
         let mut ctx = Context::testing(&model);
@@ -2706,6 +2906,7 @@ mod tests {
                 u: [1.0, 0.0, 0.0],
                 v: [0.0, 1.0, 0.0],
                 entry: None,
+                edges: None,
                 corners: vec![
                     [0.0, 0.0, 10.0],
                     [10.0, 0.0, 10.0],

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use cadmpeg_core::decode::{
     Companions, DecodeArena, DecodeContext, DecodeDemand, DecodeDepth, DecodePolicy,
-    ResourceLimits, View,
+    ResourceDimension, ResourceFailure, ResourceLimits, View,
 };
 use cadmpeg_core::CodecError;
 use cadmpeg_ir::codec::{Codec, ContentDigest, DecodeFailure, DecodeOptions, DecodeResult};
@@ -140,14 +140,74 @@ pub(crate) fn detect_part(path: &Path) -> Option<Format> {
 
 /// cadmpeg's desktop ceilings. With the default strictness, which refuses nothing, a successful
 /// decode keeps going past a loss and reports it, rather than refusing the whole file. The input
-/// cap is Dutchman's own.
+/// cap is Dutchman's own, and the retained-memory ceiling follows free memory
+/// (see [`retained_budget`]).
 pub(crate) fn policy() -> DecodePolicy {
     DecodePolicy {
         limits: ResourceLimits {
             max_input_bytes: MAX_INPUT_BYTES,
+            max_retained_bytes: retained_budget(crate::available_memory()),
             ..ResourceLimits::desktop()
         },
     }
+}
+
+/// The least the decoder may retain for one file: cadmpeg's own desktop ceiling.
+const RETAINED_FLOOR: u64 = ResourceLimits::desktop().max_retained_bytes;
+
+/// The most the decoder may retain for one file, however much memory is free.
+const RETAINED_CAP: u64 = 32 << 30;
+
+/// The memory the decoder may retain for one file: half of what is free, from
+/// [`RETAINED_FLOOR`] to [`RETAINED_CAP`]. The floor when free memory is unknown.
+fn retained_budget(available: Option<u64>) -> u64 {
+    available.map_or(RETAINED_FLOOR, |bytes| {
+        (bytes / 2).clamp(RETAINED_FLOOR, RETAINED_CAP)
+    })
+}
+
+/// Why a conversion stopped at the decoder's retained-memory limit, and what to do about it.
+fn retained_stop_message(
+    format: Format,
+    limit: u64,
+    used: u64,
+    allocation_failed: bool,
+    available: Option<u64>,
+) -> String {
+    let gib = |bytes: u64| format!("{:.1} GiB", bytes as f64 / f64::from(1_u32 << 30));
+    let free = available.map_or_else(
+        || "the amount of free memory is unknown".to_owned(),
+        |bytes| format!("this computer had {} of memory free", gib(bytes)),
+    );
+    let what = if allocation_failed {
+        format!(
+            "the computer ran out of memory while the design was being read, with {} held for it; {free}",
+            gib(used)
+        )
+    } else {
+        format!(
+            "this design is too large to read within the decoder's memory limit: it reached {} of the {} allowed; {free}",
+            gib(used),
+            gib(limit)
+        )
+    };
+    let raise = if allocation_failed {
+        "Close other programs, or convert it on a computer with more memory."
+    } else if !(RETAINED_FLOOR..RETAINED_CAP).contains(&limit) {
+        "More free memory will not raise this limit."
+    } else {
+        "The limit is half of free memory (from 4 GiB up to 32 GiB). Closing other programs or using a computer with more memory can raise it."
+    };
+    let smaller = match format {
+        Format::FusionMultiDocument => {
+            "You can also export the designs in the .f3z from Fusion as separate .f3d files and convert each one."
+        }
+        Format::FusionArchive => {
+            "You can also export the design's components from Fusion as separate .f3d files and convert each one."
+        }
+        _ => "You can also export the design in smaller pieces and convert each one.",
+    };
+    format!("{what}. {raise} {smaller}")
 }
 
 /// Keep the upstream diagnostic as detail after the recovery advice.
@@ -799,18 +859,32 @@ fn decode_onshape(
     );
     let reason = match routed {
         Ok(model) => {
-            // Partial rollback boundaries cannot establish historical producer identity.
-            // Keep the established reader until the codec can state that evidence.
-            let incomplete = report.losses().iter().any(|loss| {
-                matches!(
-                    loss.code.as_deref(),
-                    Some("onshape/history.evaluation-boundary-partial")
-                        | Some("onshape/history.not-supported")
-                )
-            });
-            if !incomplete {
+            // cadmpeg keeps an assembly's subassemblies nested. The in-tree reader does not, so
+            // an assembly goes there only when its rollback evidence is incomplete.
+            let reason = if crate::onshape::is_assembly(bytes) {
+                report
+                    .losses()
+                    .iter()
+                    .any(|loss| {
+                        matches!(
+                            loss.code.as_deref(),
+                            Some("onshape/history.evaluation-boundary-partial")
+                                | Some("onshape/history.not-supported")
+                        )
+                    })
+                    .then(|| "does not state complete rollback evidence".to_owned())
+            } else {
+                // Some options are left out of cadmpeg's history without refusing their step.
+                let arena = DecodeArena::new();
+                let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy)
+                    .map_err(onshape_failure)?;
+                let dropped = crate::onshape::option_dropped_by_codec(&ctx, bytes);
+                ctx.finish_session().map_err(onshape_failure)?;
+                dropped?.map(|option| format!("leaves out the option {option}"))
+            };
+            let Some(reason) = reason else {
                 return Ok(model);
-            }
+            };
             // The file states no rollback position: that holds whichever reader is used. The
             // codec's other history findings are about its own reading, which is not used here.
             let history_losses: Vec<_> = report
@@ -824,7 +898,7 @@ fn decode_onshape(
                 Stage::Decode,
                 Severity::Info,
                 "history",
-                "cadmpeg's history does not state complete rollback evidence; the Part Studio history is read by Dutchman's own Onshape reader instead",
+                format!("cadmpeg's history {reason}; the Part Studio history is read by Dutchman's own Onshape reader instead"),
             );
             let mut fallback = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
             for loss in history_losses {
@@ -1056,6 +1130,8 @@ fn decode_native(
         Some(companions) => decode_with_companions(codec, bytes, &options, companions),
         None => codec.decode(&mut Cursor::new(bytes), &options),
     };
+    // Measured before the read, as the limit was: what it holds would count against it later.
+    let available = crate::available_memory();
     let members = progress.and_then(|p| p.members.clone()).map(|sink| {
         std::rc::Rc::new(Members {
             phase: std::cell::RefCell::new(Some(Phase::new(
@@ -1100,16 +1176,25 @@ fn decode_native(
             *_refusal = Some(reason.clone());
         }
     }
-    let decoded = decoded.map_err(|err| {
-        if depth == DecodeDepth::Design
-            && matches!(&err, DecodeFailure::Codec(CodecError::ResourceLimit(_)))
+    let decoded = decoded.map_err(|err| match &err {
+        DecodeFailure::Codec(CodecError::ResourceLimit(resource))
+            if planning.is_none() && resource.dimension == ResourceDimension::RetainedBytes =>
         {
-            Error::MemoryBudget(format!("planning decoder resource limit reached: {err}"))
-        } else {
-            decode_failure(format, err)
+            Error::MemoryBudget(retained_stop_message(
+                format,
+                resource.limit,
+                resource.used,
+                resource.reason == ResourceFailure::AllocationFailed,
+                available,
+            ))
         }
+        DecodeFailure::Codec(CodecError::ResourceLimit(_)) if depth == DecodeDepth::Design => {
+            Error::MemoryBudget(format!("planning decoder resource limit reached: {err}"))
+        }
+        _ => decode_failure(format, err),
     })?;
     let (mut ir, decode_report, fidelity) = decoded.into_parts();
+    crate::design_history::omitted::record(&mut ir, &decode_report.losses);
     if let Some(planning) = planning {
         planning.check_features(ir.design.features.len())?;
     }
@@ -1208,6 +1293,9 @@ fn decode_native(
         note.code.to_string().rsplit('/').next() != Some("body.construction")
             || !retained.contains(&note.message)
     }));
+    if format == Format::OnshapeBundle {
+        preserve_onshape_refusals(&mut ir, report)?;
+    }
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
@@ -2313,6 +2401,20 @@ fn stored_state(
         .ok()
 }
 
+fn omits_bodies(
+    ir: &cadmpeg_ir::CadIr,
+    configuration: &cadmpeg_ir::design::ids::ConfigurationId,
+    state: &cadmpeg_ir::design::edit::state_view::ResolvedState,
+) -> bool {
+    let omitted = crate::design_history::omitted::OmittedBodies::of(ir);
+    ir.design.evaluations.iter().any(|evaluation| {
+        evaluation.configuration.as_ref() == Some(configuration)
+            && evaluation.content.is_some()
+            && matches!(evaluation.of, cadmpeg_ir::design::refs::Evaluated::State(_))
+            && omitted.hides(evaluation.scope.as_str(), state.records())
+    })
+}
+
 /// The configurations of the part by name, each with the document as that configuration holds
 /// it. The current geometry is the active configuration's state, so that one is the document
 /// itself; another configuration's bodies are the state the design stores for it. A name that
@@ -2342,8 +2444,9 @@ pub(crate) fn retain_configuration_geometry(
             None
         } else {
             match stored_state(ir, &configuration.id) {
-                Some(state) => Some(state),
-                None => continue,
+                // A state that leaves bodies out is not the configuration's membership.
+                Some(state) if !omits_bodies(ir, &configuration.id, &state) => Some(state),
+                _ => continue,
             }
         };
         let snapshot = base.get_or_insert_with(|| {
@@ -2358,7 +2461,17 @@ pub(crate) fn retain_configuration_geometry(
             });
             snapshot
         });
-        let mut snapshot = snapshot.clone();
+        let mut snapshot = if state.is_some() {
+            // This private template is restored before the next configuration. Clone the
+            // complete CadIr so new fields are preserved, but do not copy the current
+            // geometry only to discard it for the stored state below.
+            let geometry = std::mem::take(&mut snapshot.geometry);
+            let copy = snapshot.clone();
+            snapshot.geometry = geometry;
+            copy
+        } else {
+            snapshot.clone()
+        };
         if let Some(state) = state {
             snapshot.geometry = state.records().clone();
             for definition in &mut snapshot.model.product_definitions {
@@ -2742,6 +2855,24 @@ impl DesignIndex {
                 .flatten()
                 .filter_map(|row| Some((row.get("id")?.as_str()?.to_owned(), row)))
         };
+        // A repeated identity is a fault of the whole document: a finding that names it says
+        // nothing about which record failed.
+        for arena in [
+            "features",
+            "sketches",
+            "sketch_entities",
+            "sketch_constraints",
+            "spatial_sketches",
+            "spatial_sketch_entities",
+            "spatial_sketch_constraints",
+            "parameters",
+            "evaluations",
+        ] {
+            let mut seen = std::collections::BTreeSet::new();
+            if !rows(arena).all(|(id, _)| seen.insert(id)) {
+                return None;
+            }
+        }
         let mut index = Self {
             features: Default::default(),
             references: Vec::new(),
@@ -3579,6 +3710,58 @@ fn refuse_steps(
     Ok(candidate)
 }
 
+/// Preserve codec admission evidence when model-history views are rebuilt later
+/// without the original decode report. The operation and decoded values stay intact.
+fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Result<(), Error> {
+    let mut features = serde_json::to_value(&ir.design.features)
+        .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
+    if let Some(rows) = features.as_array_mut() {
+        for loss in report.losses() {
+            if crate::design_history::replay_only_diagnostic(&loss.detail) {
+                continue;
+            }
+            let refusal = match loss.code.as_deref() {
+                Some("onshape/history.not-supported" | "onshape/history.hole-default-assumed") => Some(loss.detail.clone()),
+                Some("onshape/record.malformed") if loss.detail.starts_with("a feature repeats an earlier feature") =>
+                    Some("its feature identity is ambiguous because the reader found repeated records".to_owned()),
+                _ => None,
+            };
+            let (Some(reason), Some((_, subject))) =
+                (refusal, loss.detail.rsplit_once("; subject: "))
+            else {
+                continue;
+            };
+            for row in rows
+                .iter_mut()
+                .filter(|row| row.get("name").and_then(serde_json::Value::as_str) == Some(subject))
+            {
+                if crate::design_history::restates_note(&loss.detail, row) {
+                    continue;
+                }
+                // A through bore may retain an unresolved thread-depth control.
+                // Its absent bottom angle does not affect the material cut.
+                if loss.code.as_deref() == Some("onshape/history.hole-default-assumed")
+                    && row
+                        .pointer("/definition/operation/value/extent/kind")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("through_all")
+                {
+                    continue;
+                }
+                if let Some(settings) = row
+                    .pointer_mut("/definition/operation/value/source_settings")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    settings.insert("dutchman:projection_refusal".into(), serde_json::json!({"kind":"text","value":{"kind":"literal","value":reason}}));
+                }
+            }
+        }
+    }
+    ir.design.features = serde_json::from_value(features)
+        .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
+    Ok(())
+}
+
 fn validation_diagnostics(
     attributed: &[AttributedValidation<'_>],
     report: &mut Report,
@@ -4260,7 +4443,7 @@ mod tests {
                 }},
                 "unit": [{"symbol":"mm", "power":1}],
                 "definition": {"kind":"expression", "value": {"kind":"neutral", "value": {
-                    "text":"5 mm", "refs":[], "measures":[]
+                    "text":"5[mm]", "refs":[], "measures":[]
                 }}},
                 "value": {"kind":"number", "value":5.0},
                 "native_options": {}, "source_settings": {}
@@ -5936,6 +6119,47 @@ mod tests {
             zip::CompressionMethod::Stored,
         );
         assert!(used(&lone));
+    }
+
+    #[test]
+    fn retained_budget_follows_free_memory_between_floor_and_cap() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(retained_budget(None), 4 * GIB);
+        assert_eq!(retained_budget(Some(0)), 4 * GIB);
+        assert_eq!(retained_budget(Some(8 * GIB)), 4 * GIB);
+        assert_eq!(retained_budget(Some(24 * GIB)), 12 * GIB);
+        assert_eq!(retained_budget(Some(64 * GIB)), 32 * GIB);
+        assert_eq!(retained_budget(Some(u64::MAX)), 32 * GIB);
+    }
+
+    #[test]
+    fn retained_stop_names_the_limit_free_memory_and_next_step() {
+        const GIB: u64 = 1 << 30;
+        let message = retained_stop_message(
+            Format::FusionMultiDocument,
+            6 * GIB,
+            5 * GIB,
+            false,
+            Some(12 * GIB),
+        );
+        assert!(
+            message.contains("5.0 GiB of the 6.0 GiB allowed"),
+            "{message}"
+        );
+        assert!(message.contains("12.0 GiB of memory free"), "{message}");
+        assert!(message.contains("can raise it"), "{message}");
+        assert!(message.contains("separate .f3d files"), "{message}");
+        let capped = retained_stop_message(
+            Format::FusionArchive,
+            32 * GIB,
+            32 * GIB,
+            false,
+            Some(128 * GIB),
+        );
+        assert!(capped.contains("will not raise this limit"), "{capped}");
+        let full = retained_stop_message(Format::FusionArchive, 4 * GIB, GIB, true, None);
+        assert!(full.contains("ran out of memory"), "{full}");
+        assert!(full.contains("free memory is unknown"), "{full}");
     }
 
     #[test]

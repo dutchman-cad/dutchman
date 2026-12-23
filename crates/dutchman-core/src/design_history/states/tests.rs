@@ -160,7 +160,11 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
             && sample["ends_vertices"]["start"] != sample["ends_vertices"]["end"]
     }));
     let view = crate::ir_wire::to_value(&ir).unwrap();
-    assert_eq!(view["model"]["feature_input_topologies"], json!([input]));
+    // What proves a shell's side stays in the plan; the written design does not state it.
+    let mut written = input.clone();
+    let proof = written.as_object_mut().unwrap().remove("shell_complete");
+    assert_eq!(proof, Some(json!(true)));
+    assert_eq!(view["model"]["feature_input_topologies"], json!([written]));
     let again = crate::ir_wire::from_value(view).unwrap();
     assert_eq!(
         input_topology(&again, &feature_id(2)),
@@ -839,6 +843,38 @@ fn datums_do_not_claim_bodies_or_resolve_output_snapshots() {
     assert!(index.named_outputs(&id).is_empty());
     assert!(index.unique_join(&id).is_none());
     assert!(index.resolved.borrow().is_empty());
+}
+
+#[test]
+fn chained_state_keeps_body_replaces_face_and_removes_edge() {
+    let mut changed_face = Value::Null;
+    let mut removed_edge = Value::Null;
+    let ir = history(|earlier, nothing| {
+        let mut delta = nothing.clone();
+        changed_face = earlier["faces"][0].clone();
+        changed_face["loops"] = json!({"kind":"unspecified","loops":[]});
+        delta["faces"] = json!([changed_face]);
+        removed_edge = earlier["edges"][0]["id"].clone();
+        let mut later = state(2, 2, &delta);
+        later["content"]["base"] = json!({"kind":"evaluation","value":"test:design:evaluation#1"});
+        later["content"]["delta"]["removed"] = json!([{"kind":"edge","value":removed_edge}]);
+        vec![state(1, 1, earlier), later]
+    });
+    let index = super::StateIndex::new(&ir);
+    let base = index.records("test:design:evaluation#1").unwrap();
+    let later = index.records("test:design:evaluation#2").unwrap();
+    assert_eq!(later.bodies, base.bodies);
+    assert_eq!(later.edges.len() + 1, base.edges.len());
+    assert!(!later
+        .edges
+        .iter()
+        .any(|edge| json!(edge.id) == removed_edge));
+    let face = later
+        .faces
+        .iter()
+        .find(|face| json!(face.id) == changed_face["id"])
+        .unwrap();
+    assert_eq!(serde_json::to_value(face).unwrap(), changed_face);
 }
 
 #[test]
@@ -1632,7 +1668,9 @@ fn finishing_the_rows_moves_them_instead_of_copying_them() {
     let mut out = crate::design_history::Rows::default();
     out.features.push(json!({"id": "feature"}));
     let feature = out.features[0]["id"].as_str().unwrap().as_ptr();
-    let (rows, _) = out.finish(&mut crate::Report::default(), plan).unwrap();
+    let (rows, _) = out
+        .finish(&mut crate::Report::default(), &mut plan)
+        .unwrap();
     assert_eq!(
         rows["feature_input_topologies"][0]["id"]
             .as_str()
@@ -1701,7 +1739,7 @@ fn level_face(records: &Value) -> (String, Value) {
 }
 
 #[test]
-fn a_pinned_state_proves_only_the_faces_it_holds_after_an_earlier_feature() {
+fn a_pinned_state_proves_only_the_faces_it_holds_after_another_feature() {
     let face = level_face(&elsewhere(&history(|_, _| Vec::new())));
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
     let wanted: std::collections::BTreeSet<&str> = [face.0.as_str(), "synthetic:absent:face#0"]
@@ -1711,14 +1749,25 @@ fn a_pinned_state_proves_only_the_faces_it_holds_after_an_earlier_feature() {
     let held = index
         .pinned_faces(&feature_id(2), &pinned_at(1), &wanted)
         .unwrap();
-    assert_eq!(held.len(), 1);
-    assert_eq!(held[&face.0], Ok(face.1.clone()));
-    // The consumer itself and a later feature do not come before it.
-    for (consumer, pin) in [(2, 2), (1, 2)] {
-        assert!(index
-            .pinned_faces(&feature_id(consumer), &pinned_at(pin), &wanted)
-            .is_none());
-    }
+    assert!(!held.later);
+    assert_eq!(held.faces.len(), 1);
+    assert_eq!(held.faces[&face.0], Ok(face.1.clone()));
+    // The consumer itself states nothing it could be built on.
+    assert!(index
+        .pinned_faces(&feature_id(2), &pinned_at(2), &wanted)
+        .is_none());
+    // A later feature of the same timeline is read too, and marked as later. The state after
+    // it holds nothing here, and then the face.
+    let held = index
+        .pinned_faces(&feature_id(1), &pinned_at(2), &wanted)
+        .unwrap();
+    assert!(held.later && held.faces.is_empty());
+    let ir = history(|earlier, _| vec![state(2, 2, earlier)]);
+    let held = super::StateIndex::new(&ir)
+        .pinned_faces(&feature_id(1), &pinned_at(2), &wanted)
+        .unwrap();
+    assert!(held.later);
+    assert_eq!(held.faces[&face.0], Ok(face.1.clone()));
     // No state at the position, or only a stale one, holds nothing.
     for stale in [false, true] {
         let ir = history(|earlier, _| {
@@ -1733,7 +1782,7 @@ fn a_pinned_state_proves_only_the_faces_it_holds_after_an_earlier_feature() {
         let held = super::StateIndex::new(&ir)
             .pinned_faces(&feature_id(2), &pinned_at(1), &wanted)
             .unwrap();
-        assert!(held.is_empty(), "stale: {stale}");
+        assert!(held.faces.is_empty(), "stale: {stale}");
     }
     // A moved body's surfaces are not the design's planes.
     let ir = history(|earlier, _| {
@@ -1748,7 +1797,42 @@ fn a_pinned_state_proves_only_the_faces_it_holds_after_an_earlier_feature() {
     let held = super::StateIndex::new(&ir)
         .pinned_faces(&feature_id(2), &pinned_at(1), &wanted)
         .unwrap();
-    assert!(held[&face.0].clone().unwrap_err().contains("moved body"));
+    assert!(held.faces[&face.0]
+        .clone()
+        .unwrap_err()
+        .contains("moved body"));
+}
+
+#[test]
+fn a_later_pin_into_another_timeline_or_scope_states_nothing() {
+    let wanted = std::collections::BTreeSet::new();
+    // A second root timeline of the one scope, then a scope of its own.
+    let one = history(|_, _| Vec::new());
+    let mut wire = crate::ir_wire::to_value(&one).unwrap();
+    let design = &mut wire["design"];
+    let mut second = design["containers"][0].clone();
+    second["value"]["id"] = json!("test:design:container#2");
+    second["value"]["members"] = json!([{"kind":"feature","value":feature_id(2)}]);
+    design["containers"][0]["value"]["members"] = json!([{"kind":"feature","value":feature_id(1)}]);
+    design["containers"].as_array_mut().unwrap().push(second);
+    design["scopes"][0]["roots"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("test:design:container#2"));
+    let roots = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let scopes = crate::design_history::tests::two_scopes(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Other", extrude(2, Some(blind(2.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        &[2],
+    );
+    for ir in [roots, scopes] {
+        assert!(super::StateIndex::new(&ir)
+            .pinned_faces(&feature_id(1), &pinned_at(2), &wanted)
+            .is_none());
+    }
 }
 
 #[test]
@@ -2063,6 +2147,29 @@ fn a_cut_naming_a_feature_of_two_bodies_takes_the_bodies_the_states_show_changed
 }
 
 #[test]
+fn a_sole_result_is_the_one_body_a_step_made_or_changed() {
+    // Synthetic cubes only. The first step makes a body and the second changes it in place.
+    let changed = |earlier: &Value| {
+        let mut after = earlier.clone();
+        let faces = after["faces"].as_array_mut().unwrap();
+        let mut added = faces[0].clone();
+        added["id"] = json!("synthetic:changed:face#1");
+        faces.push(added);
+        after
+    };
+    let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &changed(earlier))]);
+    let states = super::StateIndex::new(&ir);
+    for (feature, evaluation) in [
+        (1, "test:design:evaluation#1"),
+        (2, "test:design:evaluation#2"),
+    ] {
+        let body = states.sole_result(&feature_id(feature)).unwrap();
+        assert_eq!(body.id, "synthetic:earlier:body#0");
+        assert_eq!(body.evaluation, evaluation);
+    }
+}
+
+#[test]
 fn the_current_geometry_is_the_output_state_of_the_last_step() {
     let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
@@ -2239,4 +2346,161 @@ fn loft_sections_without_a_matching_stored_end_face_stay_refused() {
         entities.retain(|entity| entity["id"] != "test:design:sketch-entity#12");
     });
     assert!(reason.contains("stored result does not name"), "{reason}");
+}
+
+#[test]
+fn a_sole_result_is_refused_without_one_current_state_of_its_own_step() {
+    let absent = |ir: &CadIr, feature: u32| {
+        assert_eq!(
+            super::StateIndex::new(ir).sole_result(&feature_id(feature)),
+            None
+        );
+    };
+    // Only another step's state is stored.
+    absent(&history(|earlier, _| vec![state(1, 1, earlier)]), 2);
+    absent(&history(|earlier, _| vec![state(2, 2, earlier)]), 1);
+    // Two states claim the same position.
+    absent(
+        &history(|earlier, _| vec![state(1, 1, earlier), state(2, 1, earlier)]),
+        1,
+    );
+    // The step left the body as it was.
+    absent(
+        &history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, earlier)]),
+        2,
+    );
+    // The state is out of date, or holds no body.
+    absent(
+        &history(|earlier, _| {
+            let mut stale = state(1, 1, earlier);
+            stale["status"] = json!("stale");
+            vec![stale]
+        }),
+        1,
+    );
+    absent(&history(|_, nothing| vec![state(1, 1, nothing)]), 1);
+    // Two bodies stand after the step.
+    absent(
+        &history(|earlier, _| {
+            let second: Value = serde_json::from_str(
+                &earlier
+                    .to_string()
+                    .replace("synthetic:earlier:", "synthetic:second:"),
+            )
+            .unwrap();
+            let mut both = earlier.clone();
+            for (arena, rows) in second.as_object().unwrap() {
+                both[arena]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(rows.as_array().unwrap().clone());
+            }
+            vec![state(1, 1, &both)]
+        }),
+        1,
+    );
+    // The stored state is the final geometry under its own ids.
+    let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+    absent(&history(|_, _| vec![state(1, 1, &geometry)]), 1);
+}
+
+/// The loss a Fusion decode states, with `message`.
+fn loss(message: String) -> cadmpeg_ir::report::loss::LossNote {
+    use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+    LossNote::new(
+        NamespacedLossKind::new_owned(
+            "f3d".to_owned(),
+            "history.state-body-omitted".to_owned(),
+            LossTaxonomy::GeometryNotTransferred,
+        )
+        .unwrap(),
+        message,
+    )
+}
+
+/// The loss of a stopped history that holds `bodies`.
+fn stopped(bodies: &str) -> cadmpeg_ir::report::loss::LossNote {
+    loss(format!(
+        "scope {SCOPE}: the states after its timeline items omit the bodies {bodies} of the head of BREP.x: feature test:design:feature#9 stores state 4 of BREP.x, and the items after it leave that history at state 3."
+    ))
+}
+
+/// The cube history with a body after its first feature and none after its second, as the
+/// decode that stated `losses` leaves it.
+fn decoded(losses: &[cadmpeg_ir::report::loss::LossNote]) -> CadIr {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    crate::design_history::omitted::record(&mut ir, losses);
+    ir
+}
+
+#[test]
+fn states_that_omit_a_history_prove_no_body_absent_or_alone() {
+    for losses in [
+        vec![stopped("synthetic:stopped:body#0, synthetic:stopped:body#1")],
+        vec![loss(format!(
+            "scope {SCOPE}: the states after its timeline items omit the states of BREP.x, whose head names no body: feature test:design:feature#9 stores state 4 of BREP.x, and the items after it leave that history at no state."
+        ))],
+    ] {
+        let ir = decoded(&losses);
+        let index = super::StateIndex::new(&ir);
+        assert!(index.omits_bodies(&feature_id(2)));
+        assert!(index.made_by(&feature_id(1)).is_empty());
+        assert!(index.consumed_by(&feature_id(2)).is_empty());
+        assert_eq!(index.body_counts(&feature_id(2)), None);
+        let unproven = index.changed_bodies(&feature_id(2)).unwrap_err();
+        assert!(unproven.contains("leaves bodies out"), "{unproven}");
+        assert_eq!(index.new_bodies(&feature_id(2)), None);
+        // The body the state does hold stays listed, but not as the only one.
+        let input = index.input_topology(&feature_id(2)).unwrap();
+        assert_eq!(
+            input["bodies"],
+            json!(["synthetic:earlier:body#0", "dutchman:omitted-state-bodies"])
+        );
+    }
+}
+
+#[test]
+fn a_state_that_holds_the_stopped_history_is_complete() {
+    let ir = decoded(&[stopped("synthetic:earlier:body#0")]);
+    let index = super::StateIndex::new(&ir);
+    // The state before the first feature is not stored; the state after it holds the body.
+    assert_eq!(index.made_by(&feature_id(1)).len(), 1);
+    assert_eq!(
+        index.input_topology(&feature_id(2)).unwrap()["bodies"],
+        json!(["synthetic:earlier:body#0"])
+    );
+    // The state after the second feature holds none of the history.
+    assert!(index.consumed_by(&feature_id(2)).is_empty());
+}
+
+#[test]
+fn other_losses_of_omitted_bodies_change_nothing() {
+    let hidden = loss(format!(
+        "scope {SCOPE}: the states after its timeline items omit the bodies synthetic:hidden:body#0 of the head of BREP.x: the current geometry omits them, no timeline item consumes them, and no stated state holds them."
+    ));
+    let ir = decoded(&[hidden]);
+    assert!(ir.source.as_ref().unwrap().attributes.is_empty());
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(index.consumed_by(&feature_id(2)).len(), 1);
+    assert_eq!(index.body_counts(&feature_id(2)), Some((1, 0)));
+    assert_eq!(
+        index.input_topology(&feature_id(2)).unwrap()["bodies"],
+        json!(["synthetic:earlier:body#0"])
+    );
+}
+
+#[test]
+fn states_that_omit_a_history_name_no_sole_result_and_bound_no_window() {
+    let ir = decoded(&[stopped("synthetic:stopped:body#0")]);
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(index.sole_result(&feature_id(1)), None);
+    assert!(index.input_may_hold_bodies(&feature_id(2)));
+    assert!(index.unique_hole_target(&feature_id(2)).is_err());
+    let feature = feature_id(2);
+    assert!(index
+        .body_windows(&std::collections::BTreeSet::from([feature.as_str()]))
+        .is_empty());
 }

@@ -922,6 +922,9 @@ pub enum FeatureStatus {
     LeftOut,
     /// It stops body-building history, or follows the first blocking feature.
     Blocked,
+    /// It can't be rebuilt, so the target holds the body the source stores right after it, as a
+    /// fixed shape, and the later features build on that. Not rebuilt.
+    Frozen,
 }
 
 impl Report {

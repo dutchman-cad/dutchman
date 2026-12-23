@@ -1,6 +1,6 @@
 //! Design operands projected for the existing history mapper.
 use super::json::{kind, payload, text, vector, xyz};
-use super::{parameters::Binder, sketch::Sketches, Plan};
+use super::{boolean_scope, parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 /// A standalone path is not a solid coil: never invent a section to make one.
@@ -125,9 +125,7 @@ pub(super) fn sweep(
             || plan
                 .features
                 .get(path_id)
-                .and_then(|r| r.get("suppressed"))
-                .and_then(Value::as_bool)
-                == Some(true)
+                .is_some_and(|row| !matches!(super::suppressed(row), Ok(None | Some(false))))
         {
             return Err("its helix path is not available at input".into());
         }
@@ -277,8 +275,10 @@ pub(super) fn project(
     } else {
         None
     };
-    let mut row = normalize(operation, &sketches, &earlier, binder, resolved)?;
-    let output = operation
+    let (unscoped, targets) = scoped(operation, feature, plan)?;
+    let mut row = normalize(&unscoped, &sketches, &earlier, binder, resolved)?;
+    boolean_scope::insert(&mut row, targets);
+    let output = unscoped
         .get("output")
         .ok_or("its helix operation is unresolved")?;
     let op = super::ops::scoped_op(output, feature, plan)?;
@@ -288,6 +288,27 @@ pub(super) fn project(
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
 }
+/// The operation without the target list its Boolean states, and that list when it names only some
+/// of the input bodies. A list form that is not read stays in place for `normalize` to refuse.
+fn scoped(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, Option<Value>), String> {
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    if output.pointer("/boolean/targets").is_none() {
+        return Ok((operation.clone(), None));
+    }
+    // The list is part of the public contract too, so it is checked before it is taken out.
+    readable(operation)?;
+    if let Some((_, targets)) = boolean_scope::named(output, feature, plan)? {
+        return Ok((boolean_scope::unscoped_operation(operation), targets));
+    }
+    let every = output.pointer("/boolean/kind").and_then(Value::as_str) == Some("apply")
+        && output.pointer("/boolean/targets").and_then(kind) == Some("all");
+    Ok(if every {
+        (boolean_scope::unscoped_operation(operation), None)
+    } else {
+        (operation.clone(), None)
+    })
+}
+
 fn normalize(
     operation: &Value,
     sketches: &BTreeMap<&str, &Value>,
@@ -308,7 +329,7 @@ fn normalize(
                     || payload(option).get("value").and_then(Value::as_bool) != Some(false)
                 {
                     return Err(format!(
-                        "helix {local} is on or unread and is not supported yet"
+                        "helix {key} is on or unread and is not supported yet"
                     ));
                 }
             } else if matches!(
@@ -317,12 +338,12 @@ fn normalize(
                     | "start_flat_angle"
                     | "end_transition_angle"
                     | "end_flat_angle"
-            ) {
-                if kind(option) != Some("angle") || binder.number(payload(option)) != Ok(0.0) {
-                    return Err(format!(
-                        "helix {local} is non-zero or unread and is not supported yet"
-                    ));
-                }
+            ) && (kind(option) != Some("angle")
+                || binder.number(payload(option)) != Ok(0.0))
+            {
+                return Err(format!(
+                    "helix {key} is non-zero or unread and is not supported yet"
+                ));
             }
         }
     }
@@ -368,7 +389,10 @@ fn normalize(
     let owner = text(sketch, "owner")
         .and_then(|id| earlier.get(id))
         .ok_or("its helix profile is not an earlier mapped sketch")?;
-    if owner.get("suppressed").is_some_and(|v| v == &json!(true)) {
+    if super::suppressed(owner)
+        .map_err(|reason| format!("its helix profile cannot be used: {reason}"))?
+        == Some(true)
+    {
         return Err("its helix profile is suppressed".into());
     }
     let helix = operation
@@ -420,9 +444,11 @@ fn normalize(
     let law = payload(shape)
         .get("law")
         .ok_or("its helix parameter law is not supported yet")?;
+    // A spiral law states its values beside its tag, a helix law inside `value`.
+    let values = if spiral { law } else { payload(law) };
     let positive = |key| -> Result<f64, String> {
         let n = binder.number(
-            payload(law)
+            values
                 .get(key)
                 .ok_or_else(|| format!("its helix {key} is malformed"))?,
         )?;
@@ -514,7 +540,10 @@ pub(super) fn readable(operation: &Value) -> Result<(), String> {
     if operation
         .get("source_settings")
         .and_then(Value::as_object)
-        .is_none_or(|m| m.keys().any(|key| key != "fcstd:Tolerance"))
+        .is_none_or(|m| {
+            m.keys()
+                .any(|key| key != "fcstd:Tolerance" && !super::json::records_dependencies(key))
+        })
     {
         return Err("helix source_settings are not supported yet".into());
     }

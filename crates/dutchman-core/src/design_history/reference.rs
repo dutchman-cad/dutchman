@@ -198,6 +198,12 @@ mod tests {
         assert_eq!(first, payload(&ir, &id, &op).unwrap());
         let reference: Value = serde_json::from_str(&first).unwrap();
         assert_eq!(reference["bodies"][0]["name"], "Tool");
+        assert!(
+            reference["ir"]["design"]["sketch_entities"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+            "captured sketches must retain their geometry"
+        );
         assert_eq!(
             reference["ir"]["model"]["features"]
                 .as_array()

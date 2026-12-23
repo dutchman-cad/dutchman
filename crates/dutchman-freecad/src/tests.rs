@@ -634,7 +634,7 @@ fn assembly_occurrences_keep_nested_placements_and_independent_bodies() {
     let assembly = Model {
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![placement.clone(), placement],
             joints: Vec::new(),
             left_out: Vec::new(),
@@ -704,7 +704,7 @@ fn joint_model() -> Model {
         name: "Hinge".to_owned(),
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![
                 dutchman_core::Placement {
                     unproven: false,
@@ -1356,7 +1356,7 @@ fn nested_model() -> Model {
         name: "Arm".to_owned(),
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![
                 placement("Lower", 0, at(10.0)),
                 placement("Upper", 0, at(20.0)),
@@ -1375,7 +1375,7 @@ fn nested_model() -> Model {
         name: "Nested".to_owned(),
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone(), sub],
+            parts: vec![part.clone(), sub].into(),
             placements: vec![
                 placement("Base", 0, IDENTITY),
                 placement("Arm", 1, IDENTITY),

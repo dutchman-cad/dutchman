@@ -1321,6 +1321,7 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
                     FeatureStatus::NotNeeded => "not_needed",
                     FeatureStatus::LeftOut => "left_out",
                     FeatureStatus::Blocked => "blocked",
+                    FeatureStatus::Frozen => "frozen",
                 },
                 "reason": refusal.as_ref().map_or(feature.reason.as_deref(), |r| Some(r.text.as_str())),
                 "ordinal": feature.ordinal,
@@ -3349,7 +3350,7 @@ mod compact_loss_tests {
         fn assembly(parts: Vec<Model>) -> Assembly {
             Assembly {
                 own_part: None,
-                parts,
+                parts: parts.into(),
                 definitions: Vec::new(),
                 identities: Vec::new(),
                 placements: Vec::new(),

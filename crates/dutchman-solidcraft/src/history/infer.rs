@@ -75,9 +75,26 @@ pub(crate) trait Host {
         self.fit(prefix, stored, final_state, true)
     }
 
+    /// The stored state right after one step as an original of its own, from `records`.
+    fn checkpoint(&mut self, _records: cadmpeg_ir::document::Topology) -> Option<Checkpoint> {
+        None
+    }
+
+    /// The complete body measurements and surface comparison of `fit_bounded`, against the
+    /// state stored right after the step instead of the final shape.
+    fn checkpoint_fit(&mut self, _: &Checkpoint, _prefix: &History, _budget: Duration) -> Fit {
+        Fit::Unknown
+    }
+
     /// Count SolidCraft's regions in one discovery proof step.
     /// Centroids alone cannot prove selections for these regions.
     fn regions(&mut self, _prefix: &History, _sketch: u64, _budget: Duration) -> Option<usize> {
+        None
+    }
+
+    /// The bodies a Fusion design stores right after the source feature with this id, when all
+    /// of them are known exactly.
+    fn stored(&mut self, _feature: &str) -> Option<Vec<crate::verify::StoredBody>> {
         None
     }
 }
@@ -95,6 +112,12 @@ impl Host for Unmeasured {
     ) -> Fit {
         Fit::Unknown
     }
+}
+
+/// The one body stored right after a step, ready to compare a candidate with.
+pub(crate) struct Checkpoint {
+    pub(crate) model: dutchman_core::Model,
+    pub(crate) step: String,
 }
 
 /// The measuring host, as the mapper takes it.
@@ -223,6 +246,14 @@ pub(super) fn map(
             super::stored_body_faces(feature, ctx, centers);
         }
     }
+    // A Fusion design stores whole states: a candidate is confirmed by the volume and the faces
+    // there, not only by its place.
+    if stored.is_none() && !final_state {
+        stored = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| check.stored(id));
+    }
     let mut mapping_failure = None;
     let mut tried = 0usize;
     let mut difference = None;
@@ -241,6 +272,17 @@ pub(super) fn map(
                 .map(|candidate| (candidate, None)),
         )
         .collect();
+    // A center alone fits any region around the same point, so every reading is tried and a
+    // second match keeps the step stopped.
+    let center_only = inferred_profile
+        && !final_state
+        && stored.as_ref().is_some_and(|bodies| {
+            bodies
+                .iter()
+                .all(|body| body.volume.is_none() && body.faces.is_none())
+        });
+    let mut center_matches = Vec::new();
+    let mut center_unknown = 0usize;
     for (candidate, targets) in trials {
         let Some(trial) = Trial::map(
             candidate,
@@ -277,8 +319,15 @@ pub(super) fn map(
                 continue;
             }
             Fit::Exhausted(why) => return Some(Err(why)),
-            Fit::Unknown => continue,
+            Fit::Unknown => {
+                center_unknown += 1;
+                continue;
+            }
         };
+        if center_only {
+            center_matches.push((trial, measure));
+            continue;
+        }
         if spatial {
             if targets.is_some() {
                 report.push_coded(
@@ -320,6 +369,25 @@ pub(super) fn map(
         );
         }
         return Some(Ok(mapped));
+    }
+    if center_only && !center_matches.is_empty() {
+        let remaining = center_matches.len() + center_unknown;
+        if remaining != 1 {
+            return Some(Err(format!(
+                "its inferred profile region is ambiguous: {remaining} candidates remain, and the \
+                 source stores only the body's center after this step"
+            )));
+        }
+        if let Some((trial, measure)) = center_matches.pop() {
+            let mapped = trial.admit(ctx, history, report, measure, tried, 1);
+            report.push_coded(
+                Severity::Degraded,
+                describe(feature),
+                "history/profile-region-inferred",
+                "Dutchman inferred the profile region from the sketch selection; the source body check confirmed it",
+            );
+            return Some(Ok(mapped));
+        }
     }
     // Scope trials cannot replace ordinary mapping without confirmation.
     if !inferred_profile && !spatial {
@@ -632,11 +700,15 @@ fn measured(
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
     let stored = stored_body_centers(feature);
-    // Stored body centers cannot prove an unrecorded region's shape. New measured
-    // selections require the source's final solid; the earlier two readings stay unchanged.
-    if !final_state {
-        return None;
-    }
+    // Before a later step, only the one complete body stored right after this one can prove an
+    // unrecorded region's shape: never its center, and never the final body.
+    let checkpoint = if final_state {
+        None
+    } else {
+        let states = ctx.states()?;
+        let body = states.sole_result(feature.get("id")?.as_str()?)?;
+        Some(check.checkpoint(states.topology(&body)?)?)
+    };
     let discovery = Budget::new(1, "profile region discovery");
     let features = match discover(&discovery, MEASURE_BUDGET, |_| {
         regions(feature, ctx, history, params, check)
@@ -647,6 +719,7 @@ fn measured(
     let total = features.len();
     let mut found: Vec<(Trial, Measure)> = Vec::new();
     let mut measured = 0usize;
+    let mut ruled_out = 0usize;
     let mut unknown = false;
     // The refusal of the candidate that passed the most checks, and how far it got.
     let mut difference: Option<(u8, String)> = None;
@@ -663,17 +736,28 @@ fn measured(
         }
         let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut mapping_failure)
         else {
+            if checkpoint.is_some() {
+                unknown = true;
+                break;
+            }
             continue;
         };
         let remaining = MEASURE_BUDGET;
         measured += 1;
-        let fit = check.fit_bounded(&trial.prefix, stored.as_deref(), final_state, remaining);
+        let fit = match &checkpoint {
+            Some(checkpoint) => check.checkpoint_fit(checkpoint, &trial.prefix, remaining),
+            None => check.fit_bounded(&trial.prefix, stored.as_deref(), final_state, remaining),
+        };
         match fit {
             Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 found.push((trial, measure));
             }
-            Fit::Differs(why) => keep(crate::verify::mismatch_stage(&why), why),
+            Fit::Differs(why) => {
+                ruled_out += 1;
+                keep(crate::verify::mismatch_stage(&why), why);
+            }
             Fit::Matches(measure) => {
+                ruled_out += 1;
                 if let Some(deviation) = measure.deviation {
                     let faces = match deviation.faces {
                         Some((got, want)) => format!("; face count is {got}, the source’s {want}"),
@@ -688,16 +772,22 @@ fn measured(
             }
             // Nothing measured at all (planning, or no SolidCraft): the earlier refusal stands.
             Fit::Exhausted(why) => return Some(Err(why)),
-            Fit::Unknown if measured == 1 => return None,
-            Fit::Unknown => unknown = true,
+            Fit::Unknown if measured == 1 && checkpoint.is_none() => return None,
+            // One candidate without a measurement already leaves no match provably the only one,
+            // so the rest of the step's time is not spent.
+            Fit::Unknown => {
+                unknown = true;
+                break;
+            }
         }
     }
     if unknown {
-        return Some(Err(
+        let left = total.saturating_sub(ruled_out);
+        return Some(Err(format!(
             "its profile region could not be inferred: some candidate regions could not be \
-             measured in SolidCraft, so no match is shown to be the only one"
-                .to_owned(),
-        ));
+             measured in SolidCraft, so no match is shown to be the only one; {left} of {total} \
+             candidates remain"
+        )));
     }
     let matches = found.len();
     if matches > 1 {

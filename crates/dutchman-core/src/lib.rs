@@ -11,6 +11,8 @@ extern crate self as dutchman_core;
 pub use dutchman_launcher::{background_command, background_command_with_flags};
 
 pub mod activity;
+mod after_state;
+pub use after_state::state_after;
 mod alibre_companions;
 mod assembly;
 /// The file name of a bulk export's manifest.
@@ -46,6 +48,9 @@ mod joints;
 mod locate;
 mod memory;
 pub mod module;
+pub mod module_host;
+pub mod module_package;
+mod module_process;
 mod names;
 #[cfg(feature = "onshape")]
 mod onshape;
@@ -85,7 +90,7 @@ use std::path::Path;
 
 pub use assembly::{
     frame_aligned, local_assembly, local_assembly_with_positions, unclaimed_steps, Assembly, Joint,
-    JointNote, LeftOut, Motion, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
+    JointNote, LeftOut, Motion, Parts, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
