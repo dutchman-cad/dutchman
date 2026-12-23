@@ -177,7 +177,12 @@ impl Default for Panel {
 /// Whether `path` is one file of a type Dutchman doesn't read itself: not a design, drawing,
 /// board, tool library, or ZIP, and not an Office-style lock file, which a run skips.
 fn unread_type(path: &Path) -> bool {
+    // A SolidCraft design is not converted, but Dutchman reads it to write other programs' files.
+    let design = path.extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("sc") || ext.eq_ignore_ascii_case("solidcraft")
+    });
     path.is_file()
+        && !design
         && Format::from_path(path).is_none()
         && !dutchman::tool_library::is_library(path)
         && dutchman::batch::extension_of(path) != "zip"
@@ -657,7 +662,7 @@ mod tests {
         // The module claims types that are ours; the record can't change who reads them.
         let rig = rig(vec![reader(
             "boxes",
-            &["step", "f3d", "zip", "dxf", "boxes"],
+            &["step", "f3d", "zip", "dxf", "sc", "solidcraft", "boxes"],
         )]);
         let mut panel = rig.panel();
         for name in [
@@ -665,6 +670,8 @@ mod tests {
             "part.f3d",
             "parts.zip",
             "plan.dxf",
+            "part.sc",
+            "old.SolidCraft",
             "~$a.boxes",
         ] {
             assert!(!panel.take(&rig.file(name), true), "{name}");
