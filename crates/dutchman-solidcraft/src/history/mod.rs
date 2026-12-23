@@ -7,6 +7,7 @@
 //! the stable contract cadmpeg publishes, rather than its Rust accessors. It knows the wire
 //! versions in [`IR_VERSIONS`] and refuses others rather than misread them.
 
+mod assumed_face;
 pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
@@ -3496,7 +3497,9 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
-        let assumed = base::assumed_pick(feature, ctx.design, source_losses);
+        let assumed = base::assumed_pick(feature, ctx.design, source_losses, || {
+            assumed_face::swept_faces_proven(feature, &ctx)
+        });
         let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_chain(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
