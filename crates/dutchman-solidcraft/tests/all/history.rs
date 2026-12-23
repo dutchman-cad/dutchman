@@ -16264,6 +16264,313 @@ fn split_history_cli() -> Option<PathBuf> {
     Some(cli)
 }
 
+/// Where a stored piece of the cube lies: on the side of the plane its normal points to, or on
+/// the other side.
+#[derive(Clone, Copy, PartialEq)]
+enum Piece {
+    Front,
+    Behind,
+    /// Off the plane, as a result that another step made would be.
+    Away,
+}
+
+/// The extruded cube cut across X, 4 mm from its left side, as a SolidWorks Split or surface
+/// cut states it: the cut body by a native pick, the tool, and no method, extension or kept
+/// side. The state before the cut holds the cube and the state after it holds `pieces`, each a
+/// copy of the cube moved to touch the plane. `tool` replaces the datum plane.
+fn cut_cube(pieces: Option<&[Piece]>, tool: Option<Value>) -> Model {
+    cut_cube_with(pieces, tool, |_, _| {})
+}
+
+/// `cut_cube` after `edit` changes its model rows; it is given the plane's X.
+fn cut_cube_with(
+    pieces: Option<&[Piece]>,
+    tool: Option<Value>,
+    edit: impl FnOnce(&mut Value, f64),
+) -> Model {
+    let right = cube_right(&split_cube(0.0, false, None));
+    let left = right - 10.0;
+    let at = left + 4.0;
+    let base = split_cube(at, false, None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    edit(&mut wire, at);
+    let edited = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&edited).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let cube = wire["geometry"].clone();
+    let evaluation = |n: u32, after: &str, records: &Value| {
+        json!({"id": format!("test:cut:evaluation#{n}"), "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": after}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+    };
+    let mut evaluations = vec![evaluation(1, "f3d:model:feature#2", &cube)];
+    if let Some(pieces) = pieces {
+        let mut after = cube.clone();
+        for rows in after.as_object_mut().unwrap().values_mut() {
+            *rows = json!([]);
+        }
+        for (n, piece) in pieces.iter().enumerate() {
+            let text = cube
+                .to_string()
+                .replace("synthetic:cube:", &format!("synthetic:piece{n}:"));
+            let mut copy: Value = serde_json::from_str(&text).unwrap();
+            let x = match piece {
+                Piece::Front => at - left,
+                Piece::Behind => at - right,
+                Piece::Away => 100.0,
+            };
+            copy["bodies"][0]["transform"] = json!([
+                [1.0, 0.0, 0.0, x],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0]
+            ]);
+            for (arena, rows) in copy.as_object().unwrap() {
+                let held = after[arena].as_array_mut().unwrap();
+                held.extend(rows.as_array().unwrap().clone());
+            }
+        }
+        evaluations.push(evaluation(2, "f3d:model:feature#4", &after));
+    }
+    wire["design"]["evaluations"] = json!(evaluations);
+    let tool = tool.unwrap_or_else(|| {
+        json!({"kind": "plane", "after": [], "resolved_in": {}, "inputs": [{
+            "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [{"target": {"kind": "datum",
+                    "value": {"feature": "f3d:model:feature#3"}}}]}}}}]})
+    });
+    let split = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#4")
+        .unwrap();
+    split["definition"]["operation"] = json!({"kind": "split", "value": {
+        "native_options": {}, "source_settings": {},
+        "mode": {"kind": "by_tools", "tools": tool, "targets": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [{"target": {"kind": "native", "value": {}},
+                "native": {"codec": "sldprt", "value": {"kind": "integers", "value": [105]}},
+                "resolved": [{"kind": "body", "value": "synthetic:cube:body#0"}]}]}}}}});
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..base
+    }
+}
+
+fn cut_writer() -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0))
+}
+
+/// The volumes SolidCraft builds from the written design, smallest first; `None` without a
+/// SolidCraft that takes this mapping.
+fn cut_volumes(model: &Model) -> Option<Vec<f64>> {
+    let cli = solidcraft()?;
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < dutchman_solidcraft::SolidCraftVersion::V0_60_0
+    {
+        eprintln!("skipped: stored-result splits need SolidCraft 0.60 or newer");
+        return None;
+    }
+    let mut found = volumes(&cli, &written_with(model, &cut_writer()).0);
+    found.sort_by(f64::total_cmp);
+    Some(found)
+}
+
+fn assert_volumes(model: &Model, expected: &[f64]) {
+    let Some(found) = cut_volumes(model) else {
+        return;
+    };
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for (found, expected) in found.iter().zip(expected) {
+        assert!((found - expected).abs() < 1e-3, "{found} is not {expected}");
+    }
+}
+
+#[test]
+fn a_split_with_an_unstated_result_keeps_both_stored_pieces() {
+    let _integration_test = crate::parallel_test();
+    let model = cut_cube(Some(&[Piece::Behind, Piece::Front]), None);
+    let (document, report) = convert(&model, &cut_writer());
+    let features = document["features"].as_array().unwrap();
+    let split = features
+        .iter()
+        .find(|f| f["type"] == "split")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    assert_eq!(split["plane"]["plane"]["normal"], json!([1.0, 0.0, 0.0]));
+    assert!(!features.iter().any(|f| f["type"] == "remove"));
+    // The body the extrude built is split, not a second copy of it.
+    assert!(!features
+        .iter()
+        .any(|f| f["type"] == "import" && f["suppressed"] == false));
+    assert_volumes(&model, &[400.0, 600.0]);
+}
+
+#[test]
+fn a_cut_removes_the_piece_the_stored_result_does_not_hold() {
+    let _integration_test = crate::parallel_test();
+    for (piece, facing, volume) in [(Piece::Front, 1.0, 600.0), (Piece::Behind, -1.0, 400.0)] {
+        let model = cut_cube(Some(&[piece]), None);
+        let (document, report) = convert(&model, &cut_writer());
+        let features = document["features"].as_array().unwrap();
+        let at = |kind: &str| {
+            features
+                .iter()
+                .position(|f| f["type"] == kind)
+                .unwrap_or_else(|| panic!("no {kind}: {}", history_line(&report)))
+        };
+        let (split, remove) = (&features[at("split")], &features[at("remove")]);
+        assert!(at("split") < at("remove"));
+        // The plane is turned to the kept piece, so that piece keeps the body's name.
+        assert_eq!(split["plane"]["plane"]["normal"][0], json!(facing));
+        assert_eq!(remove["bodies"], split["body_names"]);
+        assert_ne!(remove["bodies"][0], split["body"]);
+        assert_volumes(&model, &[volume]);
+    }
+}
+
+#[test]
+fn a_cut_whose_stored_result_does_not_show_the_pieces_is_refused_by_name() {
+    let _integration_test = crate::parallel_test();
+    for (pieces, reason) in [
+        (None, "does not store the bodies before and after it"),
+        (Some(&[][..]), "holds no piece"),
+        (
+            Some(&[Piece::Away][..]),
+            "no flat face on the splitting plane",
+        ),
+        (
+            Some(&[Piece::Front, Piece::Front, Piece::Behind][..]),
+            "several pieces on one side",
+        ),
+    ] {
+        let (document, report) = convert(&cut_cube(pieces, None), &cut_writer());
+        let features = document["features"].as_array().unwrap();
+        assert!(!features.iter().any(|f| f["type"] == "split"), "{reason}");
+        assert!(
+            history_line(&report).contains(reason),
+            "{} does not say {reason}",
+            history_line(&report)
+        );
+    }
+    let old = cut_writer().target_version(Some("0.58.0".parse().unwrap()));
+    let (document, report) = convert(&cut_cube(Some(&[Piece::Front]), None), &old);
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "split"));
+    assert!(
+        history_line(&report).contains("SolidCraft 0.60"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+/// `cut_cube` with a sketch in place of its datum plane: `curves` on the XY plane, which
+/// the split names as its tool.
+fn sketch_cut_cube(curves: impl Fn(f64) -> Vec<Value>, pieces: &[Piece]) -> Model {
+    let tool = json!({"kind": "geometry", "tools": {"at": {"kind": "input"}, "picks": {
+        "kind": "named", "value": [{"target": {"kind": "sketch", "value": TOOL_SKETCH}}]}}});
+    cut_cube_with(Some(pieces), Some(tool), |wire, at| {
+        let model = &mut wire["model"];
+        model["sketches"].as_array_mut().unwrap().push(json!({
+            "id": TOOL_SKETCH, "name": "Cutting line", "profiles": [],
+            "placement": {"kind": "resolved", "frame": {
+                "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}));
+        let entities = model["sketch_entities"].as_array_mut().unwrap();
+        entities.extend(curves(at));
+        let features = model["features"].as_array_mut().unwrap();
+        for feature in features {
+            if feature["id"] == "f3d:model:feature#3" {
+                feature["definition"] = json!({"kind": "operation", "value": {"kind": "sketch",
+                    "value": {"sketch": {"kind": "planar", "sketch": TOOL_SKETCH}}}});
+            } else if feature["id"] == "f3d:model:feature#4" {
+                feature["definition"]["value"]["value"]["tool"] =
+                    json!({"kind": "sketch", "value": TOOL_SKETCH});
+            }
+        }
+    })
+}
+
+#[test]
+fn a_body_cut_by_a_sketch_of_one_line_splits_along_its_plane() {
+    let _integration_test = crate::parallel_test();
+    let line = |at: f64| vec![tool_line(91, [at, 2.0], [at, 8.0])];
+    let model = sketch_cut_cube(line, &[Piece::Front]);
+    let (document, report) = convert(&model, &cut_writer());
+    let features = document["features"].as_array().unwrap();
+    let split = features
+        .iter()
+        .find(|f| f["type"] == "split")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    assert_eq!(split["plane"]["plane"]["normal"][0], json!(1.0));
+    assert!(features.iter().any(|f| f["type"] == "remove"));
+    assert_volumes(&model, &[600.0]);
+
+    let two = |at: f64| {
+        vec![
+            tool_line(91, [at, 2.0], [at, 5.0]),
+            tool_line(92, [at, 5.0], [at + 1.0, 8.0]),
+        ]
+    };
+    let (document, report) = convert(&sketch_cut_cube(two, &[Piece::Front]), &cut_writer());
+    let features = document["features"].as_array().unwrap();
+    assert!(!features.iter().any(|f| f["type"] == "split"));
+    assert!(
+        history_line(&report).contains("not one straight line"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+/// `sketch_split_face` as a SolidWorks projected split line states it: along the sketch's
+/// normal, every piece kept, and no extension.
+fn projected_split_line(curves: Vec<Value>) -> Model {
+    let model = sketch_split_face(curves, None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let operation = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .map(|feature| &mut feature["definition"]["operation"])
+        .find(|operation| operation["kind"] == "split")
+        .unwrap();
+    let mode = &mut operation["value"]["mode"];
+    mode["method"] = json!({"kind": "project", "value": {"kind": "sketch_normal"}});
+    mode["kept"] = json!({"kind": "all", "value": {}});
+    mode["tools"].as_object_mut().unwrap().remove("extend");
+    for pick in mode["targets"]["picks"]["value"].as_array_mut().unwrap() {
+        pick["target"] = json!({"kind": "native", "value": {}});
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_projected_split_line_maps_a_closed_loop_on_a_flat_face() {
+    let _integration_test = crate::parallel_test();
+    let model = projected_split_line(tool_square(91, 3.0, 7.0));
+    let writer = cut_writer();
+    let (document, report) = convert(&model, &writer);
+    let (split, sketch) = split_by_sketch(&document, &report).unwrap();
+    assert_eq!(split["loops"], true);
+    assert_eq!(solid_curves(&sketch).len(), 4, "{sketch}");
+    split_round_trip(&model, &writer);
+
+    let open = projected_split_line(vec![tool_line(91, [4.0, 2.0], [4.0, 8.0])]);
+    let (document, report) = convert(&open, &writer);
+    let why = split_by_sketch(&document, &report).unwrap_err();
+    assert!(why.contains("has an open end"), "{why}");
+}
+
 /// A cube that exists only before its Split: the timeline holds the datum plane and a Split
 /// through the cube's middle, whose target is the historical cube, kept by the source as a
 /// history body consumed by the Split with a nest of its own. `kept`: whether the source

@@ -675,9 +675,17 @@ fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
 /// Which side of the plane through `origin` with `normal` a body lies on: `Some(true)` on the
 /// side the normal points to, `Some(false)` on the other, `None` when it is on both or unknown.
 fn side(ctx: &Context, body: &str, origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
-    const TOLERANCE: f64 = 1e-6;
-    let distances: Vec<f64> = vertices(ctx, body)?
-        .into_iter()
+    side_of(&vertices(ctx, body)?, origin, normal)
+}
+
+/// How far (mm) a vertex or a flat face may lie from a splitting plane and still be on it.
+const ON_PLANE: f64 = 1e-6;
+
+/// The side of a plane all `points` lie on: true where its normal points.
+fn side_of(points: &[[f64; 3]], origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
+    const TOLERANCE: f64 = ON_PLANE;
+    let distances: Vec<f64> = points
+        .iter()
         .map(|p| {
             dot(
                 [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]],
@@ -742,13 +750,25 @@ pub(super) fn split_face(
         return Err("splitting input faces needs SolidCraft 0.52 or newer; not supported yet on this target".to_owned());
     }
     const METHOD: &str = "splitting input faces requires a resolved surface intersection with an extended tool; other projection methods are not supported yet";
-    if definition.pointer("/method/kind").and_then(Value::as_str) != Some("surface_intersection") {
-        return Err(METHOD.to_owned());
-    }
-    let extend = definition
-        .pointer("/method/extend")
-        .and_then(Value::as_bool)
-        .ok_or(METHOD)?;
+    let extend = match definition.pointer("/method/kind").and_then(Value::as_str) {
+        Some("surface_intersection") => definition
+            .pointer("/method/extend")
+            .and_then(Value::as_bool)
+            .ok_or(METHOD)?,
+        // A sketch projected along its normal is what SolidCraft sweeps, as long as the source's
+        // one-way projection and SolidCraft's two-way sweep meet the face in the same place.
+        Some("sketch_projection") => {
+            let targets = definition.pointer("/targets/kind").and_then(Value::as_str);
+            let flat = definition
+                .pointer("/method/flat_targets")
+                .and_then(Value::as_bool);
+            if targets == Some("historical") && flat != Some(true) {
+                return Err("projecting a sketch onto a face that is not flat is not supported yet: the source does not say whether it projects one way or both".to_owned());
+            }
+            false
+        }
+        _ => return Err(METHOD.to_owned()),
+    };
     let tool = definition.get("tool").unwrap_or(&Value::Null);
     // An unextended tool cuts only where it is; that is the extended cut only for a tool of
     // closed sketch loops, which has no ends to extend.
@@ -1068,7 +1088,12 @@ pub(super) fn split(
 ) -> Result<Value, String> {
     let names = ctx.named_bodies.clone();
     let generated = ctx.generated_bodies.clone();
-    let mapped = split_bodies(source, definition, ctx);
+    let by_result = definition.pointer("/kept/kind").and_then(Value::as_str);
+    let mapped = if by_result == Some("stored_result") {
+        split_by_stored_result(source, definition, ctx)
+    } else {
+        split_bodies(source, definition, ctx)
+    };
     if mapped.is_err() {
         ctx.named_bodies = names;
         ctx.generated_bodies = generated;
@@ -1133,18 +1158,14 @@ fn face_tool(
     Ok((origin, normal))
 }
 
-fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
-    let selection = definition.get("targets").unwrap_or(&Value::Null);
-    let targets = match consumed_target(source, selection, ctx)? {
-        Some(name) => vec![name],
-        None => body_names(source, selection, ctx)?,
-    };
-    let target = match targets.as_slice() {
-        [target] => target.clone(),
-        _ => return Err("splitting several bodies at once is not supported yet".to_owned()),
-    };
-    let tool = definition.get("tool").unwrap_or(&Value::Null);
-    let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
+/// The plane of a splitting tool that is a datum plane or flat input faces: a point on it and
+/// its unit normal.
+fn splitting_plane(
+    source: &Value,
+    tool: &Value,
+    ctx: &Context,
+) -> Result<([f64; 3], [f64; 3]), String> {
+    match tool.get("kind").and_then(Value::as_str) {
         Some("plane") => {
             let datum = tool
                 .pointer("/value/plane")
@@ -1156,16 +1177,212 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
             let normal = v3(frame.get("normal"))
                 .and_then(unit)
                 .ok_or("its splitting plane is not placed")?;
-            (origin, normal)
+            Ok((origin, normal))
         }
         Some("faces") => face_tool(
             source,
             tool.get("value").unwrap_or(&Value::Null),
             ctx,
             "a body",
-        )?,
-        _ => return Err("its splitting tool is not resolved".to_owned()),
+        ),
+        _ => Err("its splitting tool is not resolved".to_owned()),
+    }
+}
+
+/// The plane a sketch of one straight line sweeps along the sketch's normal.
+fn sketch_line_plane(sketch: &str, ctx: &Context) -> Result<([f64; 3], [f64; 3]), String> {
+    const LINE: &str =
+        "splitting a body by a sketch that is not one straight line is not supported yet";
+    let mapped = ctx
+        .sketches
+        .get(sketch)
+        .ok_or("its splitting sketch is not an earlier mapped sketch")?;
+    let mut curves = ctx.arena("sketch_entities").iter().filter(|entity| {
+        entity.get("sketch").and_then(Value::as_str) == Some(sketch)
+            && entity.get("construction").and_then(Value::as_bool) != Some(true)
+            && !matches!(
+                entity.pointer("/geometry/kind").and_then(Value::as_str),
+                None | Some("point")
+            )
+    });
+    let (Some(entity), None) = (curves.next(), curves.next()) else {
+        return Err(LINE.to_owned());
     };
+    let curve = entity
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| mapped.curve(id))
+        .filter(|curve| curve.kind == "line" && curve.pieces.is_empty())
+        .ok_or(LINE)?;
+    let end = |index: Option<usize>| {
+        index
+            .and_then(|index| mapped.points.get(index))
+            .map(|(_, at)| *at)
+    };
+    let ([u0, v0], [u1, v1]) = end(curve.start)
+        .zip(end(curve.end))
+        .ok_or("its splitting line is not placed")?;
+    let ([ox, oy, oz], [xx, xy, xz], [yx, yy, yz]) = (mapped.origin, mapped.x_dir, mapped.y_dir);
+    let origin = [
+        ox + u0 * xx + v0 * yx,
+        oy + u0 * xy + v0 * yy,
+        oz + u0 * xz + v0 * yz,
+    ];
+    let (du, dv) = (u1 - u0, v1 - v0);
+    let along = [du * xx + dv * yx, du * xy + dv * yy, du * xz + dv * yz];
+    let normal = unit(cross(along, mapped.normal)).ok_or("its splitting line has no length")?;
+    Ok((origin, normal))
+}
+
+/// A free name for the piece a split of `target` makes, `stated` when the source names it.
+fn piece_name(target: &str, stated: Option<&str>, ctx: &Context) -> String {
+    let base = stated
+        .filter(|name| !name.trim().is_empty() && *name != target)
+        .map_or_else(|| format!("{target} (split)"), str::to_owned);
+    let mut piece = base.clone();
+    let mut n = 2;
+    while ctx.body_name_taken(&piece) {
+        piece = format!("{base} ({n})");
+        n += 1;
+    }
+    piece
+}
+
+/// The stored id and the name of the one body a stored-result split works on: the body an
+/// earlier feature named by that id, or the one body the input state and the history both hold.
+/// It is never imported, because the features before it already build it.
+fn stored_target(
+    source: &Value,
+    selection: &Value,
+    ctx: &Context,
+) -> Result<(String, String), String> {
+    let Some([Value::String(id)]) = selection
+        .pointer("/value/bodies")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return Err("splitting several bodies at once is not supported yet".to_owned());
+    };
+    if let Some((_, name)) = ctx.named_bodies.iter().find(|(known, _)| known == id) {
+        if ctx.body_name_shared(id, name) {
+            return Err("its body name is not unique".to_owned());
+        }
+        return Ok((id.clone(), name.clone()));
+    }
+    match body_names(source, selection, ctx)?.as_slice() {
+        [name] => Ok((id.clone(), name.clone())),
+        _ => Err("splitting several bodies at once is not supported yet".to_owned()),
+    }
+}
+
+/// Splits one body by a plane, and removes the piece the source removed. The source states the
+/// body and the tool but not what it keeps, so the state after the step proves it: each piece
+/// there must lie on one side of the plane with a flat face on it, and no side may hold two.
+/// One piece on each side keeps both. A piece on one side only is a cut: SolidCraft's Split
+/// keeps both sides, so a Remove follows it. The plane is turned so that the kept piece is on
+/// the side that keeps the body's name.
+fn split_by_stored_result(
+    source: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    if !crate::VersionGate::StoredResultSplit.supported(ctx.target_version) {
+        return Err(format!(
+            "splitting a body whose kept pieces come from the stored result needs SolidCraft 0.60 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let selection = definition.get("targets").unwrap_or(&Value::Null);
+    let (body, target) = stored_target(source, selection, ctx)?;
+    let tool = definition.get("tool").unwrap_or(&Value::Null);
+    let (origin, mut normal) = match tool.get("kind").and_then(Value::as_str) {
+        Some("sketch") => sketch_line_plane(
+            tool.get("value")
+                .and_then(Value::as_str)
+                .ok_or("its splitting sketch is not resolved")?,
+            ctx,
+        )?,
+        _ => splitting_plane(source, tool, ctx)?,
+    };
+    let unproven = |why: &str| {
+        format!("which pieces it keeps is not stated, and the stored result does not show it: {why}; this is not supported yet")
+    };
+    let pieces = source
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states().map(|states| states.pieces_of(id, &body)))
+        .ok_or_else(|| unproven("the source does not store the bodies before and after it"))?
+        .map_err(|why| unproven(&why))?;
+    let (mut front, mut behind) = (Vec::new(), Vec::new());
+    for piece in &pieces {
+        let on_plane = piece.flat_faces.iter().any(|(at, facing)| {
+            let off = [at[0] - origin[0], at[1] - origin[1], at[2] - origin[2]];
+            dot(off, normal).abs() <= ON_PLANE
+                && unit(*facing).is_some_and(|facing| dot(facing, normal).abs() >= 1.0 - 1e-9)
+        });
+        if !on_plane {
+            return Err(unproven("a piece has no flat face on the splitting plane"));
+        }
+        match side_of(&piece.vertices, origin, normal) {
+            Some(true) => front.push(piece),
+            Some(false) => behind.push(piece),
+            None => {
+                return Err(unproven(
+                    "a piece does not lie on one side of the splitting plane",
+                ))
+            }
+        }
+    }
+    if front.is_empty() {
+        std::mem::swap(&mut front, &mut behind);
+        normal = normal.map(|v| 0.0 - v);
+    }
+    let (kept, other) =
+        match (front.as_slice(), behind.as_slice()) {
+            ([kept], []) => (*kept, None),
+            ([kept], [other]) => (*kept, Some(*other)),
+            _ => return Err(
+                "a split that leaves several pieces on one side of its plane is not supported yet"
+                    .to_owned(),
+            ),
+        };
+    let plane = plane(origin, normal)?;
+    let stated = other.and_then(|other| other.name.as_deref());
+    let piece = piece_name(&target, stated, ctx);
+    ctx.named_bodies.retain(|(_, name)| *name != target);
+    ctx.generated_bodies.retain(|(_, name)| *name != target);
+    ctx.named_bodies.push((kept.id.clone(), target.clone()));
+    let split = feature(
+        source,
+        ctx,
+        "split",
+        json!({"body": target, "plane": plane, "body_names": [piece]}),
+    );
+    if let Some(other) = other {
+        ctx.named_bodies.push((other.id.clone(), piece));
+        return Ok(split);
+    }
+    ctx.extra.push(split);
+    let mut removed = feature(source, ctx, "remove", json!({"bodies": [piece]}));
+    if let Some(fields) = removed.as_object_mut() {
+        let label = format!("{} remove", name(source).unwrap_or("Split"));
+        fields.insert("name".to_owned(), json!(label));
+    }
+    Ok(removed)
+}
+
+fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let selection = definition.get("targets").unwrap_or(&Value::Null);
+    let targets = match consumed_target(source, selection, ctx)? {
+        Some(name) => vec![name],
+        None => body_names(source, selection, ctx)?,
+    };
+    let target = match targets.as_slice() {
+        [target] => target.clone(),
+        _ => return Err("splitting several bodies at once is not supported yet".to_owned()),
+    };
+    let tool = definition.get("tool").unwrap_or(&Value::Null);
+    let (origin, normal) = splitting_plane(source, tool, ctx)?;
     let plane = plane(origin, normal)?;
     let outputs: Vec<String> = source
         .get("outputs")
@@ -1187,18 +1404,11 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .iter()
         .zip(&sides)
         .find(|(_, side)| **side == Some(false));
-    let base = cut
+    let stated = cut
         .and_then(|(body, _)| ctx.row("bodies", body))
         .and_then(|row| row.get("name"))
-        .and_then(Value::as_str)
-        .filter(|name| !name.trim().is_empty() && *name != target)
-        .map_or_else(|| format!("{target} (split)"), str::to_owned);
-    let mut piece = base.clone();
-    let mut n = 2;
-    while ctx.body_name_taken(&piece) {
-        piece = format!("{base} ({n})");
-        n += 1;
-    }
+        .and_then(Value::as_str);
+    let piece = piece_name(&target, stated, ctx);
     ctx.named_bodies.retain(|(_, name)| *name != target);
     ctx.generated_bodies.retain(|(_, name)| *name != target);
     if let (2, Some((kept, _)), Some((cut, _))) = (outputs.len(), kept, cut) {
