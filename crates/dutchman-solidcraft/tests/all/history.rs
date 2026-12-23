@@ -42921,7 +42921,7 @@ fn a_hole_with_unread_targets_drills_the_body_its_stored_states_change() {
                 .iter()
                 .find(|row| row["type"] == "hole");
             if target == "0.69.0" {
-                assert_eq!(hole.unwrap()["targets"], json!([name]), "{report:?}");
+                assert_eq!(hole.unwrap()["participants"], json!([name]), "{report:?}");
             } else {
                 assert!(hole.is_none(), "{report:?}");
                 assert!(
@@ -42946,8 +42946,8 @@ fn solidcraft_drills_only_one_of_two_scoped_hole_bodies() {
     let mut measured = volumes(&cli, &bytes);
     measured.sort_by(f64::total_cmp);
     assert_eq!(measured.len(), 2, "{report:?}");
-    assert!((measured[0] - (1000.0 - std::f64::consts::PI * 2.25 * 10.0)).abs() < 0.1);
-    assert!((measured[1] - 1000.0).abs() < 0.1);
+    assert!((measured[0] - (1000.0 - std::f64::consts::PI * 2.25 * 10.0)).abs() < 0.1, "{measured:?}");
+    assert!((measured[1] - 1000.0).abs() < 0.1, "{measured:?}");
 }
 
 #[test]

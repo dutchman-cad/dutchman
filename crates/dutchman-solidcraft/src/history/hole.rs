@@ -327,7 +327,9 @@ pub(crate) fn map(
         }
     }
     if let (Some(targets), Some(fields)) = (targets, out.as_object_mut()) {
-        fields.insert("targets".to_owned(), json!(targets));
+        // SolidCraft's hole has no `targets` of its own: it cuts the feature's participants, and
+        // without them every body of its component.
+        fields.insert("participants".to_owned(), json!(targets));
     }
     let plain = (first_faces.len() > 1).then(|| (out.clone(), tapped.clone()));
     let end = HoleEnd { wall, depth, to };
@@ -3165,7 +3167,8 @@ mod tests {
     fn an_explicit_hole_target_list_names_only_its_bodies() {
         let definition = hole(json!({"targets": {"kind": "bodies", "value": ["second"]}}));
         let row = mapped_for("0.69.0", &definition).unwrap();
-        assert_eq!(row["targets"], json!(["Second"]));
+        assert_eq!(row["participants"], json!(["Second"]));
+        assert!(row.get("targets").is_none());
     }
 
     #[test]
