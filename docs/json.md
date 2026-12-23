@@ -3129,6 +3129,9 @@ It is compared with the source result only when it is the last feature that
 changes a body. No match or several matches remain feature refusals.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
+When the stored states leave bodies out and one stored body has the hole's walls after the step,
+that entry says "its target body is not stated in the file, and the stored states leave bodies out;
+Dutchman used the one stored body that has the hole's walls after this step".
 
 The Info code `design-history/option-ignored`, with the feature name as subject,
 records a typed option ignored because it has no effect on geometry: an

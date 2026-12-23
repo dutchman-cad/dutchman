@@ -237,6 +237,34 @@ impl<'a> Sketches<'a> {
         vector(self.placement(sketch).pointer("/frame/origin")?)
     }
 
+    /// Where a sketch point, or the center of a circle or arc, lies in the model.
+    pub(super) fn point_in_model(&self, entity: &str) -> Option<[f64; 3]> {
+        let row = self.entity(entity)?;
+        let definition = row.get("definition")?;
+        let curve = match kind(definition)? {
+            "free" => payload(definition),
+            "defined" => payload(definition).get("solved")?,
+            _ => return None,
+        };
+        let at = match kind(curve)? {
+            "point" => payload(curve),
+            "circle" | "arc" => payload(curve).get("center")?,
+            _ => return None,
+        };
+        let (u, v) = (at.get("u")?.as_f64()?, at.get("v")?.as_f64()?);
+        let placed = self.placement(self.sketches.get(self.sketch_of(entity)?)?);
+        let axis = |key: &str| vector(placed.get("frame")?.get(key)?);
+        let [ox, oy, oz] = axis("origin")?;
+        let [ux, uy, uz] = axis("u_axis")?;
+        let [nx, ny, nz] = axis("normal")?;
+        let [vx, vy, vz] = [ny * uz - nz * uy, nz * ux - nx * uz, nx * uy - ny * ux];
+        Some([
+            ox + u * ux + v * vx,
+            oy + u * uy + v * vy,
+            oz + u * uz + v * vz,
+        ])
+    }
+
     /// The sketch a sketch entity belongs to.
     pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
         let row = self.entity(entity)?;
