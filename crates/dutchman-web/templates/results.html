@@ -1,73 +1,73 @@
 {% extends "base.html" %}
-{% block title %}Results · Dutchman Convert{% endblock %}
+{% block title %}{{ t.w("web.results_title") }}{% endblock %}
 {% block home %}../{% endblock %}
 {% block content %}
 <p class="muted">{{ plan }}</p>
 <div class="summary">
-  <strong>{{ converted }} converted, {{ failed }} failed{% if skipped > 0 %}, {{ skipped }} skipped (not a format Dutchman knows){% endif %}</strong>
-  {% if converted > 0 %}<a href="../jobs/{{ job }}/designs.zip">Download all (.zip)</a>{% endif %}
+  <strong>{{ summary }}</strong>
+  {% if converted > 0 %}<a href="../jobs/{{ job }}/designs.zip">{{ t.w("web.download_all") }}</a>{% endif %}
 </div>
 {% if no_solidcraft %}
-<p class="muted">This server has no SolidCraft to check histories with, so they are marked unverified, and a few features that need SolidCraft to find their edges are not mapped. Whoever runs this server can add it: see <a href="https://github.com/dutchman-cad/dutchman/blob/main/docs/docker.md#checking-histories-in-solidcraft" target="_blank" rel="noopener">Checking histories in SolidCraft</a>.</p>
+<p class="muted">{{ t.w("web.no_solidcraft") }} <a href="https://github.com/dutchman-cad/dutchman/blob/main/docs/docker.md#checking-histories-in-solidcraft" target="_blank" rel="noopener">{{ t.w("web.checking_link") }}</a></p>
 {% endif %}
 
 {% for card in cards %}
 <section class="card">
   <header>
     <h2>{{ card.name }}</h2>
-    {% if card.ok %}<span class="pill ok">{% if card.incomplete %}Incomplete{% else %}Converted{% endif %}</span>{% else %}<span class="pill failed">Failed</span>{% endif %}
+    {% if card.ok %}<span class="pill ok">{% if card.incomplete %}{{ t.w("doctor.status_incomplete") }}{% else %}{{ t.w("doctor.status_converted") }}{% endif %}</span>{% else %}<span class="pill failed">{{ t.w("result.status_failed") }}</span>{% endif %}
   </header>
   {% if card.ok %}
   <p class="outcome">{{ card.outcome }}</p>
   {% for line in card.assembly_lines %}<p class="muted">{{ line }}</p>{% endfor %}
   {% else %}
   <p class="error">{{ card.outcome }}</p>
-  {% if let Some(stage) = card.stage %}<p class="muted">Stopped in the {{ stage }} stage.</p>{% endif %}
+  {% if let Some(line) = card.stage_line %}<p class="muted">{{ line }}</p>{% endif %}
   {% if let Some(send) = card.send %}
-  <p class="send-intro">{{ dutchman::present::SEND_INTRO }}</p>
+  <p class="send-intro">{{ t.w("web.send_intro") }}</p>
   <div class="steps">
     <div class="step">
-      <h3>{{ dutchman::present::SEND_JOIN_TITLE }}</h3>
-      <a class="button" href="{{ send.invite_url }}" target="_blank" rel="noopener">{{ dutchman::present::SEND_JOIN_BUTTON }}</a>
-      <p class="muted">{{ dutchman::present::SEND_JOIN_NOTE }}</p>
+      <h3>{{ t.w("result.jointitle") }}</h3>
+      <a class="button" href="{{ send.invite_url }}" target="_blank" rel="noopener">{{ t.w("result.joinbutton") }}</a>
+      <p class="muted">{{ t.w("result.joinnote") }}</p>
     </div>
     <div class="step">
-      <h3>{{ dutchman::present::SEND_DM_TITLE }}</h3>
-      <button type="button" class="dm" data-message="{{ send.message }}" data-dm="{{ send.dm_url }}">{{ dutchman::present::SEND_DM_BUTTON }}</button>
+      <h3>{{ t.w("result.dmtitle") }}</h3>
+      <button type="button" class="dm" data-message="{{ send.message }}" data-dm="{{ send.dm_url }}">{{ t.w("result.dmbutton") }}</button>
       <p class="muted">{{ send.dm_text }}</p>
     </div>
     {% if send.step_card %}
     <div class="step light">
-      <h3>{{ dutchman::present::SEND_STEP_TITLE }}</h3>
-      <p class="muted">{{ dutchman::present::SEND_STEP_TEXT }}</p>
+      <h3>{{ t.w("result.steptitle") }}</h3>
+      <p class="muted">{{ t.w("web.step_text") }}</p>
     </div>
     {% endif %}
   </div>
-  <p class="message" hidden>{{ dutchman::present::SEND_COPIED }}<br><code>{{ send.message }}</code></p>
-  <p class="muted">{{ dutchman::present::SEND_SMALL_PRINT }}</p>
-  <a class="download" href="{{ dutchman::issue::NEW_ISSUE }}" target="_blank" rel="noopener">{{ dutchman::present::REPORT_BUTTON }}</a>
+  <p class="message" hidden>{{ t.w("web.send_copied") }}<br><code>{{ send.message }}</code></p>
+  <p class="muted">{{ t.w("web.send_small_print") }}</p>
+  <a class="download" href="{{ dutchman::issue::NEW_ISSUE }}" target="_blank" rel="noopener">{{ t.w("report_github.button") }}</a>
   {% endif %}
   {% endif %}
   {% if !card.blocked.is_empty() %}
   <details>
-    <summary>{{ card.blocked.len() }} {% if card.blocked.len() == 1 %}feature{% else %}features{% endif %} did not map</summary>
-    <ul>{% for (name, reason) in card.blocked %}<li>{{ name }}: {{ reason }}</li>{% endfor %}</ul>
+    <summary>{{ card.blocked_summary }}</summary>
+    <ul>{% for (name, reason) in card.blocked %}<li>{{ name }}{{ t.colon() }}{{ reason }}</li>{% endfor %}</ul>
   </details>
   {% endif %}
   {% if !card.losses.is_empty() %}
   <details>
-    <summary>Losses: {{ card.loss_counts }}</summary>
-    <ul>{% for (level, subject, message) in card.losses %}<li><span class="{{ level }}">{{ level }}</span> {{ subject }}: {{ message }}</li>{% endfor %}</ul>
+    <summary>{{ card.losses_summary }}</summary>
+    <ul>{% for (level, subject, message) in card.losses %}<li><span class="{{ level }}">{{ t.level(level) }}</span> {{ subject }}{{ t.colon() }}{{ message }}</li>{% endfor %}</ul>
   </details>
   {% endif %}
   {% if !card.developer_details.is_empty() %}
-  <details><summary>Developer details ({{ card.developer_details.len() }})</summary>
-    <ul>{% for (level, subject, message) in card.developer_details %}<li>{{ level }} {{ subject }}: {{ message }}</li>{% endfor %}</ul>
+  <details><summary>{{ card.developer_summary }}</summary>
+    <ul>{% for (level, subject, message) in card.developer_details %}<li>{{ t.level(level) }} {{ subject }}{{ t.colon() }}{{ message }}</li>{% endfor %}</ul>
   </details>
   {% endif %}
-  {% if let Some((name, link)) = card.download %}<a class="download" href="../{{ link }}">Download {{ name }}</a>{% endif %}
-  {% if let Some(link) = card.open %} · <a class="download" href="{{ link }}" target="_blank" rel="noopener">Open in SolidCraft</a>{% endif %}
-  {% if let Some(saved) = card.saved %}<p class="muted">Saved in the output folder as {{ saved }}.</p>{% endif %}
+  {% if let Some((_, link)) = card.download %}<a class="download" href="../{{ link }}">{{ card.download_label }}</a>{% endif %}
+  {% if let Some(link) = card.open %} · <a class="download" href="{{ link }}" target="_blank" rel="noopener">{{ t.w("ui.audit_92") }}</a>{% endif %}
+  {% if let Some(line) = card.saved_line %}<p class="muted">{{ line }}</p>{% endif %}
   {% if let Some(error) = card.save_error %}<p class="error">{{ error }}</p>{% endif %}
 </section>
 {% endfor %}
@@ -96,5 +96,5 @@
   }
 </script>
 
-<p class="muted">These results and designs are deleted {{ keep_minutes }} minutes after the upload. <a href="../">Convert more</a></p>
+<p class="muted">{{ expires }} <a href="../">{{ t.w("web.convert_more") }}</a></p>
 {% endblock %}

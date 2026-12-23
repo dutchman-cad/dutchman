@@ -9,6 +9,17 @@ buttons, and tooltips. Product and format names remain unchanged. Numeric values
 use decimal commas in German, French, Spanish, and Portuguese; file names, paths, URLs, and version
 strings do not.
 
+## The web converter
+
+`dutchman-web` offers the same six languages, chosen by the browser or on the page, not by
+`DUTCHMAN_LANGUAGE` ([Dutchman Web](web.md#languages)). It builds in the app's catalogs for the
+words the two share, and keeps the words only its pages have in
+`crates/dutchman-web/locales/`, in the same form as the app's: `en.json` is the source, and each
+other language's entry keeps the English it was made from. All five translations there are
+drafts. A new or reworded page text needs all five, which `cargo test -p dutchman-web` checks,
+as it checks that each app catalog entry the pages use is translated and current. The pages
+recognize the converter's sentences by their English, as the app does.
+
 ## Choosing a language
 
 Set `DUTCHMAN_LANGUAGE` to `de`, `fr`, `es`, `pt-BR`, or `zh-CN`. A region after it, as in `de-AT`,

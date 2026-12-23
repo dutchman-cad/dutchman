@@ -1,0 +1,438 @@
+{
+  "web.subtitle": {
+    "source": "Convert CAD designs into open, editable SolidCraft designs.",
+    "text": "Converta designs CAD em designs SolidCraft abertos e editáveis."
+  },
+  "web.language": {
+    "source": "Language",
+    "text": "Idioma"
+  },
+  "web.title": {
+    "source": "Dutchman Convert",
+    "text": "Dutchman Convert"
+  },
+  "web.results_title": {
+    "source": "Results · Dutchman Convert",
+    "text": "Resultados · Dutchman Convert"
+  },
+  "web.working_title": {
+    "source": "Still working · Dutchman",
+    "text": "Em andamento · Dutchman"
+  },
+  "web.github": {
+    "source": "Dutchman on GitHub",
+    "text": "Dutchman no GitHub"
+  },
+  "web.choose_files": {
+    "source": "Choose design files, or drop them here",
+    "text": "Escolha arquivos de design ou solte-os aqui"
+  },
+  "web.drop_hint": {
+    "source": "{extensions}, or a .zip of a project folder for an assembly and its parts",
+    "text": "{extensions}, ou um .zip de uma pasta de projeto para uma montagem e suas peças"
+  },
+  "web.choose_folder": {
+    "source": "Choose a project folder",
+    "text": "Escolher uma pasta de projeto"
+  },
+  "web.convert": {
+    "source": "Convert",
+    "text": "Converter"
+  },
+  "web.converting": {
+    "source": "Converting…",
+    "text": "Convertendo…"
+  },
+  "web.to_solidcraft": {
+    "source": "SolidCraft design",
+    "text": "Design SolidCraft"
+  },
+  "web.target_version": {
+    "source": "Target SolidCraft version",
+    "text": "Versão do SolidCraft de destino"
+  },
+  "web.target_version_hint": {
+    "source": "Found version, else built-in newest",
+    "text": "Versão encontrada; senão, a mais recente incluída"
+  },
+  "web.target_version_label": {
+    "source": "Target SolidCraft version (x.y.z)",
+    "text": "Versão do SolidCraft de destino (x.y.z)"
+  },
+  "web.import_only": {
+    "source": "Geometry only, no feature history",
+    "text": "Somente geometria, sem histórico de recursos"
+  },
+  "web.limits": {
+    "source": "Uploads up to {size} MB. Uploads and designs are deleted after {minutes} minutes.",
+    "text": "Envios de até {size} MB. Os envios e os designs são excluídos após {minutes} minutos."
+  },
+  "web.limits_saved": {
+    "source": "Uploads up to {size} MB. Uploads and designs are deleted after {minutes} minutes; designs are also saved in the server's output folder, where they stay.",
+    "text": "Envios de até {size} MB. Os envios e os designs são excluídos após {minutes} minutos; os designs também são salvos na pasta de saída do servidor, onde permanecem."
+  },
+  "web.what_converts": {
+    "source": "What converts from each format",
+    "text": "O que é convertido de cada formato"
+  },
+  "web.counts": {
+    "source": "{converted} converted, {failed} failed",
+    "text": "Convertidos: {converted}; com falha: {failed}"
+  },
+  "web.counts_skipped": {
+    "source": "{converted} converted, {failed} failed, {skipped} skipped (not a format Dutchman knows)",
+    "text": "Convertidos: {converted}; com falha: {failed}; ignorados: {skipped} (formato que o Dutchman não conhece)"
+  },
+  "web.download_all": {
+    "source": "Download all (.zip)",
+    "text": "Baixar tudo (.zip)"
+  },
+  "web.no_solidcraft": {
+    "source": "This server has no SolidCraft to check histories with, so they are marked unverified, and a few features that need SolidCraft to find their edges are not mapped. Whoever runs this server can add it:",
+    "text": "Este servidor não tem o SolidCraft para verificar os históricos, por isso eles aparecem como não verificados, e alguns recursos que precisam do SolidCraft para encontrar suas arestas não são convertidos. Quem administra este servidor pode adicioná-lo:"
+  },
+  "web.checking_link": {
+    "source": "Checking histories in SolidCraft",
+    "text": "Verificar históricos no SolidCraft (em inglês)"
+  },
+  "web.stage": {
+    "source": "Stopped in the {stage} stage.",
+    "text": "Parou na etapa “{stage}”."
+  },
+  "web.blocked_one": {
+    "source": "1 feature did not map",
+    "text": "1 recurso não foi convertido"
+  },
+  "web.blocked_many": {
+    "source": "{count} features did not map",
+    "text": "{count} recursos não foram convertidos"
+  },
+  "web.download": {
+    "source": "Download {name}",
+    "text": "Baixar {name}"
+  },
+  "web.saved": {
+    "source": "Saved in the output folder as {path}.",
+    "text": "Salvo na pasta de saída como {path}."
+  },
+  "web.expires": {
+    "source": "These results and designs are deleted {minutes} minutes after the upload.",
+    "text": "Estes resultados e designs são excluídos {minutes} minutos após o envio."
+  },
+  "web.convert_more": {
+    "source": "Convert more",
+    "text": "Converter mais"
+  },
+  "web.working": {
+    "source": "Still working",
+    "text": "Ainda em andamento"
+  },
+  "web.working_saved": {
+    "source": "Your upload is saved. Conversion is running or waiting its turn.",
+    "text": "Seu envio foi salvo. A conversão está em andamento ou aguardando a vez."
+  },
+  "web.working_again": {
+    "source": "This page checks again automatically. You can refresh or return to this address without starting another conversion.",
+    "text": "Esta página verifica novamente de forma automática. Você pode atualizá-la ou voltar a este endereço sem iniciar outra conversão."
+  },
+  "web.back": {
+    "source": "Back to Dutchman Convert",
+    "text": "Voltar ao Dutchman Convert"
+  },
+  "web.send_intro": {
+    "source": "If this file opens in the app that made it, it's a bug in Dutchman. Help us fix it:",
+    "text": "Se este arquivo abre no aplicativo que o criou, é um erro do Dutchman. Ajude-nos a corrigi-lo:"
+  },
+  "web.step_text": {
+    "source": "Strongly recommended: a STEP export of the exact same design (same version, part positions, and state) lets us check every part. It really helps us fix it.",
+    "text": "Altamente recomendado: uma exportação STEP exatamente do mesmo design (mesma versão, posições das peças e estado) nos permite verificar cada peça. Isso ajuda muito na correção."
+  },
+  "web.send_small_print": {
+    "source": "Only the Dutchman team sees it. It's never published or used in public tests, and we delete it on request.",
+    "text": "Somente a equipe do Dutchman o vê. Ele nunca é publicado nem usado em testes públicos, e nós o excluímos a pedido."
+  },
+  "web.send_copied": {
+    "source": "The message is copied: paste it into the DM with Dutchy.",
+    "text": "A mensagem foi copiada: cole-a na mensagem direta para o Dutchy."
+  },
+  "web.drag_picked": {
+    "source": "Drag the file in (the file you picked).",
+    "text": "Arraste o arquivo (o que você escolheu)."
+  },
+  "web.not_converted": {
+    "source": "It could not be converted.",
+    "text": "Não foi possível converter."
+  },
+  "web.sign_in": {
+    "source": "Sign in to use Dutchman.",
+    "text": "Entre para usar o Dutchman."
+  },
+  "web.notes_grouped": {
+    "source": "{count} notes: {message}",
+    "text": "{count} notas: {message}"
+  },
+  "web.tools_written": {
+    "source": "{written} of {read} tools written to CamCraft's tool library",
+    "text": "{written} de {read} ferramentas gravadas na biblioteca de ferramentas do CamCraft"
+  },
+  "web.assembly.all": {
+    "source": "assembly: all {placements} placements placed",
+    "text": "montagem: todos os {placements} posicionamentos inseridos"
+  },
+  "web.assembly.placed": {
+    "source": "assembly: {placed} of {placements} placements placed",
+    "text": "montagem: {placed} de {placements} posicionamentos inseridos"
+  },
+  "web.assembly.empty": {
+    "source": "{empty} placed empty",
+    "text": "{empty} inseridos vazios"
+  },
+  "web.assembly.left": {
+    "source": "{left} left out:",
+    "text": "{left} deixados de fora:"
+  },
+  "web.assembly.more": {
+    "source": "  and {count} more causes (--json lists them all)",
+    "text": "  e mais {count} causas (--json lista todas)"
+  },
+  "web.plan.assembly_one": {
+    "source": "{count} assembly",
+    "text": "{count} montagem"
+  },
+  "web.plan.assembly_many": {
+    "source": "{count} assemblies",
+    "text": "{count} montagens"
+  },
+  "web.plan.part_one": {
+    "source": "{count} part",
+    "text": "{count} peça"
+  },
+  "web.plan.part_many": {
+    "source": "{count} parts",
+    "text": "{count} peças"
+  },
+  "web.plan.step_one": {
+    "source": "{count} STEP file",
+    "text": "{count} arquivo STEP"
+  },
+  "web.plan.step_many": {
+    "source": "{count} STEP files",
+    "text": "{count} arquivos STEP"
+  },
+  "web.plan.library_one": {
+    "source": "{count} tool library",
+    "text": "{count} biblioteca de ferramentas"
+  },
+  "web.plan.library_many": {
+    "source": "{count} tool libraries",
+    "text": "{count} bibliotecas de ferramentas"
+  },
+  "web.plan.drawing_one": {
+    "source": "{count} drawing",
+    "text": "{count} desenho"
+  },
+  "web.plan.drawing_many": {
+    "source": "{count} drawings",
+    "text": "{count} desenhos"
+  },
+  "web.plan.with_parts": {
+    "source": "converting assemblies with their parts",
+    "text": "as montagens são convertidas com suas peças"
+  },
+  "web.plan.fallbacks": {
+    "source": "{count} same-name STEP exports kept as fallbacks",
+    "text": "{count} exportações STEP de mesmo nome mantidas como alternativa"
+  },
+  "web.converts.iges": {
+    "source": "SolidCraft imports IGES itself (File > Import)",
+    "text": "O próprio SolidCraft importa IGES (File > Import)"
+  },
+  "web.converts.no_freecad": {
+    "source": "left out of this build (the `freecad` feature); release builds convert them: https://dutchmancad.xyz/download",
+    "text": "não incluído nesta compilação (recurso `freecad`); as versões publicadas os convertem: https://dutchmancad.xyz/download"
+  },
+  "web.converts.module": {
+    "source": "placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs)",
+    "text": "componentes posicionados e camadas planas de placa, pelo módulo de eletrônica incluído (`dutchman-electronics`, incluído nos pacotes do aplicativo e da linha de comando; placas e projetos Altium, placas KiCad 9 e 10 com versão de arquivo 20241229 ou posterior; placas tscircuit, `.tsx` compiladas com a CLI do tscircuit (`tsci`) quando não há exportação salva; ZIPs de fabricação Gerber reconhecidos)"
+  },
+  "web.converts.drawing": {
+    "source": "a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written",
+    "text": "um relatório do que foi encontrado; a leitura de folhas e vistas ainda não é compatível, por isso nenhum desenho é gravado"
+  },
+  "web.converts.nothing": {
+    "source": "nothing yet; reading geometry is not supported yet",
+    "text": "nada por enquanto; a leitura da geometria ainda não é compatível"
+  },
+  "web.converts.fusion": {
+    "source": "geometry; feature history when every feature maps; components and mapped joints",
+    "text": "geometria; histórico de recursos quando todos os recursos são convertidos; componentes e juntas convertidas"
+  },
+  "web.converts.fusion_multi": {
+    "source": "as a Fusion archive, with referenced designs merged in by cadmpeg",
+    "text": "como um arquivo do Fusion, com os designs referenciados mesclados pelo cadmpeg"
+  },
+  "web.converts.inventor_part": {
+    "source": "geometry; feature history when every feature maps",
+    "text": "geometria; histórico de recursos quando todos os recursos são convertidos"
+  },
+  "web.converts.onshape": {
+    "source": "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet",
+    "text": "um Part Studio raiz e seus estúdios Derived capturados, baixados com o CAD Lifeboat e convertidos offline; geometria e histórico editável onde os recursos são convertidos; instâncias de montagem nas posições salvas; posicionamentos ainda não são compatíveis"
+  },
+  "web.converts.openscad": {
+    "source": "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report",
+    "text": "variáveis de nível superior como parâmetros e os sólidos como histórico editável: caixas, cilindros, cones, esferas, extrusões, revoluções, padrões e booleanas, com círculos verdadeiros; construções para as quais o SolidCraft não tem recurso são citadas no relatório"
+  },
+  "web.converts.assembly": {
+    "source": "placed parts and sub-assemblies, read from their files in the project",
+    "text": "peças e submontagens posicionadas, lidas dos arquivos do projeto"
+  },
+  "web.converts.freecad": {
+    "source": "geometry and components; feature history and joints when they map",
+    "text": "geometria e componentes; histórico de recursos e juntas quando são convertidos"
+  },
+  "web.converts.solidworks_part": {
+    "source": "geometry; feature history editable up to the first feature that doesn't map yet",
+    "text": "geometria; histórico de recursos editável até o primeiro recurso ainda não convertido"
+  },
+  "web.converts.creo": {
+    "source": "geometry; solids and surfaces SolidCraft can import",
+    "text": "geometria; sólidos e superfícies que o SolidCraft pode importar"
+  },
+  "web.converts.solid_edge": {
+    "source": "geometry; the feature history isn't read yet, so no history is written",
+    "text": "geometria; o histórico de recursos ainda não é lido, por isso nenhum histórico é gravado"
+  },
+  "web.converts.alibre": {
+    "source": "placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet",
+    "text": "componentes posicionados com sua fixação, restrições como juntas e configurações, lidos dos arquivos de peça ao lado da montagem; o histórico de recursos das peças ainda não é gravado"
+  },
+  "web.converts.solid_edge_assembly": {
+    "source": "the bodies the file holds; component placements aren't read yet, so none are written",
+    "text": "os corpos contidos no arquivo; as posições dos componentes ainda não são lidas, por isso nenhuma é gravada"
+  },
+  "web.converts.step": {
+    "source": "geometry through STEP; solids and surfaces SolidCraft can import",
+    "text": "geometria via STEP; sólidos e superfícies que o SolidCraft pode importar"
+  },
+  "web.problem.storage": {
+    "source": "The server has too little storage for a new job. Try again after saved jobs expire.",
+    "text": "O servidor não tem armazenamento suficiente para uma nova tarefa. Tente novamente depois que as tarefas salvas expirarem."
+  },
+  "web.problem.busy": {
+    "source": "The server is receiving too many uploads. Try again later.",
+    "text": "O servidor está recebendo envios demais. Tente novamente mais tarde."
+  },
+  "web.problem.too_big": {
+    "source": "Uploads are limited to {size} MB. Convert fewer files at once, or convert large files locally with `dutchman convert input_file -o output.sc`.",
+    "text": "Os envios são limitados a {size} MB. Converta menos arquivos de uma vez ou converta arquivos grandes localmente com `dutchman convert input_file -o output.sc`."
+  },
+  "web.problem.too_many_files": {
+    "source": "The upload holds more than 10000 files; choose a smaller folder.",
+    "text": "O envio tem mais de 10000 arquivos; escolha uma pasta menor."
+  },
+  "web.problem.too_many_entries": {
+    "source": "The project holds too many entries; choose a smaller folder.",
+    "text": "O projeto tem entradas demais; escolha uma pasta menor."
+  },
+  "web.problem.version": {
+    "source": "Enter a SolidCraft target version such as 0.25.1.",
+    "text": "Informe uma versão do SolidCraft de destino, como 0.25.1."
+  },
+  "web.problem.version_form": {
+    "source": "SolidCraft version must be three whole numbers: x.y.z (for example, 0.25.1)",
+    "text": "A versão do SolidCraft deve ter três números inteiros: x.y.z (por exemplo, 0.25.1)"
+  },
+  "web.problem.version_old": {
+    "source": "target needs SolidCraft 0.18 patch 2 or newer; choose a supported version",
+    "text": "o destino precisa do SolidCraft 0.18 patch 2 ou mais recente; escolha uma versão compatível"
+  },
+  "web.problem.output_format": {
+    "source": "Choose SolidCraft or a FreeCAD macro as the output.",
+    "text": "Escolha SolidCraft ou uma macro do FreeCAD como saída."
+  },
+  "web.problem.no_files": {
+    "source": "Choose at least one design file, or a zip of a project folder.",
+    "text": "Escolha pelo menos um arquivo de design ou um zip de uma pasta de projeto."
+  },
+  "web.problem.stopping": {
+    "source": "The server is stopping.",
+    "text": "O servidor está sendo encerrado."
+  },
+  "web.problem.keep": {
+    "source": "The server could not keep the upload: {err}",
+    "text": "O servidor não conseguiu guardar o envio: {err}"
+  },
+  "web.problem.expired": {
+    "source": "These results are gone: designs are kept for a limited time. Convert the files again.",
+    "text": "Estes resultados não existem mais: os designs são mantidos por tempo limitado. Converta os arquivos novamente."
+  },
+  "web.problem.no_design": {
+    "source": "There is no such design.",
+    "text": "Esse design não existe."
+  },
+  "web.problem.zip_all": {
+    "source": "The designs could not be put in one zip. Download them one by one.",
+    "text": "Não foi possível reunir os designs em um único zip. Baixe-os um por um."
+  },
+  "web.problem.origin": {
+    "source": "Submit uploads from this server's page or a configured public origin.",
+    "text": "Envie os arquivos pela página deste servidor ou por uma origem pública configurada."
+  },
+  "web.problem.folder_relative": {
+    "source": "Choose a folder with paths relative to the project.",
+    "text": "Escolha uma pasta com caminhos relativos ao projeto."
+  },
+  "web.problem.folder_inside": {
+    "source": "Choose a smaller folder with paths inside the project.",
+    "text": "Escolha uma pasta menor com caminhos dentro do projeto."
+  },
+  "web.problem.save": {
+    "source": "It could not be saved in the output folder: {err}",
+    "text": "Não foi possível salvar na pasta de saída: {err}"
+  },
+  "web.problem.zip_entries": {
+    "source": "{label} holds more than {count} entries; zip a smaller folder",
+    "text": "{label} tem mais de {count} entradas; compacte uma pasta menor"
+  },
+  "web.problem.zip_directory": {
+    "source": "{label} could not be opened as a zip file within the directory limit of 16 MB; zip the project folder itself",
+    "text": "Não foi possível abrir {label} como arquivo zip dentro do limite de diretório de 16 MB; compacte a própria pasta do projeto"
+  },
+  "web.problem.zip_duplicate": {
+    "source": "{label} holds a duplicate entry whose path already exists; rename the entries and zip the project folder again",
+    "text": "{label} tem uma entrada duplicada cujo caminho já existe; renomeie as entradas e compacte a pasta do projeto novamente"
+  },
+  "web.problem.zip_unread": {
+    "source": "{label} could not be read",
+    "text": "Não foi possível ler {label}"
+  },
+  "web.problem.zip_name": {
+    "source": "{label} holds an unreadable entry name; zip the project folder itself",
+    "text": "{label} tem um nome de entrada ilegível; compacte a própria pasta do projeto"
+  },
+  "web.problem.zip_portable": {
+    "source": "{label} holds a path that is not portable ({entry}); zip the project folder itself",
+    "text": "{label} tem um caminho não portável ({entry}); compacte a própria pasta do projeto"
+  },
+  "web.problem.zip_outside": {
+    "source": "{label} holds a path outside its own folder ({entry}); zip the project folder itself",
+    "text": "{label} tem um caminho fora da própria pasta ({entry}); compacte a própria pasta do projeto"
+  },
+  "web.problem.zip_exists": {
+    "source": "{label} cannot unpack entry ({entry}) because its output already exists; rename the entries and zip the project folder again",
+    "text": "{label} não pode extrair a entrada ({entry}) porque a saída já existe; renomeie as entradas e compacte a pasta do projeto novamente"
+  },
+  "web.problem.zip_entry": {
+    "source": "{label} could not unpack entry ({entry}): {err}",
+    "text": "{label} não conseguiu extrair a entrada ({entry}): {err}"
+  },
+  "web.problem.zip_unpack": {
+    "source": "{label} could not be unpacked",
+    "text": "Não foi possível descompactar {label}"
+  },
+  "web.problem.zip_bytes": {
+    "source": "{label} unpacks to more than {count} MB; zip a smaller folder",
+    "text": "{label} passa de {count} MB ao ser descompactado; compacte uma pasta menor"
+  }
+}

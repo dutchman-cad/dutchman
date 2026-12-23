@@ -8,6 +8,8 @@ use dutchman::present::{self, FileView, SendSteps, Surface};
 use dutchman::report_policy::{MessageFacts, ReportPolicy};
 use serde_json::{json, Value};
 
+use crate::i18n::Words;
+
 /// Takes the job's folders out of every string in `report`, so paths read as the uploaded
 /// names (`project/part.ipt`) and messages do not show where the server keeps them, and adds
 /// to each converted file's `output` a `download` link, relative to the page at `/`.
@@ -168,14 +170,35 @@ pub struct Card {
     pub save_error: Option<String>,
     /// For a failure worth reporting: how to send the file privately.
     pub send: Option<Send>,
+    // The lines the page builds around the fields above, in its language.
+    pub stage_line: Option<String>,
+    pub blocked_summary: String,
+    pub losses_summary: String,
+    pub developer_summary: String,
+    pub download_label: String,
+    pub saved_line: Option<String>,
 }
 
 /// The cards of a browser-ready report (see [`for_browser`]), in the report's order.
 pub fn cards(report: &Value) -> Vec<Card> {
+    cards_in(report, Words::default())
+}
+
+/// [`cards`] in the page's language.
+pub fn cards_in(report: &Value, words: Words) -> Vec<Card> {
     report
         .get("results")
         .and_then(Value::as_array)
-        .map(|results| results.iter().map(card).collect())
+        .map(|results| {
+            results
+                .iter()
+                .map(|result| {
+                    let mut card = card(result);
+                    words.card(&mut card, result);
+                    card
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -323,6 +346,12 @@ fn card(result: &Value) -> Card {
         saved: text("/output/saved").filter(|_| ok),
         save_error: text("/output/save_error").filter(|_| ok),
         send,
+        stage_line: None,
+        blocked_summary: String::new(),
+        losses_summary: String::new(),
+        developer_summary: String::new(),
+        download_label: String::new(),
+        saved_line: None,
     }
 }
 
@@ -695,7 +724,7 @@ mod missing_first_tests {
         assert_eq!(card.losses[0].2, "geometry not supported yet");
         assert!(card.losses[1].1.contains("Shell"));
         let template = include_str!("../templates/results.html");
-        assert!(template.contains("<details><summary>Developer details ("));
+        assert!(template.contains("<details><summary>{{ card.developer_summary }}</summary>"));
         assert!(
             template.find("card.losses %}").unwrap()
                 < template.find("card.developer_details %}").unwrap()

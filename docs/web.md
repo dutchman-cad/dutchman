@@ -17,6 +17,21 @@ It converts exactly as `dutchman convert-all` does, each file in a process of it
 when it runs past its time or memory limit. Uploads and designs stay on the server, and are
 deleted after a while (an hour by default).
 
+## Languages
+
+The pages are in English, German, French, Spanish, Brazilian Portuguese, and Simplified
+Chinese. They follow the browser's languages (`Accept-Language`, with its quality values), and
+are in English when none of those is one of the six. The links at the foot of each page choose
+another language; a cookie, `dutchman_lang`, keeps the choice for a year. No JavaScript is
+needed. A region does not matter (`de-AT`, `pt-PT`), except that Traditional Chinese (`zh-TW`,
+`zh-HK`, `zh-Hant`) selects nothing.
+
+No native speaker has reviewed the web pages' own texts, German included. Words the pages share
+with the desktop app come from its catalogs, and converter notes from the shared ones
+([Translations](translations.md)). A converter sentence without a translation shows in English,
+and so do file, design, and feature names, codes, the message for Dutchy, the server's terminal
+output, and everything the [API](#its-api) returns.
+
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning

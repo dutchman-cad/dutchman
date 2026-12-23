@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{ t.tag() }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}Dutchman Convert{% endblock %}</title>
+<title>{% block title %}{{ t.w("web.title") }}{% endblock %}</title>
 <style>
   /* The Dutchman design system's Day and Night palettes (crates/dutchman-gui/src/theme.rs). */
   :root {
@@ -71,6 +71,7 @@
   td { padding: 4px 8px 4px 0; vertical-align: top; border-top: 1px solid var(--hairline); }
   td:first-child { white-space: nowrap; font-weight: 600; }
   footer { color: var(--tide); font-size: 12px; margin-top: 36px; }
+  .languages { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; }
 </style>
 </head>
 <body>
@@ -90,7 +91,9 @@
     <span class="version">v{{ crate::APP_VERSION }}</span>
   </header>
   {% block content %}{% endblock %}
-  <footer>dutchman-web {{ crate::APP_VERSION }} · <a href="https://github.com/dutchman-cad/dutchman">Dutchman on GitHub</a></footer>
+  <footer>dutchman-web {{ crate::APP_VERSION }} · <a href="https://github.com/dutchman-cad/dutchman">{{ t.w("web.github") }}</a>
+    {% block languages %}{% set to = "" %}{% include "languages.html" %}{% endblock %}
+  </footer>
 </main>
 </body>
 </html>

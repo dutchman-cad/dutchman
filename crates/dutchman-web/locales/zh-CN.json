@@ -1,0 +1,438 @@
+{
+  "web.subtitle": {
+    "source": "Convert CAD designs into open, editable SolidCraft designs.",
+    "text": "将 CAD 设计转换为开放、可编辑的 SolidCraft 设计。"
+  },
+  "web.language": {
+    "source": "Language",
+    "text": "语言"
+  },
+  "web.title": {
+    "source": "Dutchman Convert",
+    "text": "Dutchman Convert"
+  },
+  "web.results_title": {
+    "source": "Results · Dutchman Convert",
+    "text": "结果 · Dutchman Convert"
+  },
+  "web.working_title": {
+    "source": "Still working · Dutchman",
+    "text": "处理中 · Dutchman"
+  },
+  "web.github": {
+    "source": "Dutchman on GitHub",
+    "text": "GitHub 上的 Dutchman"
+  },
+  "web.choose_files": {
+    "source": "Choose design files, or drop them here",
+    "text": "选择设计文件，或将其拖放到此处"
+  },
+  "web.drop_hint": {
+    "source": "{extensions}, or a .zip of a project folder for an assembly and its parts",
+    "text": "{extensions}，或包含装配体及其零件的项目文件夹的 .zip 文件"
+  },
+  "web.choose_folder": {
+    "source": "Choose a project folder",
+    "text": "选择项目文件夹"
+  },
+  "web.convert": {
+    "source": "Convert",
+    "text": "转换"
+  },
+  "web.converting": {
+    "source": "Converting…",
+    "text": "正在转换……"
+  },
+  "web.to_solidcraft": {
+    "source": "SolidCraft design",
+    "text": "SolidCraft 设计"
+  },
+  "web.target_version": {
+    "source": "Target SolidCraft version",
+    "text": "目标 SolidCraft 版本"
+  },
+  "web.target_version_hint": {
+    "source": "Found version, else built-in newest",
+    "text": "检测到的版本，否则用内置最新版本"
+  },
+  "web.target_version_label": {
+    "source": "Target SolidCraft version (x.y.z)",
+    "text": "目标 SolidCraft 版本（x.y.z）"
+  },
+  "web.import_only": {
+    "source": "Geometry only, no feature history",
+    "text": "仅几何体，不带特征历史"
+  },
+  "web.limits": {
+    "source": "Uploads up to {size} MB. Uploads and designs are deleted after {minutes} minutes.",
+    "text": "上传上限为 {size} MB。上传内容和设计会在 {minutes} 分钟后删除。"
+  },
+  "web.limits_saved": {
+    "source": "Uploads up to {size} MB. Uploads and designs are deleted after {minutes} minutes; designs are also saved in the server's output folder, where they stay.",
+    "text": "上传上限为 {size} MB。上传内容和设计会在 {minutes} 分钟后删除；设计还会保存到服务器的输出文件夹中，并一直保留。"
+  },
+  "web.what_converts": {
+    "source": "What converts from each format",
+    "text": "各格式可转换的内容"
+  },
+  "web.counts": {
+    "source": "{converted} converted, {failed} failed",
+    "text": "已转换 {converted} 个，失败 {failed} 个"
+  },
+  "web.counts_skipped": {
+    "source": "{converted} converted, {failed} failed, {skipped} skipped (not a format Dutchman knows)",
+    "text": "已转换 {converted} 个，失败 {failed} 个，跳过 {skipped} 个（Dutchman 不识别的格式）"
+  },
+  "web.download_all": {
+    "source": "Download all (.zip)",
+    "text": "全部下载（.zip）"
+  },
+  "web.no_solidcraft": {
+    "source": "This server has no SolidCraft to check histories with, so they are marked unverified, and a few features that need SolidCraft to find their edges are not mapped. Whoever runs this server can add it:",
+    "text": "此服务器没有用于检查历史的 SolidCraft，因此历史会标记为未验证，少数需要借助 SolidCraft 查找边的特征也无法映射。服务器管理员可以添加它："
+  },
+  "web.checking_link": {
+    "source": "Checking histories in SolidCraft",
+    "text": "在 SolidCraft 中检查历史（英文）"
+  },
+  "web.stage": {
+    "source": "Stopped in the {stage} stage.",
+    "text": "在“{stage}”阶段停止。"
+  },
+  "web.blocked_one": {
+    "source": "1 feature did not map",
+    "text": "1 个特征未能映射"
+  },
+  "web.blocked_many": {
+    "source": "{count} features did not map",
+    "text": "{count} 个特征未能映射"
+  },
+  "web.download": {
+    "source": "Download {name}",
+    "text": "下载 {name}"
+  },
+  "web.saved": {
+    "source": "Saved in the output folder as {path}.",
+    "text": "已保存到输出文件夹：{path}。"
+  },
+  "web.expires": {
+    "source": "These results and designs are deleted {minutes} minutes after the upload.",
+    "text": "这些结果和设计会在上传 {minutes} 分钟后删除。"
+  },
+  "web.convert_more": {
+    "source": "Convert more",
+    "text": "继续转换"
+  },
+  "web.working": {
+    "source": "Still working",
+    "text": "仍在处理"
+  },
+  "web.working_saved": {
+    "source": "Your upload is saved. Conversion is running or waiting its turn.",
+    "text": "您的上传已保存。转换正在进行或正在排队。"
+  },
+  "web.working_again": {
+    "source": "This page checks again automatically. You can refresh or return to this address without starting another conversion.",
+    "text": "此页面会自动再次检查。您可以刷新或返回此地址，不会另外启动一次转换。"
+  },
+  "web.back": {
+    "source": "Back to Dutchman Convert",
+    "text": "返回 Dutchman Convert"
+  },
+  "web.send_intro": {
+    "source": "If this file opens in the app that made it, it's a bug in Dutchman. Help us fix it:",
+    "text": "如果此文件能在创建它的应用中打开，那就是 Dutchman 的缺陷。请帮助我们修复："
+  },
+  "web.step_text": {
+    "source": "Strongly recommended: a STEP export of the exact same design (same version, part positions, and state) lets us check every part. It really helps us fix it.",
+    "text": "强烈建议：提供完全相同设计（版本、零件位置和状态均相同）的 STEP 导出文件，便于我们检查每个零件。这对修复问题很有帮助。"
+  },
+  "web.send_small_print": {
+    "source": "Only the Dutchman team sees it. It's never published or used in public tests, and we delete it on request.",
+    "text": "只有 Dutchman 团队能看到它。它绝不会公开发布或用于公开测试，我们会应您的要求将其删除。"
+  },
+  "web.send_copied": {
+    "source": "The message is copied: paste it into the DM with Dutchy.",
+    "text": "消息已复制：请粘贴到与 Dutchy 的私信中。"
+  },
+  "web.drag_picked": {
+    "source": "Drag the file in (the file you picked).",
+    "text": "将文件拖进去（您选择的那个文件）。"
+  },
+  "web.not_converted": {
+    "source": "It could not be converted.",
+    "text": "无法转换。"
+  },
+  "web.sign_in": {
+    "source": "Sign in to use Dutchman.",
+    "text": "请登录后使用 Dutchman。"
+  },
+  "web.notes_grouped": {
+    "source": "{count} notes: {message}",
+    "text": "{count} 条提示：{message}"
+  },
+  "web.tools_written": {
+    "source": "{written} of {read} tools written to CamCraft's tool library",
+    "text": "已将 {read} 个刀具中的 {written} 个写入 CamCraft 刀具库"
+  },
+  "web.assembly.all": {
+    "source": "assembly: all {placements} placements placed",
+    "text": "装配体：{placements} 处放置全部完成"
+  },
+  "web.assembly.placed": {
+    "source": "assembly: {placed} of {placements} placements placed",
+    "text": "装配体：{placements} 处放置中已完成 {placed} 处"
+  },
+  "web.assembly.empty": {
+    "source": "{empty} placed empty",
+    "text": "{empty} 处以空内容放置"
+  },
+  "web.assembly.left": {
+    "source": "{left} left out:",
+    "text": "{left} 处略去："
+  },
+  "web.assembly.more": {
+    "source": "  and {count} more causes (--json lists them all)",
+    "text": "  另有 {count} 个原因（--json 会全部列出）"
+  },
+  "web.plan.assembly_one": {
+    "source": "{count} assembly",
+    "text": "{count} 个装配体"
+  },
+  "web.plan.assembly_many": {
+    "source": "{count} assemblies",
+    "text": "{count} 个装配体"
+  },
+  "web.plan.part_one": {
+    "source": "{count} part",
+    "text": "{count} 个零件"
+  },
+  "web.plan.part_many": {
+    "source": "{count} parts",
+    "text": "{count} 个零件"
+  },
+  "web.plan.step_one": {
+    "source": "{count} STEP file",
+    "text": "{count} 个 STEP 文件"
+  },
+  "web.plan.step_many": {
+    "source": "{count} STEP files",
+    "text": "{count} 个 STEP 文件"
+  },
+  "web.plan.library_one": {
+    "source": "{count} tool library",
+    "text": "{count} 个刀具库"
+  },
+  "web.plan.library_many": {
+    "source": "{count} tool libraries",
+    "text": "{count} 个刀具库"
+  },
+  "web.plan.drawing_one": {
+    "source": "{count} drawing",
+    "text": "{count} 个工程图"
+  },
+  "web.plan.drawing_many": {
+    "source": "{count} drawings",
+    "text": "{count} 个工程图"
+  },
+  "web.plan.with_parts": {
+    "source": "converting assemblies with their parts",
+    "text": "装配体与其零件一起转换"
+  },
+  "web.plan.fallbacks": {
+    "source": "{count} same-name STEP exports kept as fallbacks",
+    "text": "保留 {count} 个同名 STEP 导出文件作为备用"
+  },
+  "web.converts.iges": {
+    "source": "SolidCraft imports IGES itself (File > Import)",
+    "text": "SolidCraft 可自行导入 IGES（File > Import）"
+  },
+  "web.converts.no_freecad": {
+    "source": "left out of this build (the `freecad` feature); release builds convert them: https://dutchmancad.xyz/download",
+    "text": "此构建未包含（`freecad` 功能）；正式发布版本可转换：https://dutchmancad.xyz/download"
+  },
+  "web.converts.module": {
+    "source": "placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs)",
+    "text": "通过随附的电子模块（`dutchman-electronics`，随应用和命令行软件包提供）转换出已放置的元件和平面电路板层；支持 Altium 电路板和项目；文件版本 20241229 及以上的 KiCad 9 和 10 电路板；tscircuit 电路板（没有已保存的导出文件时，用 tscircuit CLI（`tsci`）构建 `.tsx`）；可识别的 Gerber 制造 ZIP"
+  },
+  "web.converts.drawing": {
+    "source": "a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written",
+    "text": "生成所发现内容的报告；暂不支持读取图纸和视图，因此不写出工程图"
+  },
+  "web.converts.nothing": {
+    "source": "nothing yet; reading geometry is not supported yet",
+    "text": "暂无；暂不支持读取几何体"
+  },
+  "web.converts.fusion": {
+    "source": "geometry; feature history when every feature maps; components and mapped joints",
+    "text": "几何体；当所有特征都能映射时包含特征历史；组件和已映射的联接"
+  },
+  "web.converts.fusion_multi": {
+    "source": "as a Fusion archive, with referenced designs merged in by cadmpeg",
+    "text": "与 Fusion 存档相同，引用的设计由 cadmpeg 合并进来"
+  },
+  "web.converts.inventor_part": {
+    "source": "geometry; feature history when every feature maps",
+    "text": "几何体；当所有特征都能映射时包含特征历史"
+  },
+  "web.converts.onshape": {
+    "source": "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet",
+    "text": "根 Part Studio 及其捕获的 Derived studio，用 CAD Lifeboat 下载后离线转换；几何体，以及特征可映射处的可编辑历史；装配体实例位于保存的位置；暂不支持配合"
+  },
+  "web.converts.openscad": {
+    "source": "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report",
+    "text": "顶层变量转为参数，实体转为可编辑历史：长方体、圆柱、圆锥、球、拉伸、旋转、阵列和布尔运算，圆为真实圆；SolidCraft 没有对应特征的结构会在报告中列出"
+  },
+  "web.converts.assembly": {
+    "source": "placed parts and sub-assemblies, read from their files in the project",
+    "text": "已放置的零件和子装配体，从项目中各自的文件读取"
+  },
+  "web.converts.freecad": {
+    "source": "geometry and components; feature history and joints when they map",
+    "text": "几何体和组件；可映射时包含特征历史和联接"
+  },
+  "web.converts.solidworks_part": {
+    "source": "geometry; feature history editable up to the first feature that doesn't map yet",
+    "text": "几何体；特征历史可编辑到第一个暂不支持映射的特征为止"
+  },
+  "web.converts.creo": {
+    "source": "geometry; solids and surfaces SolidCraft can import",
+    "text": "几何体；SolidCraft 可导入的实体和曲面"
+  },
+  "web.converts.solid_edge": {
+    "source": "geometry; the feature history isn't read yet, so no history is written",
+    "text": "几何体；暂未读取特征历史，因此不写出历史"
+  },
+  "web.converts.alibre": {
+    "source": "placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet",
+    "text": "已放置的组件及其固定状态、转为联接的约束和配置，从装配体旁的零件文件读取；暂不写出零件的特征历史"
+  },
+  "web.converts.solid_edge_assembly": {
+    "source": "the bodies the file holds; component placements aren't read yet, so none are written",
+    "text": "文件中包含的实体；暂未读取组件放置位置，因此不写出任何位置"
+  },
+  "web.converts.step": {
+    "source": "geometry through STEP; solids and surfaces SolidCraft can import",
+    "text": "经由 STEP 的几何体；SolidCraft 可导入的实体和曲面"
+  },
+  "web.problem.storage": {
+    "source": "The server has too little storage for a new job. Try again after saved jobs expire.",
+    "text": "服务器存储空间不足，无法新建任务。请在已保存的任务过期后重试。"
+  },
+  "web.problem.busy": {
+    "source": "The server is receiving too many uploads. Try again later.",
+    "text": "服务器接收的上传过多。请稍后重试。"
+  },
+  "web.problem.too_big": {
+    "source": "Uploads are limited to {size} MB. Convert fewer files at once, or convert large files locally with `dutchman convert input_file -o output.sc`.",
+    "text": "上传上限为 {size} MB。请一次少转换一些文件，或在本地用 `dutchman convert input_file -o output.sc` 转换大文件。"
+  },
+  "web.problem.too_many_files": {
+    "source": "The upload holds more than 10000 files; choose a smaller folder.",
+    "text": "上传内容超过 10000 个文件；请选择较小的文件夹。"
+  },
+  "web.problem.too_many_entries": {
+    "source": "The project holds too many entries; choose a smaller folder.",
+    "text": "项目中的条目过多；请选择较小的文件夹。"
+  },
+  "web.problem.version": {
+    "source": "Enter a SolidCraft target version such as 0.25.1.",
+    "text": "请输入目标 SolidCraft 版本，例如 0.25.1。"
+  },
+  "web.problem.version_form": {
+    "source": "SolidCraft version must be three whole numbers: x.y.z (for example, 0.25.1)",
+    "text": "SolidCraft 版本必须是三个整数：x.y.z（例如 0.25.1）"
+  },
+  "web.problem.version_old": {
+    "source": "target needs SolidCraft 0.18 patch 2 or newer; choose a supported version",
+    "text": "目标需要 SolidCraft 0.18 patch 2 或更高版本；请选择受支持的版本"
+  },
+  "web.problem.output_format": {
+    "source": "Choose SolidCraft or a FreeCAD macro as the output.",
+    "text": "请选择 SolidCraft 或 FreeCAD 宏作为输出。"
+  },
+  "web.problem.no_files": {
+    "source": "Choose at least one design file, or a zip of a project folder.",
+    "text": "请至少选择一个设计文件，或项目文件夹的 zip 文件。"
+  },
+  "web.problem.stopping": {
+    "source": "The server is stopping.",
+    "text": "服务器正在停止。"
+  },
+  "web.problem.keep": {
+    "source": "The server could not keep the upload: {err}",
+    "text": "服务器无法保存上传内容：{err}"
+  },
+  "web.problem.expired": {
+    "source": "These results are gone: designs are kept for a limited time. Convert the files again.",
+    "text": "这些结果已不存在：设计仅保留有限时间。请重新转换文件。"
+  },
+  "web.problem.no_design": {
+    "source": "There is no such design.",
+    "text": "没有这个设计。"
+  },
+  "web.problem.zip_all": {
+    "source": "The designs could not be put in one zip. Download them one by one.",
+    "text": "无法将设计打包为一个 zip。请逐个下载。"
+  },
+  "web.problem.origin": {
+    "source": "Submit uploads from this server's page or a configured public origin.",
+    "text": "请从此服务器的页面或已配置的公共来源提交上传。"
+  },
+  "web.problem.folder_relative": {
+    "source": "Choose a folder with paths relative to the project.",
+    "text": "请选择路径相对于项目的文件夹。"
+  },
+  "web.problem.folder_inside": {
+    "source": "Choose a smaller folder with paths inside the project.",
+    "text": "请选择较小且路径均在项目内的文件夹。"
+  },
+  "web.problem.save": {
+    "source": "It could not be saved in the output folder: {err}",
+    "text": "无法保存到输出文件夹：{err}"
+  },
+  "web.problem.zip_entries": {
+    "source": "{label} holds more than {count} entries; zip a smaller folder",
+    "text": "{label} 包含超过 {count} 个条目；请压缩较小的文件夹"
+  },
+  "web.problem.zip_directory": {
+    "source": "{label} could not be opened as a zip file within the directory limit of 16 MB; zip the project folder itself",
+    "text": "{label} 无法在 16 MB 目录上限内作为 zip 文件打开；请直接压缩项目文件夹"
+  },
+  "web.problem.zip_duplicate": {
+    "source": "{label} holds a duplicate entry whose path already exists; rename the entries and zip the project folder again",
+    "text": "{label} 包含路径已存在的重复条目；请重命名条目后重新压缩项目文件夹"
+  },
+  "web.problem.zip_unread": {
+    "source": "{label} could not be read",
+    "text": "无法读取 {label}"
+  },
+  "web.problem.zip_name": {
+    "source": "{label} holds an unreadable entry name; zip the project folder itself",
+    "text": "{label} 包含无法读取的条目名称；请直接压缩项目文件夹"
+  },
+  "web.problem.zip_portable": {
+    "source": "{label} holds a path that is not portable ({entry}); zip the project folder itself",
+    "text": "{label} 包含不可移植的路径（{entry}）；请直接压缩项目文件夹"
+  },
+  "web.problem.zip_outside": {
+    "source": "{label} holds a path outside its own folder ({entry}); zip the project folder itself",
+    "text": "{label} 包含位于自身文件夹之外的路径（{entry}）；请直接压缩项目文件夹"
+  },
+  "web.problem.zip_exists": {
+    "source": "{label} cannot unpack entry ({entry}) because its output already exists; rename the entries and zip the project folder again",
+    "text": "{label} 无法解压条目（{entry}），因为输出已存在；请重命名条目后重新压缩项目文件夹"
+  },
+  "web.problem.zip_entry": {
+    "source": "{label} could not unpack entry ({entry}): {err}",
+    "text": "{label} 无法解压条目（{entry}）：{err}"
+  },
+  "web.problem.zip_unpack": {
+    "source": "{label} could not be unpacked",
+    "text": "无法解压 {label}"
+  },
+  "web.problem.zip_bytes": {
+    "source": "{label} unpacks to more than {count} MB; zip a smaller folder",
+    "text": "{label} 解压后超过 {count} MB；请压缩较小的文件夹"
+  }
+}

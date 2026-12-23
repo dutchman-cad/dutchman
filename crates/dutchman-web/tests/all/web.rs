@@ -1130,3 +1130,113 @@ async fn every_response_sets_its_type_and_security_headers() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     check_headers("sign in", &headers, &body);
 }
+
+fn get_as(uri: &str, language: &str) -> Request<Body> {
+    Request::get(uri)
+        .header(header::ACCEPT_LANGUAGE, language)
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_page_is_in_the_browsers_language_and_english_by_default() {
+    let data = tempfile::tempdir().unwrap();
+    let app = server(data.path());
+    let (_, headers, body) = send(&app, get("/")).await;
+    let page = text(&body);
+    assert!(page.contains("<html lang=\"en\">"), "{page}");
+    assert!(page.contains("Choose design files, or drop them here"));
+    assert_eq!(headers[header::VARY], "Accept-Language, Cookie");
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    for (asked, tag, phrase) in [
+        ("de-DE,de;q=0.9", "de", "Konstruktionsdateien auswählen"),
+        ("fr-CA", "fr", "Choisissez des fichiers de conception"),
+        ("es", "es", "Elija archivos de diseño"),
+        ("pt", "pt-BR", "Escolha arquivos de design"),
+        ("zh-CN,zh;q=0.9", "zh-CN", "选择设计文件"),
+    ] {
+        let (status, headers, body) = send(&app, get_as("/", asked)).await;
+        assert_eq!(status, StatusCode::OK);
+        let page = text(&body);
+        assert!(page.contains(&format!("<html lang=\"{tag}\">")), "{tag}");
+        assert!(page.contains(phrase), "{tag}: {page}");
+        assert_eq!(headers[header::VARY], "Accept-Language, Cookie");
+        assert!(headers.get(header::CONTENT_SECURITY_POLICY).is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_language_chosen_on_the_page_is_kept_and_a_bad_one_is_ignored() {
+    let data = tempfile::tempdir().unwrap();
+    let app = server(data.path());
+    let (_, headers, body) = send(&app, get_as("/?lang=fr", "de")).await;
+    assert!(text(&body).contains("<html lang=\"fr\">"));
+    assert!(text(&body).contains("href=\"?lang=de\""));
+    let cookie = headers[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.starts_with("dutchman_lang=fr; Path=/;"), "{cookie}");
+    let remembered = Request::get("/")
+        .header(header::ACCEPT_LANGUAGE, "de")
+        .header(header::COOKIE, "dutchman_lang=fr")
+        .body(Body::empty())
+        .unwrap();
+    let (_, _, body) = send(&app, remembered).await;
+    assert!(text(&body).contains("<html lang=\"fr\">"));
+
+    let bad = Request::get("/?lang=%22%3Ealert1")
+        .header(header::ACCEPT_LANGUAGE, "\"><script>alert2</script>")
+        .header(header::COOKIE, "dutchman_lang=<alert3>")
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers, body) = send(&app, bad).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = text(&body);
+    assert!(page.contains("<html lang=\"en\">"));
+    for reflected in ["alert1", "alert2", "alert3"] {
+        assert!(!page.contains(reflected), "{reflected}");
+    }
+    assert!(!headers.contains_key(header::SET_COOKIE));
+}
+
+#[tokio::test]
+async fn refusals_are_translated_on_pages_and_stay_english_in_the_api() {
+    let data = tempfile::tempdir().unwrap();
+    let app = server(data.path());
+    let refused = |uri: &str| {
+        let mut request = post(uri, form(&[], &[]));
+        request
+            .headers_mut()
+            .insert(header::ACCEPT_LANGUAGE, "de".parse().unwrap());
+        request
+    };
+    let (status, _, body) = send(&app, refused("/convert")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let page = text(&body);
+    assert!(page.contains("Wähle mindestens eine"), "{page}");
+    assert!(page.contains("href=\"/?lang=fr\""), "{page}");
+    let (_, headers, body) = send(&app, refused("/api/convert")).await;
+    assert!(text(&body).contains("Choose at least one design file"));
+    assert!(!headers.contains_key(header::VARY));
+}
+
+#[tokio::test]
+async fn results_are_translated_and_the_report_is_not() {
+    let data = tempfile::tempdir().unwrap();
+    let app = server(data.path());
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let (status, _, body) = send(
+        &app,
+        post("/api/convert", form(&[], &[("files", "cube.f3d", cube)])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", text(&body));
+    let report: Value = serde_json::from_slice(&body).unwrap();
+    let job = report["job"].as_str().unwrap();
+    let (_, _, english) = send(&app, get(&format!("/jobs/{job}/report.json"))).await;
+    let (_, _, body) = send(&app, get_as(&format!("/jobs/{job}"), "zh-CN")).await;
+    let page = text(&body);
+    assert!(page.contains("已转换 1 个，失败 0 个"), "{page}");
+    assert!(page.contains("无历史的几何体"), "{page}");
+    assert!(page.contains("cube.sc"), "{page}");
+    let (_, _, after) = send(&app, get_as(&format!("/jobs/{job}/report.json"), "zh-CN")).await;
+    assert_eq!(after, english);
+}

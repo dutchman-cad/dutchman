@@ -1,0 +1,4 @@
+<nav class="languages" aria-label="{{ t.w("web.language") }}">
+  {% for choice in t.languages() %}{% if choice.current %}<strong lang="{{ choice.tag }}">{{ choice.name }}</strong>{% else %}<a href="{{ to }}?lang={{ choice.tag }}" lang="{{ choice.tag }}" hreflang="{{ choice.tag }}">{{ choice.name }}</a>{% endif %}
+  {% endfor %}
+</nav>

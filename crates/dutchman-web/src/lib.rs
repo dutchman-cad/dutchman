@@ -5,6 +5,7 @@
 //! Jobs are deleted after a while. `docs/web.md` describes it.
 
 pub mod hardening;
+pub mod i18n;
 pub mod report;
 pub mod save;
 pub mod upload;
@@ -22,7 +23,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use dutchman::worker::Limits;
 use dutchman::{ConvertOptions, OutputFormat};
 use dutchman_core::Format;
@@ -31,6 +32,7 @@ use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
+use crate::i18n::Words;
 use crate::upload::ZipLimits;
 
 /// The name of a job's saved report, beside its `in` and `out` folders.
@@ -143,7 +145,8 @@ pub fn router(config: Config) -> Router {
         .route(&at("/jobs/{job}/designs.zip"), get(download_all))
         .layer(DefaultBodyLimit::max(body_limit))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard_origin))
-        .route_layer(middleware::from_fn_with_state(app.clone(), require_login));
+        .route_layer(middleware::from_fn_with_state(app.clone(), require_login))
+        .route_layer(middleware::from_fn_with_state(app.clone(), choose_language));
     let mut routes = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .merge(protected);
@@ -254,31 +257,34 @@ fn remove_older_than(data_dir: &Path, keep: Duration) {
 #[derive(Template)]
 #[template(path = "index.html")]
 struct IndexPage {
-    max_upload_mb: u64,
-    keep_minutes: u64,
-    extensions: String,
-    formats: Vec<(&'static str, &'static str)>,
-    /// Whether designs are also saved in an output folder.
-    saves: bool,
+    t: Words,
+    /// The extensions accepted, and that a zip is too.
+    drop_hint: String,
+    formats: Vec<(&'static str, String)>,
+    /// The upload limit and how long designs are kept.
+    limits: String,
 }
 
 #[derive(Template)]
 #[template(path = "results.html")]
 struct ResultsPage<'a> {
+    t: Words,
     job: &'a str,
     plan: String,
     /// Whether some history went unchecked because the server has no SolidCraft.
     no_solidcraft: bool,
     converted: u64,
-    failed: u64,
-    skipped: u64,
-    keep_minutes: u64,
+    /// How many files converted, failed, and were skipped.
+    summary: String,
+    /// When the results are deleted.
+    expires: String,
     cards: Vec<report::Card>,
 }
 
 #[derive(Template)]
 #[template(path = "problem.html")]
 struct ProblemPage<'a> {
+    t: Words,
     message: &'a str,
     /// The page's address, `<base>/`.
     home: &'a str,
@@ -294,7 +300,7 @@ fn render(page: impl Template, status: StatusCode) -> Response {
     }
 }
 
-async fn index(State(app): State<Shared>) -> Response {
+async fn index(State(app): State<Shared>, Extension(t): Extension<Words>) -> Response {
     let formats: Vec<Format> = Format::ALL
         .into_iter()
         .filter(|f| f.can_convert())
@@ -304,16 +310,26 @@ async fn index(State(app): State<Shared>) -> Response {
         .flat_map(|f| f.extensions().iter().map(|e| format!(".{e}")))
         .collect::<Vec<_>>()
         .join(" · ");
+    let limits = if app.config.output_dir.is_some() {
+        "web.limits_saved"
+    } else {
+        "web.limits"
+    };
     render(
         IndexPage {
-            max_upload_mb: app.config.max_upload >> 20,
-            keep_minutes: app.config.keep.as_secs() / 60,
-            extensions,
+            t,
+            drop_hint: t.fill("web.drop_hint", &[("extensions", &extensions)]),
             formats: formats
                 .into_iter()
-                .map(|f| (f.name(), dutchman::formats::converts(f)))
+                .map(|f| (f.name(), t.converts(dutchman::formats::converts(f))))
                 .collect(),
-            saves: app.config.output_dir.is_some(),
+            limits: t.fill(
+                limits,
+                &[
+                    ("size", &(app.config.max_upload >> 20).to_string()),
+                    ("minutes", &(app.config.keep.as_secs() / 60).to_string()),
+                ],
+            ),
         },
         StatusCode::OK,
     )
@@ -334,10 +350,11 @@ impl Problem {
     }
 
     /// The page for a browser, under the server's `base` path.
-    fn page(self, base: &str) -> Response {
+    fn page(self, t: Words, base: &str) -> Response {
         render(
             ProblemPage {
-                message: &self.message,
+                t,
+                message: &t.message(&self.message),
                 home: &format!("{base}/"),
             },
             self.status,
@@ -349,10 +366,14 @@ impl Problem {
     }
 }
 
-async fn convert_page(State(app): State<Shared>, form: Multipart) -> Response {
+async fn convert_page(
+    State(app): State<Shared>,
+    Extension(t): Extension<Words>,
+    form: Multipart,
+) -> Response {
     match convert(&app, form, true).await {
         Ok((job, _)) => Redirect::to(&format!("jobs/{job}")).into_response(),
-        Err(problem) => problem.page(&app.config.base_path),
+        Err(problem) => problem.page(t, &app.config.base_path),
     }
 }
 
@@ -374,11 +395,17 @@ async fn convert_api(State(app): State<Shared>, form: Multipart) -> Response {
 
 #[derive(Template)]
 #[template(path = "working.html")]
-struct WorkingPage;
+struct WorkingPage {
+    t: Words,
+}
 
-async fn job_page(State(app): State<Shared>, UrlPath(job): UrlPath<String>) -> Response {
+async fn job_page(
+    State(app): State<Shared>,
+    Extension(t): Extension<Words>,
+    UrlPath(job): UrlPath<String>,
+) -> Response {
     if app.active.lock().await.contains(&job) {
-        let mut response = render(WorkingPage, StatusCode::OK);
+        let mut response = render(WorkingPage { t }, StatusCode::OK);
         response
             .headers_mut()
             .insert(header::REFRESH, HeaderValue::from_static("2"));
@@ -390,32 +417,47 @@ async fn job_page(State(app): State<Shared>, UrlPath(job): UrlPath<String>) -> R
     if let Ok(dir) = job_dir(&app, &job) {
         if let Ok(message) = tokio::fs::read_to_string(dir.join("error.txt")).await {
             return Problem::new(StatusCode::INTERNAL_SERVER_ERROR, message)
-                .page(&app.config.base_path);
+                .page(t, &app.config.base_path);
         }
     }
     match saved_report(&app, &job).await {
         Ok(report) => {
             let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
+            let (converted, skipped) = (count("converted"), count("skipped"));
+            let summary = if skipped > 0 {
+                "web.counts_skipped"
+            } else {
+                "web.counts"
+            };
+            let plan = report
+                .get("plan")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             render(
                 ResultsPage {
+                    t,
                     job: &job,
-                    plan: report::plan_line(
-                        report
-                            .get("plan")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default(),
-                    ),
+                    plan: t.plan(&report::plan_line(plan)),
                     no_solidcraft: report::no_solidcraft(&report),
-                    converted: count("converted"),
-                    failed: count("failed"),
-                    skipped: count("skipped"),
-                    keep_minutes: app.config.keep.as_secs() / 60,
-                    cards: report::cards(&report),
+                    converted,
+                    summary: t.fill(
+                        summary,
+                        &[
+                            ("converted", &converted.to_string()),
+                            ("failed", &count("failed").to_string()),
+                            ("skipped", &skipped.to_string()),
+                        ],
+                    ),
+                    expires: t.fill(
+                        "web.expires",
+                        &[("minutes", &(app.config.keep.as_secs() / 60).to_string())],
+                    ),
+                    cards: report::cards_in(&report, t),
                 },
                 StatusCode::OK,
             )
         }
-        Err(problem) => problem.page(&app.config.base_path),
+        Err(problem) => problem.page(t, &app.config.base_path),
     }
 }
 
@@ -723,12 +765,14 @@ fn job_dir(app: &App, job: &str) -> Result<PathBuf, Problem> {
 
 async fn download(
     State(app): State<Shared>,
+    Extension(t): Extension<Words>,
     UrlPath((job, path)): UrlPath<(String, String)>,
 ) -> Response {
     let base = app.config.base_path.as_str();
-    let not_found = || Problem::new(StatusCode::NOT_FOUND, "There is no such design.").page(base);
+    let not_found =
+        || Problem::new(StatusCode::NOT_FOUND, "There is no such design.").page(t, base);
     let Ok(dir) = job_dir(&app, &job) else {
-        return expired().page(base);
+        return expired().page(t, base);
     };
     let mut file = dir.join("out");
     for segment in path.split('/') {
@@ -748,14 +792,18 @@ async fn download(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    send_file(&file, &name, "application/octet-stream", base).await
+    send_file(&file, &name, "application/octet-stream", t, base).await
 }
 
-async fn download_all(State(app): State<Shared>, UrlPath(job): UrlPath<String>) -> Response {
+async fn download_all(
+    State(app): State<Shared>,
+    Extension(t): Extension<Words>,
+    UrlPath(job): UrlPath<String>,
+) -> Response {
     let base = app.config.base_path.as_str();
     let dir = match job_dir(&app, &job) {
         Ok(dir) => dir,
-        Err(problem) => return problem.page(base),
+        Err(problem) => return problem.page(t, base),
     };
     let archive = dir.join("designs.zip");
     let (out, to) = (dir.join("out"), archive.clone());
@@ -765,13 +813,14 @@ async fn download_all(State(app): State<Shared>, UrlPath(job): UrlPath<String>) 
             StatusCode::INTERNAL_SERVER_ERROR,
             "The designs could not be put in one zip. Download them one by one.",
         )
-        .page(base);
+        .page(t, base);
     }
     let short = job.get(..8).unwrap_or(&job);
     send_file(
         &archive,
         &format!("dutchman-{short}.zip"),
         "application/zip",
+        t,
         base,
     )
     .await
@@ -814,9 +863,9 @@ fn zip_folder(folder: &Path, archive: &Path) -> Result<(), String> {
     Ok(())
 }
 
-async fn send_file(path: &Path, name: &str, kind: &'static str, base: &str) -> Response {
+async fn send_file(path: &Path, name: &str, kind: &'static str, t: Words, base: &str) -> Response {
     let Ok(file) = tokio::fs::File::open(path).await else {
-        return Problem::new(StatusCode::NOT_FOUND, "There is no such design.").page(base);
+        return Problem::new(StatusCode::NOT_FOUND, "There is no such design.").page(t, base);
     };
     let length = file.metadata().await.map(|m| m.len()).ok();
     let body = Body::from_stream(tokio_util::io::ReaderStream::new(file));
@@ -848,6 +897,43 @@ async fn send_file(path: &Path, name: &str, kind: &'static str, base: &str) -> R
 
 // ---- Middleware ------------------------------------------------------------------------------
 
+/// Picks the request's language for the handlers, keeps a choice made on the page, and says on
+/// a response in words what it depended on.
+async fn choose_language(State(app): State<Shared>, mut request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let values = |name: header::HeaderName| {
+        headers
+            .get_all(name)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>()
+    };
+    let chosen = i18n::chosen(request.uri().query());
+    let lang = chosen
+        .or_else(|| i18n::remembered(&values(header::COOKIE).join(";")))
+        .or_else(|| i18n::accepted(&values(header::ACCEPT_LANGUAGE).join(",")))
+        .unwrap_or_default();
+    request.extensions_mut().insert(Words::new(lang));
+    let mut response = next.run(request).await;
+    let page = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("text/html"));
+    if page || response.status() == StatusCode::UNAUTHORIZED {
+        response.headers_mut().append(
+            header::VARY,
+            HeaderValue::from_static("Accept-Language, Cookie"),
+        );
+    }
+    if let Some(chosen) = chosen {
+        if let Ok(value) = HeaderValue::from_str(&i18n::cookie(chosen, &app.config.base_path)) {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+    }
+    response
+}
+
 async fn guard_origin(State(app): State<Shared>, request: Request, next: Next) -> Response {
     let base = app.config.base_path.as_str();
     let api = request.uri().path().strip_prefix(base) == Some("/api/convert");
@@ -862,10 +948,15 @@ async fn guard_origin(State(app): State<Shared>, request: Request, next: Next) -
         return if api {
             problem.json()
         } else {
-            problem.page(base)
+            problem.page(words(&request), base)
         };
     }
     next.run(request).await
+}
+
+/// The language [`choose_language`] picked.
+fn words(request: &Request) -> Words {
+    request.extensions().get().copied().unwrap_or_default()
 }
 
 async fn require_login(State(app): State<Shared>, request: Request, next: Next) -> Response {
@@ -883,7 +974,7 @@ async fn require_login(State(app): State<Shared>, request: Request, next: Next) 
             header::WWW_AUTHENTICATE,
             "Basic realm=\"Dutchman\", charset=\"UTF-8\"",
         )],
-        "Sign in to use Dutchman.",
+        words(&request).w("web.sign_in"),
     )
         .into_response()
 }

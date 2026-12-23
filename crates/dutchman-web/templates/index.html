@@ -1,26 +1,26 @@
 {% extends "base.html" %}
 {% block content %}
-<p class="sub">Convert CAD designs into open, editable SolidCraft designs.</p>
+<p class="sub">{{ t.w("web.subtitle") }}</p>
 
 <form method="post" action="convert" enctype="multipart/form-data" id="form">
   <label class="drop" id="drop">
-    <strong>Choose design files, or drop them here</strong>
-    <span class="hint">{{ extensions }}, or a .zip of a project folder for an assembly and its parts</span>
+    <strong>{{ t.w("web.choose_files") }}</strong>
+    <span class="hint">{{ drop_hint }}</span>
     <input type="file" name="files" id="files" multiple>
   </label>
-  <label>Choose a project folder <input type="file" name="folder" id="folder" webkitdirectory multiple></label>
+  <label>{{ t.w("web.choose_folder") }} <input type="file" name="folder" id="folder" webkitdirectory multiple></label>
   <div class="row">
-    <button type="submit" id="go">Convert</button>
-    <label><input type="radio" name="to" value="solidcraft" checked> SolidCraft design</label>
-    <label><input type="radio" name="to" value="freecad"> FreeCAD macro (experimental)</label>
-    <label>Target SolidCraft version <input name="solidcraft_version" placeholder="Found version, else built-in newest" aria-label="Target SolidCraft version (x.y.z)"></label>
-    <label><input type="checkbox" name="import_only" value="true"> Geometry only, no feature history</label>
+    <button type="submit" id="go" data-busy="{{ t.w("web.converting") }}">{{ t.w("web.convert") }}</button>
+    <label><input type="radio" name="to" value="solidcraft" checked> {{ t.w("web.to_solidcraft") }}</label>
+    <label><input type="radio" name="to" value="freecad"> {{ t.w("ui.audit_53") }}</label>
+    <label>{{ t.w("web.target_version") }} <input name="solidcraft_version" placeholder="{{ t.w("web.target_version_hint") }}" aria-label="{{ t.w("web.target_version_label") }}"></label>
+    <label><input type="checkbox" name="import_only" value="true"> {{ t.w("web.import_only") }}</label>
   </div>
 </form>
-<p class="muted">Uploads up to {{ max_upload_mb }} MB. Uploads and designs are deleted after {{ keep_minutes }} minutes{% if saves %}; designs are also saved in the server's output folder, where they stay{% endif %}.</p>
+<p class="muted">{{ limits }}</p>
 
 <details>
-  <summary>What converts from each format</summary>
+  <summary>{{ t.w("web.what_converts") }}</summary>
   <table>
     {% for (name, converts) in formats %}
     <tr><td>{{ name }}</td><td>{{ converts }}</td></tr>
@@ -37,7 +37,7 @@
   drop.addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer.files.length) files.files = e.dataTransfer.files; });
   document.getElementById("form").addEventListener("submit", () => {
     const go = document.getElementById("go");
-    setTimeout(() => { go.disabled = true; go.textContent = "Converting…"; });
+    setTimeout(() => { go.disabled = true; go.textContent = go.dataset.busy; });
   });
 </script>
 {% endblock %}
