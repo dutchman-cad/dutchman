@@ -274,8 +274,8 @@ fn map_ends(
     };
     let unfit = if surface || thin.is_some() || face_profile || spatial_profile {
         Some("for a surface, thin wall, face, or spatial profile")
-    } else if cuts_a_region(definition) {
-        Some("for a cut or join that reaches past its profile")
+    } else if cuts_outside(definition) {
+        Some("for a cut of everything outside its profile")
     } else if !matches!(
         definition.pointer("/start/kind").and_then(Value::as_str),
         None | Some("profile_plane")
@@ -284,7 +284,7 @@ fn map_ends(
     } else {
         None
     };
-    let slanted = planes::extent(
+    let ends = planes::ends(
         definition.get("extent"),
         &planes::Base {
             normal: sketch.normal,
@@ -292,14 +292,10 @@ fn map_ends(
             unfit,
         },
         ctx.target_version,
-        || {
-            super::profile::sweep_samples(reference, ctx)
-                .or_else(|| super::profile::sweep_enclosure(reference, ctx))
-        },
     )?;
     // An extrude between slanted planes stays one feature.
     {
-        let definition = if slanted.is_some() {
+        let definition = if ends.is_some() {
             &Value::Null
         } else {
             definition
@@ -338,6 +334,8 @@ fn map_ends(
     let mut outside_proof = false;
     let mut closing_over_removed = false;
     let mut outside_bounds = None;
+    // Points around the region an open profile is closed to, to measure slanted ends over.
+    let mut closed_outline = None;
     let open_side = definition.get("open_side");
     if cuts_a_region(definition) {
         if open_side.is_none()
@@ -377,10 +375,17 @@ fn map_ends(
             if open_side.is_none() {
                 return Err("an outside join is not supported yet".to_owned());
             }
-            let (region, removed) =
-                open_join::region(feature, definition, &sketch_id, &enclosure_profiles, ctx)?;
-            closing_over_removed = removed;
-            (region, true)
+            let closed = open_join::region(
+                feature,
+                definition,
+                &sketch_id,
+                &enclosure_profiles,
+                ends.as_ref(),
+                ctx,
+            )?;
+            closing_over_removed = closed.removed;
+            closed_outline = closed.outline;
+            (closed.sketch, true)
         } else {
             outside_region(feature, &sketch_id, &enclosure_profiles, ctx)?
         };
@@ -398,6 +403,9 @@ fn map_ends(
             ),
             None => (None, None),
         };
+        if ends.is_some() && closed_outline.is_none() && open_side.is_some() {
+            closed_outline = bounds.as_ref().and_then(enclosed_outline);
+        }
         outside_bounds = bounds;
         // `all` would take the profile's own islands too; the nesting keeps them.
         profiles = selection.unwrap_or_else(|| json!({"type":"all"}));
@@ -416,6 +424,27 @@ fn map_ends(
             ));
         }
     }
+    let slanted = match &ends {
+        None => None,
+        Some(ends) if open_side.is_some() => {
+            let outline = closed_outline.ok_or(
+                "the region its open profile is closed to cannot be measured against its \
+                 slanted planes",
+            )?;
+            Some(
+                ends.extent(&outline).map_err(|why| {
+                    format!("over the region its open profile is closed to, {why}")
+                })?,
+            )
+        }
+        Some(ends) => {
+            let samples = super::profile::sweep_samples(reference, ctx)
+                .or_else(|| super::profile::sweep_enclosure(reference, ctx))
+                .filter(|samples| !samples.is_empty())
+                .ok_or("an extrude to a slanted plane needs resolved profile boundary samples")?;
+            Some(ends.extent(&samples)?)
+        }
+    };
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
     let mut axial_reduced = false;
@@ -4010,6 +4039,26 @@ fn enclosed_in(
     Ok(copy)
 }
 
+/// Points around the region an open cut is closed to, from the record of its helper rectangle.
+fn enclosed_outline(bounds: &Value) -> Option<Vec<[f64; 3]>> {
+    let vector = |key: &str| v3(bounds.get(key));
+    let corner =
+        |key: &str| -> Option<[f64; 2]> { serde_json::from_value(bounds.get(key)?.clone()).ok() };
+    let [left, bottom] = corner("low")?;
+    let [right, top] = corner("high")?;
+    let entities = bounds.get("entities")?.as_array()?;
+    let closed = super::open_region::enclose(
+        entities,
+        [[left, bottom], [right, bottom], [right, top], [left, top]],
+        bounds.get("open_side").and_then(Value::as_str),
+    )
+    .ok()?;
+    planes::outline(
+        [vector("origin")?, vector("x")?, vector("y")?],
+        &closed.rows,
+    )
+}
+
 /// Prefer a complete recorded polyhedral input; curved or missing caches use a
 /// deliberately generous envelope and require an independent source-result proof.
 fn outside_region(
@@ -4704,6 +4753,28 @@ mod open_cut_tests {
             ctx,
             &[seed],
         )
+    }
+
+    /// An extent ending at the plane `z = height + slope * x`.
+    fn to_slanted(height: f64, slope: f64) -> Value {
+        let length = f64::hypot(slope, 1.0);
+        json!({"kind":"one_sided","side":{"termination":{"kind":"to_plane","plane":{
+            "origin":[0.0,0.0,height],
+            "normal":[-slope / length,0.0,1.0 / length],
+            "u_axis":[1.0 / length,0.0,slope / length]}}}})
+    }
+
+    #[test]
+    fn an_open_cut_takes_a_slanted_end_that_keeps_its_side_over_the_closed_region() {
+        let model = open_cut_model();
+        let mut ctx = Context::testing(&model);
+        let cut = mapped_open_cut(&mut ctx, &model, to_slanted(4.0, 0.25)).unwrap();
+        assert_eq!(cut["extent"]["to_ref"]["type"], "plane");
+        assert_eq!(cut[OUTSIDE_BOUNDS]["open_side"], "left");
+        // z = 3 / 2 + x stays above the sketch along the drawn line, not out to x = -2.
+        let mut ctx = Context::testing(&model);
+        let why = mapped_open_cut(&mut ctx, &model, to_slanted(1.5, 1.0)).unwrap_err();
+        assert!(why.contains("closed to"), "{why}");
     }
 
     #[test]

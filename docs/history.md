@@ -1462,9 +1462,16 @@ that give no length are not supported.
 
 A plane at a slant to the sketch stays a plane. An extrusion to one such plane becomes To Object
 on a construction plane, and an extrusion between two planes, one or both at a slant, becomes
-From Object and To Object. The two planes can meet at the edge of the profile. These are not
+From Object and To Object. The two planes can meet at the edge of the profile.
+An open profile cut or join can end at such planes too. Its planes are measured over the whole
+region the profile is closed to, and must not cross there. A cut's region is its helper
+rectangle, so planes that cross outside the body but inside that rectangle are refused. A join's
+closing edge must be in the material at every height from the lowest to the highest that the
+planes reach over its region; the box the file stores can only refuse it, at the heights over
+each point. These are not
 rebuilt: planes that cross over the profile, a plane that runs almost along the extrusion, a
-taper, a start away from the sketch, and thin, surface, or face-profile extrusions. SolidCraft
+taper, a start away from the sketch, a cut of everything outside its profile, and thin, surface,
+or face-profile extrusions. SolidCraft
 0.60 or newer is needed.
 
 ### Cuts to the next face
