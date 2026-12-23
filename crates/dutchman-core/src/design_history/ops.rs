@@ -1396,10 +1396,23 @@ fn input_body_count(feature: &str, plan: &Plan) -> Option<usize> {
     )
 }
 
+/// Whether the feature's stored input state leaves bodies out.
+fn input_leaves_bodies_out(feature: &str, plan: &Plan) -> bool {
+    plan.input_topologies
+        .iter()
+        .filter(|state| super::implicit_input_of(state, feature))
+        .filter_map(|state| state.get("bodies").and_then(Value::as_array))
+        .flatten()
+        .any(|body| body == super::states::OMITTED_BODIES)
+}
+
 /// `output` as a sweep reads it: [`settle_sole_body`], and a stored input state that holds one
-/// body settles an unread target list as it does for an extrude.
+/// body and leaves none out settles an unread target list as it does for an extrude.
 pub(super) fn settle_input_body(output: &Value, feature: &str, plan: &Plan) -> Value {
-    if unread_solid_boolean(output) && input_body_count(feature, plan) == Some(1) {
+    if unread_solid_boolean(output)
+        && input_body_count(feature, plan) == Some(1)
+        && !input_leaves_bodies_out(feature, plan)
+    {
         return super::boolean_scope::unscoped(output);
     }
     settle_sole_body(output, feature, plan)
@@ -8740,6 +8753,10 @@ mod timeline_body_tests {
             design.input_topologies = vec![json!({"input_of":"hole","bodies":["a"]})];
             assert_eq!(settle_input_body(output, "hole", &design), settled, "{op}");
             assert_eq!(several_possible_targets(output, "hole", &design), None);
+            // The mark for bodies the state leaves out is no body, and it can stand for several.
+            design.input_topologies = vec![json!({"input_of":"hole",
+                "bodies":[crate::design_history::states::OMITTED_BODIES]})];
+            assert_eq!(&settle_input_body(output, "hole", &design), output, "{op}");
             design.input_topologies = vec![json!({"input_of":"hole","bodies":["a","b","c"]})];
             assert_eq!(&settle_input_body(output, "hole", &design), output, "{op}");
             assert_eq!(several_possible_targets(output, "hole", &design), Some(3));

@@ -909,8 +909,9 @@ mod spiral_tests {
     }
     #[test]
     fn a_long_spiral_keeps_its_parameters_along_the_chain() {
-        let model = model();
         for (turns, count) in [(2.75, 1), (5.0, 2)] {
+            let mut model = model();
+            model["parameters"][1]["value"]["value"] = json!(turns);
             let mut ctx = context(&model);
             let mut d = definition();
             d["construction"]["turns"] = json!(turns);
