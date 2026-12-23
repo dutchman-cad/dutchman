@@ -1,0 +1,636 @@
+' Dutchman SolidWorks rebuild macro. Run it from Tools > Macro > Run.
+' It opens a new part and rebuilds 2 features from the converted design's history.
+' Finished shape: revolve-full-finished-2ba60412dbcb2261.step
+Option Explicit
+
+Dim swApp As Object
+Dim Part As Object
+Dim Made(0 To 1) As Object
+Dim Axes(0 To 0) As Object
+Dim Segs() As Object
+Dim Pts() As Object
+Dim InputDims As Boolean
+Dim WantX() As Double
+Dim WantY() As Double
+Dim Rhs As String
+Dim Dropped As Long
+Dim StepFile As String
+Dim StepName As String
+Dim StepTitle As String
+Dim StopReason As String
+Dim DesignName As String
+Dim ResultSteps As String
+Dim Rebuilt As Long
+Const EXPECTED_VOLUME As Double = 942.477796076938
+Const EXPECTED_AREA As Double = 848.230016469244
+Const EXPECTED_LOW_X As Double = -10
+Const EXPECTED_LOW_Y As Double = -10
+Const EXPECTED_LOW_Z As Double = 0
+Const EXPECTED_HIGH_X As Double = 10
+Const EXPECTED_HIGH_Y As Double = 10
+Const EXPECTED_HIGH_Z As Double = 4
+Const VOLUME_TOLERANCE As Double = 0.000001
+Const BOX_TOLERANCE_MM As Double = 0.001
+Const SKIPPED_CONSTRAINTS As Long = 0
+Const SCRIPT_ID As String = "7b1cbec1bd2c7073d8b9f0c9c98e4a9886833cb519f6e68820475d7f2e0e7ace" ' DUTCHMAN_SCRIPT_ID
+
+Private Sub Fail(ByVal What As String)
+    Err.Raise vbObjectError + 513, "Dutchman", What
+End Sub
+
+Private Sub StartPart()
+    Set swApp = Application.SldWorks
+    Set Part = swApp.NewPart
+    If Part Is Nothing Then Fail "SolidWorks did not open a new part; set a default part template in the system options"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.DisplayWhenAdded = False
+End Sub
+
+Private Sub FinishPart()
+    Part.SketchManager.AddToDB = False
+    Part.SketchManager.DisplayWhenAdded = True
+    Part.ClearSelection2 True
+    Part.ViewZoomtofit2
+End Sub
+
+' The part template's first reference plane, which is its Front plane (normal +Z).
+Private Function FrontPlane() As Object
+    Dim Feat As Object
+    Set Feat = Part.FirstFeature
+    Do While Not Feat Is Nothing
+        If Feat.GetTypeName2 = "RefPlane" Then
+            Set FrontPlane = Feat
+            Exit Function
+        End If
+        Set Feat = Feat.GetNextFeature
+    Loop
+    Fail "the new part has no reference plane to sketch on"
+End Function
+
+Private Sub OpenSketch()
+    Part.ClearSelection2 True
+    If Not FrontPlane().Select2(False, 0) Then Fail "the Front plane could not be selected"
+    Part.SketchManager.InsertSketch True
+End Sub
+
+Private Function CloseSketch(ByVal Title As String) As Object
+    Part.SketchManager.InsertSketch True
+    Dim Feat As Object
+    Set Feat = Part.FeatureByPositionReverse(0)
+    If Feat Is Nothing Then Fail "sketch " & Title & " was not created"
+    Feat.Name = Title
+    Set CloseSketch = Feat
+End Function
+
+Private Sub Placed(ByVal Seg As Object, ByVal Construction As Boolean)
+    If Seg Is Nothing Then Fail "a sketch curve could not be drawn"
+    If Construction Then Seg.ConstructionGeometry = True
+End Sub
+
+Private Sub AddLine(ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateLine(X1, Y1, 0, X2, Y2, 0), Construction
+End Sub
+
+Private Sub AddCircle(ByVal XC As Double, ByVal YC As Double, ByVal R As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateCircleByRadius(XC, YC, 0, R), Construction
+End Sub
+
+' A counterclockwise arc from the first point to the second around the center.
+Private Sub AddArc(ByVal XC As Double, ByVal YC As Double, ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateArc(XC, YC, 0, X1, Y1, 0, X2, Y2, 0, 1), Construction
+End Sub
+
+' A blind extrusion of every closed region of the sketch.
+Private Function Extrude(ByVal Sketch As Object, ByVal Title As String, ByVal Depth As Double, ByVal Reverse As Boolean, ByVal Merge As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureExtrusion2(True, False, Reverse, 0, 0, Depth, 0, False, False, False, False, 0, 0, False, False, False, False, Merge, True, True, 0, 0, False)
+    If Feat Is Nothing Then Fail "extrusion " & Title & " could not be created"
+    Feat.Name = Title
+    Set Extrude = Feat
+End Function
+
+' The part template's reference planes in order: 1 Front (XY), 2 Top (XZ), 3 Right (YZ).
+Private Function OriginPlane(ByVal Index As Long) As Object
+    Dim Feat As Object
+    Dim Found As Long
+    Set Feat = Part.FirstFeature
+    Do While Not Feat Is Nothing
+        If Feat.GetTypeName2 = "RefPlane" Then
+            Found = Found + 1
+            If Found = Index Then
+                Set OriginPlane = Feat
+                Exit Function
+            End If
+        End If
+        Set Feat = Feat.GetNextFeature
+    Loop
+    Fail "the new part has fewer than three reference planes to sketch on"
+End Function
+
+Private Sub OpenSketchOn(ByVal Index As Long)
+    Part.ClearSelection2 True
+    If Not OriginPlane(Index).Select2(False, 0) Then Fail "a reference plane could not be selected"
+    Part.SketchManager.InsertSketch True
+End Sub
+
+' A sketch line kept as the axis of a later revolve.
+Private Function AxisLine(ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean) As Object
+    Dim Seg As Object
+    Set Seg = Part.SketchManager.CreateLine(X1, Y1, 0, X2, Y2, 0)
+    Placed Seg, Construction
+    Set AxisLine = Seg
+End Function
+
+' A revolve of every closed region of the sketch about the axis line, selected with mark 16.
+' End 0 turns Degrees one way (only full turns are written so); 6 is mid plane, where Degrees
+' is the total angle, split evenly about the sketch plane. The API takes radians.
+Private Function Revolve(ByVal Sketch As Object, ByVal Axis As Object, ByVal Title As String, ByVal EndType As Long, ByVal Degrees As Double, ByVal IsCut As Boolean, ByVal Merge As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim Data As Object
+    Set Data = Part.SelectionManager.CreateSelectData
+    Data.Mark = 16
+    If Not Axis.Select4(True, Data) Then Fail "the axis for " & Title & " could not be selected"
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureRevolve2(True, True, False, IsCut, False, False, EndType, 0, Degrees * Atn(1) / 45, 0, False, False, 0, 0, 0, 0, 0, Merge, True, True)
+    If Feat Is Nothing Then Fail "revolve " & Title & " could not be created"
+    Feat.Name = Title
+    Set Revolve = Feat
+End Function
+
+Private Function LineSeg(ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean) As Object
+    Dim Seg As Object
+    Set Seg = Part.SketchManager.CreateLine(X1, Y1, 0, X2, Y2, 0)
+    Placed Seg, Construction
+    Set LineSeg = Seg
+End Function
+
+Private Function CircleSeg(ByVal XC As Double, ByVal YC As Double, ByVal R As Double, ByVal Construction As Boolean) As Object
+    Dim Seg As Object
+    Set Seg = Part.SketchManager.CreateCircleByRadius(XC, YC, 0, R)
+    Placed Seg, Construction
+    Set CircleSeg = Seg
+End Function
+
+Private Function ArcSeg(ByVal XC As Double, ByVal YC As Double, ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean) As Object
+    Dim Seg As Object
+    Set Seg = Part.SketchManager.CreateArc(XC, YC, 0, X1, Y1, 0, X2, Y2, 0, 1)
+    Placed Seg, Construction
+    Set ArcSeg = Seg
+End Function
+
+' Where the points are before any relation: the design's own positions.
+Private Sub StartRelations()
+    Part.SketchManager.AddToDB = False
+    InputDims = swApp.GetUserPreferenceToggle(10)
+    swApp.SetUserPreferenceToggle 10, False
+    ReDim WantX(0 To UBound(Pts))
+    ReDim WantY(0 To UBound(Pts))
+    On Error Resume Next
+    Dim I As Long
+    For I = 0 To UBound(Pts)
+        WantX(I) = Pts(I).X
+        WantY(I) = Pts(I).Y
+    Next I
+End Sub
+
+Private Function Moved() As Boolean
+    On Error Resume Next
+    Dim I As Long
+    Dim X As Double
+    Dim Y As Double
+    For I = 0 To UBound(Pts)
+        X = WantX(I)
+        Y = WantY(I)
+        X = Pts(I).X
+        Y = Pts(I).Y
+        If Abs(X - WantX(I)) + Abs(Y - WantY(I)) > 0.000001 Then Moved = True
+    Next I
+End Function
+
+Private Sub EndRelations()
+    Part.ClearSelection2 True
+    swApp.SetUserPreferenceToggle 10, InputDims
+    Part.SketchManager.AddToDB = True
+End Sub
+
+' A relation between sketch entities. One that is refused, or that moves the sketch, is
+' undone and counted. Unverified: that one EditUndo2 takes back one relation.
+Private Sub Relate(ByVal Kind As String, ByVal A As Object, ByVal B As Object, ByVal C As Object)
+    On Error Resume Next
+    Part.ClearSelection2 True
+    Dim Ok As Boolean
+    Ok = A.Select4(False, Nothing)
+    If Not B Is Nothing Then Ok = B.Select4(True, Nothing) And Ok
+    If Not C Is Nothing Then Ok = C.Select4(True, Nothing) And Ok
+    If Ok Then
+        Err.Clear
+        Part.SketchAddConstraints Kind
+        If Err.Number <> 0 Then
+            Dropped = Dropped + 1
+        ElseIf Moved() Then
+            Part.ClearSelection2 True
+            Part.EditUndo2 1
+            Dropped = Dropped + 1
+        End If
+    Else
+        Dropped = Dropped + 1
+    End If
+    Part.ClearSelection2 True
+End Sub
+
+' A dimension (Form 1 horizontal, 2 vertical, 0 as placed) set to the value it has in the
+' design: Value, or Other when SolidWorks measures the other form, such as a diameter for a
+' radius. Link drives it from the global variables.
+Private Sub SizeSketch(ByVal Form As Long, ByVal A As Object, ByVal B As Object, ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal Value As Double, ByVal Other As Double, ByVal Link As String)
+    On Error Resume Next
+    Part.ClearSelection2 True
+    Dim Ok As Boolean
+    Ok = A.Select4(False, Nothing)
+    If Not B Is Nothing Then Ok = B.Select4(True, Nothing) And Ok
+    Dim Shown As Object
+    If Ok Then
+        If Form = 1 Then
+            Set Shown = Part.AddHorizontalDimension2(X, Y, Z)
+        ElseIf Form = 2 Then
+            Set Shown = Part.AddVerticalDimension2(X, Y, Z)
+        Else
+            Set Shown = Part.AddDimension2(X, Y, Z)
+        End If
+    End If
+    If Shown Is Nothing Then
+        Dropped = Dropped + 1
+        Exit Sub
+    End If
+    Dim Size As Object
+    Set Size = Shown.GetDimension2(0)
+    Dim Chosen As Double
+    Chosen = Value
+    If Abs(Size.SystemValue - Other) < Abs(Size.SystemValue - Value) Then Chosen = Other
+    Size.SystemValue = Chosen
+    If Moved() Then
+        ' The dimension and its value are one or two steps back.
+        Dim Undone As Long
+        For Undone = 1 To 2
+            Part.ClearSelection2 True
+            Part.EditUndo2 1
+            If Not Moved() Then Exit For
+        Next Undone
+        Dropped = Dropped + 1
+        Exit Sub
+    End If
+    If Link = "" Then Exit Sub
+    Dim Side As String
+    If Abs(Chosen - Value) <= 0.000000001 Then
+        Side = Link
+    ElseIf Abs(Chosen - 2 * Value) <= 0.000000001 Then
+        Side = "2 * (" & Link & ")"
+    ElseIf Abs(2 * Chosen - Value) <= 0.000000001 Then
+        Side = "(" & Link & ") / 2"
+    End If
+    If Side <> "" Then AddGlobal Chr(34) & Size.FullName & Chr(34) & " = " & Side
+End Sub
+
+Private Sub AddGlobal(ByVal Equation As String)
+    Dim Manager As Object
+    Set Manager = Part.GetEquationMgr()
+    If Manager.Add2(Manager.GetCount(), Equation, True) < 0 Then Dropped = Dropped + 1
+End Sub
+
+' Links a feature's first dimension (an extrusion's depth) to its expression.
+Private Sub LinkDepth(ByVal Feat As Object, ByVal Link As String)
+    Dim Shown As Object
+    Set Shown = Feat.GetFirstDisplayDimension()
+    If Shown Is Nothing Then
+        Dropped = Dropped + 1
+        Exit Sub
+    End If
+    AddGlobal Chr(34) & Shown.GetDimension2(0).FullName & Chr(34) & " = " & Link
+End Sub
+
+Private Sub ReportDropped()
+    If Dropped > 0 Then MsgBox Dropped & " sketch relations, dimensions, or equations could not be added.", vbInformation
+End Sub
+
+Private Function MacroFolder() As String
+    Dim Path As String
+    Path = swApp.GetCurrentMacroPathName()
+    MacroFolder = Left(Path, InStrRev(Path, "\"))
+End Function
+
+' Takes the partly rebuilt bodies out of the way.
+Private Sub DropBodies(ByVal Bodies As Variant)
+    On Error Resume Next
+    If IsEmpty(Bodies) Then Exit Sub
+    Dim I As Long
+    For I = 0 To UBound(Bodies)
+        Dim Body As Object
+        Set Body = Bodies(I)
+        Part.ClearSelection2 True
+        Body.Select2 False, Nothing
+        Dim Removed As Object
+        Set Removed = Nothing
+        Set Removed = Part.FeatureManager.InsertDeleteBody2(False)
+        If Removed Is Nothing Then Body.HideBody True
+    Next I
+    Part.ClearSelection2 True
+End Sub
+
+' The partly rebuilt bodies go only once every body of the STEP file is in the part.
+Private Function ImportFinished(ByVal Path As String) As Boolean
+    On Error GoTo Failed
+    If Not Part.SketchManager.ActiveSketch Is Nothing Then Part.SketchManager.InsertSketch True
+    Dim Errors As Long
+    Dim Source As Object
+    Set Source = swApp.LoadFile4(Path, "r", Nothing, Errors)
+    If Source Is Nothing Then Exit Function
+    Dim Bodies As Variant
+    Bodies = Source.GetBodies2(0, False)
+    If IsEmpty(Bodies) Then Exit Function
+    Dim Partly As Variant
+    Partly = Part.GetBodies2(0, False)
+    Dim I As Long
+    For I = 0 To UBound(Bodies)
+        Dim Body As Object
+        Set Body = Bodies(I).Copy
+        If Part.CreateFeatureFromBody3(Body, False, 0) Is Nothing Then Exit Function
+    Next I
+    swApp.CloseDoc Source.GetTitle
+    DropBodies Partly
+    ImportFinished = True
+Failed:
+End Function
+
+' Volume (mm3), area (mm2), and tight box (mm) of the visible solid bodies.
+Private Function Measure(ByRef Volume As Double, ByRef Area As Double, ByRef Low() As Double, ByRef High() As Double) As Boolean
+    On Error GoTo Missing
+    Dim Mass As Object
+    Set Mass = Part.Extension.CreateMassProperty2()
+    Mass.UseSystemUnits = True
+    Volume = Mass.Volume * 1000000000#
+    Area = Mass.SurfaceArea * 1000000#
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, True)
+    Dim I As Long
+    Dim K As Long
+    Dim Side As Long
+    Dim X As Double
+    Dim Y As Double
+    Dim Z As Double
+    For I = 0 To UBound(Bodies)
+        Dim Body As Object
+        Set Body = Bodies(I)
+        For K = 0 To 2
+            For Side = -1 To 1 Step 2
+                Body.GetExtremePoint IIf(K = 0, Side, 0), IIf(K = 1, Side, 0), IIf(K = 2, Side, 0), X, Y, Z
+                Dim Reach As Double
+                Reach = 1000 * Choose(K + 1, X, Y, Z)
+                If Side < 0 Then
+                    If I = 0 Or Reach < Low(K) Then Low(K) = Reach
+                Else
+                    If I = 0 Or Reach > High(K) Then High(K) = Reach
+                End If
+            Next Side
+        Next K
+    Next I
+    Measure = True
+Missing:
+End Function
+
+Private Function Agrees(ByVal Found As Double, ByVal Wanted As Double) As Boolean
+    Agrees = Abs(Found - Wanted) <= VOLUME_TOLERANCE * Abs(Wanted) + 0.000001
+End Function
+
+Private Function Reaches(ByVal Found As Double, ByVal Wanted As Double) As Boolean
+    Reaches = Abs(Found - Wanted) <= BOX_TOLERANCE_MM
+End Function
+
+Private Function BodyCount() As Long
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, True)
+    If Not IsEmpty(Bodies) Then BodyCount = UBound(Bodies) + 1
+End Function
+
+' The part right after a step, against the design right after the same step.
+Private Sub StepCheck(ByVal Bodies As Long, ByVal Volume As Double, ByVal LowX As Double, ByVal LowY As Double, ByVal LowZ As Double, ByVal HighX As Double, ByVal HighY As Double, ByVal HighZ As Double)
+    If BodyCount() <> Bodies Then Fail "after this step the part has " & BodyCount() & " bodies, and the design " & Bodies
+    If Bodies = 0 Then Exit Sub
+    Dim Found As Double
+    Dim Area As Double
+    Dim Low(2) As Double
+    Dim High(2) As Double
+    If Not Measure(Found, Area, Low, High) Then Fail "the part could not be measured after this step"
+    If Not Agrees(Found, Volume) Then Fail "after this step the volume is " & Found & " mm3, and the design's " & Volume
+    Dim Same As Boolean
+    Same = Reaches(Low(0), LowX) And Reaches(Low(1), LowY) And Reaches(Low(2), LowZ)
+    Same = Same And Reaches(High(0), HighX) And Reaches(High(1), HighY) And Reaches(High(2), HighZ)
+    If Not Same Then Fail "after this step the part's box differs from the design's"
+End Sub
+
+' A JSON number: a period in every locale, and a digit before it.
+Private Function JsonNumber(ByVal Value As Double) As String
+    Dim Text As String
+    Text = Trim(Str(Value))
+    If Left(Text, 1) = "." Then Text = "0" & Text
+    If Left(Text, 2) = "-." Then Text = "-0" & Mid(Text, 2)
+    JsonNumber = Text
+End Function
+
+Private Function JsonPoint(ByVal X As Double, ByVal Y As Double, ByVal Z As Double) As String
+    JsonPoint = "[" & JsonNumber(X) & "," & JsonNumber(Y) & "," & JsonNumber(Z) & "]"
+End Function
+
+' A JSON string of printable ASCII; everything else is escaped.
+Private Function JsonText(ByVal Text As String) As String
+    Dim Out As String
+    Dim I As Long
+    Dim Code As Long
+    For I = 1 To Len(Text)
+        Code = AscW(Mid(Text, I, 1))
+        If Code < 0 Then Code = Code + 65536
+        If Code = 34 Or Code = 92 Then
+            Out = Out & "\" & ChrW(Code)
+        ElseIf Code < 32 Or Code > 126 Then
+            Out = Out & "\u" & Right("000" & Hex(Code), 4)
+        Else
+            Out = Out & ChrW(Code)
+        End If
+    Next I
+    JsonText = """" & Out & """"
+End Function
+
+' One step of the result file; the step after the last one rebuilt is the one that failed.
+Private Sub StepRow(ByVal Index As Long, ByVal Id As String)
+    Dim Outcome As String
+    Dim Reason As String
+    Reason = "null"
+    If Index < Rebuilt Then
+        Outcome = "rebuilt"
+    ElseIf Index = Rebuilt Then
+        Outcome = "failed"
+        Reason = JsonText(StopReason)
+    Else
+        Outcome = "not_run"
+    End If
+    If Index > 0 Then ResultSteps = ResultSteps & "," & vbCrLf
+    ResultSteps = ResultSteps & "{""id"":" & Id & ",""name"":" & JsonText(StepTitle) & ",""outcome"":""" & Outcome & """,""reason"":" & Reason & "}"
+End Sub
+
+Private Function CenterJson() As String
+    CenterJson = "null"
+    On Error GoTo Missing
+    Dim Mass As Object
+    Set Mass = Part.Extension.CreateMassProperty2()
+    Mass.UseSystemUnits = True
+    Dim Center As Variant
+    Center = Mass.CenterOfMass
+    CenterJson = JsonPoint(1000 * Center(0), 1000 * Center(1), 1000 * Center(2))
+Missing:
+End Function
+
+Private Function FaceCount() As String
+    FaceCount = "null"
+    On Error GoTo Missing
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, True)
+    Dim Count As Long
+    Dim I As Long
+    If Not IsEmpty(Bodies) Then
+        For I = 0 To UBound(Bodies)
+            Count = Count + UBound(Bodies(I).GetFaces()) + 1
+        Next I
+    End If
+    FaceCount = CStr(Count)
+Missing:
+End Function
+
+' The result for unattended runs: dutchman.rebuild-result/1, beside the macro.
+Private Sub WriteResult(ByVal Imported As Boolean)
+    On Error Resume Next
+    ResultSteps = ""
+    StepRows
+    Dim Volume As Double
+    Dim Area As Double
+    Dim Low(2) As Double
+    Dim High(2) As Double
+    Dim Sizes As String
+    Sizes = """volume_mm3"":null,""area_mm2"":null,""bbox_mm"":null"
+    If Measure(Volume, Area, Low, High) Then
+        Sizes = """volume_mm3"":" & JsonNumber(Volume) & ",""area_mm2"":" & JsonNumber(Area) & ",""bbox_mm"":[" & JsonPoint(Low(0), Low(1), Low(2)) & "," & JsonPoint(High(0), High(1), High(2)) & "]"
+    End If
+    Dim Channel As Integer
+    Channel = FreeFile
+    Open swApp.GetCurrentMacroPathName() & "-result.json" For Output As #Channel
+    Print #Channel, "{""schema"":""dutchman.rebuild-result/1"",""target"":""solidworks"","
+    Print #Channel, """design"":" & JsonText(DesignName) & ",""script_id"":""" & SCRIPT_ID & ""","
+    Print #Channel, """steps"":["
+    Print #Channel, ResultSteps
+    Print #Channel, "],""finished_shape"":" & IIf(Imported, "true", "false") & ","
+    Print #Channel, Sizes & ","
+    Print #Channel, """center_mm"":" & CenterJson() & ",""bodies"":" & BodyCount() & ",""faces"":" & FaceCount() & ","
+    Print #Channel, """dropped_constraints"":" & (Dropped + SKIPPED_CONSTRAINTS) & "}"
+    Close #Channel
+End Sub
+
+' One message, and the result file.
+Private Sub Conclude(ByVal FellBack As Boolean, ByVal Imported As Boolean)
+    Dim Volume As Double
+    Dim Area As Double
+    Dim Low(2) As Double
+    Dim High(2) As Double
+    Dim Same As Boolean
+    If Measure(Volume, Area, Low, High) Then
+        Same = Agrees(Volume, EXPECTED_VOLUME) And Agrees(Area, EXPECTED_AREA)
+        Same = Same And Reaches(Low(0), EXPECTED_LOW_X) And Reaches(High(0), EXPECTED_HIGH_X)
+        Same = Same And Reaches(Low(1), EXPECTED_LOW_Y) And Reaches(High(1), EXPECTED_HIGH_Y)
+        Same = Same And Reaches(Low(2), EXPECTED_LOW_Z) And Reaches(High(2), EXPECTED_HIGH_Z)
+    End If
+    Dim Message As String
+    If FellBack Then
+        Message = "The history ends before " & StepName & " (" & StopReason & "). "
+        If Imported Then
+            Message = Message & "The finished shape was brought in from the STEP file."
+        Else
+            Message = Message & "The finished shape could not be read from " & StepFile & ". Keep that file beside the macro."
+        End If
+    ElseIf Same Then
+        Message = "The history was rebuilt, and its volume, area, and box match the design."
+    Else
+        Message = "The history was rebuilt, but its volume, area, or box differs from the design."
+    End If
+    Message = Message & vbCrLf & "Volume " & Volume & " mm3 (design " & EXPECTED_VOLUME & "), area " & Area & " mm2 (design " & EXPECTED_AREA & ")."
+    If Dropped > 0 Then Message = Message & vbCrLf & Dropped & " sketch relations, dimensions, or equations could not be added."
+    WriteResult Imported
+    MsgBox Message, vbInformation
+End Sub
+
+Sub main()
+    StartPart
+    On Error GoTo Stopped
+    StepName = "Section"
+    Feature1
+    StepCheck 0, 0, 0, 0, 0, 0, 0, 0
+    Rebuilt = 1
+    StepName = "Turn"
+    Feature2
+    StepCheck 1, 942.477796076938, -10, -10, 0, 10, 10, 4
+    Rebuilt = 2
+    FinishPart
+    Conclude False, False
+    Exit Sub
+Stopped:
+    StopReason = Err.Description
+    Resume Recover
+Recover:
+    On Error GoTo 0
+    StepFile = "revolve-full-finished-2ba60412db"
+    StepFile = StepFile & "cb2261.step"
+    Dim Imported As Boolean
+    Imported = ImportFinished(MacroFolder() & StepFile)
+    FinishPart
+    Conclude True, Imported
+End Sub
+
+Private Sub StepRows()
+    DesignName = "revolve-full"
+    StepTitle = "Section"
+    StepRow 0, "1"
+    StepTitle = "Turn"
+    StepRow 1, "2"
+End Sub
+
+Private Sub Feature1()
+    Dim Title As String
+    OpenSketchOn 2
+    ReDim Segs(0 To 3)
+    ReDim Pts(0 To 4)
+    Set Segs(0) = LineSeg(0.005, -0.004, 0.01, -0.004, False)
+    Set Segs(1) = LineSeg(0.01, -0.004, 0.01, 0, False)
+    Set Segs(2) = LineSeg(0.01, 0, 0.005, 0, False)
+    Set Segs(3) = LineSeg(0.005, 0, 0.005, -0.004, False)
+    Set Axes(0) = AxisLine(0, 0, 0, -0.01, True)
+    Set Pts(1) = Segs(0).GetStartPoint2
+    Set Pts(2) = Segs(0).GetEndPoint2
+    Set Pts(3) = Segs(1).GetEndPoint2
+    Set Pts(4) = Segs(2).GetEndPoint2
+    StartRelations
+    Relate "sgMERGEPOINTS", Pts(2), Segs(1).GetStartPoint2, Nothing
+    Relate "sgMERGEPOINTS", Pts(3), Segs(2).GetStartPoint2, Nothing
+    Relate "sgMERGEPOINTS", Pts(4), Segs(3).GetStartPoint2, Nothing
+    Relate "sgMERGEPOINTS", Pts(1), Segs(3).GetEndPoint2, Nothing
+    Relate "sgHORIZONTAL2D", Segs(0), Nothing, Nothing
+    Relate "sgHORIZONTAL2D", Segs(2), Nothing, Nothing
+    Relate "sgVERTICAL2D", Segs(1), Nothing, Nothing
+    Relate "sgVERTICAL2D", Segs(3), Nothing, Nothing
+    EndRelations
+    Title = "Section"
+    Set Made(0) = CloseSketch(Title)
+End Sub
+
+Private Sub Feature2()
+    Dim Title As String
+    Title = "Turn"
+    Set Made(1) = Revolve(Made(0), Axes(0), Title, 0, 360, False, False)
+End Sub
