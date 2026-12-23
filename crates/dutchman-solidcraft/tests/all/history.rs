@@ -43512,6 +43512,164 @@ fn a_base_of_several_bodies_with_no_stored_state_imports_the_final_bodies() {
     );
 }
 
+/// A base feature of two bodies as the design ends: a 10 mm cube with a 5 mm cavity in its
+/// middle, and a 20 mm cube without its top, which is a sheet. `cavity_first` stores the shell
+/// of the cavity before the one around it.
+fn hollow_solid_beside_a_sheet(cavity_first: bool) -> Model {
+    let (mut model, mut wire) = several_stored_base_bodies(2);
+    wire["model"]["history_bodies"] = json!([]);
+    let geometry = &mut wire["geometry"];
+
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+    let text = serde_json::to_string(&cube.geometry).unwrap();
+    let mut cavity: Value =
+        serde_json::from_str(&text.replace("synthetic:cube:", "synthetic:cavity:")).unwrap();
+    resize(&mut cavity, 0.5, 2.5);
+    let turn = |sense: &mut Value| {
+        *sense = json!(if *sense == "forward" {
+            "reversed"
+        } else {
+            "forward"
+        });
+    };
+    for (arena, at) in [
+        ("points", "/position"),
+        ("curves", "/geometry/value/origin"),
+        ("surfaces", "/geometry/value/origin"),
+    ] {
+        for row in cavity[arena].as_array_mut().unwrap() {
+            // `resize` moves along X only.
+            let point = row.pointer_mut(at).unwrap();
+            for axis in ["y", "z"] {
+                point[axis] = json!(point[axis].as_f64().unwrap() + 2.5);
+            }
+        }
+    }
+    // The faces of a cavity look into it, away from the material.
+    for arena in ["faces", "coedges"] {
+        for row in cavity[arena].as_array_mut().unwrap() {
+            turn(&mut row["sense"]);
+        }
+    }
+    for row in cavity["loops"].as_array_mut().unwrap() {
+        row["boundary"]["coedges"].as_array_mut().unwrap().reverse();
+    }
+    cavity["shells"][0]["region"] = geometry["regions"][0]["id"].clone();
+    let shell = cavity["shells"][0]["id"].clone();
+    let shells = geometry["regions"][0]["shells"].as_array_mut().unwrap();
+    shells.insert(if cavity_first { 0 } else { 1 }, shell);
+    for (arena, rows) in cavity.as_object().unwrap() {
+        let rows = rows.as_array().unwrap();
+        if arena != "bodies" && arena != "regions" && !rows.is_empty() {
+            geometry[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.iter().cloned());
+        }
+    }
+
+    geometry["bodies"][1]["kind"] = json!("sheet");
+    let top = |row: &Value, key: &str| {
+        let id = row[key].as_str().unwrap();
+        id.starts_with("synthetic:output1:") && id.contains("top")
+    };
+    let mut gone = Vec::new();
+    for (arena, key) in [("faces", "id"), ("loops", "id"), ("coedges", "owner_loop")] {
+        geometry[arena].as_array_mut().unwrap().retain(|row| {
+            let top = top(row, key);
+            if top {
+                gone.push(row["id"].clone());
+            }
+            !top
+        });
+    }
+    assert_eq!(gone.len(), 6);
+    for row in geometry["coedges"].as_array_mut().unwrap() {
+        if gone.contains(&row["radial_next"]) {
+            row["radial_next"] = row["id"].clone();
+        }
+    }
+    // Each arena is held in id order.
+    for rows in geometry.as_object_mut().unwrap().values_mut() {
+        if let Some(rows) = rows.as_array_mut() {
+            rows.sort_by_key(|row| row["id"].as_str().unwrap_or_default().to_owned());
+        }
+    }
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_base_writes_a_hollow_solid_beside_a_sheet_whichever_shell_is_stored_first() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let step = |cavity_first: bool| {
+        let (bytes, report) = written_with(&hollow_solid_beside_a_sheet(cavity_first), &writer);
+        let base = &report.outcome().unwrap().features[0];
+        assert_eq!(
+            base.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{report:?}"
+        );
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let import = &document["features"][0];
+        assert_eq!(import["body_names"], json!(["Cube 1", "Cube 2"]));
+        let mut step = String::new();
+        archive
+            .by_name(import["step_blob"].as_str().unwrap())
+            .unwrap()
+            .read_to_string(&mut step)
+            .unwrap();
+        step
+    };
+    let written = step(true);
+    assert_eq!(written.matches("BREP_WITH_VOIDS(").count(), 1);
+    assert_eq!(written.matches("SHELL_BASED_SURFACE_MODEL(").count(), 1);
+    assert_eq!(written, step(false));
+}
+
+/// The cube keeps 1000 - 125 mm3, and the sheet beside it is expected to have no volume.
+#[test]
+fn solidcraft_opens_a_base_of_a_hollow_solid_and_a_sheet() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let verification = Verification::With(cli.clone());
+    if dutchman_solidcraft::SolidCraftVersion::detected(&verification)
+        < dutchman_solidcraft::SolidCraftVersion::V0_69_0
+    {
+        eprintln!("skipped: a solid with a cavity is checked with SolidCraft 0.69 or newer");
+        return;
+    }
+    let writer = SolidCraftWriter::new().verification(verification);
+    for cavity_first in [true, false] {
+        let (bytes, report) = written_with(&hollow_solid_beside_a_sheet(cavity_first), &writer);
+        let base = &report.outcome().unwrap().features[0];
+        assert_eq!(
+            base.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{report:?}"
+        );
+        assert!(
+            report
+                .losses()
+                .iter()
+                .all(|loss| !loss.detail.contains("empty shells")),
+            "{report:?}"
+        );
+        let result = evaluated(&cli, &bytes);
+        let solid = result["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|body| body["name"] == "Cube 1")
+            .unwrap_or_else(|| panic!("{result}"));
+        let volume = solid["volume_mm3"].as_f64().unwrap();
+        assert!((volume - 875.0).abs() < 1e-3, "{result}");
+    }
+}
+
 #[test]
 fn a_base_refuses_a_stored_body_that_would_import_open() {
     let _integration_test = crate::parallel_test();

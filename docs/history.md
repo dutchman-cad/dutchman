@@ -75,6 +75,12 @@ some of them, conflicting topology ids, a body that would import open or without
 some faces, and bodies without one imported shape each are refused by name; no
 subset is imported.
 
+A solid with cavities is imported as one solid. Its outer shell is written first, wherever
+the source stores it: a shell is taken as a cavity only when another shell of the solid
+provably reaches farther. When the shapes don't settle which shell is the outer one, the
+stored order is kept. A sheet body in the same Base Feature stays a surface, and is not
+expected to have a volume.
+
 - When every feature in a design's history maps onto SolidCraft, the SolidCraft design keeps
   that history, editable, with the original geometry kept beside it. If `solidcraft-cli` is
   installed, Dutchman replays the history in it and compares each body's position, box, area,
