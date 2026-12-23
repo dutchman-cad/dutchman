@@ -13,6 +13,9 @@ mod spline_cuts;
 pub(super) use outlined::follow;
 use spline_cuts::{meet, Path, BUDGET};
 const EPS: f64 = 1e-7;
+/// Curves whose carriers overlap by no more than this touch in one point. The root of a
+/// rounding error is far longer than `EPS`, and would split the touch point into two cuts.
+const TOUCH: f64 = 1e-10;
 type P = (f64, f64);
 fn sub(a: P, b: P) -> P {
     (a.0 - b.0, a.1 - b.1)
@@ -561,9 +564,10 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
                 return Ok(vec![]);
             }
             let middle = -dot(f, d) / aa;
-            // A line just outside the circle within the arrangement's positional
-            // tolerance touches once. Keep genuine secants as two intersections.
-            let offset = ((r - distance).max(0.) * (r + distance)).sqrt() / length;
+            if r - distance <= TOUCH {
+                return Ok(vec![a.at(middle)]);
+            }
+            let offset = ((r - distance) * (r + distance)).sqrt() / length;
             Ok(vec![a.at(middle - offset), a.at(middle + offset)])
         }
         (Curve::Round(..), Curve::Line(..)) => intersections(b, a),
@@ -580,8 +584,11 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
                 return Ok(vec![]);
             }
             let x = (r * r - s * s + length * length) / (2. * length);
-            let h = (r * r - x * x).max(0.).sqrt();
             let base = (c.0 + x * delta.0 / length, c.1 + x * delta.1 / length);
+            if r - x.abs() <= TOUCH {
+                return Ok(vec![base]);
+            }
+            let h = ((r - x.abs()) * (r + x.abs())).sqrt();
             Ok(vec![
                 (base.0 - h * delta.1 / length, base.1 + h * delta.0 / length),
                 (base.0 + h * delta.1 / length, base.1 - h * delta.0 / length),
@@ -1605,6 +1612,48 @@ mod tests {
         assert!(ring(&mismatch, &curves)
             .unwrap_err()
             .contains("the source divides this curve"));
+    }
+    /// The rounding of these centres and radii puts each curve a hair inside its neighbour.
+    #[test]
+    fn a_curve_that_only_touches_cuts_once() {
+        let round = |u: f64, v: f64, radius: f64| json!({"kind":"circle","center":{"u":u,"v":v},"radius":radius});
+        let curves = BTreeMap::from([
+            ("bottom".into(), line((0., 0.), (13.9, 0.))),
+            ("right".into(), line((13.9, 0.), (13.9, 20.))),
+            ("top".into(), line((13.9, 20.), (0., 20.))),
+            ("left".into(), line((0., 20.), (0., 0.))),
+            ("round".into(), round(8.100000000000001, 8., 5.8)),
+        ]);
+        let resolved = ring(
+            &json!([
+                edge("bottom", 0, 1),
+                edge("right", 0, 2),
+                edge("right", 1, 2),
+                edge("top", 0, 1),
+                edge("left", 0, 1)
+            ]),
+            &curves,
+        )
+        .unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 5);
+        let cut = resolved[1]["interval"][1].as_f64().unwrap();
+        assert!((cut - 0.4).abs() < 1e-7, "{cut}");
+        assert_eq!(resolved[2]["interval"][0], resolved[1]["interval"][1]);
+
+        let circles = BTreeMap::from([
+            ("a".into(), round(0.1, 0., 3.8)),
+            ("b".into(), round(10.799999999999999, 0., 6.9)),
+        ]);
+        assert!(ring(&json!([edge("a", 0, 1)]), &circles).is_ok());
+    }
+    /// A chord of half a thousandth of a millimetre is a crossing, not a touch.
+    #[test]
+    fn a_shallow_crossing_still_cuts_twice() {
+        let circle = Curve::Round((0., 0.), 5., 0., TAU, true);
+        let height = 5. - 1e-8;
+        let points = intersections(Curve::Line((-9., height), (9., height)), circle).unwrap();
+        assert_eq!(points.len(), 2);
+        assert!(!near(points[0], points[1]));
     }
     #[test]
     fn sketch_points_do_not_poison_fragment_arrangements() {
