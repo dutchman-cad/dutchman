@@ -493,7 +493,10 @@ fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
         return ids
             .iter()
             .map(|body| {
-                captured_input(feature, id, body, ctx).map_or(Stored::Missing, Stored::Proven)
+                // Until the first change to any of the bodies, each is as the base made it.
+                captured_input(feature, id, body, &[*body], ctx)
+                    .or_else(|| captured_input(feature, id, body, ids, ctx))
+                    .map_or(Stored::Missing, Stored::Proven)
             })
             .collect();
     }
@@ -526,13 +529,20 @@ fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
         .collect()
 }
 
-/// `body` as the first later feature that changes it took it, when every feature between the
-/// base feature `id` and that one only reads it.
-fn captured_input(feature: &Value, id: &str, body: &str, ctx: &Context) -> Option<StoredBody> {
+/// `body` as the first later feature that changes one of the bodies `ids` took it, when every
+/// feature between the base feature `id` and that one only reads them.
+fn captured_input(
+    feature: &Value,
+    id: &str,
+    body: &str,
+    ids: &[&str],
+    ctx: &Context,
+) -> Option<StoredBody> {
     let states = ctx.states()?;
-    let ids = [body];
     let base_at = feature.get("ordinal")?.as_u64()?;
-    let changes = later_changes(feature, &ids, ctx);
+    let changes = later_rows(feature, ids, ctx, |row, ids| {
+        outputs_any(row, ids) || moves_any(row, ids)
+    });
     let first = changes.first()?;
     let consumer = first.get("id")?.as_str()?;
     let consumer_at = first.get("ordinal")?.as_u64()?;
@@ -543,7 +553,7 @@ fn captured_input(feature: &Value, id: &str, body: &str, ctx: &Context) -> Optio
                 .get("ordinal")
                 .and_then(Value::as_u64)
                 .is_none_or(|at| at > base_at && at < consumer_at)
-            && !reads_only(row, &ids)
+            && !reads_only(row, ids)
             && !matches!(
                 super::operation_kind(row),
                 Some("sketch" | "datum_plane" | "datum_axis" | "datum_point")
@@ -976,28 +986,70 @@ fn reads_only(row: &Value, ids: &[&str]) -> bool {
             definition.get("op").and_then(Value::as_str) == Some("new_body")
         }
         Some("move_body") => {
-            let resolved =
-                definition.pointer("/bodies/kind").and_then(Value::as_str) == Some("resolved");
-            let bodies = definition
-                .pointer("/bodies/value/bodies")
-                .and_then(Value::as_array);
-            resolved
-                && bodies.is_some_and(|bodies| {
-                    !bodies.is_empty()
-                        && bodies.iter().all(|body| body.as_str().is_some())
-                        && (definition.get("copies").and_then(Value::as_u64) == Some(1)
-                            || bodies
-                                .iter()
-                                .all(|body| body.as_str().is_some_and(|body| !ids.contains(&body))))
-                })
+            // An id picked from a stored state can be that state's own id for the body, so only
+            // its presence among `ids` says anything, never its absence.
+            let own_ids =
+                definition.pointer("/bodies/kind").and_then(Value::as_str) != Some("historical");
+            moved_bodies(definition).is_some_and(|bodies| {
+                !bodies.is_empty()
+                    && bodies.iter().all(|body| body.as_str().is_some())
+                    && (definition.get("copies").and_then(Value::as_u64) == Some(1)
+                        || (own_ids
+                            && bodies.iter().all(|body| {
+                                body.as_str().is_some_and(|body| !ids.contains(&body))
+                            })))
+            })
         }
         _ => false,
     }
 }
 
+/// The body ids a move selects, however the selection states them.
+fn moved_bodies(definition: &Value) -> Option<&Vec<Value>> {
+    match definition.pointer("/bodies/kind").and_then(Value::as_str)? {
+        "resolved" | "historical" => definition.pointer("/bodies/value/bodies"),
+        "bodies" => definition.pointer("/bodies/value"),
+        _ => None,
+    }?
+    .as_array()
+}
+
+/// Whether a feature states one of the bodies `ids` as its output.
+fn outputs_any(row: &Value, ids: &[&str]) -> bool {
+    row.get("outputs")
+        .and_then(Value::as_array)
+        .is_some_and(|outputs| {
+            outputs
+                .iter()
+                .any(|out| out.as_str().is_some_and(|out| ids.contains(&out)))
+        })
+}
+
+/// Whether a feature moves one of the bodies `ids` itself, by selecting it. A source that
+/// names no bodies states no outputs for a move, so its selection is the only evidence.
+fn moves_any(row: &Value, ids: &[&str]) -> bool {
+    super::operation_kind(row) == Some("move_body")
+        && moved_bodies(super::operation(row)).is_some_and(|bodies| {
+            bodies
+                .iter()
+                .any(|body| body.as_str().is_some_and(|body| ids.contains(&body)))
+        })
+}
+
 /// The active features after `feature` on the timeline that output one of the bodies `ids`,
 /// which they then change, in timeline order.
 fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'a Value> {
+    later_rows(feature, ids, ctx, outputs_any)
+}
+
+/// The active features after `feature` on the timeline that do more than read the bodies
+/// `ids` and of which `touches` holds, in timeline order.
+fn later_rows<'a>(
+    feature: &Value,
+    ids: &[&str],
+    ctx: &Context<'a>,
+    touches: fn(&Value, &[&str]) -> bool,
+) -> Vec<&'a Value> {
     let Some(ordinal) = feature.get("ordinal").and_then(Value::as_u64) else {
         return Vec::new();
     };
@@ -1017,15 +1069,7 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
                 .is_some_and(|at| at > ordinal)
         })
         .filter(|row| !reads_only(row, ids))
-        .filter(|row| {
-            row.get("outputs")
-                .and_then(Value::as_array)
-                .is_some_and(|outputs| {
-                    outputs
-                        .iter()
-                        .any(|out| out.as_str().is_some_and(|out| ids.contains(&out)))
-                })
-        })
+        .filter(|row| touches(row, ids))
         .collect();
     rows.sort_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
     rows
@@ -1701,6 +1745,34 @@ mod tests {
                 &["body#1"]
             ));
         }
+    }
+
+    #[test]
+    fn a_move_is_read_from_its_selection_however_it_is_stated() {
+        let row = |bodies: Value, copies: u64| {
+            json!({"definition": {"kind": "operation", "value": {"kind": "move_body",
+                "value": {"copies": copies, "bodies": bodies}}}, "outputs": []})
+        };
+        let ids = ["body#1"];
+        let named = json!({"kind": "bodies", "value": ["body#1"]});
+        let other = json!({"kind": "bodies", "value": ["body#2"]});
+        let held =
+            |id: &str| json!({"kind": "historical", "value": {"state": "s", "bodies": [id]}});
+        for (bodies, moves, reads) in [
+            (named.clone(), true, false),
+            (other, false, true),
+            (held("body#1"), true, false),
+            // The state may know the body by another id, so this proves nothing.
+            (held("state#1"), false, false),
+            (json!({"kind": "native"}), false, false),
+        ] {
+            let row = row(bodies, 0);
+            assert_eq!(moves_any(&row, &ids), moves, "{row}");
+            assert_eq!(reads_only(&row, &ids), reads, "{row}");
+        }
+        // A copy leaves the body it reads where it is.
+        assert!(reads_only(&row(named, 1), &ids));
+        assert!(reads_only(&row(held("state#1"), 1), &ids));
     }
 
     #[test]

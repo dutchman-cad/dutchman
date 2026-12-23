@@ -913,7 +913,7 @@ impl<'a> StateIndex<'a> {
     }
     /// A unique join witnessed by adjacent stored states: one body gains faces
     /// while retaining an earlier face, and every other body's face inventory stays put.
-    pub(super) fn unique_join(&self, feature: &str) -> Option<String> {
+    pub fn unique_join(&self, feature: &str) -> Option<String> {
         if self.outputs.bodyless.contains(feature) {
             return None;
         }

@@ -444,14 +444,18 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             .iter()
             .filter(|id| plan.reads_input_topology(id))
             .filter_map(|id| {
-                if plan
+                let operation = plan
                     .features
                     .get(id)
-                    .and_then(|f| f.pointer("/definition/operation/kind"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|kind| matches!(kind, "pattern" | "transform_bodies"))
-                {
-                    outputs_index.input_bodies(id)
+                    .and_then(|f| f.pointer("/definition/operation"));
+                if operation.is_some_and(|operation| {
+                    matches!(kind(operation), Some("pattern" | "transform_bodies"))
+                }) {
+                    // Only a mirror whose plane is a picked face reads that face's surface.
+                    operation
+                        .filter(|operation| pattern::mirrors_across_a_pick(operation))
+                        .and_then(|_| outputs_index.input_topology(id))
+                        .or_else(|| outputs_index.input_bodies(id))
                 } else {
                     let mut topology = outputs_index.input_topology(id)?;
                     if plan

@@ -37595,6 +37595,43 @@ fn bodies_of_one_stored_state_keep_the_order_the_base_feature_selects_them_in() 
     assert_eq!(motion["bodies"], json!(["Cube 2", "Cube 1"]));
 }
 
+/// A source that names no bodies states no outputs for a move: only its selection and the
+/// stored state before it say which base body it moves, and where that body was.
+#[test]
+fn a_move_without_outputs_works_on_the_base_bodies_stored_before_it() {
+    let _integration_test = crate::parallel_test();
+    for (moved, names) in [
+        (vec![0], json!(["Cube 1"])),
+        (vec![1], json!(["Cube 2"])),
+        (vec![0, 1], json!(["Cube 1", "Cube 2"])),
+    ] {
+        let (model, mut wire) = several_stored_base_bodies(2);
+        for nest in wire["model"]["history_bodies"].as_array_mut().unwrap() {
+            nest.as_object_mut().unwrap().remove("produced_by");
+            nest["consumed_by"] = json!("synthetic:feature#move");
+        }
+        let bodies: Vec<Value> = moved
+            .iter()
+            .map(|&at: &usize| wire["geometry"]["bodies"][at]["id"].clone())
+            .collect();
+        push_move(&mut wire, &bodies);
+        let rows = wire["model"]["features"].as_array_mut().unwrap();
+        rows.last_mut().unwrap()["outputs"] = json!([]);
+        // The design ends with the bodies elsewhere, so the final shape would import them there.
+        for point in wire["geometry"]["points"].as_array_mut().unwrap() {
+            point["position"]["x"] = json!(point["position"]["x"].as_f64().unwrap() + 2.0);
+        }
+        let (document, report) = assert_base_names_its_cubes(model, &wire, &[0, 1]);
+        let motion = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["type"] == "move")
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(motion["bodies"], names);
+    }
+}
+
 /// Two coincident independent cubes and a hole with unread targets. Only its two stored
 /// states say which body it drills: between them one point of the `drilled` body moves.
 fn scoped_hole_model(drilled: &str) -> Model {
