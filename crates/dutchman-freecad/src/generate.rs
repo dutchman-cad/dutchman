@@ -2,6 +2,8 @@
 use dutchman_core::Error;
 use serde_json::Value;
 
+use crate::blends;
+
 pub(crate) fn quoted(text: &str) -> Result<String, Error> {
     serde_json::to_string(text).map_err(|error| Error::Encode(error.to_string()))
 }
@@ -98,6 +100,9 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
         "objects = {}\nnames = {}\ntip = None\n"
     }
     .to_owned();
+    if blends::used_by(rows) {
+        code.push_str(blends::MACRO);
+    }
     let mut names = std::collections::BTreeSet::new();
     for row in rows {
         let kind = row.get("type").and_then(Value::as_str).unwrap_or("unknown");
@@ -108,8 +113,18 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
             ));
         }
         match kind {
-            "sketch" | "extrude" | "revolve" | "loft" | "sweep" | "hole" | "pattern" | "sphere"
-            | "torus" | "coil" => {}
+            "sketch"
+            | "extrude"
+            | "revolve"
+            | "loft"
+            | "sweep"
+            | "hole"
+            | "pattern"
+            | "sphere"
+            | "torus"
+            | "coil"
+            | blends::FILLET
+            | blends::CHAMFER => {}
             _ => {
                 return Err(format!(
                     "feature {name:?}: {kind} features are not supported yet in FreeCAD output"

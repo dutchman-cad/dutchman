@@ -7,7 +7,9 @@ use dutchman_solidcraft::saved::{evaluated_rows, Finished, SavedParameter};
 use dutchman_solidcraft::MappedHistory;
 use serde_json::{json, Value};
 
-use crate::{bodies, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW};
+use crate::{
+    blends, bodies, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW,
+};
 
 const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
 const RUN_ALONE: &str = concat!(
@@ -250,6 +252,7 @@ fn prepared(
         cut |= takes;
         for (mut row, adapted) in steps {
             if adapted {
+                blends::prepare(&mut row).map_err(named)?;
                 adapt(&mut row, &names, &sketches, bounds).map_err(named)?;
             }
             if kind_of(&row) == "sketch" {
@@ -260,6 +263,7 @@ fn prepared(
             ready.push(row);
         }
     }
+    blends::unrepeated(&ready)?;
     Ok(ready)
 }
 
@@ -317,7 +321,7 @@ fn kind_of(row: &Value) -> &str {
 }
 
 /// Keys that cannot change the shape, or that the reader has already dealt with.
-const NEUTRAL: &[&str] = &[
+pub(crate) const NEUTRAL: &[&str] = &[
     "id",
     "name",
     "type",
@@ -400,7 +404,7 @@ fn used(kind: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Refuses, by name, a setting of `value` that is not among `keys` and is not its default.
-fn only(value: &Value, keys: &[&str], neutral: &[&str]) -> Result<(), String> {
+pub(crate) fn only(value: &Value, keys: &[&str], neutral: &[&str]) -> Result<(), String> {
     let Some(fields) = value.as_object() else {
         return Ok(());
     };
