@@ -2721,6 +2721,9 @@ When SolidCraft 0.55 or newer can't measure a body of the written design, the de
 checked against the source, as with 0.54, rather than marked unverified.
 When SolidCraft doesn't finish it, verification is `unverified` with the reason "Not verified:
 SolidCraft didn't finish checking the written design in N min".
+A Degraded loss `geometry/solid-written-open`, with the subject `geometry`, says how many solid regions
+of a part were written as open sheets because their shells are incomplete or open. It names the part.
+Export STEP from the source application and convert that file instead.
 An Info loss `geometry/sheet-edges-split` names a refused STEP import whose edge uses beyond
 the first two receive identical edge records. The repaired blob is rechecked before any
 feature is omitted; source faces, curves, vertices, body names, and placements stay unchanged.
