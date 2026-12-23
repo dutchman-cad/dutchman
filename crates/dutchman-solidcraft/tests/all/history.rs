@@ -32015,6 +32015,108 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
 
+/// The example cube with a hole to both sides of a sketch at `height`, and copies of the hole
+/// `spacing` mm along X when it is given; `change` edits the hole.
+fn two_sided_cube(height: f64, spacing: Option<f64>, change: impl FnOnce(&mut Value)) -> Model {
+    let base = holed_cube(2.0, |hole| {
+        hole["both_sides"] = json!(true);
+        change(hole);
+    });
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let model = &mut wire["model"];
+    let sketch = model["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == HOLES)
+        .unwrap();
+    sketch["placement"]["frame"]["origin"]["z"] = json!(height);
+    if let Some(spacing) = spacing {
+        model["features"].as_array_mut().unwrap().push(json!({"id": "f3d:model:feature#5", "ordinal": 4, "name": "Copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "f3d:model:feature#4"}], "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": spacing, "count": 2, "omitted_instances": [], "symmetric": false}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    }
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+#[test]
+fn a_hole_to_both_sides_is_two_holes_and_its_pattern_repeats_both() {
+    let _integration_test = crate::parallel_test();
+    let writer = |version: &str| {
+        SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(version.parse().unwrap()))
+    };
+    let model = two_sided_cube(5.0, Some(3.0), |_| {});
+    let (document, report) = convert(&model, &writer("0.60.0"));
+    assert!(
+        history_line(&report).starts_with("5 of 5 features rebuilt"),
+        "{report:?}"
+    );
+    let features = document["features"].as_array().unwrap();
+    let holes: Vec<&Value> = features.iter().filter(|f| f["type"] == "hole").collect();
+    assert_eq!(holes.len(), 2);
+    assert_eq!(holes[0]["points"]["ids"], holes[1]["points"]["ids"]);
+    assert_eq!(holes[0]["points"]["sketch"], holes[1]["points"]["sketch"]);
+    let copies = features.iter().find(|f| f["type"] == "pattern").unwrap();
+    assert_eq!(
+        copies["features"],
+        json!([holes[0]["name"], holes[1]["name"]])
+    );
+    // An older target keeps the original geometry from here on, and says why.
+    let (document, report) = convert(&model, &writer("0.54.0"));
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["type"] != "hole"));
+    assert!(
+        history_line(&report).contains("needs SolidCraft 0.60 or newer"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn solidcraft_drills_a_hole_to_both_sides_through_the_part() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
+    if !dutchman_solidcraft::VersionGate::HoleBothSides.supported(version) {
+        eprintln!("skipped: a hole to both sides needs SolidCraft 0.60 or newer");
+        return;
+    }
+    // The replay settles the sides also without a comparison with the source.
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .replay(Verification::With(cli.clone()))
+        .target_version(Some(version));
+    let bore = std::f64::consts::PI * 10.0;
+    // The plane inside the material, on the top face, and on the bottom face.
+    for height in [5.0, 10.0, 0.0] {
+        for (spacing, count) in [(None, 1.0), (Some(3.0), 2.0)] {
+            let model = two_sided_cube(height, spacing, |_| {});
+            let got = volumes(&cli, &written_with(&model, &writer).0);
+            let want = 1000.0 - count * bore;
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!(
+                (got[0] - want).abs() / want < 1e-3,
+                "{height} {spacing:?}: {got:?} vs {want}"
+            );
+        }
+    }
+    // The counterbore starts at the plane and lies on the stated side only.
+    let counterbore = two_sided_cube(5.0, None, |hole| {
+        hole["shape"]["construction"]["value"]["kind"] =
+            json!({"kind": "counterbore", "diameter": 4.0, "depth": 2.0});
+    });
+    let got = volumes(&cli, &written_with(&counterbore, &writer).0);
+    let want = 1000.0 - bore - std::f64::consts::PI * 3.0 * 2.0;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+}
+
 #[test]
 fn editing_a_neighbor_preserves_a_typed_feature_definition() {
     let model = holed_cube(4.0, |_| {});
