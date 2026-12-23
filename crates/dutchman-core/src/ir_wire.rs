@@ -13,8 +13,19 @@ use serde_json::Value;
 
 /// `ir` as a JSON document.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    to_value_with_report(ir, &mut crate::Report::default())
+}
+
+/// `ir` as JSON, recording projection diagnostics in conversion order.
+///
+/// # Errors
+/// Returns an error if the document cannot be serialized.
+pub fn to_value_with_report(
+    ir: &CadIr,
+    report: &mut crate::Report,
+) -> Result<Value, serde_json::Error> {
     let mut document = serde_json::to_value(ir)?;
-    if let Some((rows, _)) = crate::design_history::project(ir, &mut crate::Report::default()) {
+    if let Some((rows, _)) = crate::design_history::project(ir, report) {
         if let (Some(model), Value::Object(rows)) = (
             document.get_mut("model").and_then(Value::as_object_mut),
             rows,
