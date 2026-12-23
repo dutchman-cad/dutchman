@@ -2275,3 +2275,87 @@ fn a_split_by_a_face_takes_the_one_face_on_the_surface_that_holds_the_picked_poi
             .contains("neither a resolved input face"));
     }
 }
+
+/// A copy of what `picks` name, at its input.
+fn copy_of(picks: &Value) -> Value {
+    json!({"source":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
+        "native_options":{},"source_settings":{}})
+}
+
+/// A pick the source resolves to the topology `kind` names.
+fn resolved_pick(kind: &str, id: &str) -> Value {
+    json!({"target":{"kind":"native","value":{}},"resolved":[{"kind":kind,"value":id}]})
+}
+
+#[test]
+fn a_copy_of_one_input_body_is_a_copying_move_that_moves_nothing() {
+    let value = copy_of(&json!([resolved_pick("body", "test:model:body#1")]));
+    let row = extracted(&value, "consumer", &input_plan()).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"move_body","value":{
+            "bodies":{"kind":"historical",
+                "value":{"state":"input","bodies":["test:model:body#1"]}},
+            "copies":1,"translation":{"x":0.0,"y":0.0,"z":0.0}}})
+    );
+}
+
+#[test]
+fn a_copy_that_is_not_one_resolved_input_body_is_refused_by_name() {
+    let body = resolved_pick("body", "test:model:body#1");
+    let mut reversed = copy_of(&json!([body]));
+    reversed["reversed"] = json!(true);
+    let mut current = copy_of(&json!([body]));
+    current["source"]["at"] = json!({"kind":"current"});
+    for (value, reason) in [
+        (
+            copy_of(&json!([{"target":{"kind":"native","value":{}}}])),
+            "not resolved",
+        ),
+        (copy_of(&json!([])), "not resolved"),
+        (
+            copy_of(&json!([resolved_pick("face", "test:brep:face#1")])),
+            "faces into a new surface body",
+        ),
+        (
+            copy_of(&json!([resolved_pick("edge", "test:brep:edge#1")])),
+            "wire body",
+        ),
+        (
+            copy_of(&json!([resolved_pick("vertex", "test:brep:vertex#1")])),
+            "anything but a body",
+        ),
+        (
+            copy_of(&json!([body, resolved_pick("body", "test:model:body#2")])),
+            "several bodies",
+        ),
+        (reversed, "reversed faces"),
+        (current, "at its input"),
+    ] {
+        let why = extracted(&value, "consumer", &input_plan()).unwrap_err();
+        assert!(why.contains(reason), "{why}");
+    }
+    // A body the step's input does not hold could stand anywhere. The refusal speaks of the
+    // copy, not of a move.
+    let outside = copy_of(&json!([resolved_pick("body", "test:model:body#9")]));
+    let why = extracted(&outside, "consumer", &input_plan()).unwrap_err();
+    assert!(!why.contains("moved"), "{why}");
+}
+
+#[test]
+fn a_copy_between_components_that_may_stand_apart_is_refused() {
+    let value = copy_of(&json!([resolved_pick("body", "test:model:body#1")]));
+    let mut plan = input_plan();
+    plan.owners = [("maker", "first"), ("consumer", "second")]
+        .map(|(id, owner)| (id.to_owned(), Some(owner.to_owned())))
+        .into();
+    // With every occurrence unmoved, the copy stands where its source does.
+    assert!(extracted(&value, "consumer", &plan).is_ok());
+    plan.placed_components = true;
+    let why = extracted(&value, "consumer", &plan).unwrap_err();
+    assert!(why.contains("stands elsewhere"), "{why}");
+    // Within one component, its placement moves source and copy alike.
+    plan.owners
+        .insert("maker".to_owned(), Some("second".to_owned()));
+    assert!(extracted(&value, "consumer", &plan).is_ok());
+}

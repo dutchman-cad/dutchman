@@ -573,6 +573,9 @@ fn project_planned<'a>(
     }
 
     plan.split_out = ir.fragment;
+    plan.placed_components = ir.model.occurrences.iter().any(|occurrence| {
+        occurrence.transform != Some(cadmpeg_ir::transform::Transform::identity())
+    });
     plan.left_out = left_out::reasons(ir);
     plan.final_solids = ir
         .geometry
@@ -934,6 +937,9 @@ struct Plan<'a> {
     saved_general_count: usize,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
     split_out: bool,
+    /// Whether an occurrence places its component away from the design's frame, or nothing
+    /// says that it does not.
+    placed_components: bool,
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
     /// The source saves a sheet body.
@@ -1334,6 +1340,7 @@ impl<'a> Plan<'a> {
             final_solids: 0,
             saved_general_count: 0,
             split_out: false,
+            placed_components: false,
             final_body_count: None,
             saves_sheet: false,
             constructions: BTreeSet::new(),
@@ -1581,6 +1588,7 @@ impl<'a> Plan<'a> {
                             | "transform_bodies"
                             | "delete_bodies"
                             | "combine"
+                            | "extract"
                     )
                 )
             })

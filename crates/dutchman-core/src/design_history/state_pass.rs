@@ -525,10 +525,15 @@ fn input(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> Option<Value> {
         .or_else(|| {
             operation(plan, id)
                 .and_then(kind)
-                .filter(|kind| matches!(*kind, "pattern" | "transform_bodies" | "delete_bodies"))
+                .filter(|kind| {
+                    matches!(
+                        *kind,
+                        "pattern" | "transform_bodies" | "delete_bodies" | "extract"
+                    )
+                })
                 .and_then(|kind| {
-                    // A move of whole bodies needs none of their faces or edges.
-                    if kind == "transform_bodies" {
+                    // A move or copy of whole bodies needs none of their faces or edges.
+                    if matches!(kind, "transform_bodies" | "extract") {
                         index.moved_input(id)
                     } else {
                         index.input_bodies(id)

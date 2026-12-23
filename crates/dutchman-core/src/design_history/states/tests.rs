@@ -3712,3 +3712,33 @@ fn a_move_with_an_unresolved_end_point_names_it() {
         "{messages}"
     );
 }
+
+#[test]
+fn a_paste_of_an_input_body_projects_as_a_copying_move_with_the_copy_as_its_output() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &both(earlier))]);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"extract","value":{
+        "source":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[7]}},
+                "resolved":[{"kind":"body","value":"synthetic:earlier:body#0"}]}]}},
+        "native_options":{},"source_settings":{}}});
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let paste = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row.pointer("/definition/value/kind") == Some(&json!("move_body")))
+        .unwrap_or_else(|| panic!("{rows}{report:?}"));
+    let input = &rows["feature_input_topologies"][0];
+    assert_eq!(input["bodies"], json!(["synthetic:earlier:body#0"]));
+    assert_eq!(
+        paste.pointer("/definition/value/value/bodies"),
+        Some(&json!({"kind":"historical",
+            "value":{"state":input["id"],"bodies":["synthetic:earlier:body#0"]}}))
+    );
+    // The copy is the one output, which the writer names it by.
+    assert_eq!(paste["outputs"], json!(["synthetic:twin:body#0"]));
+}
