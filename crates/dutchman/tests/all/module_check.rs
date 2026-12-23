@@ -1,6 +1,9 @@
 //! `dutchman module check`: the report, its JSON, and its exit code. The modules that pass and
 //! fail each point are tried in examples/module-summary/tests/check.rs.
 
+#![allow(clippy::disallowed_methods)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -239,4 +242,34 @@ fn an_interrupt_stops_the_module_and_what_it_started() {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_ignored_at_the_start_stays_ignored() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let mut server = Command::new("/bin/sh")
+        .args(["-c", "trap '' HUP; exec \"$0\""])
+        .arg(env!("CARGO_BIN_EXE_dutchman-mcp"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A reply shows that the server is past its setup.
+    let mut stdin = server.stdin.take().unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#).unwrap();
+    let mut reply = String::new();
+    BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut reply)
+        .unwrap();
+    let status = std::fs::read_to_string(format!("/proc/{}/status", server.id())).unwrap();
+    drop(stdin);
+    server.wait().unwrap();
+    let ignored = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .unwrap();
+    // The lowest bit is SIGHUP.
+    assert_eq!(u64::from_str_radix(ignored.trim(), 16).unwrap() & 1, 1);
 }

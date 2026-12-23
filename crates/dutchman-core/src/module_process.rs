@@ -217,9 +217,9 @@ pub(crate) fn run_with(
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     };
-    let status = loop {
-        if let Some(status) = tree.process.try_wait()? {
-            break Some(status);
+    let ended = loop {
+        if tree.ended()? {
+            break true;
         }
         let now = Instant::now();
         if now >= deadline {
@@ -235,13 +235,13 @@ pub(crate) fn run_with(
             }
         }
         if timed_out || flooded || overfull || canceled {
-            break None;
+            break false;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
     // A module that ended can leave a child behind that still holds its output open. Waiting for
     // that child is part of the time the module has.
-    if options.strict_stdout && status.is_some() {
+    if options.strict_stdout && ended {
         let open = |handle: &Option<std::thread::JoinHandle<Vec<u8>>>| {
             handle.as_ref().is_some_and(|handle| !handle.is_finished())
         };
@@ -258,9 +258,7 @@ pub(crate) fn run_with(
         }
     }
     let stopped = timed_out || flooded || overfull || canceled;
-    if stopped {
-        tree.stop();
-    }
+    let after_stop = stopped.then(|| tree.stop());
     // After a stop a program that left the module's group may still hold the pipes: leave the
     // readers behind.
     let collect = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| {
@@ -271,7 +269,11 @@ pub(crate) fn run_with(
     };
     let stdout = collect(stdout);
     let stderr = collect(stderr);
-    tree.leave();
+    // Collected last: a Ctrl+C while the output is still read reaches what holds it open.
+    let status = match after_stop {
+        Some(status) => status.filter(|_| ended),
+        None => Some(tree.leave()?),
+    };
     // The program may have ended before the reader noticed that its reply was too long.
     let flooded = flooded || cut.load(Ordering::Relaxed);
     Ok(Run {

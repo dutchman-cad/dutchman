@@ -4,27 +4,48 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
+static HANDLER: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+
 pub(super) fn install_handler() -> Result<(), String> {
-    static HANDLER: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     HANDLER
-        .get_or_init(|| {
-            ctrlc::set_handler(|| {
-                if let Some(stop) = crate::shutdown::graceful_flag() {
-                    stop.store(true, Ordering::Relaxed);
-                    return;
-                }
-                dutchman_core::stop_modules();
-                dutchman_core::safe_output::cancel_pending();
-                if let Ok(message) = BATCH_RESUME.lock() {
-                    if let Some(message) = message.as_ref() {
-                        eprintln!("dutchman: {message}");
-                    }
-                }
-                exit(i32::from(crate::exit_codes::CANCELLED));
-            })
-            .map_err(|error| format!("Cannot listen for cancellation: {error}. Retry the command."))
-        })
+        .get_or_init(|| ctrlc::set_handler(on_signal).map_err(cannot_listen))
         .clone()
+}
+
+/// [`install_handler`] for a program that had no handler before: when one of the signals is
+/// ignored, as under `nohup`, all of them are left as they are.
+#[cfg(unix)]
+pub(super) fn install_handler_unless_ignored() -> Result<(), String> {
+    if HANDLER.get().is_some() {
+        return Ok(());
+    }
+    match ctrlc::try_set_handler(on_signal) {
+        Ok(()) => {
+            let _ = HANDLER.set(Ok(()));
+            Ok(())
+        }
+        Err(ctrlc::Error::MultipleHandlers) => Ok(()),
+        Err(error) => Err(cannot_listen(error)),
+    }
+}
+
+fn cannot_listen(error: ctrlc::Error) -> String {
+    format!("Cannot listen for cancellation: {error}. Retry the command.")
+}
+
+fn on_signal() {
+    if let Some(stop) = crate::shutdown::graceful_flag() {
+        stop.store(true, Ordering::Relaxed);
+        return;
+    }
+    dutchman_core::stop_modules();
+    dutchman_core::safe_output::cancel_pending();
+    if let Ok(message) = BATCH_RESUME.lock() {
+        if let Some(message) = message.as_ref() {
+            eprintln!("dutchman: {message}");
+        }
+    }
+    exit(i32::from(crate::exit_codes::CANCELLED));
 }
 
 static BATCH_RESUME: Mutex<Option<String>> = Mutex::new(None);
