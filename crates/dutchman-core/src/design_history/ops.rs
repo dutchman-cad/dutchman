@@ -7712,7 +7712,9 @@ mod timeline_body_tests {
             let at = design.positions.len();
             design.positions.insert("later".to_owned(), at);
             design.owners.insert("later".to_owned(), None);
-            design.features.insert("later".to_owned(), later);
+            design
+                .features
+                .insert("later".to_owned(), Box::leak(Box::new(later)));
             design.final_body_count = Some(2);
             design.saves_sheet = true;
             assert!(!sole_body_without_state("hole", &design));
