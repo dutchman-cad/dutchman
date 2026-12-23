@@ -2266,7 +2266,8 @@ faces of the surface bodies on their own, and count how many neighbouring faces 
 surface and can be merged. When more faces than that are gone, the rest are reported as
 missing. When we can't compare them, a note says so. In an assembly we count the surface faces
 of all placed parts together first, and open the parts with surfaces one by one only when too
-few are there.
+few are there. If each of those is whole on its own, we report that the assembly has too few
+surface faces, so you can check it.
 
 Many files also keep a preview of the part for the screen. With SolidCraft installed, we compare
 the result with it, since we can miss a whole body without noticing. When the preview is clearly

@@ -27,6 +27,23 @@ use crate::{
 /// The loss code for a part with surface bodies whose faces could not be compared.
 const FACES_NOT_COMPARED: &str = "geometry/faces-not-compared";
 
+/// The loss code for an assembly that lacks surface faces no part lacks on its own.
+const ASSEMBLY_FACES_MISSING: &str = "geometry/assembly-faces-missing";
+
+/// The surface faces an opened assembly lacks beyond what merging explains.
+#[derive(Debug)]
+pub(crate) struct SurfaceShortage {
+    /// The distinct parts with a surface body: the sum can't tell which one lacks faces.
+    pub parts: Vec<bool>,
+    /// The surface faces the assembly has fewer than its placed parts.
+    pub gone: u64,
+    /// How many of those merging can explain at most.
+    pub merged: u64,
+    /// SolidCraft shows more closed bodies than the parts have solids, or a closed one without
+    /// a volume, so a surface body may be among them with its faces.
+    pub closed: bool,
+}
+
 /// What the source holds of one part.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Source {
@@ -585,19 +602,17 @@ fn lost_sheet_faces(model: &Model, source: &Source, opened: &Opened) -> Result<u
     Ok(gone.saturating_sub(merged))
 }
 
-/// Which of an assembly's distinct `parts` to open by themselves for their surface faces, or why
-/// those faces can't be compared. `placed` says how often each part is written, and `opened` is
-/// the whole assembly. When the assembly's open surfaces hold fewer faces than the surface bodies
-/// of all placed parts, beyond what merging explains, every part with a surface body is marked:
-/// the sum can't tell which one lacks them. No part is marked otherwise.
+/// Whether the opened assembly's surfaces hold fewer faces than the surface bodies of all placed
+/// parts, beyond what merging explains, or why that can't be told. `parts` are the distinct
+/// parts, `placed` says how often each is written, and `opened` is the whole assembly.
 ///
 /// Hidden bodies count, as SolidCraft opens them too. Unlike [`lost_sheet_faces`], it asks
-/// nothing of the solids: what it finds only says which parts to open.
-pub(crate) fn surfaces_in_doubt(
+/// nothing of the solids first: every part it marks is opened and judged by itself.
+pub(crate) fn surface_shortage(
     parts: &[&Model],
     placed: &[usize],
     opened: &Opened,
-) -> Result<Vec<bool>, &'static str> {
+) -> Result<Option<SurfaceShortage>, &'static str> {
     let faces: Vec<u64> = parts
         .iter()
         .zip(placed)
@@ -613,14 +628,13 @@ pub(crate) fn surfaces_in_doubt(
         .fold(0u64, |total, (&faces, &times)| {
             total.saturating_add(all_placed(faces, times))
         });
-    let none = vec![false; parts.len()];
     if held == 0 {
-        return Ok(none);
+        return Ok(None);
     }
     let open = opened.open_faces.ok_or("SolidCraft didn't count them")?;
     let gone = held.saturating_sub(open);
     if gone == 0 {
-        return Ok(none);
+        return Ok(None);
     }
     let mut merged = 0u64;
     for ((part, &faces), &times) in parts.iter().zip(&faces).zip(placed) {
@@ -630,11 +644,54 @@ pub(crate) fn surfaces_in_doubt(
             merged = merged.saturating_add(all_placed(each, times));
         }
     }
-    Ok(if gone > merged {
-        faces.iter().map(|&faces| faces > 0).collect()
-    } else {
-        none
+    if gone <= merged {
+        return Ok(None);
+    }
+    let solids = parts
+        .iter()
+        .zip(placed)
+        .fold(0u64, |total, (part, &times)| {
+            total.saturating_add(all_placed(Source::of(part).solids, times))
+        });
+    Ok(Some(SurfaceShortage {
+        parts: faces.iter().map(|&faces| faces > 0).collect(),
+        gone,
+        merged,
+        closed: opened.with_volume > solids || opened.closed_without_volume > 0,
+    }))
+}
+
+/// Whether the report says that the faces of `part`, by itself, were not compared.
+pub(crate) fn not_compared(part: &Model, report: &Report) -> bool {
+    let said = format!("the faces of \"{}\" could not", part.name);
+    report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some(FACES_NOT_COMPARED) && loss.detail.starts_with(&said)
     })
+}
+
+/// Records what is left of a shortage when every part with surfaces was opened by itself and
+/// none lacks anything: the assembly lacks the faces, unless closed bodies may hold them.
+pub(crate) fn only_in_assembly(report: &mut Report, short: &SurfaceShortage) {
+    if short.closed {
+        surfaces_not_compared(
+            report,
+            "SolidCraft's closed bodies can't be told apart from them",
+        );
+        return;
+    }
+    report.push_coded_at(
+        Stage::SolidCraft,
+        Severity::Degraded,
+        GEOMETRY,
+        ASSEMBLY_FACES_MISSING,
+        format!(
+            "the assembly opens with {} fewer surface face{} than its parts hold together, and \
+             merging explains at most {}; each part is whole on its own, so check the assembly",
+            short.gone,
+            if short.gone == 1 { "" } else { "s" },
+            short.merged
+        ),
+    );
 }
 
 /// Records, for the assembly as a whole, that the faces of surface bodies were not compared.
@@ -1522,21 +1579,25 @@ mod tests {
         }
     }
 
-    /// A SolidCraft that opens every part by itself as one open surface of five faces.
-    #[derive(Debug, Default)]
-    struct FiveFaces(std::sync::Mutex<HashSet<Vec<u8>>>);
+    /// A SolidCraft that opens every part by itself as one surface body of `faces` faces.
+    #[derive(Debug)]
+    struct Alone {
+        faces: u64,
+        closed: bool,
+        designs: std::sync::Mutex<HashSet<Vec<u8>>>,
+    }
 
-    impl crate::SolidCraftEvaluator for FiveFaces {
+    impl crate::SolidCraftEvaluator for Alone {
         fn evaluate(
             &self,
             design: &[u8],
             _: std::time::Duration,
             _: &str,
         ) -> Result<Value, String> {
-            self.0.lock().unwrap().insert(design.to_vec());
+            self.designs.lock().unwrap().insert(design.to_vec());
             Ok(json!({"bodies": [{
-                "name": "Body", "volume_mm3": 0.0, "area_mm2": 500.0, "closed": false,
-                "faces": 5, "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]},
+                "name": "Body", "volume_mm3": 0.0, "area_mm2": 500.0, "closed": self.closed,
+                "faces": self.faces, "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]},
             }], "timeline": []}))
         }
 
@@ -1551,14 +1612,29 @@ mod tests {
         }
     }
 
-    /// Checks the parts of `assembly`, opened whole as `found`, within `budget`: the report,
-    /// how many notes say that faces were not compared, and how many parts were opened.
+    /// Checks the parts of `assembly`, opened whole as `found`, within `budget`, where a part
+    /// by itself opens with five open faces: the report, how many notes say that faces were not
+    /// compared, and how many parts were opened.
     fn parts_checked(
         assembly: &dutchman_core::Assembly,
         found: &Opened,
         budget: std::time::Duration,
     ) -> (Report, usize, usize) {
-        let host = std::sync::Arc::new(FiveFaces::default());
+        parts_opening(assembly, found, budget, (5, false))
+    }
+
+    /// [`parts_checked`], where a part by itself opens with `alone`'s faces, closed or not.
+    fn parts_opening(
+        assembly: &dutchman_core::Assembly,
+        found: &Opened,
+        budget: std::time::Duration,
+        alone: (u64, bool),
+    ) -> (Report, usize, usize) {
+        let host = std::sync::Arc::new(Alone {
+            faces: alone.0,
+            closed: alone.1,
+            designs: Default::default(),
+        });
         let cli: std::sync::Arc<dyn crate::SolidCraftEvaluator> = host.clone();
         let writer = crate::SolidCraftWriter::new()
             .import_only(true)
@@ -1571,7 +1647,7 @@ mod tests {
             .iter()
             .filter(|loss| loss.code.as_deref() == Some(FACES_NOT_COMPARED))
             .count();
-        let opened = host.0.lock().unwrap().len();
+        let opened = host.designs.lock().unwrap().len();
         (report, notes, opened)
     }
 
@@ -1623,6 +1699,53 @@ mod tests {
             report.missing_geometry_message().as_deref(),
             Some("1 of 6 faces is missing from \"Cover\".")
         );
+        // The part says it; the assembly doesn't say it again.
+        assert_eq!(assembly_losses(&report), []);
+    }
+
+    /// What the report says the assembly alone lacks, and how severe each is.
+    fn assembly_losses(report: &Report) -> Vec<(Severity, String)> {
+        report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some(ASSEMBLY_FACES_MISSING))
+            .map(|loss| (loss.severity, loss.detail.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_loss_only_the_assembly_shows_is_reported_once() {
+        let mut other = cube_as(BodyKind::Sheet);
+        other.name = "Hood".to_owned();
+        let assembly = assembly_of(vec![(cube_as(BodyKind::Sheet), 2), (other, 1)]);
+        let found = whole_assembly(0, 3, Some(16));
+        let (report, notes, opened) = parts_opening(&assembly, &found, MINUTE, (6, false));
+        assert_eq!((notes, opened), (0, 2));
+        assert_eq!(report.missing_geometry_message(), None);
+        let said = "the assembly opens with 2 fewer surface faces than its parts hold together, \
+                    and merging explains at most 0; each part is whole on its own, so check the \
+                    assembly";
+        assert_eq!(
+            assembly_losses(&report),
+            [(Severity::Degraded, said.to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_surface_that_opens_closed_in_an_assembly_is_not_called_missing() {
+        let assembly = assembly_of(vec![(cube_as(BodyKind::Sheet), 2)]);
+        let found = Opened {
+            closed_without_volume: 1,
+            ..whole_assembly(0, 2, Some(6))
+        };
+        // Closed by itself too: the part says that it can't be compared.
+        // Open and whole by itself: the assembly says so.
+        for alone in [(6, true), (6, false)] {
+            let (report, notes, opened) = parts_opening(&assembly, &found, MINUTE, alone);
+            assert_eq!((notes, opened), (1, 1));
+            assert_eq!(report.missing_geometry_message(), None);
+            assert_eq!(assembly_losses(&report), []);
+        }
     }
 
     #[test]

@@ -3530,7 +3530,9 @@ When that is all that is wrong, `faces_missing` counts the surface faces gone be
 they can't be compared, the loss `geometry/faces-not-compared` says so. In an assembly, the faces
 of all placed surfaces are first compared together; when too many are gone, the parts with
 surface bodies are opened one by one, within the time of the opening check, and each is reported
-by its own count. Solids and parts that
+by its own count. When every one of them is whole on its own, the `Degraded` loss
+`geometry/assembly-faces-missing` says how many surface faces the assembly lacks; where closed
+bodies may hold them, `geometry/faces-not-compared` says that instead. Solids and parts that
 are left out by name count in `message` and are listed under `losses`; a part file that was not
 found does not make the result partial.
 
