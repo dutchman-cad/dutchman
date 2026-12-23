@@ -47190,6 +47190,15 @@ fn cut_cube(pieces: Option<&[Piece]>, tool: Option<Value>) -> Model {
     cut_cube_with(pieces, tool, |_, _| {})
 }
 
+/// `wire` with its feature `id` named as SolidWorks names one.
+fn solidworks_feature(wire: &Value, id: &str) -> Value {
+    let renamed = wire.to_string().replace(
+        &format!("\"{id}\""),
+        &format!("\"{}\"", id.replace("f3d:model:", "sldprt:design:")),
+    );
+    serde_json::from_str(&renamed).unwrap()
+}
+
 /// `cut_cube` after `edit` changes its model rows; it is given the plane's X.
 fn cut_cube_with(
     pieces: Option<&[Piece]>,
@@ -47262,7 +47271,9 @@ fn cut_cube_with(
                 "native": {"codec": "sldprt", "value": {"kind": "integers", "value": [105]}},
                 "resolved": [{"kind": "body", "value": "synthetic:cube:body#0"}]}]}}}}});
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ir: dutchman_core::ir_wire::from_value(solidworks_feature(&wire, "f3d:model:feature#4"))
+            .unwrap()
+            .into(),
         ..base
     }
 }
@@ -47442,13 +47453,14 @@ fn a_body_cut_by_a_sketch_of_one_line_splits_along_its_plane() {
 fn projected_split_line(curves: Vec<Value>) -> Model {
     let model = sketch_split_face(curves, None);
     let mut wire = unshared_value(&model.ir).unwrap();
-    let operation = wire["design"]["features"]
+    let split = wire["design"]["features"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .map(|feature| &mut feature["definition"]["operation"])
-        .find(|operation| operation["kind"] == "split")
+        .find(|feature| feature["definition"]["operation"]["kind"] == "split")
         .unwrap();
+    let id = split["id"].as_str().unwrap().to_owned();
+    let operation = &mut split["definition"]["operation"];
     let mode = &mut operation["value"]["mode"];
     mode["method"] = json!({"kind": "project", "value": {"kind": "sketch_normal"}});
     mode["kept"] = json!({"kind": "all", "value": {}});
@@ -47457,7 +47469,9 @@ fn projected_split_line(curves: Vec<Value>) -> Model {
         pick["target"] = json!({"kind": "native", "value": {}});
     }
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ir: dutchman_core::ir_wire::from_value(solidworks_feature(&wire, &id))
+            .unwrap()
+            .into(),
         ..model
     }
 }

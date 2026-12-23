@@ -23,12 +23,14 @@ pub(super) fn project(
         "split" if feature.starts_with("onshape:") => {
             return super::split::project(operation, feature, plan, sketches);
         }
-        "split" if leaves_result_unstated(value) => {
+        // Only SolidWorks. Elsewhere an unstated method or kept side is a value the reader
+        // did not read, and no stored result has been shown to stand in for it.
+        "split" if feature.starts_with("sldprt:") && leaves_result_unstated(value) => {
             let (row, used) = cut_by_stored_result(value, feature, plan, sketches)?;
             dependencies.extend(used);
             row
         }
-        "split" if projects_a_sketch(value) => {
+        "split" if feature.starts_with("sldprt:") && projects_a_sketch(value) => {
             let (row, used) = projected_split_line(value, feature, plan, sketches)?;
             dependencies.extend(used);
             row
