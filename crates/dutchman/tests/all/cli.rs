@@ -56,6 +56,26 @@ fn dutchman(args: &[&str]) -> Output {
         .unwrap()
 }
 
+#[test]
+fn version_alone_is_one_line_and_verbose_adds_the_commit() {
+    let line = format!("dutchman {}\n", dutchman::BUILD_VERSION);
+    for args in [["--version"], ["-V"]] {
+        let out = dutchman(&args);
+        assert!(out.status.success(), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), line, "{args:?}");
+    }
+    let commit = dutchman::identity::stated_commit().unwrap_or("unknown");
+    for args in [["--version", "--verbose"], ["--verbose", "--version"]] {
+        let out = dutchman(&args);
+        assert!(out.status.success(), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            format!("{line}commit {commit}\n"),
+            "{args:?}"
+        );
+    }
+}
+
 /// The synthetic cube plus generated padding: only metadata cost changes, not geometry.
 fn memory_budget_cube(folder: &std::path::Path) -> String {
     use std::io::Write;
@@ -2248,7 +2268,10 @@ fn the_anonymous_report_names_no_file_and_matches_its_ids_to_the_files() {
         "Converted_For",
         &salt,
     ] {
-        assert!(!text.contains(secret), "{secret} in {text}");
+        assert!(
+            !text.contains(secret),
+            "the anonymized report contains a name or the salt"
+        );
     }
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(report["schema"], "dutchman.report-anon/1");

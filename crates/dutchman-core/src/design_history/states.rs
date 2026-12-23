@@ -26,6 +26,9 @@ use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+pub mod measures;
+mod qualified;
+
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateBody {
@@ -326,6 +329,8 @@ pub struct StateIndex<'a> {
     cache_order: RefCell<VecDeque<String>>,
     resolver: RefCell<EvaluationResolver<'a>>,
     input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
+    /// The same evaluations by the scope that states them.
+    scope_evaluations: BTreeMap<&'a str, BTreeMap<usize, Option<&'a Evaluation>>>,
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
 }
 
@@ -354,6 +359,8 @@ impl<'a> StateIndex<'a> {
     pub fn new(ir: &'a CadIr) -> Self {
         let outputs = OutputIndex::new(ir);
         let mut input_evaluations = BTreeMap::new();
+        let mut scope_evaluations: BTreeMap<&str, BTreeMap<usize, Option<&Evaluation>>> =
+            BTreeMap::new();
         let mut pinned_evaluations = BTreeMap::new();
         let active_scopes: BTreeSet<_> = ir
             .design
@@ -382,6 +389,12 @@ impl<'a> StateIndex<'a> {
                 .entry(*rank)
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(evaluation));
+            scope_evaluations
+                .entry(evaluation.scope.as_str())
+                .or_default()
+                .entry(*rank)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(evaluation));
         }
         Self {
             #[cfg(test)]
@@ -393,6 +406,7 @@ impl<'a> StateIndex<'a> {
             cache_order: RefCell::new(VecDeque::new()),
             resolver: RefCell::new(ir.evaluation_resolver().with_max_cached_states(0)),
             input_evaluations,
+            scope_evaluations,
             pinned_evaluations,
         }
     }
@@ -711,6 +725,22 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// The bodies that exist right after `feature` and not right before it, final or not.
+    /// Without a readable state before it, every body after it counts as new.
+    pub(super) fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, after, _) = bodies(self, place.scope, &place.after)?;
+        let before = bodies(self, place.scope, &place.before)
+            .map(|(_, bodies, _)| bodies)
+            .unwrap_or_default();
+        Some(
+            after
+                .into_keys()
+                .filter(|id| !before.contains_key(id))
+                .collect(),
+        )
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;
@@ -995,7 +1025,14 @@ fn input_evaluation<'a>(
         }
         (*index.pinned_evaluations.get(position)?)?
     } else {
-        let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
+        // A scope that states its own evaluations has its input among them: the nearest
+        // earlier one of another component is that component's shape. Streams that state
+        // none are connected only by the global order.
+        let states = index
+            .scope_evaluations
+            .get(place.scope.definition.as_str())
+            .unwrap_or(&index.input_evaluations);
+        let (_, evaluation) = states.range(..=*rank).next_back()?;
         (*evaluation)?
     };
     Some(evaluation)
