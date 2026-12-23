@@ -629,3 +629,111 @@ fn a_body_no_decoder_marked_stays_missing() {
     );
     assert_eq!(features, 2);
 }
+
+/// A history of an extrude, an offset surface named Skin and a later extrude, with `stop`.
+fn with_surface(stop: Option<&str>) -> (Model, String, history::Mapping) {
+    let (model, step, mut mapping) = stopped(&["extrude", "surface_offset", "extrude"]);
+    if let Ok(history) = &mut mapping.result {
+        history.features[1]["name"] = json!("Skin");
+        history.stop = stop.map(str::to_owned);
+    }
+    (model, step, mapping)
+}
+
+fn types(mapping: &history::Mapping) -> Vec<String> {
+    mapping.result.as_ref().map_or_else(
+        |_| Vec::new(),
+        |history| {
+            history
+                .features
+                .iter()
+                .map(|f| f["type"].as_str().unwrap().to_owned())
+                .collect()
+        },
+    )
+}
+
+#[test]
+fn a_refused_offset_surface_is_left_out_of_a_whole_history() {
+    let (model, step, mut mapping) = with_surface(None);
+    let host = Arc::new(Recording {
+        refused: Some("Skin"),
+        ..Recording::default()
+    });
+    let outcome = writer(&host)
+        .check_whole(&model, &mut mapping, &step, None, &mut Report::default())
+        .unwrap();
+    assert_eq!(outcome, Some(verify::Outcome::Matches));
+    assert_eq!(types(&mapping), ["extrude", "extrude"]);
+    assert!(mapping.result.as_ref().unwrap().stop.is_none());
+    assert!(mapping
+        .notes
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("the offset surface is left out")));
+}
+
+#[test]
+fn a_refused_offset_surface_does_not_stop_a_partial_history() {
+    let (model, step, mut mapping) = with_surface(Some("feature \"Later\": not supported yet"));
+    let host = Arc::new(Recording {
+        refused: Some("Skin"),
+        ..Recording::default()
+    });
+    let check = writer(&host)
+        .partial(
+            &model,
+            &mut mapping,
+            &step,
+            None,
+            &mut Report::default(),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(matches!(check, Check::Partial(_)), "{check:?}");
+    assert_eq!(types(&mapping), ["extrude", "extrude"]);
+    assert_eq!(
+        mapping.result.unwrap().stop.as_deref(),
+        Some("feature \"Later\": not supported yet")
+    );
+}
+
+/// The cube with its body marked as a hidden construction body, and a second marked body when
+/// `two`; a history whose offset surface builds the bodies `built`.
+fn surfaces(two: bool, built: &[usize]) -> (Model, history::History, Vec<String>) {
+    let (mut model, _, mapping) = stopped(&["surface_offset"]);
+    model.ir.geometry.bodies[0].visible = Some(false);
+    let mut ids = vec![model.ir.geometry.bodies[0].id.as_str().to_owned()];
+    if two {
+        let mut other = model.ir.geometry.bodies[0].clone();
+        ids.push(format!("{}9", ids[0]));
+        other.id = serde_json::from_value(json!(ids[1])).unwrap();
+        model.ir.geometry.bodies.push(other);
+    }
+    model
+        .ir
+        .set_construction_bodies(ids.iter().cloned().collect());
+    let mut history = mapping.result.unwrap();
+    history.surface_bodies = built.iter().map(|at| (1, ids[*at].clone())).collect();
+    (model, history, ids)
+}
+
+#[test]
+fn only_the_construction_bodies_that_no_step_builds_are_imported() {
+    // Every one is built by a step.
+    let (model, history, _) = surfaces(false, &[0]);
+    assert!(history::base::with_construction(&history, &model).is_none());
+    // None is.
+    let (model, history, ids) = surfaces(false, &[]);
+    let (kept, _) = history::base::with_construction(&history, &model).unwrap();
+    assert_eq!(kept.features.last().unwrap()["_bodies"], json!(ids));
+    // One of two is.
+    let (model, history, ids) = surfaces(true, &[1]);
+    let (kept, note) = history::base::with_construction(&history, &model).unwrap();
+    assert_eq!(kept.features.last().unwrap()["_bodies"], json!([ids[0]]));
+    assert!(
+        note.contains("no step builds 1 construction body"),
+        "{note}"
+    );
+}

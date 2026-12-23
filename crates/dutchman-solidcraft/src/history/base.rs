@@ -1476,7 +1476,20 @@ pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(His
         return None;
     }
     let marked = model.ir.construction_bodies();
-    let held: BTreeSet<&str> = history.features.iter().flat_map(finished_bodies).collect();
+    let mut held: BTreeSet<&str> = history.features.iter().flat_map(finished_bodies).collect();
+    // A surface a step builds is in the history already.
+    held.extend(
+        history
+            .surface_bodies
+            .iter()
+            .filter(|(id, _)| {
+                history
+                    .features
+                    .iter()
+                    .any(|feature| feature.get("id").and_then(Value::as_u64) == Some(*id))
+            })
+            .map(|(_, body)| body.as_str()),
+    );
     let ids: Vec<&str> = model
         .ir
         .geometry

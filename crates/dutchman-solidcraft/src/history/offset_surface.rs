@@ -57,6 +57,9 @@ pub(super) fn map(feature: &Value, surface: &Value, ctx: &mut Context) -> Result
     if surface.get("hidden").and_then(Value::as_bool) == Some(true) {
         ctx.hidden_surfaces.push(body.clone());
     }
+    if let Some(stored) = surface.get("body").and_then(Value::as_str) {
+        ctx.surface_bodies.push((id, stored.to_owned()));
+    }
     let mut row = json!({
         "id": id,
         "type": "surface_offset",

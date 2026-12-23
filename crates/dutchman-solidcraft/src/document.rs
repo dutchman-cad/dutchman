@@ -847,6 +847,7 @@ mod history_tests {
             shown: Vec::new(),
             hides_absorbed: false,
             hidden_bodies: Vec::new(),
+            surface_bodies: Vec::new(),
             unconfirmed: Default::default(),
             only_bodies: Default::default(),
             unsided: Default::default(),

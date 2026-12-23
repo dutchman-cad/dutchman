@@ -183,6 +183,8 @@ pub(crate) struct History {
     /// history rebuilds has no STEP of its own, so the writer lists it in
     /// `visibility.hidden_bodies` instead.
     pub(crate) hidden_bodies: Vec<String>,
+    /// Each feature that builds a stored surface body: (its id, the CADIR body id).
+    pub(crate) surface_bodies: Vec<(u64, String)>,
     /// Ids of features whose source profile is the whole of a sketch with more than one
     /// profile. Which of them it takes isn't stated, so each is kept only when SolidCraft's
     /// check confirms the replay ([`History::first_unconfirmed`]).
@@ -1704,6 +1706,8 @@ pub(crate) struct Context<'a> {
     /// Names of the surface bodies the source hides. No later step takes a surface body, so
     /// they are not among `named_bodies`.
     hidden_surfaces: Vec<String>,
+    /// [`History::surface_bodies`] as the steps map.
+    surface_bodies: Vec<(u64, String)>,
     /// Ids of bodies an earlier step removed.
     removed_bodies: std::collections::BTreeSet<String>,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
@@ -1889,6 +1893,7 @@ impl<'a> Context<'a> {
             planes: BTreeMap::new(),
             builds: false,
             hidden_surfaces: Vec::new(),
+            surface_bodies: Vec::new(),
             sheet_rules: Vec::new(),
             sheet_flanges: BTreeMap::new(),
             blends: Vec::new(),
@@ -4009,6 +4014,7 @@ fn map_into(
         report.append(appearance_report);
     }
     history.hidden_bodies = hidden_bodies(&ctx);
+    history.surface_bodies = std::mem::take(&mut ctx.surface_bodies);
     history.hides_absorbed = hides_absorbed_sketches(model);
     history.looks = std::mem::take(&mut ctx.looks);
     history.default_bodies = std::mem::take(&mut ctx.default_bodies);
@@ -5565,6 +5571,58 @@ pub(crate) fn leave_out(mapping: &mut Mapping, dropped: &BTreeSet<usize>, reason
     }
     recount(history, &mapping.features);
     discard_reference_sketches(mapping);
+}
+
+/// Leaves out the offset surface that `why` says SolidCraft refused, as the construction
+/// geometry it is, so the steps after it stay. Whether `why` names one.
+pub(crate) fn leave_out_refused_surface(mapping: &mut Mapping, why: &str) -> bool {
+    let Ok(history) = &mut mapping.result else {
+        return false;
+    };
+    let Some(at) = history.features.iter().position(|feature| {
+        feature.get("type").and_then(Value::as_str) == Some("surface_offset")
+            && feature
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| why.starts_with(&format!("feature \"{name}\" failed:")))
+    }) else {
+        return false;
+    };
+    let removed = history.features.remove(at);
+    if let Some(marker) = history.marker.as_mut() {
+        if at < *marker {
+            *marker = marker.saturating_sub(1);
+        }
+    }
+    mapping
+        .references
+        .features
+        .retain(|feature| feature.get("id") != removed.get("id"));
+    if let Some(names) = removed.get("body_names").and_then(Value::as_array) {
+        history
+            .hidden_bodies
+            .retain(|hidden| !names.iter().any(|name| name.as_str() == Some(hidden)));
+    }
+    history.total = history.total.saturating_sub(1);
+    history.mapped = history.mapped.saturating_sub(1);
+    let source = removed
+        .get("id")
+        .and_then(Value::as_u64)
+        .and_then(|id| history.sources.remove(&id));
+    if let Some(outcome) = source.and_then(|source| mapping.features.get_mut(source)) {
+        outcome.status = FeatureStatus::LeftOut;
+        outcome.reason = Some("makes construction geometry only; changes no solid".to_owned());
+    }
+    let step = removed
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("offset surface");
+    mapping.notes.push(
+        Severity::Info,
+        step,
+        format!("the offset surface is left out: SolidCraft refused it ({why}); it changes no solid, and the later steps stay"),
+    );
+    true
 }
 
 /// Keeps the prefix before a failed source feature, plus independently placed sketches, each

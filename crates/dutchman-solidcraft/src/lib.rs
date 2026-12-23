@@ -2927,6 +2927,9 @@ impl SolidCraftWriter {
     }
 
     fn stop_replay(&self, mapping: &mut history::Mapping, why: &str, report: &mut Report) -> bool {
+        if history::leave_out_refused_surface(mapping, why) {
+            return true;
+        }
         let Ok(history) = &mut mapping.result else {
             return false;
         };
@@ -3132,9 +3135,20 @@ impl SolidCraftWriter {
         if history.stop.is_some() {
             return Ok(Some((mapping, notes, None)));
         }
-        let written = self.history_design(model, history, step, Live::History, false)?;
-        let mut checks = Report::default();
-        let outcome = self.check(model, history, step, &written, progress, &mut checks)?;
+        let (outcome, checks) = loop {
+            let Ok(history) = &mapping.result else {
+                return Ok(None);
+            };
+            let written = self.history_design(model, history, step, Live::History, false)?;
+            let mut checks = Report::default();
+            let outcome = self.check(model, history, step, &written, progress, &mut checks)?;
+            if let verify::Outcome::Differs(why) = &outcome {
+                if history::leave_out_refused_surface(&mut mapping, why) {
+                    continue;
+                }
+            }
+            break (outcome, checks);
+        };
         if outcome != verify::Outcome::Matches && !custom {
             return Ok(None);
         }
@@ -3155,6 +3169,34 @@ impl SolidCraftWriter {
         // The retained loop subsets of a decoded face are not stated in the design layer, so
         // there is no candidate to retry.
         None
+    }
+
+    /// [`Self::check_replay`] of a whole history, again without each offset surface that
+    /// SolidCraft refuses. `None` when the mapping holds no history.
+    fn check_whole(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &mut Report,
+    ) -> Result<Option<verify::Outcome>, Error> {
+        loop {
+            let Ok(history) = &mut mapping.result else {
+                return Ok(None);
+            };
+            let written = self.history_design(model, history, step, Live::History, false)?;
+            // A check that is run again says nothing.
+            let mut said = Report::default();
+            let outcome = self.check_replay(model, history, step, &written, progress, &mut said)?;
+            if let verify::Outcome::Differs(why) = &outcome {
+                if history::leave_out_refused_surface(mapping, why) {
+                    continue;
+                }
+            }
+            report.append(said);
+            return Ok(Some(outcome));
+        }
     }
 
     /// [`Self::check_forms`], and for a replay short of bodies one more with the construction
@@ -4756,13 +4798,11 @@ impl SolidCraftWriter {
                     self.prove_blends(model, &mut mapping, &step, progress)?;
                     (mapping, history_report)
                 };
-            if let (None, Ok(history)) = (&checked, &mut mapping.result) {
-                if history.stop.is_none() && !only_stored_geometry(&mapping.features) {
-                    let written =
-                        self.history_design(model, history, &step, Live::History, false)?;
-                    checked =
-                        Some(self.check_replay(model, history, &step, &written, progress, report)?);
-                }
+            if checked.is_none()
+                && mapping.result.as_ref().is_ok_and(|h| h.stop.is_none())
+                && !only_stored_geometry(&mapping.features)
+            {
+                checked = self.check_whole(model, &mut mapping, &step, progress, report)?;
             }
             if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
                 if let Some((confirmed, notes)) =

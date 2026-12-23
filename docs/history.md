@@ -58,7 +58,8 @@ new body is picked on the face it copies, and the body is hidden when the source
 SolidCraft keeps it a surface body, which no Join or Cut takes. An offset of several faces needs
 SolidCraft 0.69 or newer. Every other construction step is left out: an offset of a swept, blended
 or free-form face, or of another construction surface, is one of these. A design with an intersect
-step builds no offset surface, since SolidCraft would refuse the intersect.
+step builds no offset surface, since SolidCraft would refuse the intersect. An offset surface that
+SolidCraft refuses is left out the same way, with an Info note, and the later steps stay.
 
 One case is not a use. An extrusion that ends at a surface body is rebuilt when the body is the
 offset of the faces that exactly one earlier step copies:

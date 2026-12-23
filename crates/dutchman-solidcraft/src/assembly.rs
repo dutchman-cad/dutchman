@@ -1059,13 +1059,8 @@ pub(crate) fn prepare_history(
     };
     let mut checked = if confirmed {
         Some(verify::Outcome::Matches)
-    } else if let Ok(history) = &mut mapping.result {
-        if history.stop.is_some() {
-            None
-        } else {
-            let written = writer.history_design(part, history, step, Live::History, false)?;
-            Some(writer.check_replay(part, history, step, &written, progress, &mut part_report)?)
-        }
+    } else if mapping.result.as_ref().is_ok_and(|h| h.stop.is_none()) {
+        writer.check_whole(part, &mut mapping, step, progress, &mut part_report)?
     } else {
         None
     };

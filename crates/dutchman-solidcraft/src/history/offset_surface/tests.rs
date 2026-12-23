@@ -54,6 +54,10 @@ fn an_offset_surface_picks_the_copied_face_and_keeps_the_side() {
         assert_eq!(row["type"], "surface_offset");
         assert_eq!(row["distance"], format!("{distance} mm"));
         assert_eq!(row["stays_surface"], true);
+        assert_eq!(
+            ctx.surface_bodies.last().map(|(_, body)| body.as_str()),
+            Some("b")
+        );
         assert!(row.get("corners").is_none(), "{row}");
         let at = row["faces"][0].as_array().unwrap();
         let half = radius * std::f64::consts::FRAC_1_SQRT_2;
