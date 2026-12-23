@@ -6334,6 +6334,32 @@ mod only_body_tests {
     }
 
     #[test]
+    fn several_named_targets_without_an_input_state_are_refused() {
+        let body = |id: &str| {
+            json!({"target":{"kind":"native","value":{}},
+                "resolved":[{"kind":"body","value":id}]})
+        };
+        let made = |id: &str| json!({"target":{"kind":"feature_result","value":id}});
+        for picks in [
+            vec![body("final"), body("other")],
+            vec![made("seed"), made("between")],
+            vec![body("final"), made("seed"), body("other")],
+        ] {
+            for op in ["join", "cut", "intersect"] {
+                let output = output(op, json!({"kind":"named","value":picks.clone()}));
+                // Each of the two asks the other, which has to end in every kind of design.
+                let mut plan = part();
+                for (split_out, final_solids) in [(false, 1), (false, 2), (true, 1)] {
+                    plan.split_out = split_out;
+                    plan.final_solids = final_solids;
+                    assert_eq!(only_body(&output, "consumer", &plan), None);
+                    assert!(extrude_op(&output, "consumer", &plan).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_first_join_needs_confirmation_beside_another_components_bodies() {
         let join = output("join", json!({"kind":"unread"}));
         let mut plan = part();
