@@ -46391,7 +46391,8 @@ fn custom_feature_first(stored: bool) -> Model {
         }),
     );
     *model.ir = common::legacy::from_value(wire).unwrap();
-    let Some(mut records) = records else {
+    // Without `stored`, `records` is only the fixture's own state of the finished cube.
+    let Some(mut records) = records.filter(|_| stored) else {
         return model;
     };
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
