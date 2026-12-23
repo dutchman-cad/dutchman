@@ -2982,6 +2982,44 @@ fn independent_groups_keep_structural_nodes_beside_the_body_timeline() {
 }
 
 #[test]
+fn a_spreadsheet_in_a_group_beside_the_body_timeline_builds_nothing_and_keeps_the_history() {
+    const SHEET: &str = "test:design:spreadsheet#1";
+    let ir = timeline_beside_section_group(Vec::new());
+    let mut wire = serde_json::to_value(ir).unwrap();
+    let design = &mut wire["design"];
+    design["spreadsheets"] = json!([{"id": SHEET, "cells": [], "column_widths": [],
+        "row_heights": [], "merged_ranges": []}]);
+    design["features"].as_array_mut().unwrap().push(feature(
+        3,
+        "Sheet rules",
+        json!({"kind": "spreadsheet", "value": SHEET}),
+    ));
+    let group = design["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == SECTIONS)
+        .unwrap();
+    group["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "feature", "value": feature_id(3)}));
+    design["scopes"][0]["roots"] = json!([SECTIONS, TIMELINE]);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+    let rows = rows["features"].as_array().unwrap();
+    let find = |n: u32| rows.iter().find(|row| row["id"] == feature_id(n)).unwrap();
+    assert_eq!(operation(find(3))["kind"], "tree_node");
+    assert_eq!(operation(find(1))["kind"], "extrude");
+    for row in rows {
+        assert!(
+            operation(row)["value"]["projection_reason"].is_null(),
+            "{row}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_datum_keeps_its_helper_dependencies() {
     let ir = block(Some(blind(3.0)));
     let mut design = serde_json::to_value(&ir.design).unwrap();
