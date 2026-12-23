@@ -32,9 +32,12 @@ fn cube() -> Model {
     }
 }
 
+/// The points and the triangles of a mesh.
+type Mesh = (Vec<[f64; 3]>, Vec<[u32; 3]>);
+
 /// One mesh of two triangles for each side of a cube with this edge length. The winding is
 /// mixed on purpose: a source does not have to keep one.
-fn sides(size: f64) -> Vec<(Vec<[f64; 3]>, Vec<[u32; 3]>)> {
+fn sides(size: f64) -> Vec<Mesh> {
     let mut sides = Vec::new();
     for axis in 0..3 {
         for end in [0.0, size] {

@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use super::super::sketch::{dot, number, unit, v3, V3};
+use super::super::sketch::{along, dot, minus, number, unit, v3, V3};
 use super::super::Context;
 
 /// The largest distance in millimeters between a measured offset and the stated one.
@@ -60,17 +60,6 @@ pub(super) fn side(termination: &Value, ctx: &Context, travel: V3) -> Result<(V3
 fn several() -> String {
     "it ends at a surface body that copies several different faces, which is not supported yet: SolidCraft ends an extrude on one face"
         .to_owned()
-}
-
-/// The vector from `b` to `a`.
-fn minus(a: V3, b: V3) -> V3 {
-    along(a, -1.0, b)
-}
-
-/// The point `distance` times `direction` away from `start`.
-fn along(start: V3, distance: f64, direction: V3) -> V3 {
-    let ([x, y, z], [dx, dy, dz]) = (start, direction);
-    [x + distance * dx, y + distance * dy, z + distance * dz]
 }
 
 /// The point of the analytic surface `surface` nearest to `point`.

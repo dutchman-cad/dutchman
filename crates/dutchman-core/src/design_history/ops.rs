@@ -2462,7 +2462,6 @@ pub(super) fn extrude(
         operation.get("output").unwrap_or(&Value::Null),
     )?;
     let operation = &with_sole_region(operation, sketches, plan.stored_regions.get(feature))?;
-    let output = operation.get("output").unwrap_or(&Value::Null);
     // A profile the source did not read is an unresolved profile, as for a revolve: the
     // mapper names it, and may stand in the stored result when the source proves the sketch
     // absent from its design.

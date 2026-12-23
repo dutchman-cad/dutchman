@@ -2014,6 +2014,17 @@ pub(crate) fn distance(a: P2, b: P2) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
+/// The vector from `b` to `a`.
+pub(crate) fn minus(a: V3, b: V3) -> V3 {
+    along(a, -1.0, b)
+}
+
+/// The point `distance` times `direction` away from `start`.
+pub(crate) fn along(start: V3, distance: f64, direction: V3) -> V3 {
+    let ([x, y, z], [dx, dy, dz]) = (start, direction);
+    [x + distance * dx, y + distance * dy, z + distance * dz]
+}
+
 pub(crate) fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
