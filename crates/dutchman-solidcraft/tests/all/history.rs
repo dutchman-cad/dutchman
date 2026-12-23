@@ -1281,6 +1281,68 @@ fn cornered_sweep(slant: f64, turn: f64) -> Model {
     }
 }
 
+/// A follow-path sweep over a line along X and then, at 40 degrees, a line or a spline, its
+/// profile turned `turn` degrees from square towards the side the path bends to.
+fn bent_sweep(turn: f64, spline: bool) -> Model {
+    let base = cornered_sweep(0.0, 0.0);
+    let mut wire = unshared_value(&base.ir).unwrap();
+    // Path coordinates: along the first line, and across it towards the bend. The profile's
+    // normal is the sketch's v axis, so the first line runs `-turn` degrees from it.
+    let (sin, cos) = (-turn).to_radians().sin_cos();
+    let at = |[along, across]: [f64; 2]| [along * sin + across * cos, along * cos - across * sin];
+    let entities = wire["model"]["sketch_entities"].as_array_mut().unwrap();
+    let path = |entity: &Value| entity["sketch"] == PATH;
+    entities.retain(|entity| !path(entity));
+    let (start, corner) = ([0.0, 0.0], [40.0, 0.0]);
+    let (sin40, cos40) = 40.0_f64.to_radians().sin_cos();
+    let mut first = line(21, at(start), at(corner));
+    let mut second = line(22, at(corner), at([40.0 + 40.0 * cos40, 40.0 * sin40]));
+    if spline {
+        let poles: Vec<_> = [corner, [47.660, 6.428], [52.0, 16.0], [54.0, 28.0]]
+            .map(|pole| {
+                let [u, v] = at(pole);
+                json!({"u": u, "v": v})
+            })
+            .into();
+        second["geometry"] = json!({"kind": "nurbs", "curve": {"degree": 3, "periodic": false,
+            "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            "poles": {"kind": "polynomial", "points": poles}}});
+    }
+    for entity in [&mut first, &mut second] {
+        entity["sketch"] = json!(PATH);
+    }
+    entities.extend([first, second]);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..base
+    }
+}
+
+/// Three stored Fusion bodies over this corner: with the profile turned 10 degrees the part
+/// after it takes the mitre section, on a line as on a spline; a square profile stays square.
+#[test]
+fn the_turned_profile_decides_a_sweep_corner_not_the_spline() {
+    let _integration_test = crate::parallel_test();
+    for (turn, spline, mapped) in [(10.0, false, false), (10.0, true, false), (0.0, true, true)] {
+        let (document, report) = convert(
+            &bent_sweep(turn, spline),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let swept = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "sweep");
+        assert_eq!(swept, mapped, "{turn} {spline}: {}", history_line(&report));
+        assert_eq!(
+            history_line(&report).contains("when the path has a sharp corner"),
+            !mapped,
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
 #[test]
 fn a_profile_at_a_slant_to_a_path_with_a_corner_stops_the_history() {
     let _integration_test = crate::parallel_test();
