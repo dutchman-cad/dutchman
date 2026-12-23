@@ -114,6 +114,8 @@ const OFFSET_SQUARE: &str = "its chamfer distances offset the faces, and SolidCr
 const OFFSET_BESIDE_CURVE: &str = "offset-face chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
 const OFFSET_ANGLE: &str = "its chamfer offsets the faces and states an angle other than 45 degrees, which is not supported yet: what that angle gives along the faces is not settled";
 const UNSHOWN: &str = "the source's final body has no chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
+const UNSHOWN_AFTER: &str = "neither the source's body right after the chamfer nor its final body has a chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
+const BOTH_AFTER: &str = "the source's body right after the chamfer has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
 const LISTED: &str = "dutchman_listed_only";
@@ -268,6 +270,10 @@ pub(crate) struct Unequal {
     /// The source states a reference face that Dutchman cannot identify: the source's final
     /// body alone settles the order, as where none is stated.
     unnamed: bool,
+    /// `faces` and `circles` of what the source stores right after a chamfer, where a later feature
+    /// cannot have cut them away or changed them. Empty when it stores no such state.
+    step_faces: Vec<SourceFace>,
+    step_circles: Vec<CutCircle>,
     /// A two-offset fillet: each offset ends on its own support face, not on one blend face.
     pub(super) fillet: bool,
     pub(super) evidence: &'static str,
@@ -464,6 +470,24 @@ pub(super) fn map(
         ctx.blends.push(pending);
     }
     main.ok_or_else(|| "its edge groups are missing".to_owned())
+}
+
+/// Whether a chamfer has setbacks that need the source to show which face takes which, as
+/// [`group`] reads them.
+pub(super) fn has_unequal_setbacks(feature: &Value) -> bool {
+    super::operation_kind(feature) == Some("chamfer")
+        && super::operation(feature)
+            .get("groups")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|group| group.get("spec"))
+            .any(|spec| match spec.get("kind").and_then(Value::as_str) {
+                Some("two_distances") => number(spec.get("first")) != number(spec.get("second")),
+                Some("distance_angle") => !number(spec.get("angle"))
+                    .is_some_and(|a| (a - std::f64::consts::FRAC_PI_4).abs() <= 1e-12),
+                _ => false,
+            })
 }
 
 fn stated(value: &Value) -> bool {
@@ -1235,6 +1259,10 @@ fn group(
         return Err(TWO_OFFSET_CURVE.to_owned());
     }
     let (proof_ctx, evidence) = result_context(feature, ctx, two_offsets)?;
+    let chamfered = ctx.chamfered.clone().filter(|_| !two_offsets);
+    let step_ctx = chamfered
+        .as_deref()
+        .map(|faces| Context::new(faces).with_geometry(faces));
     let unequal = match setbacks {
         Some(_) if !two_offsets && inputs.iter().any(|input| !input.straight && input.circle.is_none()) => return Err(
             "unequal chamfers on curved input edges other than full circles are not supported yet"
@@ -1269,6 +1297,15 @@ fn group(
                 } else {
                     Vec::new()
                 },
+                // A state too large to look through leaves the final body to show the order.
+                step_faces: step_ctx
+                    .as_ref()
+                    .and_then(|step| source_faces(step).ok())
+                    .unwrap_or_default(),
+                step_circles: step_ctx
+                    .as_ref()
+                    .and_then(|step| source_circles(step).ok())
+                    .unwrap_or_default(),
                 fillet: two_offsets,
                 evidence: if two_offsets { "schema convention" } else { evidence },
                 binding: two_offsets.then(|| order::binding(feature, group, ctx, &inputs)),
@@ -3082,9 +3119,11 @@ fn partition(
 
 /// Which face of each input edge an unequal chamfer takes its distance on. Of the two faces on
 /// either side of the edge, as SolidCraft rebuilt them before the chamfer, exactly one order must
-/// put the chamfer where the source's final body has it: its face on a planar face of that body,
+/// put the chamfer where the source has it: its face on a planar face of the source's body,
 /// between boundary edges along both of its lines; or, around a full circle, both its edges on
-/// circles of that body. `faces` are each body's faces, in the order of `bodies`.
+/// circles of that body. The faces the source stores right after the chamfer decide first, since
+/// a later feature may cut the chamfer away or put another face there; the final body decides
+/// where they show neither order. `faces` are each body's faces, in the order of `bodies`.
 pub(crate) fn cuts(
     unequal: &Unequal,
     inputs: &[Input],
@@ -3147,12 +3186,20 @@ pub(crate) fn cuts(
                 }
                 return Ok(cut);
             }
-            let mut orders: Vec<Cut> = [(a, b), (b, a)]
+            let both: Vec<Cut> = [(a, b), (b, a)]
                 .into_iter()
                 .filter(|(first, second)| unequal.follows_reference(input, *first, *second))
                 .filter_map(|(first, second)| unequal.cut(input, body, first, second))
-                .filter(|cut| cut.shown(unequal))
                 .collect();
+            let mut orders: Vec<Cut> = both
+                .iter()
+                .filter(|cut| cut.shown_after(unequal))
+                .cloned()
+                .collect();
+            let after = !orders.is_empty();
+            if !after {
+                orders = both.into_iter().filter(|cut| cut.shown(unequal)).collect();
+            }
             // Equal offsets put the same lines on the faces either way round.
             let equal = unequal.fillet
                 && matches!(unequal.second, Second::Distance(second)
@@ -3160,6 +3207,8 @@ pub(crate) fn cuts(
             if orders.len() > 1 && !equal {
                 return Err(if unequal.fillet {
                     TWO_OFFSET_BOTH.to_owned()
+                } else if after {
+                    unequal.unsettled(BOTH_AFTER)
                 } else {
                     unequal.unsettled(BOTH)
                 });
@@ -3169,6 +3218,8 @@ pub(crate) fn cuts(
                     TWO_OFFSET_UNSHOWN.to_owned()
                 } else if unequal.firsts.iter().any(|(at, ..)| near(*at, input.point)) {
                     unequal.contradiction(input, body, [a, b])
+                } else if !unequal.step_faces.is_empty() || !unequal.step_circles.is_empty() {
+                    unequal.unsettled(UNSHOWN_AFTER)
                 } else {
                     unequal.unsettled(UNSHOWN)
                 }
@@ -3617,22 +3668,28 @@ impl Cut {
     /// Whether the source's final body shows this cut: on one of its planar faces, or around
     /// a circle, both its edges on circles of that body.
     fn shown(&self, unequal: &Unequal) -> bool {
+        self.shown_by(&unequal.faces, &unequal.circles)
+    }
+
+    /// The same for the faces the source stores right after the chamfer.
+    fn shown_after(&self, unequal: &Unequal) -> bool {
+        self.shown_by(&unequal.step_faces, &unequal.step_circles)
+    }
+
+    fn shown_by(&self, faces: &[SourceFace], circles: &[CutCircle]) -> bool {
         match self.around {
             None => match self.supports {
-                None => unequal.faces.iter().any(|face| self.on_face(face)),
+                None => faces.iter().any(|face| self.on_face(face)),
                 Some(supports) => self.points.iter().zip(supports).all(|(&point, toward)| {
-                    unequal.faces.iter().any(|face| {
+                    faces.iter().any(|face| {
                         dot(face.normal, toward).abs() <= ANGLE && self.on_line(face, point)
                     })
                 }),
             },
             Some((circle, outward)) => self.points.iter().all(|&point| {
-                circle.ring(point, outward).is_some_and(|ring| {
-                    unequal
-                        .circles
-                        .iter()
-                        .any(|source| ring.same(source, PLANE))
-                })
+                circle
+                    .ring(point, outward)
+                    .is_some_and(|ring| circles.iter().any(|source| ring.same(source, PLANE)))
             }),
         }
     }
@@ -7241,6 +7298,8 @@ mod tests {
             circles: Vec::new(),
             firsts: Vec::new(),
             unnamed: false,
+            step_faces: Vec::new(),
+            step_circles: Vec::new(),
             fillet: false,
             evidence: "final faces",
             binding: None,
@@ -7604,6 +7663,79 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_faces_right_after_an_unequal_chamfer_decide_before_the_final_ones() {
+        let input = top_front(0.0);
+        let cuts = |step: Vec<super::SourceFace>, last: Vec<super::SourceFace>| {
+            let mut unequal = unequal(super::Second::Distance(3.0), last);
+            unequal.step_faces = step;
+            super::cuts(
+                &unequal,
+                std::slice::from_ref(&input),
+                &vec![cube("A", 0.0)],
+                &[],
+            )
+        };
+        let top = [5.0, 1.0, 10.0];
+        // A later feature cut the chamfer away, or put a face where the other order would.
+        for last in [vec![], vec![front_first(0.0)]] {
+            let found = cuts(vec![top_first(0.0)], last).unwrap();
+            assert!(super::near(found[0].points[0], top), "{found:?}");
+        }
+        // A state that shows neither order leaves it to the final body.
+        let elsewhere = || vec![top_first(50.0)];
+        let found = cuts(elsewhere(), vec![top_first(0.0)]).unwrap();
+        assert!(super::near(found[0].points[0], top), "{found:?}");
+        let error = cuts(elsewhere(), vec![]).unwrap_err();
+        assert!(error.contains("neither the source's body right after"));
+        // The final body cannot settle what the state shows both ways round.
+        let both = vec![top_first(0.0), front_first(0.0)];
+        let error = cuts(both, vec![top_first(0.0)]).unwrap_err();
+        assert!(error.contains("right after the chamfer has a chamfer face both ways"));
+    }
+
+    #[test]
+    fn the_circles_right_after_an_unequal_chamfer_decide_before_the_final_ones() {
+        let input = hole_top();
+        let mut unequal = unequal(super::Second::Distance(2.0), Vec::new());
+        // Only the wall's circle is left at the end, or the circles of the other order.
+        for last in [
+            vec![circle(8.0, 2.5)],
+            vec![circle(10.0, 4.5), circle(9.0, 2.5)],
+        ] {
+            unequal.circles = last;
+            unequal.step_circles = vec![circle(10.0, 3.5), circle(8.0, 2.5)];
+            let found = super::cuts(
+                &unequal,
+                std::slice::from_ref(&input),
+                &vec![holed("A")],
+                &[hole_faces()],
+            )
+            .unwrap();
+            assert!(
+                super::near(found[0].points[0], [1.5, 5.0, 10.0]),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_chamfers_with_differing_setbacks_need_a_side() {
+        let of = |kind: &str, spec: Value| {
+            super::has_unequal_setbacks(&json!({"id": "test:design:feature#1",
+                "definition": {"kind": "operation", "value": {"kind": kind,
+                    "value": {"groups": [{"spec": spec}]}}}}))
+        };
+        let two = |a: f64, b: f64| json!({"kind": "two_distances", "first": a, "second": b});
+        let angle = |a: f64| json!({"kind": "distance_angle", "distance": 1.0, "angle": a});
+        assert!(of("chamfer", two(1.0, 2.0)));
+        assert!(!of("chamfer", two(1.0, 1.0)));
+        assert!(of("chamfer", angle(std::f64::consts::FRAC_PI_6)));
+        assert!(!of("chamfer", angle(std::f64::consts::FRAC_PI_4)));
+        assert!(!of("chamfer", json!({"kind": "distance", "distance": 1.0})));
+        assert!(!of("fillet", two(1.0, 2.0)));
+    }
+
     /// Two cubes whose top front edges lie on one line, chamfered the opposite way round: A with
     /// its distance on the top face, B on the front face. Each proof stays on its own body and
     /// its own stretch of that line.
@@ -7888,6 +8020,8 @@ mod tests {
             circles,
             firsts: Vec::new(),
             unnamed: false,
+            step_faces: Vec::new(),
+            step_circles: Vec::new(),
             fillet: false,
             evidence: "final faces",
             binding: None,
@@ -7967,6 +8101,8 @@ mod tests {
             circles: vec![circle(10.0, 3.5), circle(8.0, 2.5)],
             firsts: Vec::new(),
             unnamed: false,
+            step_faces: Vec::new(),
+            step_circles: Vec::new(),
             fillet: false,
             evidence: "final faces",
             binding: None,

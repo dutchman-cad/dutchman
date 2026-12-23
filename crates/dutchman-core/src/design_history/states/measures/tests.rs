@@ -313,6 +313,73 @@ fn a_loss_that_cannot_be_read_makes_every_state_unknown() {
     }
 }
 
+/// A chamfer of the second feature's place in [`design`].
+fn chamfer() -> Value {
+    let setback = |value: f64| json!({"kind": "literal", "value": value});
+    json!({"kind": "chamfer", "value": {
+        "sets": [{"edges": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                {"target": {"kind": "feature_result", "value": feature_id(1)},
+                 "resolved": [{"kind": "edge", "value": "synthetic:cube:edge#0"}]}]}},
+            "size": {"kind": "distances",
+                "value": {"first": setback(1.0), "second": setback(2.0)}}}],
+        "controls": {"corners": [], "limits": [], "transitions": []},
+        "native_options": {}, "source_settings": {}}})
+}
+
+#[test]
+fn a_chamfer_gives_only_the_faces_it_made_or_changed() {
+    let of = |before: &dyn Fn(&Value, &Value) -> Value| {
+        design_of(
+            [
+                extrude(1, Some(blind(5.0)), new_body()),
+                chamfer(),
+                extrude(3, Some(blind(2.0)), cut()),
+            ],
+            |cube, nothing| {
+                let second = moved(cube, "synthetic:second:", 100.0);
+                vec![
+                    state(3, nothing, &current()),
+                    state(2, &second, &after(3)),
+                    before(&second, nothing),
+                ]
+            },
+        )
+    };
+    let counts = |ir: CadIr, feature: u32| {
+        let part = model(ir);
+        let made = states(&part, &[]).chamfered(&part, &feature_id(feature))?;
+        let ids = made.to_string();
+        assert!(!ids.contains("synthetic:cube:face"), "the first cube stays");
+        let count = |arena: &str| made[arena].as_array().unwrap().len();
+        Some((count("faces"), count("edges"), count("surfaces")))
+    };
+    // The second cube is not there before the chamfer, and gone at the end.
+    let whole = |second: &Value, nothing: &Value| {
+        let mut first = state(1, nothing, &after(2));
+        first["content"]["delta"]["removed"] = removed(second);
+        first
+    };
+    assert_eq!(counts(of(&whole), 2), Some((6, 12, 6)));
+    assert_eq!(counts(of(&whole), 3), None, "not a chamfer");
+    // Only the surface of one of its faces stood elsewhere before.
+    let one = |second: &Value, nothing: &Value| {
+        let mut records = nothing.clone();
+        let mut surface = second["surfaces"][0].clone();
+        let at = &mut surface["geometry"]["value"]["origin"]["x"];
+        *at = json!(at.as_f64().unwrap() + 1.0);
+        records["surfaces"] = json!([surface]);
+        state(1, &records, &after(2))
+    };
+    assert_eq!(counts(of(&one), 2), Some((1, 4, 1)));
+    // Without a usable state before it, nothing says which faces are its own.
+    let stale = |second: &Value, nothing: &Value| {
+        let mut first = whole(second, nothing);
+        first["status"] = json!("stale");
+        first
+    };
+    assert_eq!(counts(of(&stale), 2), None);
+}
+
 const PART_BODY: &str = "synthetic:other:body#0";
 
 /// A design with the cube at its root and a second one in a component of its own, and the

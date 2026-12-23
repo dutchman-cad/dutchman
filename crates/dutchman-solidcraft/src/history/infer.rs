@@ -142,6 +142,12 @@ pub(crate) trait Host {
     fn same_solids(&mut self, _one: &History, _other: &History) -> Option<bool> {
         None
     }
+
+    /// The faces the source chamfer with this id made or changed, as a Fusion design stores
+    /// them right after it.
+    fn chamfered(&mut self, _feature: &str) -> Option<Value> {
+        None
+    }
 }
 
 /// Planning measures nothing: every candidate is unknown, so the refusal stands.

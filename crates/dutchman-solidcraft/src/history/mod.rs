@@ -1808,6 +1808,9 @@ pub(crate) struct Context<'a> {
     holes_unknown: bool,
     /// Set by the feature being mapped: its thin wall's side around a hole needs proof.
     wall_sides_unknown: bool,
+    /// Set for the feature being mapped when it is a chamfer with unequal setbacks: the faces
+    /// it made or changed, as the source stores them right after it.
+    chamfered: Option<std::rc::Rc<Value>>,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
@@ -1961,6 +1964,7 @@ impl<'a> Context<'a> {
             holes_unknown: false,
             wall_sides_unknown: false,
             curved_end: false,
+            chamfered: None,
             reapplied: BTreeSet::new(),
             final_body: false,
             inferred: None,
@@ -3420,6 +3424,12 @@ fn map_into(
         let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_chain(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
+        ctx.chamfered = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|_| blend::has_unequal_setbacks(feature))
+            .and_then(|id| check.chamfered(id))
+            .map(std::rc::Rc::new);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
             .or_else(|| assumed.clone().filter(|_| !judged))

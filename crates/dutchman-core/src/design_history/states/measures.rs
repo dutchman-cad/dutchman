@@ -20,7 +20,7 @@ use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::refs::RecordRef;
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
-use cadmpeg_ir::topology::BodyKind;
+use cadmpeg_ir::topology::{BodyKind, Face};
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
 use cadmpeg_measure::value::{BoxKind, BoxValue, Quantity, Reading};
@@ -113,6 +113,8 @@ pub struct DesignStates<'a> {
 struct Measured {
     /// By the feature the state comes after.
     steps: BTreeMap<String, Step>,
+    /// By chamfer, the faces of the state after it that the state before it doesn't hold.
+    chamfers: BTreeMap<String, Topology>,
 }
 
 #[derive(Debug)]
@@ -214,6 +216,28 @@ impl<'a> DesignStates<'a> {
         })
     }
 
+    /// The faces the chamfer `feature` made or changed on the bodies of `part`, as the source
+    /// stores them right after it, with their loops, edges, and carriers. A body the chamfer
+    /// left alone gives none. `None` when no usable state is stored on both sides of it, as in
+    /// [`Self::after`].
+    pub fn chamfered(&self, part: &Model, feature: &str) -> Option<Value> {
+        let bodies: BTreeSet<String> = self
+            .after(part, feature)?
+            .bodies
+            .into_iter()
+            .map(|body| body.id)
+            .collect();
+        let made = self.measured().chamfers.get(feature)?;
+        let held = holders(made);
+        let own = bordered(made, |face| {
+            held.get(face.id.as_str())
+                .copied()
+                .flatten()
+                .is_some_and(|body| bodies.contains(body))
+        });
+        serde_json::to_value(own).ok()
+    }
+
     fn measured(&self) -> &Measured {
         self.measured.get_or_init(|| {
             let ir = &self.design.ir;
@@ -262,6 +286,8 @@ impl<'a> DesignStates<'a> {
 
 /// The state the walk stands at, and what is known of its bodies.
 struct At<'a> {
+    /// The feature the state comes after.
+    feature: &'a str,
     evaluation: &'a Evaluation,
     state: ResolvedState,
     /// The measures of its bodies made so far.
@@ -305,6 +331,13 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
     let mut out = Measured::default();
     // The bodies each resolved state holds, whether or not it turns out to be evidence.
     let mut present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let chamfers: BTreeSet<&str> = ir
+        .design
+        .features
+        .iter()
+        .filter(|feature| matches!(feature.definition.operation, FeatureOperation::Chamfer(_)))
+        .map(|feature| feature.id.as_str())
+        .collect();
     let mut at: Option<At<'_>> = None;
     for (rank, feature, evaluation) in steps {
         // Decided on the stated sizes: resolving a state copies all of its records.
@@ -336,6 +369,13 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             evaluation.id.as_str(),
             crate::ir_retain::identities(state.records()).len(),
         );
+        // This is the nearest state before the one the walk stood at.
+        if let Some(later) = at.as_ref().filter(|later| {
+            chamfers.contains(later.feature) && later.evaluation.scope == evaluation.scope
+        }) {
+            let made = made_faces(later.state.records(), state.records());
+            out.chamfers.insert(later.feature.to_owned(), made);
+        }
         let (mut known, ends) = carried(ir, at.take(), evaluation, &state);
         let here: BTreeSet<String> = state
             .records()
@@ -379,6 +419,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             }
         }
         at = Some(At {
+            feature,
             evaluation,
             state,
             known,
@@ -896,6 +937,93 @@ fn holders(records: &Topology) -> Holders<'_> {
         }
     }
     held
+}
+
+/// The faces of `after` that `before` doesn't hold with the same loops on the same surface.
+fn made_faces(after: &Topology, before: &Topology) -> Topology {
+    let faces: HashMap<&str, _> = before.faces.iter().map(|f| (f.id.as_str(), f)).collect();
+    let now: HashMap<&str, _> = after.surfaces.iter().map(|s| (s.id.as_str(), s)).collect();
+    let then: HashMap<&str, _> = before.surfaces.iter().map(|s| (s.id.as_str(), s)).collect();
+    bordered(after, |face| {
+        let surface = face.surface.as_str();
+        faces.get(face.id.as_str()).copied() != Some(face) || now.get(surface) != then.get(surface)
+    })
+}
+
+/// The faces of `records` that `keep` takes, with everything that bounds and carries them. The
+/// bodies, regions, and shells stay whole, so each face still names its body.
+fn bordered(records: &Topology, keep: impl Fn(&Face) -> bool) -> Topology {
+    let faces: Vec<Face> = records.faces.iter().filter(|f| keep(f)).cloned().collect();
+    let loops: BTreeSet<&str> = faces
+        .iter()
+        .flat_map(|face| face.loops.stated())
+        .map(|id| id.as_str())
+        .collect();
+    let surfaces: BTreeSet<&str> = faces.iter().map(|face| face.surface.as_str()).collect();
+    let coedges: Vec<_> = records
+        .coedges
+        .iter()
+        .filter(|coedge| loops.contains(coedge.owner_loop.as_str()))
+        .cloned()
+        .collect();
+    let used: BTreeSet<&str> = coedges.iter().map(|coedge| coedge.edge.as_str()).collect();
+    let edges: Vec<_> = records
+        .edges
+        .iter()
+        .filter(|edge| used.contains(edge.id.as_str()))
+        .cloned()
+        .collect();
+    let curves: BTreeSet<&str> = edges
+        .iter()
+        .filter_map(|edge| edge.curve())
+        .map(|id| id.as_str())
+        .collect();
+    let ends: BTreeSet<&str> = edges
+        .iter()
+        .flat_map(|edge| edge.vertices())
+        .map(|id| id.as_str())
+        .collect();
+    let vertices: Vec<_> = records
+        .vertices
+        .iter()
+        .filter(|vertex| ends.contains(vertex.id.as_str()))
+        .cloned()
+        .collect();
+    let points: BTreeSet<&str> = vertices.iter().map(|v| v.point.as_str()).collect();
+    Topology {
+        bodies: records.bodies.clone(),
+        regions: records.regions.clone(),
+        shells: records.shells.clone(),
+        loops: records
+            .loops
+            .iter()
+            .filter(|row| loops.contains(row.id.as_str()))
+            .cloned()
+            .collect(),
+        surfaces: records
+            .surfaces
+            .iter()
+            .filter(|row| surfaces.contains(row.id.as_str()))
+            .cloned()
+            .collect(),
+        curves: records
+            .curves
+            .iter()
+            .filter(|row| curves.contains(row.id.as_str()))
+            .cloned()
+            .collect(),
+        points: records
+            .points
+            .iter()
+            .filter(|row| points.contains(row.id.as_str()))
+            .cloned()
+            .collect(),
+        faces,
+        coedges,
+        edges,
+        vertices,
+        ..Topology::default()
+    }
 }
 
 /// The bodies `delta` changes, going by who holds its records before and after. `None` when a
