@@ -3121,6 +3121,10 @@ different tangent-chain settings. Their combined selection is not proven equival
 Dutchman retains the original final geometry rather than dropping a continuation or
 blending an already replaced edge twice.
 
+`history/blend-read-in-part` reports a Fusion fillet or chamfer whose selection or tangency
+weight Dutchman's reader states only in part. The step stops; before, it was written from what
+was read.
+
 `history/fillet-construction-unresolved` also covers variable-radius,
 curvature-continuous, and weighted fillets.
 

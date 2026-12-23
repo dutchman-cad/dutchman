@@ -14,6 +14,8 @@ const GAPS: &[(&str, &str, &str)] = &[
     ("curvature-continuous fillets", "history/fillet-construction-unresolved", "This fillet blends with curvature continuity and has no exact editable mapping yet; substituting a circular fillet would change its shape."),
     ("fillets with a tangency weight", "history/fillet-construction-unresolved", "This fillet's tangency weight has no exact editable mapping yet; substituting a circular fillet would change its shape."),
     ("its edges include one the decoder picked as the likeliest", "history/fillet-edge-ambiguous", "The source names several possible edges for this fillet and the rounded one is not proven; rounding the likeliest could put the fillet on the wrong edge."),
+    (dutchman_core::BLEND_SELECTION_UNREAD, "history/blend-read-in-part", "The source file is read only in part for this fillet or chamfer; rebuilding it from what was read could change its shape."),
+    (dutchman_core::BLEND_WEIGHT_UNREAD, "history/blend-read-in-part", "The source file is read only in part for this fillet or chamfer; rebuilding it from what was read could change its shape."),
     ("its thread designation", "history/thread-unit-mismatch", "The thread designation and numeric dimensions disagree; resolve the source thread table units before writing an editable annotation."),
 ];
 

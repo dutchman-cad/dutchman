@@ -33,6 +33,7 @@ pub mod design_history;
 pub mod drawing;
 mod edge_gaps;
 mod edge_repair;
+pub use blend_gaps::{BLEND_SELECTION_UNREAD, BLEND_WEIGHT_UNREAD};
 pub use edge_gaps::EdgeGap;
 mod error;
 pub mod estimate;

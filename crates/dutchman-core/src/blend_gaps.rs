@@ -16,9 +16,13 @@ use cadmpeg_ir::CadIr;
 
 const CODE: &str = "f3d/feature.design-operand-omitted";
 
-const EDGES: &str = "its selection takes entities that its listed picks do not state one by one, \
+/// Why a blend stops when its reader could not state what its selection takes.
+pub const BLEND_SELECTION_UNREAD: &str =
+    "its selection takes entities that its listed picks do not state one by one, \
                      and the file's reader could not state them, which is not supported yet";
-const WEIGHT: &str = "it states a tangency weight that the file's reader gave to none of its edge \
+/// Why a fillet stops when its reader gave a tangency weight to none of its edge sets.
+pub const BLEND_WEIGHT_UNREAD: &str =
+    "it states a tangency weight that the file's reader gave to none of its edge \
                       sets, which is not supported yet";
 
 /// What the reader's note says it left out of a feature: the feature's id and the operands.
@@ -72,9 +76,12 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
     let parameters = &ir.design.parameters;
     for feature in &mut ir.design.features {
         let id = feature.id.as_str();
-        let Some((_, operands)) = gaps.iter().find(|(named, _)| *named == id) else {
-            continue;
-        };
+        // The reader can write several notes for one step.
+        let operands: Vec<&str> = gaps
+            .iter()
+            .filter(|(named, _)| *named == id)
+            .flat_map(|(_, operands)| operands.iter().copied())
+            .collect();
         let edges = operands.contains(&"the entities that a group selects");
         let weight = operands
             .iter()
@@ -86,9 +93,9 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
             _ => continue,
         };
         let reason = if edges {
-            EDGES
+            BLEND_SELECTION_UNREAD
         } else if weight {
-            WEIGHT
+            BLEND_WEIGHT_UNREAD
         } else {
             continue;
         };
@@ -105,7 +112,7 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use super::{left_out, record, EDGES, WEIGHT};
+    use super::{left_out, record, BLEND_SELECTION_UNREAD, BLEND_WEIGHT_UNREAD};
     use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
     use cadmpeg_ir::CadIr;
     use serde_json::{json, Value};
@@ -185,7 +192,10 @@ mod tests {
                 "the side of a set, the entities that a group selects",
             )],
         );
-        assert_eq!(refusals(&ir), [None, Some(EDGES.to_owned())]);
+        assert_eq!(
+            refusals(&ir),
+            [None, Some(BLEND_SELECTION_UNREAD.to_owned())]
+        );
     }
 
     #[test]
@@ -193,7 +203,10 @@ mod tests {
         for (weight, refused) in [(None, true), (Some(0.7), true), (Some(1.0), false)] {
             let mut ir = design(weight);
             record(&mut ir, &[note(ROUND, "a tangency weight")]);
-            assert_eq!(refusals(&ir), [refused.then(|| WEIGHT.to_owned()), None]);
+            assert_eq!(
+                refusals(&ir),
+                [refused.then(|| BLEND_WEIGHT_UNREAD.to_owned()), None]
+            );
         }
     }
 
@@ -226,7 +239,10 @@ mod tests {
                 "the entities that a group selects",
             )],
         );
-        assert_eq!(refusals(&ir), [None, None, Some(EDGES.to_owned())]);
+        assert_eq!(
+            refusals(&ir),
+            [None, None, Some(BLEND_SELECTION_UNREAD.to_owned())]
+        );
     }
 
     #[test]
@@ -240,7 +256,43 @@ mod tests {
                 "the entities that a group selects",
             )],
         );
-        assert_eq!(refusals(&ir), [None, Some(EDGES.to_owned()), None]);
+        assert_eq!(
+            refusals(&ir),
+            [None, Some(BLEND_SELECTION_UNREAD.to_owned()), None]
+        );
+    }
+
+    #[test]
+    fn every_note_of_a_step_is_read_in_either_order() {
+        const SIDE: &str = "the side of a set";
+        const ENTITIES: &str = "the entities that a group selects";
+        let stopped = Some(BLEND_SELECTION_UNREAD.to_owned());
+        for notes in [[SIDE, ENTITIES], [ENTITIES, SIDE]] {
+            let mut ir = design(None);
+            record(&mut ir, &notes.map(|what| note(BEVEL, what)));
+            assert_eq!(refusals(&ir), [None, stopped.clone()]);
+
+            // Both notes of one component, beside a feature of the same id in another.
+            let mut ir = components();
+            record(
+                &mut ir,
+                &notes.map(|what| prefixed("xref a: ", SECOND, what)),
+            );
+            assert_eq!(refusals(&ir), [None, None, stopped.clone()]);
+        }
+        // One note in each component: only the one that names the entities stops.
+        for flip in [false, true] {
+            let mut notes = [
+                prefixed("xref a: ", FIRST, SIDE),
+                prefixed("xref b: ", SECOND, ENTITIES),
+            ];
+            if flip {
+                notes.reverse();
+            }
+            let mut ir = components();
+            record(&mut ir, &notes);
+            assert_eq!(refusals(&ir), [None, None, stopped.clone()]);
+        }
     }
 
     #[test]
