@@ -450,7 +450,9 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   and refused before decoding: "Dutchman doesn't convert IGES yet: open it in SolidCraft
   directly (File > Import)." Use SolidCraft's own importer. Batch results retain the same
   refusal; do not invite the user to make IGES test files.
-- **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
+- **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies, and mates that
+  together fix a rigid, revolute, or slider joint. The report names every other mate with its
+  reason; don't guess a joint for it. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
   and unreadable occurrences are left out and reported. If none can be read, the stop message
   names up to three distinct part files to find, with `...` when more are missing.
