@@ -5808,6 +5808,17 @@ mod native_sketch_profile_tests {
         assert!(run(&design(), &pick).is_err());
     }
     #[test]
+    fn an_open_sketch_refuses_and_names_the_missing_boundary() {
+        let mut d = design();
+        d["sketch_entities"].as_array_mut().unwrap().pop();
+        let reason = run(&d, &selection(None)).unwrap_err();
+        assert!(
+            reason.contains("does not name its boundary curves"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn native_point_must_be_strictly_inside_and_in_the_sketch_plane() {
         for point in [[20.0, 5.0, 0.0], [0.0, 5.0, 0.0], [5.0, 5.0, 1.0]] {
             assert!(run(&design(), &selection(Some(point))).is_err());

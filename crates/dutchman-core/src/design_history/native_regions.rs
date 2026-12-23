@@ -79,7 +79,7 @@ impl Sketches<'_> {
                 .map(|id| json!({"entity":id}))
                 .collect::<Vec<_>>());
             let ring = fragments::whole_ring(&boundary, &curves, false)
-                .map_err(|reason| format!("native sketch profiles with open curves or multiple regions are not supported yet: {reason}"))?;
+                .map_err(|reason| format!("its profile is a pick inside a sketch that does not name its boundary curves, and the sketch does not prove one region (open curves or multiple regions are not supported yet): {reason}"))?;
             let mut vertices = Vec::new();
             for edge in ring.as_array().ok_or(REFUSAL)? {
                 let geometry = curves
