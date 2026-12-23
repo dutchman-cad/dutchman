@@ -57,6 +57,7 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
         if record.get("active_arrangements").is_some_and(nonempty) {
             return Err("joint scope active_arrangements resolution is not supported yet".into());
         }
+        let definitions = scope.model.rows("product_definitions");
         let mut out = Vec::new();
         let mut mates = mates::Mates::default();
         for timeline in order.rows {
@@ -104,6 +105,14 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                         out.extend(unread_feature(&id, feature, &reason));
                     }
                 }
+                if let Some(feature) = feature.filter(|_| export) {
+                    state_owner(
+                        out.iter_mut().skip(before),
+                        feature,
+                        definition_id,
+                        definitions,
+                    );
+                }
                 if out.len() > MAX_ROWS {
                     return Err("too many joint rows".to_owned());
                 }
@@ -147,6 +156,44 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
         }
         Ok(out)
     })
+}
+
+/// A component's own joint, or an inserted design's, names the occurrences inside it. Each of
+/// its rows says which definition that is, so the assembly can write it in every placement.
+/// The document's own design is placed once and needs none.
+fn state_owner<'a>(
+    rows: impl Iterator<Item = &'a mut Value>,
+    feature: &Value,
+    definition: &str,
+    definitions: &[Value],
+) {
+    let owner = feature
+        .get("component")
+        .and_then(Value::as_str)
+        .unwrap_or(definition);
+    let document_design = definitions.iter().any(|row| {
+        row.get("id").and_then(Value::as_str) == Some(owner)
+            && row.pointer("/storage/kind").and_then(Value::as_str) == Some("file")
+            && row.pointer("/storage/source").is_none()
+    });
+    // Paths named by way of an assembly start there, not at the component.
+    if !owner.starts_with("f3d:") || document_design || named_by_assembly(feature) {
+        return;
+    }
+    for fields in rows.filter_map(Value::as_object_mut) {
+        fields.insert("owner".to_owned(), Value::String(owner.to_owned()));
+    }
+}
+
+fn named_by_assembly(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            fields.get("kind").and_then(Value::as_str) == Some("in_context")
+                || fields.values().any(named_by_assembly)
+        }
+        Value::Array(rows) => rows.iter().any(named_by_assembly),
+        _ => false,
+    }
 }
 
 /// Whether an occurrence's grounding holds it where it is in the component it is in, as
@@ -395,6 +442,8 @@ fn rigid_group(
     let origin = match (holders.next(), holders.next()) {
         (Some((holder, _)), None) => Some(json!({"kind":"occurrence","occurrence":holder})),
         (None, _) => Some(json!({"kind":"root"})),
+        // A design inserted more than once: the assembly writes its origin in each placement.
+        _ if owner.starts_with("f3d:") => Some(json!({"kind":"root"})),
         _ => None,
     };
     let mut connectors = Vec::new();

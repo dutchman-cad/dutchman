@@ -1146,6 +1146,12 @@ transform, and each component as a product definition.
   the design and its part list, and an Info `suppressed components` note names them. A
   component a Fusion insertion does not hold (the suppression Fusion uses to select a stored
   layout) is left out as before.
+- **A joint inside a component or an inserted design** is stated once and written in every copy.
+  Where copies are placed differently, a further copy gets the joint only if its stored parts
+  already hold it, with the angle or distance they show. Where the first copy's parts don't hold
+  it, it is written at the value the file states, and the report says that the parts will move. Where they don't, or a copy lacks a
+  part that the joint names, the report says that it is left out there. A rigid group holds each
+  copy's parts where that copy stores them.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
   A joint that is suppressed in the file is written suppressed. It moves no part, and no

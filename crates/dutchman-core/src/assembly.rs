@@ -12,6 +12,7 @@ mod freecad;
 mod history_slice;
 mod linked_copy;
 mod part_list;
+mod placed_joints;
 mod poses;
 mod position_bounds;
 mod position_skeleton;
@@ -1358,6 +1359,8 @@ fn local_components_in_document(
     mut document: Value,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
     source_occurrence_order(&mut document);
+    // Before keys are looked up, as each placement looks up its own.
+    placed_joints::per_placement(&mut document);
     resolve_keyed_joints(&mut document);
     let displayed = poses::select(model, &mut document, positions, report)?;
     // Keep the identities of bodies covered by explicit placement refusals.
@@ -1647,10 +1650,9 @@ fn local_components_in_document(
     if onshape {
         source_joints.clear();
     }
-    let mut member_joints = per_instance_member_joints(&source_joints, &occurrences);
-    require_placed_key_paths(&mut member_joints, &frame_paths);
+    require_placed_key_paths(&mut source_joints, &frame_paths);
     let normalized = joint_container_frames(
-        &member_joints,
+        &source_joints,
         &aliases,
         &frame_paths,
         &frame_worlds,
@@ -2001,8 +2003,10 @@ fn resolve_keyed_joints(document: &mut Value) {
 
 /// The row that leaves a joint out for `reason`.
 fn keyed_left_out(row: &Value, reason: &str) -> Value {
-    serde_json::json!({"id": row.get("id"), "name": row.get("name"),
-        "suppressed": row.get("suppressed"), "frame_projection_error": reason})
+    let mut left = serde_json::json!({"id": row.get("id"), "name": row.get("name"),
+        "suppressed": row.get("suppressed"), "frame_projection_error": reason});
+    placed_joints::keep_marks(row, &mut left);
+    left
 }
 
 fn complete_keyed_paths(
@@ -3538,9 +3542,17 @@ fn joints(
     // first.
     let mut copied: Vec<bool> = Vec::new();
     let mut notes = Vec::new();
+    // The occurrence at each placement path.
+    let places: BTreeMap<&[usize], &str> = paths
+        .iter()
+        .map(|(id, located)| (located.own.as_slice(), *id))
+        .collect();
     let resolved: Vec<_> = rows
         .iter()
-        .map(|row| joint(row, paths, worlds, inserted))
+        .map(|row| {
+            let result = joint(row, paths, &places, worlds, inserted);
+            placed_joints::proven(row, result, paths, &places, worlds)
+        })
         .collect();
     let lifted = |changed: &Option<String>| {
         changed
@@ -3568,7 +3580,11 @@ fn joints(
             })
             .map(|(index, _)| *index)
     };
+    let mut copies = placed_joints::copies_left_out(rows, &resolved);
     for (index, (row, result)) in rows.iter().zip(&resolved).enumerate() {
+        let Some(end) = placed_joints::line_end(row, result, &mut copies) else {
+            continue;
+        };
         let family = family(row);
         // A step that could not be read is noted by the history too: name it here, so that
         // it does not read as one more lost joint. Anonymous reports take quoted names out,
@@ -3627,82 +3643,12 @@ fn joints(
             }
             // A joint made from several mates names them: each was a row of its own in the file.
             Err(reason) => match mate_names(row) {
-                Some(names) => note(format!("made from {names}: {reason}")),
-                None => note(reason.clone()),
+                Some(names) => note(format!("made from {names}: {reason}{end}")),
+                None => note(format!("{reason}{end}")),
             },
         }
     }
     (joints, notes)
-}
-
-/// cadmpeg states the joints of a member document once, naming the occurrence that inserts the
-/// document first. A document inserted more than once has no joints for its other insertions,
-/// so each of those gets its own copy of the joint, rebased onto its insertion: the same joint
-/// ids, in the same place in the order, and the original first.
-fn per_instance_member_joints(joints: &[Value], occurrences: &[&Value]) -> Vec<Value> {
-    let mut prototype_of: BTreeMap<&str, &str> = BTreeMap::new();
-    let mut inserts: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for row in occurrences {
-        if let (Some(id), Some(definition)) = (
-            row.get("id").and_then(Value::as_str),
-            row.pointer("/prototype/definition").and_then(Value::as_str),
-        ) {
-            prototype_of.insert(id, definition);
-            inserts.entry(definition).or_default().push(id);
-        }
-    }
-    let mut out = joints.to_vec();
-    for joint in joints {
-        // A member document's own joints carry its scope in the id (`f3d:<key>@model:joint#`).
-        if !joint
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| id.contains("@model:joint#"))
-        {
-            continue;
-        }
-        let pointers = [
-            "/operands/value/connector/operand/container",
-            "/operands/value/connectors/0/operand/container",
-            "/operands/value/connectors/1/operand/container",
-        ];
-        let mut named: BTreeSet<&str> = BTreeSet::new();
-        for pointer in pointers {
-            if let Some(container) = joint.pointer(pointer) {
-                if container.get("kind").and_then(Value::as_str) == Some("occurrence") {
-                    named.extend(container.get("occurrence").and_then(Value::as_str));
-                }
-            }
-        }
-        let instanced: Vec<&str> = named
-            .into_iter()
-            .filter(|id| {
-                prototype_of
-                    .get(id)
-                    .and_then(|definition| inserts.get(definition))
-                    .is_some_and(|all| all.len() > 1)
-            })
-            .collect();
-        // Two different inserted documents in one joint cannot be paired up by position.
-        let [base] = instanced.as_slice() else {
-            continue;
-        };
-        let Some(all) = prototype_of.get(base).and_then(|d| inserts.get(d)) else {
-            continue;
-        };
-        for sibling in all.iter().filter(|id| *id != base) {
-            let mut copy = joint.clone();
-            for pointer in pointers {
-                if let Some(container) = copy.pointer_mut(pointer) {
-                    if container.get("occurrence").and_then(Value::as_str) == Some(*base) {
-                        container["occurrence"] = Value::String((*sibling).to_owned());
-                    }
-                }
-            }
-            out.push(copy);
-        }
-    }
-    out
 }
 
 /// CADIR v11's FreeCAD reader states grounding on an occurrence's base design state,
@@ -3795,6 +3741,7 @@ const WHOLE_COPY: &str =
 fn joint(
     row: &Value,
     paths: &BTreeMap<&str, Located>,
+    places: &BTreeMap<&[usize], &str>,
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
 ) -> Result<(Joint, Option<String>, bool), String> {
@@ -3894,6 +3841,7 @@ fn joint(
     } else if let Some(path) = holder(&b, &a) {
         b.path = path;
     }
+    placed_joints::into_one_copy(row, &mut a, &mut b, paths, places);
     for depth in [a.shared, b.shared].into_iter().flatten() {
         if a.own.get(..depth) != b.own.get(..depth) {
             return Err(
@@ -12958,63 +12906,7 @@ mod tests {
         assert_eq!(holder.0.own, vec![0]);
     }
 
-    #[test]
-    fn a_member_documents_joint_is_applied_once_per_insertion_of_the_document() {
-        let occurrence = |id: &str, definition: &str| json!({"id": id, "prototype": {"kind": "local", "definition": definition}});
-        let rows = [
-            occurrence(
-                "f3d:model:occurrence#xref-1-0",
-                "f3d:xref:product-definition#member",
-            ),
-            occurrence(
-                "f3d:model:occurrence#xref-1-1",
-                "f3d:xref:product-definition#member",
-            ),
-            occurrence(
-                "f3d:model:occurrence#xref-2-0",
-                "f3d:xref:product-definition#other",
-            ),
-        ];
-        let rows: Vec<&Value> = rows.iter().collect();
-        let joint = |id: &str, occurrence: &str| {
-            json!({"id": id, "operands": {"kind": "pair", "value": {"connectors": [
-                {"operand": {"container": {"kind": "root"}}},
-                {"operand": {"container": {"kind": "occurrence", "occurrence": occurrence,
-                    "occurrence_path": ["part"]}}}]}}})
-        };
-        let joints = [
-            joint("f3d:key.f3d@model:joint#1", "f3d:model:occurrence#xref-1-0"),
-            // A joint of the document's root design, and one of a document inserted once.
-            joint("f3d:model:joint#2", "f3d:model:occurrence#xref-1-0"),
-            joint("f3d:key.f3d@model:joint#3", "f3d:model:occurrence#xref-2-0"),
-        ];
-        let applied = per_instance_member_joints(&joints, &rows);
-        let named: Vec<(&str, &str)> = applied
-            .iter()
-            .map(|row| {
-                (
-                    row["id"].as_str().unwrap(),
-                    row.pointer("/operands/value/connectors/1/operand/container/occurrence")
-                        .and_then(Value::as_str)
-                        .unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            named,
-            [
-                ("f3d:key.f3d@model:joint#1", "f3d:model:occurrence#xref-1-0"),
-                ("f3d:model:joint#2", "f3d:model:occurrence#xref-1-0"),
-                ("f3d:key.f3d@model:joint#3", "f3d:model:occurrence#xref-2-0"),
-                ("f3d:key.f3d@model:joint#1", "f3d:model:occurrence#xref-1-1"),
-            ]
-        );
-        // The path inside the document is kept: only the insertion changes.
-        assert_eq!(
-            applied[3].pointer("/operands/value/connectors/1/operand/container/occurrence_path"),
-            Some(&json!(["part"]))
-        );
-    }
+    mod inserted_joints;
 
     #[test]
     fn a_joint_moves_its_first_part_to_where_its_frames_meet() {
