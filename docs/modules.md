@@ -505,6 +505,19 @@ afterwards. Environment variables whose names contain `TOKEN`, `SECRET`, `PASSWO
 environment does not reach a module by accident. The rest (`PATH`, `HOME`, `TEMP`, `SystemRoot`, and
 so on) is.
 
+### From an assistant
+
+An assistant that uses Dutchman through its [MCP server](mcp.md#modules-list-them-read-a-history-write-with-one)
+can list the installed modules (`list_modules`), read a design's feature history as
+[`dutchman.history/1`](module-history.md) whole, by a range of steps, or as a summary with the
+count of steps per kind and the reason of each `unread` step (`design_history`), and write a
+design with an installed module (`module_write`). The write tool takes a module's name, never a
+path, and only a module in the per-user modules folder. It refuses a file that is already there
+unless `overwrite` is true, and its result names the module and says what became of each step.
+Installing and removing a module are left to a person, with `dutchman module install` and
+`dutchman module remove` or in Settings. A module's own text, and text from a design file, reaches
+the assistant with control characters taken out and marked as data.
+
 ### What is not checked
 
 A module is a full program with your rights, not a sandbox. It can read your files, use the

@@ -15,6 +15,9 @@ dutchman module export part.FCStd --out handover
 | `history.json` | `dutchman.history/1`: the steps, sketches, parameters, and bodies. This page. |
 | `shape.step` | The final exact shape. `shape` in the manifest is `null` when the design has none, and `shape_missing` says why. |
 
+An assistant can read the same history through the MCP tool `design_history`, whole, by a range of
+steps, or as a summary (see [the MCP server](mcp.md#modules-list-them-read-a-history-write-with-one)).
+
 The [JSON schema](schemas/dutchman.history-1.schema.json) has every field. Two examples made from
 public files are in [examples/module-history](examples/module-history/README.md).
 
