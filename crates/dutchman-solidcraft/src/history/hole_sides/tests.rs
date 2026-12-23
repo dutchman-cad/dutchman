@@ -448,6 +448,115 @@ fn an_empty_side_keeps_the_holes_as_written() {
     assert_eq!(flips(&mapping), [false, true]);
 }
 
+/// [`mapping`] with plain holes that each end 5 mm along their stated direction.
+fn ended() -> Mapping {
+    let mut mapping = mapping("simple");
+    let history = mapping.result.as_mut().unwrap();
+    for (at, z) in [(2, -5.0), (3, 5.0)] {
+        history.features[at]["to"] = json!([0.0, 0.0, z]);
+    }
+    mapping
+}
+
+/// SolidCraft on a sketch inside the material: a hole drills down, or up with `flip`, and is
+/// refused when its end lies the other way. `reachable` is false where no setting reaches it.
+fn reaches(history: &History, after: &[u64], reachable: bool) -> Replayed {
+    Ok(after
+        .iter()
+        .map(|last| {
+            for hole in history
+                .features
+                .iter()
+                .filter(|row| row["type"] == "hole" && row["id"].as_u64() <= Some(*last))
+            {
+                let up = hole["points"]["flip"] == true;
+                if !reachable || up != (hole["to"][2].as_f64() > Some(0.0)) {
+                    return Err(format!(
+                        "feature {} failed there: the hole's To object is not ahead of the hole",
+                        hole["name"]
+                    ));
+                }
+            }
+            Ok(Replay {
+                bodies: Vec::new(),
+                faces: Vec::new(),
+            })
+        })
+        .collect())
+}
+
+#[test]
+fn a_hole_whose_end_lies_behind_it_is_turned_toward_the_end() {
+    // Both holes as written, both wrong, and each one wrong alone.
+    for written in [[false, true], [true, false], [true, true], [false, false]] {
+        let mut mapping = ended();
+        let history = mapping.result.as_mut().unwrap();
+        for (at, flipped) in [2, 3].into_iter().zip(written) {
+            if flipped
+                != history.features[at]["points"]["flip"]
+                    .as_bool()
+                    .unwrap_or(false)
+            {
+                flip(&mut history.features[at]);
+            }
+        }
+        let stops = settle_ends(&mut mapping, &mut |history: &History, after: &[u64], _| {
+            reaches(history, after, true)
+        });
+        assert!(stops.is_empty(), "{written:?}: {stops:?}");
+        assert_eq!(flips(&mapping), [false, true], "{written:?}");
+    }
+}
+
+#[test]
+fn a_hole_that_no_side_takes_to_its_end_stops_as_written() {
+    let mut mapping = ended();
+    let stops = settle_ends(&mut mapping, &mut |history: &History, after: &[u64], _| {
+        reaches(history, after, false)
+    });
+    // The second hole is not tried while the first one fails.
+    assert_eq!(stops, [(3, NO_SIDE.to_owned())]);
+    assert_eq!(flips(&mapping), [false, true]);
+}
+
+#[test]
+fn a_turned_hole_that_fails_another_way_stops_with_that_refusal() {
+    let mut mapping = ended();
+    let stops = settle_ends(&mut mapping, &mut |history: &History, after: &[u64], _| {
+        if history.features[2]["points"]["flip"] == true {
+            return Ok(vec![Err(
+                "feature \"Bore 3\" failed there: nothing to cut".to_owned()
+            )]);
+        }
+        reaches(history, after, false)
+    });
+    let [(3, why)] = stops.as_slice() else {
+        panic!("{stops:?}")
+    };
+    assert!(why.ends_with("nothing to cut"), "{why}");
+    assert_eq!(flips(&mapping), [false, true]);
+}
+
+#[test]
+fn a_hole_the_replay_does_not_try_stays_as_written() {
+    for answer in [
+        None,
+        Some("feature \"Plate\" failed there: the hole's To object is not ahead of the hole"),
+        Some("feature \"Bore 3\" failed there: nothing to cut"),
+    ] {
+        let mut mapping = ended();
+        let stops = settle_ends(
+            &mut mapping,
+            &mut |_: &History, _: &[u64], _| match answer {
+                None => Err("no replay".to_owned()),
+                Some(why) => Ok(vec![Err(why.to_owned())]),
+            },
+        );
+        assert!(stops.is_empty(), "{answer:?}: {stops:?}");
+        assert_eq!(flips(&mapping), [false, true], "{answer:?}");
+    }
+}
+
 #[test]
 fn a_pair_without_a_replay_waits() {
     let mut mapping = mapping("counterbore");
