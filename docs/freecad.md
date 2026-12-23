@@ -182,11 +182,17 @@ functions such as `min`, `max`, `abs`, `sqrt`, and degree-based trigonometry rem
 FreeCAD's `log` is the natural logarithm, so it is written as `ln`, and its constant `e` as
 `exp(1)`. Unsupported functions (`cbrt`, `cosh`), conditionals (`? :`), unresolved or
 ambiguous references, and cycles use the saved scalar value when available, with a specific
-reason. The saved value is also used when SolidCraft would read the formula as another one:
-`mod`, a power after a unit (`4 mm ^ 2`), and `-a^b` or `a^b^c` without parentheses. Every
-other formula is evaluated as SolidCraft does and compared with the saved value; if they
+reason. FreeCAD binds a sign tighter than a power and takes powers from the left, so its
+`-2^2` is written as `(-2)^2`, and `2^3^2` as `(2^3)^2`. A formula that sets a whole number,
+such as a pattern's count, is rounded as FreeCAD rounds it. The saved value is also used when
+SolidCraft would read the formula as another one: `mod`, and a power after a unit
+(`4 mm ^ 2`). Every other formula is evaluated as SolidCraft does and compared with the saved value; if they
 differ, the saved value is kept, and the report gives both. A formula with neither a
 supported expression nor a scalar value is dropped with that reason.
+
+A document with several bodies outside an `App::Part` has no one order for its parameters yet:
+its spreadsheet and expressions are left out, sizes keep their saved values, and the report
+says so. Put each body in its own `App::Part` to keep them.
 
 These sizes are written as the parameter that sets them, so a changed cell changes the model
 as it does in FreeCAD:

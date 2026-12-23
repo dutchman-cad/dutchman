@@ -21613,6 +21613,37 @@ fn a_changed_spreadsheet_parameter_gives_the_size_freecad_gives() {
     }
 }
 
+/// The parameters of bodies outside an `App::Part` cannot be ordered yet, so the spreadsheet's
+/// links are lost, and the report has to say so (`spreadsheet_two_bodies.py`).
+#[test]
+fn a_spreadsheet_left_out_of_loose_bodies_is_reported() {
+    let _integration_test = crate::parallel_test();
+    let input =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spreadsheet_loose_bodies.FCStd");
+    let model = dutchman_core::read(
+        dutchman_core::Format::FreeCadDocument,
+        &input,
+        &mut Report::default(),
+    )
+    .unwrap();
+    let (doc, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(doc["params"], json!([]));
+    let losses = report.losses();
+    let note = losses
+        .iter()
+        .find(|loss| loss.subject == "spreadsheet and expressions");
+    let note = note.unwrap_or_else(|| panic!("{losses:?}"));
+    assert_eq!(note.severity, Severity::Dropped);
+    assert!(
+        note.detail.contains("sizes keep their saved values"),
+        "{}",
+        note.detail
+    );
+}
+
 #[test]
 fn sketch_choice_keeps_required_profiles_but_not_reference_sketches() {
     let _integration_test = crate::parallel_test();

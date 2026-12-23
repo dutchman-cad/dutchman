@@ -37,6 +37,16 @@ pub(crate) fn map(
     report: &mut Report,
 ) -> (Vec<Value>, BTreeMap<String, String>) {
     let parameters = crate::source_params::of(model);
+    if parameters.is_empty() && freecad_links(model) {
+        report.push(
+            Severity::Dropped,
+            "spreadsheet and expressions",
+            "were left out, so sizes keep their saved values; this document's parameters \
+             cannot be read in one order, which is not supported yet. Several bodies outside \
+             an App::Part may be the cause: put each body in its own App::Part in FreeCAD, \
+             then convert again",
+        );
+    }
     let owners: BTreeMap<&str, &str> = parameters
         .iter()
         .filter_map(|p| Some((p.owner.as_ref()?.as_str(), p.owner_name.as_deref()?)))
@@ -213,6 +223,17 @@ pub(crate) fn map(
         }));
     }
     (out, written)
+}
+
+/// Whether a FreeCAD document links sizes: it has spreadsheet cells or expressions, and states
+/// parameters for them to set.
+fn freecad_links(model: &dutchman_core::Model) -> bool {
+    let design = &model.ir.design;
+    design
+        .parameters
+        .iter()
+        .any(|parameter| parameter.id.as_str().starts_with("fcstd:"))
+        && (!design.spreadsheets.is_empty() || dutchman_core::freecad_has_expressions(&model.ir))
 }
 
 /// Collect whole names rather than substrings (for example, `width2` is not `width`).
@@ -1603,6 +1624,29 @@ mod map_tests {
         ]);
         assert!(rows.contains(&row("Length", "20 mm")), "{rows:?}");
         assert!(rows.contains(&row("Length_2", "Length")), "{rows:?}");
+    }
+
+    /// FreeCAD rounds what it puts in a whole-number property, halves away from zero.
+    #[test]
+    fn a_freecad_whole_number_is_rounded_as_freecad_rounds_it() {
+        let count = |key: u32, name: &str, expression: &str, value: i64| {
+            let mut row = design_parameter(key, Some(name), expression, Amount::None, Some(2));
+            row["kind"] = json!({"kind": "integer"});
+            row["value"] = json!({"kind": "integer", "value": value});
+            row.as_object_mut().unwrap().remove("unit");
+            row
+        };
+        let (rows, report) = mapped(vec![
+            cell(1, "n", "60", Amount::Real(60.0)),
+            count(2, "Few", "Sheet.n / 24", 3),
+            count(3, "Many", "Sheet.n / 20", 3),
+            count(4, "All", "Sheet.n", 60),
+        ]);
+        assert!(rows.contains(&row("Few", "round(n / 24)")), "{rows:?}");
+        // Whole as saved, and not after every edit of `n`.
+        assert!(rows.contains(&row("Many", "round(n / 20)")), "{rows:?}");
+        assert!(rows.contains(&row("All", "n")), "{rows:?}");
+        assert_eq!(note(&report, "Few"), "");
     }
 
     #[test]

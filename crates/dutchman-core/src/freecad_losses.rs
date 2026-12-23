@@ -5,6 +5,20 @@ use serde_json::Value;
 
 mod bindings;
 
+/// Whether a FreeCAD document sets any property by an expression.
+pub fn has_expressions(ir: &CadIr) -> bool {
+    ir.native
+        .namespace("fcstd")
+        .and_then(|native| native.arenas().get("properties"))
+        .into_iter()
+        .flatten()
+        .filter(|property| {
+            property.field("name").as_ref().and_then(Value::as_str) == Some("ExpressionEngine")
+        })
+        .filter_map(|property| property.field("values"))
+        .any(|values| bindings::has_expressions(&values))
+}
+
 pub(crate) fn record(ir: &CadIr, report: &mut Report) {
     let Some(native) = ir.native.namespace("fcstd") else {
         return;

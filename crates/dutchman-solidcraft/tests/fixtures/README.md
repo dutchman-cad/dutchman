@@ -59,6 +59,10 @@ spreadsheet `Sizes`: two sketches, a pad, a hole, and a linear pattern. The cell
 | `Count`: 3 → 4 | 29349.02664 |
 | `Drill`: → 5 mm | 30055.88499 |
 
+`spreadsheet_loose_bodies.FCStd` was authored the same way, by `spreadsheet_two_bodies.py`: two
+20 × 10 × 10 mm blocks, in two bodies outside any `App::Part`, sized by one spreadsheet. Its
+SHA-256 is `2e40580624a38baea225f0564e90a72b060797dfe747ea75b056c754b5e0b5a8`.
+
 ## FreeCAD helix fixture
 
 `F13a-freecad-1.1.4.FCStd` is recipe F13, variant a, from the CC0-1.0 CAD fixture
