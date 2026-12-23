@@ -147,6 +147,10 @@ pub(super) fn resolved<'a>(
 fn motions(source: &Source<'_>, stated: Option<&Value>) -> Result<Vec<Value>, String> {
     let stated = stated.ok_or("its motion is not stated")?;
     ops::refuse_stated(stated, &["steps", "resolved"], &[])?;
+    // A stored result has to be what the motions give, or one of the two is misread.
+    if stated.get("resolved").is_some_and(|value| !value.is_null()) {
+        super::super::body::motion(stated)?;
+    }
     let steps = stated
         .get("steps")
         .and_then(Value::as_array)
@@ -500,9 +504,7 @@ mod tests {
     fn a_move_lists_its_motions_in_order() {
         let turn = json!({"kind": "rotate", "value": {"angle": lit(0.5),
             "axis": built(json!({"origin": xyz(1.0, 0.0, 0.0), "direction": xyz(0.0, 1.0, 0.0)}))}});
-        let mut raw = moving(json!([up(3.0), turn]));
-        // The composed matrix is a cache of the motions.
-        raw["value"]["transformation"]["resolved"] = json!({"rows": []});
+        let raw = moving(json!([up(3.0), turn]));
         let out = described_step(&raw).unwrap();
         assert_eq!(out["kind"], "move_faces");
         assert_eq!(out["faces"][0]["known"], "stored");
@@ -740,5 +742,38 @@ mod tests {
         };
         let why = split(&source, STEP, &row, &raw).unwrap_err();
         assert!(why.contains("more than one sketch"), "{why}");
+    }
+
+    #[test]
+    fn a_move_whose_stored_result_disagrees_is_refused() {
+        let mut raw = moving(json!([up(3.0)]));
+        let shifted = |z: f64| {
+            json!([
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, z]
+            ])
+        };
+        raw["value"]["transformation"]["resolved"] = shifted(3.0);
+        assert_eq!(described_step(&raw).unwrap()["kind"], "move_faces");
+        raw["value"]["transformation"]["resolved"] = shifted(-3.0);
+        let why = described_step(&raw).unwrap_err();
+        assert!(why.contains("disagree"), "{why}");
+    }
+
+    #[test]
+    fn a_pick_finds_its_face_in_a_stored_shape_with_shared_lists() {
+        let raw = operation(
+            "delete_faces",
+            json!({"faces": selection(vec![pick("f1")])}),
+        );
+        let mut plan = plan(&raw);
+        let mut state = plan.input_topologies.remove(0);
+        plan.parts.share(&mut state);
+        assert!(state["face_geometry"].get("parts").is_some());
+        plan.input_topologies.push(state);
+        let out = with_source(&plan, |source| step(source, STEP, &raw)).unwrap();
+        assert_eq!(out["faces"][0]["known"], "stored");
+        assert_eq!(out["faces"][0]["id"], "f1");
     }
 }

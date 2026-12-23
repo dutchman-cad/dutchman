@@ -126,8 +126,31 @@ fn from_row(source: &Source<'_>, row: &Value) -> Value {
         step.insert("makes".into(), json!(makes));
     }
     let projected = row.pointer("/definition/value").unwrap_or(&Value::Null);
-    step.insert("operation".into(), operation(source, id, projected, raw));
+    let mut described = operation(source, id, projected, raw);
+    if row
+        .pointer("/source_properties/only_body")
+        .and_then(Value::as_str)
+        == Some("first")
+    {
+        unstated_join(&mut described);
+    }
+    step.insert("operation".into(), described);
     Value::Object(step)
+}
+
+/// The file doesn't state which body this step joins. The row starts a new one, which only the
+/// finished shape can confirm, so it is not handed over as stated.
+fn unstated_join(operation: &mut Value) {
+    let first = if operation.get("sweeps").is_some() {
+        "/sweeps/0/effect"
+    } else {
+        "/effect"
+    };
+    if let Some(effect) = operation.pointer_mut(first) {
+        if text(effect, "result") == Some("new_body") {
+            *effect = json!({"result": "not_stated", "bodies": {"stated": "no"}});
+        }
+    }
 }
 
 /// The parameters an operation's sizes are bound to.
@@ -219,7 +242,15 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
             .ok_or_else(|| "its axis is not resolved".to_owned()),
         Some("datum_point") => field3(value, "position")
             .map(|at| json!({"kind": "point", "at": at}))
-            .ok_or_else(|| "its point is not resolved".to_owned()),
+            .ok_or_else(|| {
+                if value.get("positions").is_some() {
+                    "it states several points and not which one is meant, which \
+                        dutchman.history/1 does not describe yet"
+                        .to_owned()
+                } else {
+                    "its point is not resolved".to_owned()
+                }
+            }),
         Some("block" | "sphere" | "torus" | "primitive") => primitive(source, id, row, raw),
         Some("stored_geometry" | "base_feature") => Ok(json!({"kind": "stored_shape"})),
         Some(
@@ -1624,5 +1655,65 @@ mod tests {
             "regions": [{"kind": "unresolved", "reason": "the area is open"}]}});
         let why = with_source(|source| profile(source, "f1", &row));
         assert_eq!(why.unwrap_err(), "the area is open");
+    }
+
+    #[test]
+    fn a_new_body_the_file_does_not_state_is_not_handed_over_as_one() {
+        let mut out = extruded(&swept("s1", "new_body"));
+        assert_eq!(out["effect"]["result"], "new_body");
+        unstated_join(&mut out);
+        assert_eq!(
+            out["effect"],
+            json!({"result": "not_stated", "bodies": {"stated": "no"}})
+        );
+        let mut joined = extruded(&swept("s1", "join"));
+        let stated = joined.clone();
+        unstated_join(&mut joined);
+        assert_eq!(joined, stated);
+    }
+
+    /// The fillet or chamfer `raw` of the step `f1`.
+    fn blended(raw: &Value) -> Result<Value, String> {
+        let mut plan = super::super::bare_plan();
+        plan.features.insert(
+            "f1".to_owned(),
+            Box::leak(Box::new(
+                json!({"id": "f1", "definition": {"operation": raw}}),
+            )),
+        );
+        let design = Value::Null;
+        let values = BTreeMap::new();
+        let unmoved = |_: &str, _: &str| false;
+        let source = Source {
+            design: &design,
+            plan: &plan,
+            unmoved: &unmoved,
+            sketches: BTreeMap::new(),
+            curves: BTreeMap::new(),
+            values: &values,
+        };
+        blend(&source, "f1", raw)
+    }
+
+    #[test]
+    fn a_blend_takes_only_the_settings_that_are_the_plain_form() {
+        let size = json!({"kind": "radius", "value": {"kind": "literal", "value": 2.0}});
+        let fillet = |style: &str| {
+            json!({"kind": "fillet", "value": {
+                "sets": [{"kind": "edges", "edges": {}, "section": {"size": size}}],
+                "corner_style": {"kind": style}}})
+        };
+        assert_eq!(blended(&fillet("rolling_ball")).unwrap()["kind"], "fillet");
+        let why = blended(&fillet("setback")).unwrap_err();
+        assert!(why.contains("corner_style"), "{why}");
+
+        let distance = json!({"kind": "distance", "value": {"kind": "literal", "value": 1.0}});
+        let chamfer = |measure: &str| {
+            json!({"kind": "chamfer", "value": {"sets": [{"edges": {}, "size": distance,
+                "measure": {"kind": measure}}]}})
+        };
+        assert_eq!(blended(&chamfer("along_faces")).unwrap()["kind"], "chamfer");
+        let why = blended(&chamfer("offset_faces")).unwrap_err();
+        assert!(why.contains("measure"), "{why}");
     }
 }

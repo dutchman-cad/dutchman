@@ -2515,7 +2515,7 @@ fn fixed_motion(matrix: &Placement) -> Result<([f64; 3], Option<Turn>), String> 
     Ok((translation, Some((axis, angle))))
 }
 
-fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
+pub(super) fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
     let (translation, rotation) = stepped_motion(value)?;
     // The stored result of the steps is only a check on them: it never replaces a step.
     if let Some(stated) = value.get("resolved").filter(|stated| !stated.is_null()) {
