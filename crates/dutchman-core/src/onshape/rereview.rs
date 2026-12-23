@@ -543,7 +543,7 @@ fn ambiguous_topology_producers_remain_native_instead_of_selecting_the_previous_
 }
 
 #[test]
-fn repeated_feature_ids_refuse_ambiguous_consumers_and_keep_independent_records() {
+fn an_identical_repeat_of_a_feature_leaves_its_consumers_and_later_steps_editable() {
     let bytes = bundle(
         vec![
             sketch("profile"),
@@ -567,7 +567,7 @@ fn repeated_feature_ids_refuse_ambiguous_consumers_and_keep_independent_records(
             .iter()
             .find(|feature| feature["id"] == super::id("feature", "round"))
             .unwrap()["definition"]["value"]["kind"],
-        "native",
+        "fillet",
         "decoded boundary: {}",
         decoded_boundary(&result)
     );
