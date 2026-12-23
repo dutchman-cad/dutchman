@@ -2763,6 +2763,14 @@ impl Rows {
                             assumption,
                         );
                     }
+                    if let Some(note) = body::new_component_note(operation) {
+                        report.push_coded(
+                            Severity::Degraded,
+                            &header.name,
+                            "design-history/combine-new-component",
+                            note,
+                        );
+                    }
                     let options = payload(operation)
                         .get("native_options")
                         .and_then(Value::as_object)

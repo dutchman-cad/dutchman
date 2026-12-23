@@ -1824,6 +1824,20 @@ fn normalize_unread(operation: &Value) -> Result<Value, String> {
     Ok(row)
 }
 
+/// What the report says of a Boolean whose result the source puts into a new component.
+///
+/// The bodies and the Boolean are the same either way; the flag states no more of the
+/// component than that the feature makes one, so the history keeps the result where its
+/// target is.
+pub(super) fn new_component_note(operation: &Value) -> Option<&'static str> {
+    let flag = payload(operation)
+        .get("native_options")?
+        .get("f3d:combine_new_component")?;
+    (kind(operation) == Some("combine")
+        && flag == &json!({"kind":"bool","value":{"kind":"literal","value":true}}))
+    .then_some("the source puts its result into a new component that it makes; the history keeps the result in the component of its target")
+}
+
 fn normalize(operation: &Value) -> Result<Value, String> {
     let inventor = payload(operation)
         .pointer("/native_options/inventor:property_6_boolean")
@@ -1835,16 +1849,20 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     // Keep opaque options refused even when their values look like typed facts.
     let by_plane = kind(&operation) == Some("split")
         && value.pointer("/mode/tools/kind").and_then(Value::as_str) == Some("plane");
+    let combine = kind(&operation) == Some("combine");
+    // The one native option a Boolean may state: its new component, which the report names.
+    let new_component = new_component_note(&operation).is_some();
     for key in ["native_options", "source_settings"] {
+        let what = if combine { "its Boolean" } else { "split" };
         let options = value
             .get(key)
             .and_then(Value::as_object)
-            .ok_or_else(|| format!("split {key} is not supported yet"))?;
+            .ok_or_else(|| format!("{what} {key} is not supported yet"))?;
         // A split takes a setting only when its meaning is known. A Boolean's other source
         // settings have no design effect, so whatever they hold is ignored.
         if let Some((name, _)) = options.iter().find(|(name, option)| {
             if key == "native_options" {
-                return true;
+                return !(new_component && name.as_str() == "f3d:combine_new_component");
             }
             if name.as_str() == EXTEND_TOOL {
                 return !(by_plane && extends_plane(name, option));
@@ -1859,10 +1877,10 @@ fn normalize(operation: &Value) -> Result<Value, String> {
                 }
                 .into());
             }
-            return Err(format!("split {key} is not supported yet: {name}"));
+            return Err(format!("{what} {key} is not supported yet: {name}"));
         }
     }
-    if kind(&operation) == Some("combine") {
+    if combine {
         if value.get("new_component").is_some() {
             return Err("a Boolean destination is not supported yet".into());
         }

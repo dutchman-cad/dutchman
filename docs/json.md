@@ -3204,6 +3204,10 @@ A helical sweep that states native options is projected with them unread, and re
 the Info code `design-history/native-options-unread`; the subject names the feature and
 the detail lists the option keys.
 
+A Fusion Combine that puts its result into a new component is projected with the result in
+its target's component, and reports the Degraded code `design-history/combine-new-component`;
+the subject names the feature.
+
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.

@@ -2359,3 +2359,28 @@ fn a_copy_between_components_that_may_stand_apart_is_refused() {
         .insert("maker".to_owned(), Some("second".to_owned()));
     assert!(extracted(&value, "consumer", &plan).is_ok());
 }
+
+#[test]
+fn a_boolean_into_a_new_component_keeps_its_shape_and_says_so() {
+    let flag = |on: bool| json!({"kind":"bool","value":{"kind":"literal","value":on}});
+    let mut op = json!({"kind":"combine","value":{"tools_after":"kept","op":{"kind":"join"},
+        "native_options":{"f3d:combine_new_component":flag(true)},"source_settings":{}}});
+    assert_eq!(
+        normalize(&op).unwrap().pointer("/value/op"),
+        Some(&json!("join"))
+    );
+    assert!(new_component_note(&op).unwrap().contains("new component"));
+
+    op["value"]["native_options"]["unknown"] = json!(true);
+    assert!(normalize(&op)
+        .unwrap_err()
+        .contains("its Boolean native_options"));
+    op["value"]["native_options"] = json!({"f3d:combine_new_component":flag(false)});
+    assert!(normalize(&op).is_err());
+    assert!(new_component_note(&op).is_none());
+    let split = json!({"kind":"split","value":{"mode":{"kind":"mutual"},
+        "native_options":{"f3d:combine_new_component":flag(true)},"source_settings":{}}});
+    assert!(normalize(&split)
+        .unwrap_err()
+        .contains("split native_options"));
+}
