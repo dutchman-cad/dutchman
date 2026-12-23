@@ -1292,9 +1292,9 @@ impl<'a> StateIndex<'a> {
         })
     }
 
-    /// The bodies `ids` as they stood right after `feature`, when a later step moved faces of
-    /// them: the state holds the faces of the final geometry, some on another surface. A step
-    /// that moves faces keeps their identities, so the identities alone show no change. `None`
+    /// The bodies `ids` as they stood right after `feature`, when a later step moved them or
+    /// faces of them: the state holds the faces of the final geometry, some on another surface,
+    /// or a body at another place. A step that moves faces keeps their identities, so the identities alone show no change. `None`
     /// when the state doesn't hold every one of the bodies that way.
     pub fn stood_elsewhere(&self, feature: &str, ids: &[&str]) -> Option<Vec<StateBody>> {
         if self.omits_bodies(feature) {
@@ -1317,9 +1317,22 @@ impl<'a> StateIndex<'a> {
                 state_of: Some((*id).to_owned()),
             });
         }
-        let then = face_surfaces(records.state.records(), &held)?;
-        let last = face_surfaces(&self.ir.geometry, &held)?;
-        (then != last).then_some(found)
+        let placed = |topology: &Topology| {
+            topology
+                .bodies
+                .iter()
+                .filter(|body| ids.contains(&body.id.as_str()))
+                .map(|body| {
+                    Some((
+                        body.id.to_string(),
+                        serde_json::to_value(&body.transform).ok()?,
+                    ))
+                })
+                .collect::<Option<BTreeMap<String, Value>>>()
+        };
+        let shown =
+            |topology: &Topology| Some((placed(topology)?, face_surfaces(topology, &held)?));
+        (shown(records.state.records())? != shown(&self.ir.geometry)?).then_some(found)
     }
 
     /// The records of the state right after `feature`. `None` when no state says.

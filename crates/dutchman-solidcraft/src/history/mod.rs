@@ -1781,6 +1781,9 @@ pub(crate) struct Context<'a> {
     native_loft_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
+    /// The bodies written as imports that no later step has changed, by written name, with the
+    /// records each was written from.
+    imported: BTreeMap<String, std::rc::Rc<cadmpeg_ir::document::Topology>>,
     /// Ids of bodies an earlier step removed.
     removed_bodies: std::collections::BTreeSet<String>,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
@@ -1962,6 +1965,7 @@ impl<'a> Context<'a> {
             topological_replay_required: false,
             native_loft_replay_required: false,
             named_bodies: Vec::new(),
+            imported: BTreeMap::new(),
             removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
@@ -3859,6 +3863,15 @@ fn map_into(
                              the saved body's flat faces show it",
                         );
                     }
+                }
+                // A step that may change a body leaves its imported records behind.
+                if frozen.is_some()
+                    || !matches!(
+                        mapped.get("type").and_then(Value::as_str),
+                        Some("import" | "sketch")
+                    )
+                {
+                    ctx.imported.clear();
                 }
                 history.features.push(mapped);
                 if operation(feature).get("both_sides").is_some() {

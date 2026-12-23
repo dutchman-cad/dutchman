@@ -13175,6 +13175,43 @@ fn a_base_feature_imports_its_body_from_before_its_faces_were_moved() {
     assert_eq!(document["features"][0]["type"], "import");
 }
 
+/// Without a state after the base feature, a later step that moves a face and lists no output
+/// would move it a second time on the finished body.
+#[test]
+fn a_base_feature_is_refused_before_a_face_move_that_lists_no_output() {
+    let _integration_test = crate::parallel_test();
+    let (_, mut wire) = based_cube_changed_later_fixture(false);
+    let step = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:feature#9")
+        .unwrap();
+    step["definition"] = json!({"kind": "operation", "value": {"kind": "move_face", "value": {
+        "faces": cube_faces(&["top"]), "motion": {"kind": "offset", "distance": 2.0}}}});
+    step["outputs"] = json!([]);
+    let mut model = based_cube();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert!(
+        base.reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("stored only as the design ends")),
+        "{}",
+        history_line(&report)
+    );
+}
+
 fn base_reader_extrude() -> Value {
     json!({"op": "new_body", "profile": {"kind": "planar", "value": {"kind": "sketch", "value": HOLES}},
         "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
@@ -49053,6 +49090,69 @@ fn older_targets_open_with_the_volume_of_the_newest() {
         assert!(
             (volume[0] - 1000.0).abs() / 1000.0 < dutchman_solidcraft::VOLUME_TOLERANCE,
             "{volume:?}"
+        );
+    }
+}
+
+/// [`face_move`] on a base feature's body, lifted `lift` above where the move takes it.
+fn face_move_on_an_import(lift: f64) -> Model {
+    let model = face_move(json!({"kind": "offset", "distance": 2.0}));
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let base = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["value"]["kind"] == "extrude")
+        .unwrap();
+    base["name"] = json!("Base Feature 1");
+    base["outputs"] = json!([]);
+    base["definition"] = json!({"kind": "operation", "value": {"kind": "base_feature", "value": {
+        "bodies": {"kind": "resolved", "value": {"bodies": [body], "native": "f3d:base#1"}}}}});
+    fn raise(value: &mut Value, lift: f64) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    if key == "origin" || key == "position" || key == "center" {
+                        if let Some(z) = child.get("z").and_then(Value::as_f64) {
+                            child["z"] = json!(z + lift);
+                        }
+                    } else {
+                        raise(child, lift);
+                    }
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(|row| raise(row, lift)),
+            _ => {}
+        }
+    }
+    raise(&mut wire["geometry"], lift);
+    cube_model(&wire)
+}
+
+#[test]
+fn a_face_that_is_not_on_the_imported_body_is_not_moved() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (lift, moved) in [(0.0, true), (4.0, false)] {
+        let (document, report) = convert(&face_move_on_an_import(lift), &writer);
+        assert_eq!(document["features"][0]["type"], "import");
+        assert_eq!(
+            types(&document)
+                .iter()
+                .any(|(kind, _)| kind == "offset_face"),
+            moved,
+            "lifted {lift}: {}",
+            history_line(&report)
+        );
+        assert_eq!(
+            report.outcome().unwrap().features.iter().any(|row| row
+                .reason
+                .as_deref()
+                .is_some_and(|why| why.contains("not on the imported body"))),
+            !moved,
+            "{}",
+            history_line(&report)
         );
     }
 }

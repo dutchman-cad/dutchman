@@ -69,6 +69,9 @@ history, with no flattened-history warning.
 
 A Fusion Base Feature is imported as its body stood right after it, when a later step moved
 faces of the body. Such a step keeps the identities of the faces, so their surfaces are compared.
+When no stored state shows the body before a step that moves it or its faces, the Base Feature
+is refused by name instead of importing the finished body. A pasted copy and a stored solid
+follow the same rule.
 
 A Fusion Base Feature holding several bodies becomes one Import at its timeline
 position when every body has a distinct, proven stored state, and later features
