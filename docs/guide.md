@@ -412,6 +412,11 @@ Unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
 If no referenced part can be read, the stop message names up to three distinct part files to find.
 
+eDrawings support is new and experimental: compare the result with the original.
+eDrawings parts (`.eprt`) and assemblies (`.easm`) convert as flat-faceted solids, with
+no feature history. An `.easm` holds all its parts, so it needs no other files. See
+[eDrawings](edrawings.md).
+
 Before a history is built, Dutchman checks each extrude's profile region against the
 source. When the design's only geometry-building feature is a blind one-sided extrude whose
 end face survives in the stored model, the area of the region the extrude sweeps must match
@@ -813,6 +818,8 @@ what can be read; **Converts** describes what the output can keep.
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry; sketches and extrusions as editable history where they map |
 | Alibre Design assembly | `.AD_ASM` | Reads geometry | L4 | Placed components with their grounding, constraints as joints, and configurations, read from the part files beside the assembly; the parts' sketches and extrusions as editable history where they map |
+| eDrawings part | `.eprt` | Reads geometry | L2 | Flat-faceted solids rebuilt from the display mesh; no exact curved surfaces, no feature history |
+| eDrawings assembly | `.easm` | Reads geometry | L2 | Flat-faceted solids rebuilt from the display mesh, with part placements and names from the one file; no exact curved surfaces, no feature history |
 | Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
@@ -2296,7 +2303,7 @@ we couldn't read. Faces that SolidCraft merges are not missing. A flat-sided cav
 0.001 mm across, which SolidCraft leaves out, isn't either.
 
 A solid shows that nothing else is gone by closing. A surface body can't, so we compare the
-faces of the surface bodies on their own, and count how many neighbouring faces lie on one
+faces of the surface bodies on their own, and count how many neighboring faces lie on one
 surface and can be merged. When more faces than that are gone, the rest are reported as
 missing. When we can't compare them, a note says so. In an assembly we count the surface faces
 of all placed parts together first, and open the parts with surfaces one by one only when too

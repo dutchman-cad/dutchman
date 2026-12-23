@@ -1336,9 +1336,9 @@ mod tests {
         model
     }
 
-    /// Puts a neighbour of the first face on the same plane, stated from another origin with
+    /// Puts a neighbor of the first face on the same plane, stated from another origin with
     /// the normal turned over.
-    fn flatten_a_neighbour(model: &mut Model) {
+    fn flatten_a_neighbor(model: &mut Model) {
         let geometry = &mut model.ir.geometry;
         let first = geometry.faces.first().unwrap().clone();
         let edges = |face: &Face| -> HashSet<_> {
@@ -1440,9 +1440,9 @@ mod tests {
     }
 
     #[test]
-    fn merged_neighbours_of_a_surface_are_not_missing() {
+    fn merged_neighbors_of_a_surface_are_not_missing() {
         let mut sheet = cube_as(BodyKind::Sheet);
-        flatten_a_neighbour(&mut sheet);
+        flatten_a_neighbor(&mut sheet);
         assert_eq!(reported(&sheet, &surface(Some(5))), (None, false));
         assert!(whole(&sheet, &surface(Some(5))));
         // Only a part that today's verdict would pass states the lost faces alone.
@@ -1678,7 +1678,7 @@ mod tests {
     #[test]
     fn merged_faces_of_a_placed_surface_raise_no_doubt() {
         let mut sheet = cube_as(BodyKind::Sheet);
-        flatten_a_neighbour(&mut sheet);
+        flatten_a_neighbor(&mut sheet);
         let assembly = assembly_of(vec![(sheet, 2)]);
         let (report, notes, opened) =
             parts_checked(&assembly, &whole_assembly(0, 2, Some(10)), MINUTE);

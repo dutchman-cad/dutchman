@@ -1079,7 +1079,7 @@ transform, and each component as a product definition.
   exactly one of its instances puts the selected profile on the part. If none or several do,
   the history stops at the feature that uses it.
   A step owned by a component without bodies goes to the part whose body it changed when the
-  stored result shows where the step was made: a fillet, chamfer, shell, face offset or face
+  stored result shows where the step was made: a fillet, chamfer, shell, face offset, or face
   removal works on the body's own faces, an extrude must have a face on its sketch plane and
   side faces along its profile, and a revolve must have a cylinder and a flat face about its
   axis where its profile has them. The part's component can have been moved since. When the result

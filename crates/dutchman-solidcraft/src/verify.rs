@@ -2785,7 +2785,7 @@ pub(crate) fn same_as_stored(
     for body in stored {
         let Some(slot) = free.iter().position(|got| agrees(body, got) == Some(true)) else {
             return Some(Err(
-                "no replayed body has the box, volume and faces of a body the source has at the \
+                "no replayed body has the box, volume, and faces of a body the source has at the \
                  same point"
                     .to_owned(),
             ));
