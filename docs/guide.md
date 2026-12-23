@@ -636,6 +636,9 @@ chain is not mapped yet (more edges in a section would change the lofted surface
 Fusion Remove features leave out a stored body only when no later active feature produces
 that body again. This preserves solids re-created under the same body identity.
 
+A shell that opens faces on several bodies is written as one shell on each body, with the same
+thickness, when the feature's input state says which body holds each face.
+
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
 plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
 no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the

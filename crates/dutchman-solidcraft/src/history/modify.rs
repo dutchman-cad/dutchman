@@ -914,7 +914,7 @@ pub(super) fn split_face(
 
 /// The name of the one live body that holds every face `value` selects, as the split's own
 /// input state states it.
-fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<String> {
+pub(super) fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<String> {
     let value = value?;
     let state = value.get("state")?;
     let owners = ctx

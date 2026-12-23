@@ -443,6 +443,9 @@ resolved placement or binder source geometry remains a blocker, with its reason 
 These Info notes remain when another feature or a replay mismatch flattens the history.
 A body inside a hidden container is hidden even when its own flag says it is shown.
 
+A shell that opens faces on several bodies is written as one shell on each body, with the same
+thickness, when the feature's input state says which body holds each face.
+
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
 plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
 no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
