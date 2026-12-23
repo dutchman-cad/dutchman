@@ -784,7 +784,9 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
                         && feature["suppressed"] == false
                         && !hidden.contains(&feature["component"])
                 })
-                .unwrap();
+                .unwrap_or_else(|| {
+                    panic!("no visible original, assembly {assembly}: {document}\n{report:?}")
+                });
             // Compare the actual source payload, including its distant placement, with
             // an import-only conversion rather than trusting the evaluator's bounds.
             let (import_bytes, import_document, _) =
