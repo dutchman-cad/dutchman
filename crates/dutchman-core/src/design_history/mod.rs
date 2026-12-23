@@ -468,6 +468,23 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     project_design(ir, &design, report)
 }
 
+/// [`project`], for a document whose reader reported `doubts` about its stored states.
+pub(crate) fn project_doubting(
+    ir: &CadIr,
+    doubts: &states::Doubts,
+    report: &mut Report,
+) -> Option<(Value, Projected)> {
+    #[cfg(test)]
+    PROJECTION_CALLS.with(|calls| calls.set(calls.get() + 1));
+    let design = history_design(ir).ok()?;
+    let rewritten = Rewritten {
+        doubts: doubts.clone(),
+        ..Rewritten::default()
+    };
+    let planned = project_planned(ir, &design, &rewritten, report);
+    planned.map(|(rows, projected, _)| (rows, projected))
+}
+
 /// Whether `subject`, as a source diagnostic states it, is the identity of the step `id`:
 /// the whole id, or the source's own key at its end.
 pub(crate) fn names_step(id: &str, subject: &str) -> bool {
@@ -486,6 +503,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
 struct Rewritten {
     flat_ends: OnceCell<BTreeMap<String, Value>>,
     every_body: OnceCell<BTreeMap<String, Value>>,
+    /// What the reader of the document reported as assumed in its stored states.
+    doubts: states::Doubts,
 }
 
 /// [`project_design`], with the plan the rows were built from. A design saved without history
@@ -609,7 +628,10 @@ fn project_planned<'a>(
             .bodies
             .iter()
             .all(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid);
-    let outputs_index = states::StateIndex::new(ir);
+    let mut outputs_index = states::StateIndex::new(ir);
+    let mut doubts = rewritten.doubts.clone();
+    doubts.add(states::Doubts::read(report.losses()));
+    outputs_index.doubt(doubts);
     // Both lists are read once, so the check below stays linear in the feature count.
     let referenced = referenced_by_others(&plan.features);
     let sketch_owners: BTreeSet<&str> = json::rows(plan.design, "sketches")

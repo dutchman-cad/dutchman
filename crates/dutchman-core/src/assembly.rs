@@ -1490,7 +1490,8 @@ fn local_components_in_document(
     }
     occurrences.sort_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
 
-    let slices = slicing::Index::new(source, &document);
+    let mut slices = slicing::Index::new(source, &document);
+    slices.doubts = model.ir.doubts().clone();
 
     let definitions: BTreeMap<&str, &Value> = arena("product_definitions")
         .iter()
@@ -5841,8 +5842,10 @@ fn slice(
         &taken,
         definition,
     )?;
+    let mut ir = crate::ModelIr::from(ir);
+    ir.doubt(model.ir.doubts().clone());
     Ok(Model {
-        ir: ir.into(),
+        ir,
         fidelity: None,
         name,
         source_file: model.source_file.clone(),
@@ -5987,7 +5990,7 @@ pub struct UnclaimedStep {
 /// Why no part holds each of `steps`: what their stored states show of the bodies they change.
 pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String, UnclaimedStep> {
     let index = ir.step_bodies().or_else(|| {
-        let index = stored_states::Index::new(ir).ok()?;
+        let index = stored_states::Index::doubting(ir, ir.doubts()).ok()?;
         Some(std::sync::Arc::new(index.step_bodies()))
     });
     let mut owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();

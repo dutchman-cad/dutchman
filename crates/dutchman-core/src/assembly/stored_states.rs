@@ -20,6 +20,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use super::strings;
+use crate::design_history::states::Doubts;
 use crate::ir_retain;
 
 /// The records of a whole document by the bodies they belong to, in every state that holds them.
@@ -154,6 +155,11 @@ impl Index {
     }
 
     pub fn new(ir: &CadIr) -> Result<Self, String> {
+        Self::doubting(ir, &Doubts::default())
+    }
+
+    /// [`Index::new`], with what the reader reported as assumed in the states.
+    pub fn doubting(ir: &CadIr, doubts: &Doubts) -> Result<Self, String> {
         let mut index = Self {
             ids: HashMap::new(),
             feature_bodies: BTreeMap::new(),
@@ -248,7 +254,8 @@ impl Index {
             })
             .map(|f| f.id.as_str())
             .collect();
-        let stored = crate::design_history::states::StateIndex::new(ir);
+        let mut stored = crate::design_history::states::StateIndex::new(ir);
+        stored.doubt(doubts.clone());
         let mut record_bodies: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut observe = |topology: &Topology| {
             let parents: BTreeMap<&str, &str> = owners(topology).into_iter().collect();
@@ -446,7 +453,7 @@ impl Index {
                             .map_or_else(|| stored.complete(base), |state| state.complete)
                     }),
                 };
-                if state.complete && from_complete {
+                if state.complete && from_complete && !stored.rests_on_assumed(feature) {
                     self.settled.insert(feature.to_owned());
                 }
                 let mut changed = BTreeSet::new();

@@ -3838,3 +3838,49 @@ fn a_missing_or_unchanged_result_shows_no_pieces() {
         .unwrap_err();
     assert!(why.contains("not in the state before"), "{why}");
 }
+
+#[test]
+fn a_body_a_state_only_assumes_proves_nothing_about_a_step() {
+    const BODY: &str = "synthetic:cube:body#0";
+    let mut report = crate::Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "f3d/history.state-body-inherited",
+        format!(
+            "scope {SCOPE}: the states after its timeline items hold the current bodies {BODY} \
+             as the current geometry does"
+        ),
+    );
+    // `None` is the body as the current geometry holds it, `Some` a shape of the state's own.
+    for (before, after, assumed) in [
+        (Some(1.0), None, true),
+        (None, None, true),
+        (Some(1.0), Some(2.0), false),
+    ] {
+        let ir = history(|earlier, _| {
+            let shape = |at: Option<f64>| match at {
+                Some(x) => placed_copy(earlier, "cube", x),
+                None => serde_json::from_str(
+                    &earlier
+                        .to_string()
+                        .replace("synthetic:earlier:", "synthetic:cube:"),
+                )
+                .unwrap(),
+            };
+            vec![state(1, 1, &shape(before)), state(2, 2, &shape(after))]
+        });
+        let mut index = super::StateIndex::new(&ir);
+        assert!(!index.rests_on_assumed(&feature_id(2)));
+        index.doubt(super::Doubts::read(report.losses()));
+        assert_eq!(
+            index.rests_on_assumed(&feature_id(2)),
+            assumed,
+            "{before:?} {after:?}"
+        );
+        if !assumed {
+            let touched = index.touched_bodies(&feature_id(2)).unwrap();
+            assert_eq!(touched.changed, [BODY]);
+        }
+    }
+}

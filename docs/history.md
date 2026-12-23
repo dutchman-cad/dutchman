@@ -374,6 +374,13 @@ the feature of a different one. A body that appears or vanishes across the step,
 stored state, stops the history there. When the step changed only some of the bodies, it is written
 with a target list (SolidCraft 0.69 or newer).
 
+The reader can say that it only assumed a body in the stored states: it holds the body as the final
+geometry does where no history gives it, or it keeps a body whose removal it cannot place. A
+comparison of the states on both sides of a step that rests on such a body proves nothing: not the
+targets or tools only the source reads, the faces a joining loft added, the edges a fillet or
+chamfer replaced, or that a step changed only bodies that are gone later. A body that both sides
+state in a shape of its own still counts.
+
 Sketch entity distances carry line lengths, point pairs, point-to-line distances, and
 spacing between parallel lines (a parallel relation plus a point-to-line dimension).
 Point-on-curve coincidences carry across alongside point coincidences. Resolved construction
