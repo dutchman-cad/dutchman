@@ -107,8 +107,10 @@ expected to have a volume.
   - linear, circular, and path patterns of features or bodies, patterns at picked sketch
     points, body mirrors, and body booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
-  - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces and
-    cylindrical faces, each written as a point inside the face, with the heal setting kept. A
+  - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces,
+    cylindrical faces, and cones and pieces of a sphere whose surface the input topology states
+    and whose boundary leaves only one possible face on it, each written as a point inside the
+    face, with the heal setting kept. A torus, and a sphere inside one circle, are refused. A
     delete-face selection cadmpeg leaves native is reported as such and stops the history there;
   - body translations and axis-angle rotations on SolidCraft 0.45 or newer, including
     explicit pivots, when selected bodies have proven earlier names. A move that makes one
@@ -120,8 +122,10 @@ expected to have a volume.
     the signed distance. For SolidCraft 0.45 or newer, the selection also names the unique
     earlier body in the part’s history. When the input state holds several bodies, the body that
     owns every selected face is the one moved. It is named by the one earlier step that made it,
-    or as the only body left when every other one is named; two possible bodies, faces of two
-    bodies, or faces with no recorded owner, are refused. Circular trims
+    or as the only body left when every other one is named; faces of two bodies, or faces with no
+    recorded owner, are refused. When neither names that body, it is the one body on SolidCraft's
+    replay that has every selected face with exactly its stored boundary; a face that two bodies
+    share names neither, and the history stops there. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
     point-only representation. SolidCraft 0.52 or newer also supports translation and rotation
@@ -360,6 +364,30 @@ those measurements agree.
 Geometry-only output has no source measurements to compare against, so a solid it opens as
 an open shell is still reported. Sheets remain exempt from volume and closed-shell checks.
 `--no-verify` skips these checks too.
+
+### A step that changes another component's body
+
+A step can be held by one component and change a body of another, such as an extrude in the top
+component that cuts a plate, or a fillet made from the assembly. Such a step goes into the part
+whose body it changes, at its place in the timeline, when all of this holds:
+
+- The stored states show what the step changes on its own, and that is only bodies of that one
+  part.
+- The step, the part's own steps, and their order are in one timeline.
+- Everything the step reads is in the part, apart from its sketch, which is copied in and moved
+  into the part's coordinates. The component that holds the sketch keeps its own.
+- Where the two components sit differently, the step is an extrude, fillet, or chamfer that
+  states no point or direction of its own.
+- The part's history with the step matches the bodies the source stores. If it doesn't, the part
+  is written as it would be without the step.
+
+A part placed several times keeps one history. A step with a sketch goes into it only when
+exactly one placement puts the sketch on the part.
+
+Steps that change bodies of several parts are not carried over. Neither are steps whose sketch
+sits in a component placed more than once, or other kinds of step between components that sit
+differently. The report names a step that is left out this way. This applies to SolidCraft
+designs; other outputs don't take these steps.
 
 ## Feature by feature
 
@@ -924,6 +952,28 @@ When a typed thin extrusion disagrees with its model-history projection, its ref
 names the field (for example, profile/curves, direction, span/extent, boolean, or
 options). The final geometry is kept when that disagreement prevents editable history.
 
+### Emboss and engrave
+
+A Fusion Emboss is written as SolidCraft's Emboss on SolidCraft 0.68 and newer: the sketch
+profile, the depth (a positive depth raises it, a negative one sinks it), and a point on the
+one face it is on. The face is a plane, a whole cylinder wall, or a cylinder patch between two
+arcs and two straight edges, and the sketch plane must touch a cylinder it wraps onto. The
+body is the one that owns the face before the step.
+
+SolidCraft builds such an emboss only with its own name for the face, so the point is picked
+once more on SolidCraft's replay of the history up to the step, and the name it captures is
+written with the emboss. Without a SolidCraft command line to replay with, the emboss is refused.
+
+Which way the source measures its horizontal and vertical distances and its rotation is not
+established. The distances are written along the sketch's x and y only when the source states
+the bodies after the step, so the replay can compare them. A half turn is written; any other
+turn is refused.
+
+Also refused by name: a depth, profile, or face the source doesn't resolve, several faces,
+another kind of surface, a cylinder face with a window or a notch, an imprint, a projected
+profile, a stated projection direction, and any other stored setting. As with every step, an
+emboss that the replay did not compare with the source's bodies is reported as unchecked.
+
 ## Sheet metal
 
 You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file whether a part is sheet metal, and converts it the same way as any other part.
@@ -1295,10 +1345,22 @@ unresolved selections remain named stops. CADIR's current shape termination has 
 or flip fields; face offsets continue to use `to_face`, and sweep reversal follows the
 source's explicit extrude direction.
 
-A `to_face` offset is positive farther along that side's own travel. With `offset_kind:
-distance` the face moves along its normals, as SolidCraft's To Object offset does, so the number is
-written as stated for a planar face, parallel to the sketch or slanted: at cosine c, the travel
-grows by offset / c. A curved face with such an offset is refused by name, and so is an angle.
+An extrude's end can be moved by an offset from its end face. Both kinds of offset are positive
+farther along that side's own travel, whichever way the face looks, so a negative one ends short
+of the face. They differ in what the length is measured along:
+
+| Offset | Flat end face | Curved end face |
+| --- | --- | --- |
+| `distance`: along the face's normals (Fusion) | Written as stated. At a slant, with `cos` between the face's normal and the travel, the end moves `offset / cos` along the travel. | Refused by name unless the source's body proves the result. |
+| `translated`: along the extrude direction (Onshape and FreeCAD) | Written as `offset * cos`, so that the end moves by `offset` along the travel. A face perpendicular to it keeps the number. | Refused by name unless the source's body proves the result. |
+| any other, such as an angle | Refused by name. | Refused by name. |
+
+SolidCraft's To Object offset runs along the face's own normal, which is why only `translated`
+is scaled. A curved end is kept when SolidCraft's result matches the source's stored or finished
+body; without SolidCraft or such a body it stops. A flat end is compared like every rebuilt
+feature: a result that differs is not kept as a complete history, and without a body or
+SolidCraft the report says that the rebuilt history was not checked. An offset from a pinned
+face moves a plane that is parallel to the sketch, where both kinds give the same length.
 
 On SolidCraft 0.52 or newer, planar extrude start and end face selections can use
 circular boundaries or mixed line and circular boundaries. Dutchman evaluates the

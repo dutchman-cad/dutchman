@@ -285,6 +285,48 @@ fn a_thin_extrusion_settles_its_targets_as_a_solid_extrusion_does() {
 }
 
 #[test]
+fn a_thin_ring_sketch_stays_a_whole_sketch_and_no_loop_becomes_a_hole() {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+    };
+    // A 10 mm square around a circle of radius 2 mm, taken as one whole sketch.
+    let (sketch, mut entities) = square_sketch(1, 1);
+    let mut circle = entities[0].clone();
+    circle["id"] = json!("test:design:sketch-entity#1ring");
+    circle["definition"]["value"] =
+        json!({"kind":"circle","value":{"center":{"u":5.0,"v":5.0},"radius":2.0}});
+    entities.push(circle);
+    let wall = json!({"kind":"literal","value":1.0});
+    for thickness in [
+        json!({"kind":"one_side","value":{"side":{"kind":"outside"},"value":wall}}),
+        json!({"kind":"one_side","value":{"side":{"kind":"inside"},"value":wall}}),
+        json!({"kind":"symmetric","value":wall}),
+        json!({"kind":"offsets","value":{"inside":wall,"outside":wall}}),
+    ] {
+        let mut operation = extrude(1, Some(blind(5.0)), new_body());
+        operation["value"]["output"]["body"] = json!({"kind":"thin","thickness":thickness});
+        let ir = design_only(
+            vec![feature(1, "Thin", operation.clone())],
+            vec![(sketch.clone(), entities.clone())],
+            None,
+        );
+        let design = serde_json::to_value(&ir.design).unwrap();
+        let plan = super::super::Plan::new(&design).unwrap();
+        let sketches = super::super::sketch::Sketches::new(&design);
+        let binder = Binder::new(&design);
+        let (row, _) =
+            super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder)
+                .unwrap();
+        // The row names the sketch, not regions: a region would state the circle as a hole.
+        assert_eq!(
+            row["value"]["profile"],
+            json!({"kind":"planar","value":{"kind":"sketch","value":sketch_id(1)}}),
+            "{thickness}"
+        );
+    }
+}
+
+#[test]
 fn independently_stated_pull_is_not_an_implicit_neutral_normal() {
     let mut op = operands("draft");
     op["pull"] =

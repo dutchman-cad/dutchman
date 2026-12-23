@@ -216,7 +216,7 @@ fn generated_names(
 /// A captured import can register final and historical ids under the same body name;
 /// these aliases describe one live SolidCraft body, not two input candidates.
 /// In a state with several bodies, a history slot or the one step that made a body names it.
-fn input_state_body(
+pub(super) fn input_state_body(
     source: &Value,
     selection: &Value,
     ctx: &Context,

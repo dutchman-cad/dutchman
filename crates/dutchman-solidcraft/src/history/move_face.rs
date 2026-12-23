@@ -17,6 +17,19 @@ use super::{face_profile, name, Context};
 
 const TRANSLATE_REFUSAL: &str = "translating faces along a direction is not supported yet; only a move along the face normal is";
 const ROTATE_REFUSAL: &str = "rotating faces is not supported yet";
+const UNNAMED: &str =
+    "its faces' owner body is not one body an earlier feature named; this is not supported yet";
+
+/// The body whose faces move.
+#[derive(Debug, PartialEq, Eq)]
+enum Owner {
+    /// The input state holds no other body.
+    Only,
+    /// One body of several, by its written name.
+    Named(String),
+    /// One body of several that no earlier step names.
+    Unnamed,
+}
 
 pub(super) fn map(
     feature: &Value,
@@ -59,7 +72,7 @@ fn map_motion(
     let owner = if ctx.target_version >= crate::SolidCraftVersion::V0_45_0 {
         owner_body(feature, selection, written, ctx)?
     } else {
-        None
+        Owner::Only
     };
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("carrier_face") => {
@@ -96,22 +109,35 @@ fn map_motion(
     // the pick to its live historical body, never to a body inferred from the point
     // or the feature's final output. Older targets retain their existing encoding.
     let body = if ctx.target_version >= crate::SolidCraftVersion::V0_45_0 {
-        if owner.is_some() || carried {
-            owner
-        } else {
-            // Import and historical source IDs can name the same live written body.
-            // Keep those aliases for identity resolution, but count each body once.
-            let live: BTreeSet<_> = ctx
-                .named_bodies
-                .iter()
-                .map(|(_, name)| name)
-                .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
-                .collect();
-            let mut live = live.into_iter();
-            match (live.next(), live.next()) {
+        match owner {
+            Owner::Named(name) => Some(name),
+            Owner::Only if carried => None,
+            // One body owns the faces, but no earlier step names it: it is the rebuilt body that
+            // has exactly these faces.
+            Owner::Unnamed => {
+                face_profile::carried::queue_owner(
+                    feature,
+                    selection.get("value").unwrap_or(&Value::Null),
+                    UNNAMED,
+                    ctx,
+                )?;
+                None
+            }
+            Owner::Only => {
+                // Import and historical source IDs can name the same live written body.
+                // Keep those aliases for identity resolution, but count each body once.
+                let live: BTreeSet<_> = ctx
+                    .named_bodies
+                    .iter()
+                    .map(|(_, name)| name)
+                    .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+                    .collect();
+                let mut live = live.into_iter();
+                match (live.next(), live.next()) {
             (Some(name), None) => Some(name.clone()),
             _ => return Err("its offset face target is not a unique earlier named body; selecting among several input bodies is not supported yet".to_owned()),
         }
+            }
         }
     } else {
         None
@@ -197,21 +223,22 @@ fn map_motion(
     Ok(Value::Object(out))
 }
 
-/// The written body that owns every selected face, when the input state holds several bodies.
-/// `None` for a state of one body or none. The state's `face_owners` bind each face to one body;
-/// faces of two bodies, an unowned face, or a body that is not one named earlier refuse.
+/// The body that owns every selected face, when the input state holds several bodies. The
+/// state's `face_owners` bind each face to one body; faces of two bodies and an unowned face
+/// refuse. A body that no earlier step names, and that is not the only one left without a name,
+/// is found by its faces on the replay.
 fn owner_body(
     feature: &Value,
     selection: &Value,
     written: &[Value],
     ctx: &Context,
-) -> Result<Option<String>, String> {
+) -> Result<Owner, String> {
     let Some(state) = selection
         .pointer("/value/state")
         .and_then(Value::as_str)
         .and_then(|state| ctx.row("feature_input_topologies", state))
     else {
-        return Ok(None);
+        return Ok(Owner::Only);
     };
     let state = ctx.whole(state);
     let state: &Value = &state;
@@ -221,7 +248,7 @@ fn owner_body(
         .map(Vec::as_slice)
         .unwrap_or_default();
     if held.len() < 2 {
-        return Ok(None);
+        return Ok(Owner::Only);
     }
     let faces = selection
         .pointer("/value/faces")
@@ -248,12 +275,10 @@ fn owner_body(
         owner = Some(body);
     }
     let owner = owner.ok_or("its face selection is empty")?;
-    super::modify::held_body_name(feature, state, held, owner, written, ctx)
-        .map(Some)
-        .ok_or_else(|| {
-            "its faces' owner body is not one body an earlier feature named; this is not supported yet"
-                .to_owned()
-        })
+    Ok(
+        super::modify::held_body_name(feature, state, held, owner, written, ctx)
+            .map_or(Owner::Unnamed, Owner::Named),
+    )
 }
 
 #[cfg(test)]
@@ -332,12 +357,12 @@ mod tests {
         }
         ctx.unnamed_bodies = unnamed;
         let faces = json!({"kind": "historical", "value": {"state": "s", "faces": ["top"]}});
-        owner_body(
-            &json!({"id": "f:offset", "ordinal": 3}),
-            &faces,
-            written,
-            &ctx,
-        )
+        let feature = json!({"id": "f:offset", "ordinal": 3});
+        match owner_body(&feature, &faces, written, &ctx)? {
+            Owner::Named(name) => Ok(Some(name)),
+            Owner::Only => Ok(None),
+            Owner::Unnamed => Err("not one body an earlier feature named".to_owned()),
+        }
     }
 
     const NAMED: [(&str, &str); 2] = [("end-one", "Body 1"), ("end-two", "Body 2")];
@@ -399,6 +424,35 @@ mod tests {
         three["feature_input_topologies"][0]["bodies"] = json!(["one", "two", "spare"]);
         let named = [NAMED[0], NAMED[1], ("end-three", "Body 3")];
         assert!(owner(&three, &named, false).is_err());
+    }
+
+    #[test]
+    fn a_moved_face_takes_the_body_the_step_that_made_it_named() {
+        let state = json!({"id": "before", "input_of": "move", "bodies": ["body:4", "body:6"],
+            "face_owners": [{"face": "face", "body": "body:6"}]});
+        let model = json!({"feature_input_topologies": [state]});
+        let feature = json!({"id": "move", "ordinal": 3});
+        let selection = json!({"kind": "historical",
+            "value": {"state": "before", "faces": ["face"]}});
+        let mut ctx = Context::testing(&model);
+        assert_eq!(
+            owner_body(&feature, &selection, &[], &ctx),
+            Ok(Owner::Unnamed)
+        );
+        let made = |step: &str, body: &str, name: &str| {
+            ((step.to_owned(), body.to_owned()), name.to_owned())
+        };
+        ctx.generated_bodies = vec![made("a", "body:4", "Low"), made("b", "body:6", "High")];
+        assert_eq!(
+            owner_body(&feature, &selection, &[], &ctx),
+            Ok(Owner::Named("High".to_owned()))
+        );
+        // Two steps that list the body leave its name open.
+        ctx.generated_bodies.push(made("c", "body:6", "Other"));
+        assert_eq!(
+            owner_body(&feature, &selection, &[], &ctx),
+            Ok(Owner::Unnamed)
+        );
     }
 
     #[test]

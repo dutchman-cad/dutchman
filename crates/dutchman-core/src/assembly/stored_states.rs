@@ -41,6 +41,11 @@ pub(super) struct Index {
     pub settled: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
+    /// The features with two stored states that only they stand between, so that the difference
+    /// shows everything they change.
+    pub isolated: BTreeSet<String>,
+    /// The final bodies, or the unresolved identity, each body followed to.
+    descendants: BTreeMap<usize, BTreeSet<String>>,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -167,6 +172,8 @@ impl Index {
             evidence: BTreeMap::new(),
             settled: BTreeSet::new(),
             consumed: super::consumed::Consumed::default(),
+            isolated: BTreeSet::new(),
+            descendants: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -459,6 +466,10 @@ impl Index {
                 if state.complete && from_complete && !stored.rests_on_assumed(feature) {
                     self.settled.insert(feature.to_owned());
                 }
+                // A body the reader only assumed on one side shows nothing about the step.
+                if !stored.rests_on_assumed(feature) {
+                    self.isolated.insert(feature.to_owned());
+                }
                 let mut changed = BTreeSet::new();
                 ir_retain::each_identity(&content.delta.records, &mut |id| {
                     changed.extend(self.bodies(id));
@@ -612,6 +623,7 @@ impl Index {
             }
         }
         self.evidence = evidence;
+        self.descendants = descendants;
     }
 
     /// Follows each body down through its regions, shells, faces, loops and coedges, and from
@@ -715,6 +727,15 @@ impl Index {
                 },
             );
         }
+    }
+
+    /// The final bodies, or unresolved identities, of the bodies that reach the record `id`.
+    pub fn holders(&self, id: &str) -> BTreeSet<String> {
+        self.bodies(id)
+            .filter_map(|body| self.descendants.get(&body))
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     fn bodies(&self, id: &str) -> impl Iterator<Item = usize> + '_ {

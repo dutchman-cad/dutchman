@@ -101,7 +101,8 @@ occurrence whose placement no stored path proves stays unplaced and is reported.
 When a joint supplies a missing holder pose from a placed descendant, the descendant keeps
 its world position while the holder is placed. Holders with stored poses keep those poses.
 The reader also retains Combine operations, partial Sweeps, path patterns, face-group edits,
-spheres, Emboss, and mesh conversions in neutral history. Features that still need an operand
+spheres, Emboss, and mesh conversions in neutral history. Emboss and engrave map onto one flat
+or cylindrical face (see [history.md](history.md#emboss-and-engrave)). Features that still need an operand
 or form Dutchman does not map stay blocked, with the final shape preserved.
 Fusion sheet-metal bends drawn on sketch lines, contour flanges, unfold and refold, mixed and
 partial chamfers, mesh removals, combinations and plane cuts, surface untrim settings, and
@@ -513,6 +514,11 @@ including countersunk entries. Fusion measures Extents To to the cylindrical sho
 the conical point extends beyond the selected face. Dutchman resolves that distance
 along the drilling direction and keeps the countersink at the entry. Unresolved,
 offset, tilted, or unproven terminating faces retain a specific history blocker.
+
+Where an extrusion's start or end faces are stored as a selection rule, Dutchman reads the
+result the design states for that rule and proves each face in the model before the extrusion,
+as it does for faces picked one by one. A rule with no stated result, or one that removes faces
+or extends past its picks, keeps the history blocker with that reason.
 A terminating face with arcs, circles, or inner loops in its outline is mapped when SolidCraft's
 replay before the hole contains exactly that face.
 Later features rebuild when the hole maps. A refused hole still stops body-building
@@ -1687,8 +1693,9 @@ left out still report a loss, or stop profile mapping.
 
 Native profile picks can use explicit sketch regions or boundary curves in an earlier sketch.
 Opaque native tokens are never interpreted as geometry. A pick explicitly bound to a sketch
-can also use a complete convex line boundary or disjoint circles: without a point there must
-be exactly one region; a point must lie strictly inside one region and in the sketch plane.
+can also use the regions that the sketch's lines and arcs bound, or disjoint circles: without a
+point there must be exactly one region; a point must lie strictly inside one region and in the
+sketch plane. A sketch of lines alone has to be one closed outline.
 A pick that states only the sketch's own plane counts as one without a point.
 A surface does not use this rule, because such a pick does not say which curves it takes.
 The pick must be read in the feature's input state.
@@ -1827,8 +1834,9 @@ farther along the extrude's own direction and a negative one ends short of the f
 way the face looks. A face whose boundary is known becomes a To Object end with its offset, at
 a slant only on SolidCraft 0.44 and newer. When only the plane of the face is known and it is
 parallel to the sketch, the end becomes a distance, on SolidCraft 0.69 and newer after earlier
-geometry. An offset from a curved face, and an offset that brings the end back to the start or
-behind it, stop the history with a named reason.
+geometry. An offset from a curved face is kept only when SolidCraft's result matches the body
+the source stored or finished with. Otherwise, and when an offset brings the end back to the
+start or behind it, the history stops with a named reason.
 
 Some files give the size of that offset but not the side it runs to. Dutchman then looks at the
 shape Fusion stored right after the extrude. If its only new end plane lies at that distance from

@@ -69,6 +69,7 @@ fn name_step(step: Option<&str>, reason: String) -> String {
         Some("pattern") => "pattern",
         Some("shell") => "shell",
         Some("draft") => "draft",
+        Some("emboss") => "emboss",
         Some("offset") => "offset",
         Some("sheet_metal") => "sheet metal step",
         Some("stored") => "stored body",
@@ -140,7 +141,14 @@ fn project_operation(
             super::helix::curve(payload(operation))
         }
         Some("curve") => Err(curve_refusal(payload(operation))),
-        Some("emboss") => Err("Wrap/emboss is not supported yet: the SolidCraft writer has no matching surface-wrap command".into()),
+        Some("emboss") => super::emboss::project(
+            payload(operation),
+            feature,
+            plan,
+            sketches,
+            binder,
+            &inputs,
+        ),
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),
         Some("loft") => super::loft::project(payload(operation), feature, plan, sketches, binder),
         Some("helical_sweep") => {
@@ -7968,6 +7976,98 @@ mod native_sketch_profile_tests {
         d["sketch_entities"] = json!([circle("circle-a", 0.0), circle("circle-b", 1.0)]);
         assert!(run(&d, &selection(Some([0.5, 0.0, 0.0]))).is_err());
     }
+    fn curves_sketch(curves: &[Value]) -> Value {
+        let mut d = design();
+        d["sketches"][0]["loops"] = json!([]);
+        d["sketch_entities"] = curves
+            .iter()
+            .enumerate()
+            .map(|(k, curve)| {
+                json!({"id":format!("curve-{k}"),"sketch":sketch_id(1),"construction":false,
+                    "definition":{"kind":"free","value":curve}})
+            })
+            .collect();
+        d
+    }
+    fn side(from: [f64; 2], to: [f64; 2]) -> Value {
+        json!({"kind":"line","value":{"start":{"u":from[0],"v":from[1]},
+            "end":{"u":to[0],"v":to[1]}}})
+    }
+    /// A slot 6 wide with straight sides 12 long, and its center line when it is `divided`.
+    fn slot_sketch(divided: bool) -> Value {
+        let round = |u: f64, start: f64| {
+            json!({"kind":"arc","value":{"center":{"u":u,"v":0.0},"radius":3.0,
+                "start":start,"end":start + std::f64::consts::PI}})
+        };
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let mut curves = vec![
+            side([0.0, -3.0], [12.0, -3.0]),
+            round(12.0, -quarter),
+            side([12.0, 3.0], [0.0, 3.0]),
+            round(0.0, quarter),
+        ];
+        if divided {
+            curves.push(side([5.0, -3.0], [5.0, 3.0]));
+        }
+        curves_sketch(&curves)
+    }
+    /// The curves around the one region a pick takes.
+    fn outline(row: &Value) -> Vec<String> {
+        let regions = row["value"]["regions"].as_array().unwrap();
+        assert_eq!(regions.len(), 1, "{row}");
+        let mut names: Vec<String> = regions[0]["outer_boundary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["entity"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_native_pick_takes_the_only_region_of_lines_and_arcs() {
+        for point in [None, Some([6.0, 1.0, 0.0])] {
+            let (row, _) = run(&slot_sketch(false), &selection(point)).unwrap();
+            assert_eq!(outline(&row), ["curve-0", "curve-1", "curve-2", "curve-3"]);
+        }
+        assert!(run(&slot_sketch(false), &selection(Some([6.0, 4.0, 0.0]))).is_err());
+        // An outline with an inner corner is as certain as a convex one.
+        let corners = [
+            [0.0, 0.0],
+            [9.0, 0.0],
+            [9.0, 2.0],
+            [2.0, 2.0],
+            [2.0, 7.0],
+            [0.0, 7.0],
+        ];
+        let sides: Vec<Value> = (0..6)
+            .map(|k| side(corners[k], corners[(k + 1) % 6]))
+            .collect();
+        let bracket = curves_sketch(&sides);
+        let (row, _) = run(&bracket, &selection(None)).unwrap();
+        assert_eq!(outline(&row).len(), 6);
+        assert!(run(&bracket, &selection(Some([1.0, 6.0, 0.0]))).is_ok());
+        assert!(run(&bracket, &selection(Some([6.0, 5.0, 0.0]))).is_err());
+    }
+
+    #[test]
+    fn a_native_pick_among_several_regions_needs_a_point_inside_one() {
+        let divided = slot_sketch(true);
+        assert!(run(&divided, &selection(None))
+            .unwrap_err()
+            .contains("does not identify one proven closed region"));
+        // On the dividing line the point says nothing.
+        assert!(run(&divided, &selection(Some([5.0, 1.0, 0.0]))).is_err());
+        for (u, around) in [
+            (2.0, ["curve-0", "curve-2", "curve-3", "curve-4"]),
+            (11.0, ["curve-0", "curve-1", "curve-2", "curve-4"]),
+        ] {
+            let (row, _) = run(&divided, &selection(Some([u, 1.0, 0.0]))).unwrap();
+            assert_eq!(outline(&row), around);
+        }
+    }
+
     fn spline_sketch(poles: &[[f64; 2]]) -> Value {
         let mut knots = vec![0.0, 0.0];
         knots.extend((0..poles.len() - 1).map(|k| k as f64));

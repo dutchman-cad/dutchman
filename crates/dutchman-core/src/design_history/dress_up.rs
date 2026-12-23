@@ -484,7 +484,7 @@ fn recorded_face(
 }
 
 /// Preserve selection order; reject instances, partial rules and picks at another state.
-fn selection_ids(
+pub(super) fn selection_ids(
     selection: &Value,
     target_kind: &str,
     topology: &Value,

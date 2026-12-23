@@ -183,6 +183,14 @@ impl ModelIr {
         self.doubts = doubts;
     }
 
+    /// `document`, a slice of the same source, with what its reader reported as assumed.
+    #[must_use]
+    pub fn beside(&self, document: CadIr) -> Self {
+        let mut ir = Self::from(document);
+        ir.doubt(Arc::clone(&self.doubts));
+        ir
+    }
+
     /// What [`ModelIr::doubt`] took.
     pub(crate) fn doubts(&self) -> &Arc<Doubts> {
         &self.doubts
