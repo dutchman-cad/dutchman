@@ -549,4 +549,5 @@ original geometry and a named reason. The same applies to an imported solid that
 Sheet-metal rule applications validate thickness, inside bend radius, and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal. Options the applying step keeps unread, or the rule itself, make the sheet step it governs wait for the check against the source. A rule applied in another component is refused.
 
 Assembly placement counts describe source component occurrences; the document container does not add an occurrence.
+An assembly that places nothing we can write keeps the bodies stored in its own file.
 When a referenced part cannot be found, the report names the missing file to add beside the assembly before converting again.
