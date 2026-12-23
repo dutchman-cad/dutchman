@@ -2687,22 +2687,33 @@ pub(super) fn extrude(
     if let Some(span) = operation.get("span") {
         let projected;
         let span = if extent::has_vertex(span) {
-            if operation.get("draft").is_some()
-                || operation.get("origin") != Some(&json!({"kind":"profile_plane"}))
-            {
-                return Err("its limit construction is not supported yet".into());
+            const UNSUPPORTED: &str = "its limit construction is not supported yet";
+            if operation.get("draft").is_some() {
+                return Err(UNSUPPORTED.into());
             }
             let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
-            let (mapped, _) = extent::vertex_span(
-                span,
-                sketches
-                    .origin(sketch)
-                    .ok_or("its profile plane is not resolved")?,
-                sketches
-                    .normal(sketch)
-                    .ok_or("its profile normal is not resolved")?,
-                reversed.ok_or("its direction is not stated")?,
-            )?;
+            let origin = sketches
+                .origin(sketch)
+                .ok_or("its profile plane is not resolved")?;
+            let normal = sketches
+                .normal(sketch)
+                .ok_or("its profile normal is not resolved")?;
+            let against = reversed.ok_or("its direction is not stated")?;
+            let (mapped, _) = match operation.get("origin") {
+                Some(start) if start == &json!({"kind":"profile_plane"}) => {
+                    extent::vertex_span(span, origin, normal, against)?
+                }
+                Some(start) if kind(start) == Some("offset") => {
+                    // The row's start is measured along the sketch normal by now.
+                    let offset = row
+                        .get("start")
+                        .and_then(|start| start.get("offset"))
+                        .and_then(Value::as_f64)
+                        .ok_or(UNSUPPORTED)?;
+                    extent::vertex_span_from_offset(span, origin, normal, offset, against, binder)?
+                }
+                _ => return Err(UNSUPPORTED.into()),
+            };
             projected = mapped;
             row.insert("source_vertex_limit".into(), json!(true));
             &projected

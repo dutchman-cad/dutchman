@@ -2709,11 +2709,17 @@ impl Rows {
                     .and_then(Value::as_bool)
                     == Some(true)
                 {
+                    let offset_start =
+                        operation.pointer("/value/origin").and_then(kind) == Some("offset");
                     report.push_coded(
                         Severity::Degraded,
                         &header.name,
                         "history/point-end-fixed",
-                        "The source extrusion ended at a vertex; it is now a fixed length measured from the profile plane.",
+                        if offset_start {
+                            "The source extrusion ended at a vertex; it is now a fixed length measured from its offset start."
+                        } else {
+                            "The source extrusion ended at a vertex; it is now a fixed length measured from the profile plane."
+                        },
                     );
                 }
                 // A plane made from other geometry has its own note already.

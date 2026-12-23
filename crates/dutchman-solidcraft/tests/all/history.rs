@@ -30349,6 +30349,57 @@ fn design_point_ends_become_fixed_distances() {
     }
 }
 
+// Fails without the change: a point end beside an offset start was refused.
+#[test]
+fn design_point_ends_are_measured_from_an_offset_start() {
+    let _integration_test = crate::parallel_test();
+    let origin = || json!({"kind": "at_origin"});
+    // (reversed, offset along the direction, other end, point height, start, length, second)
+    for (reversed, offset, other, z, start, distance, second) in [
+        (false, 2.0, origin(), 10.0, "2 mm", "8 mm", None),
+        (false, -2.0, origin(), 10.0, "-2 mm", "12 mm", None),
+        (true, 2.0, origin(), -10.0, "-2 mm", "8 mm", None),
+        (
+            false,
+            2.0,
+            design_amount(1.0),
+            10.0,
+            "2 mm",
+            "8 mm",
+            Some("1 mm"),
+        ),
+    ] {
+        let end = json!({"kind": "to_point", "value": {
+            "inputs": [], "after": [], "resolved_in": {},
+            "resolved": {"x": 7.0, "y": -4.0, "z": z}
+        }});
+        let mut operation = design_extrude(1, design_span(other, end), json!({"kind": "new_body"}));
+        operation["value"]["direction"]["reversed"] = json!({"kind": "literal", "value": reversed});
+        operation["value"]["origin"] =
+            json!({"kind": "offset", "value": {"kind": "literal", "value": offset}});
+        let (document, report) = projected(design_cube(
+            vec![design_feature(1, "Block", operation)],
+            &[(1, 1)],
+            None,
+        ));
+        let line = history_line(&report);
+        assert!(line.starts_with("2 of 2 features rebuilt"), "{line}");
+        let extent = &document["features"][1]["extent"];
+        assert_eq!(extent["start_offset"], start, "{extent}");
+        assert_eq!(extent["distance"], distance, "{extent}");
+        assert_eq!(
+            extent.get("distance2").and_then(Value::as_str),
+            second,
+            "{extent}"
+        );
+        assert!(report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("history/point-end-fixed")
+                && loss.subject.contains("Block")
+                && loss.detail.contains("measured from its offset start")
+        }));
+    }
+}
+
 /// One step of each kind with exactly one unread pick, and a value it states besides.
 fn steps_with_an_unread_pick() -> Vec<(&'static str, Value, &'static str, Value)> {
     let lit = |value: f64| json!({"kind": "literal", "value": value});
