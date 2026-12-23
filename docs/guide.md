@@ -386,6 +386,11 @@ Unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
 If no referenced part can be read, the stop message names up to three distinct part files to find.
 
+eDrawings support is new and experimental: compare the result with the original.
+eDrawings parts (`.eprt`) and assemblies (`.easm`) convert as flat-faceted solids, with
+no feature history. An `.easm` holds all its parts, so it needs no other files. See
+[eDrawings](edrawings.md).
+
 Before a history is built, Dutchman checks each extrude's profile region against the
 source. When the design's only geometry-building feature is a blind one-sided extrude whose
 end face survives in the stored model, the area of the region the extrude sweeps must match
@@ -487,6 +492,17 @@ refused with that reason rather than written as an empty design; the conversion 
 other refused one.
 When a solid region becomes an open sheet, a Degraded geometry line counts the
 affected regions. Intended surface bodies are not reported as degraded for being open.
+When SolidCraft states that a body has no faces and gives it no bounding box, or gives it a box
+that is only a point or a line, Dutchman writes its faces as separate open surfaces and opens the
+design again. A flat surface is not such a body. The report names the body and how many of its
+faces show, and the result stays partial: surfaces are not a whole solid. A body that is stated to
+show nothing as surfaces either is left out and named. A body SolidCraft only can't measure is
+never taken away: a solid stays as written and is named, and a surface model is written face by
+face only when that shows more of it. These need SolidCraft to check the design. Without it, only
+a solid or surface body whose written STEP holds no face at all is left out and named. When
+leaving bodies out leaves a design with nothing that has a shape (at most sketches), the file is refused instead of written
+empty. In each case the report or the message says what to do: export STEP from the source
+program and convert that.
 Doctor includes these findings and the assembly's placement counts.
 
 Mirrored assembly placements use a shared mirrored copy of the component's geometry;
@@ -726,6 +742,8 @@ what can be read; **Converts** describes what the output can keep.
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Alibre Design assembly | `.AD_ASM` | Reads geometry | L4 | Placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet |
+| eDrawings part | `.eprt` | Reads geometry | L2 | Flat-faceted solids rebuilt from the display mesh; no exact curved surfaces, no feature history |
+| eDrawings assembly | `.easm` | Reads geometry | L2 | Flat-faceted solids rebuilt from the display mesh, with part placements and names from the one file; no exact curved surfaces, no feature history |
 | Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
