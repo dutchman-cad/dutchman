@@ -3047,13 +3047,55 @@ fn a_sole_result_is_refused_without_one_current_state_of_its_own_step() {
     absent(&history(|_, _| vec![state(1, 1, &geometry)]), 1);
 }
 
+/// A body the state before a step holds was not made by it, and one the source gave to every
+/// state shows nothing of the step.
+#[test]
+fn a_final_body_held_before_or_given_to_every_state_is_not_shown_after_a_step() {
+    const BODY: &str = "synthetic:cube:body#0";
+    let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+    let ir = history(|_, _| vec![state(1, 1, &geometry), state(2, 2, &geometry)]);
+    let index = super::StateIndex::new(&ir);
+    assert!(index.final_bodies_after(&feature_id(1), &[BODY]).is_some());
+    assert!(index.stands_as_final(&feature_id(2), &[BODY]));
+    assert_eq!(index.final_bodies_after(&feature_id(2), &[BODY]), None);
+
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+    for (code, said, shown) in [
+        ("history.state-body-inherited", BODY, false),
+        ("history.state-member-body-inherited", BODY, false),
+        (
+            "history.state-body-inherited",
+            "synthetic:other:body#0",
+            true,
+        ),
+    ] {
+        let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let text = format!("scope {SCOPE}: the states after its timeline items hold the current bodies {said} as the current geometry does, also before the item that makes them: they lie in no model blob with a history, and no timeline item is joined to them.");
+        super::AssumedStates::record(&mut ir, &[loss_of(code, text)]);
+        let index = super::StateIndex::new(&ir);
+        let found = index.final_bodies_after(&feature_id(1), &[BODY]);
+        assert_eq!(found.is_some(), shown, "{code}: {said}");
+    }
+    // Words that no longer read can mean any body.
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let text = format!("scope {SCOPE}: some bodies are inherited.");
+    super::AssumedStates::record(&mut ir, &[loss_of("history.state-body-inherited", text)]);
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(index.final_bodies_after(&feature_id(1), &[BODY]), None);
+}
+
 /// The loss a Fusion decode states, with `message`.
 fn loss(message: String) -> cadmpeg_ir::report::loss::LossNote {
+    loss_of("history.state-body-omitted", message)
+}
+
+fn loss_of(code: &str, message: String) -> cadmpeg_ir::report::loss::LossNote {
     use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
     LossNote::new(
         NamespacedLossKind::new_owned(
             "f3d".to_owned(),
-            "history.state-body-omitted".to_owned(),
+            code.to_owned(),
             LossTaxonomy::GeometryNotTransferred,
         )
         .unwrap(),

@@ -10,7 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_core::text::NonBlankString;
+use cadmpeg_ir::report::loss::LossNote;
 use cadmpeg_ir::CadIr;
+use serde::{Deserialize, Serialize};
 
 use crate::Loss;
 
@@ -404,6 +407,106 @@ impl Assumed {
             Names::NoStates => self.unusable = true,
         }
         true
+    }
+}
+
+/// Where a document keeps its [`AssumedStates`], so that every copy and slice of it does too.
+const ASSUMED: &str = "dutchman.assumed-states";
+
+/// The bodies and steps of which the stored states of one document say nothing, for the readers
+/// that have the document and not the losses of its decode.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AssumedStates {
+    /// The bodies that every state holds as the design ends with them.
+    inherited: Listed,
+    /// The steps whose own state is not known.
+    unread: Listed,
+}
+
+/// The ids some losses name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Listed {
+    ids: BTreeSet<String>,
+    /// One of the losses was not understood, so it can mean any.
+    any: bool,
+}
+
+impl Listed {
+    fn holds(&self, id: &str) -> bool {
+        self.any || self.ids.contains(id)
+    }
+}
+
+impl AssumedStates {
+    /// Keeps on the document what the decode's `losses` say of its states.
+    pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
+        let mut found = Self::default();
+        for note in losses {
+            let code = note.code.to_string();
+            let list = match code.as_str() {
+                "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
+                    &mut found.inherited
+                }
+                "f3d/history.state-unread" => &mut found.unread,
+                _ => continue,
+            };
+            let Some(Reading::Named(forms)) = reading(&code) else {
+                continue;
+            };
+            let said = addressed(&note.message)
+                .1
+                .strip_prefix("scope ")
+                .and_then(|text| text.split_once(": "))
+                .and_then(|(_, text)| forms.iter().find_map(|form| named(form, text)));
+            match said {
+                Some((Names::Bodies | Names::Missing, ids)) => {
+                    list.ids.extend(ids.into_iter().map(str::to_owned));
+                }
+                // The state before a step is meant, not its own.
+                Some(_) => {}
+                None => list.any = true,
+            }
+        }
+        if found == Self::default() {
+            return;
+        }
+        let (Some(source), Some(key), Ok(value)) = (
+            ir.source.as_mut(),
+            NonBlankString::new(ASSUMED),
+            serde_json::to_string(&found),
+        ) else {
+            return;
+        };
+        source.attributes.insert(key, value);
+    }
+
+    /// What is kept on `ir`; nothing for a document whose decode assumed none of this.
+    pub(crate) fn of(ir: &CadIr) -> Self {
+        let Some(value) = ir
+            .source
+            .as_ref()
+            .and_then(|source| source.attributes.get(&NonBlankString::new(ASSUMED)?))
+        else {
+            return Self::default();
+        };
+        let any = || Listed {
+            ids: BTreeSet::new(),
+            any: true,
+        };
+        serde_json::from_str(value).unwrap_or_else(|_| Self {
+            inherited: any(),
+            unread: any(),
+        })
+    }
+
+    /// Whether every state holds `body` as the design ends with it, whatever a step did to it.
+    pub(crate) fn inherits(&self, body: &str) -> bool {
+        self.inherited.holds(body)
+    }
+
+    /// Whether the state after `step` is not known, so that it may have changed any body.
+    pub(crate) fn unread(&self, step: &str) -> bool {
+        self.unread.holds(step)
     }
 }
 

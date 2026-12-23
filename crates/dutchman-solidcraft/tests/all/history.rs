@@ -42802,12 +42802,35 @@ enum SecondCube {
 /// by 2 mm. The one stored state, right after the base feature, holds the first cube before the
 /// move, under other face ids, and says `second` of the other.
 fn base_bodies_with_one_moved_later(selected: [usize; 2], second: SecondCube) -> Model {
+    base_bodies_moved_later(selected, second, &[0], false)
+}
+
+/// [`base_bodies_with_one_moved_later`] with the later move selecting the cubes `moved`. With
+/// `earlier`, a base feature before this one already holds the second cube, and so does the state
+/// stored between the two.
+fn base_bodies_moved_later(
+    selected: [usize; 2],
+    second: SecondCube,
+    moved: &[usize],
+    earlier: bool,
+) -> Model {
     let (mut model, mut wire) = several_stored_base_bodies(2);
     wire["model"]["history_bodies"] = json!([]);
     let ids = [0, 1].map(|at: usize| wire["geometry"]["bodies"][at]["id"].clone());
     wire["model"]["features"][0]["definition"]["value"]["value"]["bodies"]["value"]["bodies"] =
         json!(selected.map(|at| ids[at].clone()));
-    push_move(&mut wire, &ids[..1]);
+    let moved: Vec<Value> = moved.iter().map(|at| ids[*at].clone()).collect();
+    push_move(&mut wire, &moved);
+    if earlier {
+        let features = wire["model"]["features"].as_array_mut().unwrap();
+        let mut first = features[0].clone();
+        features[0]["ordinal"] = json!(1);
+        first["id"] = json!("f3d:model:feature#7");
+        first["name"] = json!("Earlier Base");
+        first["outputs"] = json!([ids[1]]);
+        first["definition"]["value"]["value"]["bodies"]["value"]["bodies"] = json!([ids[1]]);
+        features.insert(0, first);
+    }
     let current = |wire: &Value| {
         let ir = common::legacy::from_str(&wire.to_string()).unwrap();
         serde_json::to_value(&ir).unwrap()
@@ -42852,17 +42875,40 @@ fn base_bodies_with_one_moved_later(selected: [usize; 2], second: SecondCube) ->
     }
     let mut wire = current(&wire);
     let scope = wire["design"]["scopes"][0]["definition"].clone();
-    let mut delta =
-        serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
-    for body in records["bodies"].as_array().unwrap() {
-        delta["owners"][body["id"].as_str().unwrap()] = scope.clone();
+    let state = |id: &str, feature: &str, records: Value| {
+        let mut delta =
+            serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+        for body in records["bodies"].as_array().unwrap() {
+            delta["owners"][body["id"].as_str().unwrap()] = scope.clone();
+        }
+        delta["records"] = records;
+        json!({"id":id, "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":feature}}},
+            "content":{"base":{"kind":"empty"},"delta":delta}})
+    };
+    let mut evaluations = Vec::new();
+    if earlier {
+        let mut only = records.clone();
+        for rows in only.as_object_mut().unwrap().values_mut() {
+            rows.as_array_mut().unwrap().retain(|row| {
+                row["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("synthetic:output1:"))
+            });
+        }
+        evaluations.push(state(
+            "test:design:evaluation#after-a-base",
+            "f3d:model:feature#7",
+            only,
+        ));
     }
-    delta["records"] = records;
-    let of = json!({"kind":"state","value":{"kind":"after",
-        "value":{"kind":"feature","value":"f3d:model:feature#1"}}});
-    wire["design"]["evaluations"] = json!([{"id":"test:design:evaluation#after-base",
-        "scope":scope, "of":of, "status":"current",
-        "content":{"base":{"kind":"empty"},"delta":delta}}]);
+    evaluations.push(state(
+        "test:design:evaluation#after-base",
+        "f3d:model:feature#1",
+        records,
+    ));
+    wire["design"]["evaluations"] = json!(evaluations);
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     model
 }
@@ -42919,6 +42965,94 @@ fn a_base_refuses_an_unchanged_body_its_state_does_not_show_as_final() {
             "{second:?}: {base:?}"
         );
     }
+}
+
+/// The base feature `name` of `model`, which must be refused for its bodies' states.
+fn assert_base_bodies_refused(model: &Model, name: &str, case: &str) {
+    let (_, report) = convert(
+        model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let outcome = report.outcome().unwrap();
+    let base = outcome
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some(name))
+        .unwrap();
+    assert_eq!(
+        base.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{case}: {base:?}"
+    );
+    assert!(
+        base.reason
+            .as_deref()
+            .unwrap()
+            .contains("2 bodies do not all have a unique stored state"),
+        "{case}: {base:?}"
+    );
+}
+
+/// The second cube is stored as the design ends, yet the move works on it: importing it so would
+/// move it twice.
+#[test]
+fn a_base_refuses_an_unchanged_body_that_a_later_step_moves() {
+    let _integration_test = crate::parallel_test();
+    let model = base_bodies_moved_later([0, 1], SecondCube::AsFinal, &[0, 1], false);
+    assert_base_bodies_refused(&model, "Base Feature 1", "moved later");
+}
+
+/// A body the source gives to every state as the design ends with it shows nothing of how the
+/// base feature left it.
+#[test]
+fn a_base_refuses_a_body_the_source_gives_to_every_state() {
+    let _integration_test = crate::parallel_test();
+    let model = base_bodies_with_one_moved_later([0, 1], SecondCube::AsFinal);
+    let ids: Vec<String> = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str().to_owned())
+        .collect();
+    for (given, refused) in [(&ids[1], true), (&ids[0], false)] {
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        if wire["source"].is_null() {
+            wire["source"] =
+                json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+        }
+        let kept = json!({"inherited":{"ids":[given],"any":false},"unread":{"ids":[],"any":false}});
+        wire["source"]["attributes"]["dutchman.assumed-states"] = json!(kept.to_string());
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+            ..model.clone()
+        };
+        if refused {
+            assert_base_bodies_refused(&model, "Base Feature 1", given);
+        } else {
+            assert_import_names_its_cubes(&model, &[0, 1]);
+        }
+    }
+}
+
+/// The second cube is the earlier base feature's. Importing it again would double it.
+#[test]
+fn a_base_refuses_a_body_an_earlier_base_feature_brought_in() {
+    let _integration_test = crate::parallel_test();
+    let model = base_bodies_moved_later([0, 1], SecondCube::AsFinal, &[0], true);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_base_bodies_refused(&model, "Base Feature 1", "held before");
+    let doubled = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|feature| feature["body_names"].as_array())
+        .flatten()
+        .any(|name| name == "Cube 2 (2)");
+    assert!(!doubled, "{report:?}");
 }
 
 #[test]

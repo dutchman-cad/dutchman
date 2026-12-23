@@ -37,6 +37,7 @@ mod qualified;
 pub mod solid;
 
 use chains::Chains;
+pub(crate) use qualified::AssumedStates;
 
 /// Stands in an input topology's body list for the bodies its state leaves out, so that no rule
 /// reads the listed bodies as all of them. No body has this id.
@@ -625,6 +626,7 @@ pub struct StateIndex<'a> {
     resolve_calls: std::cell::Cell<usize>,
     ir: &'a CadIr,
     omitted: OmittedBodies,
+    assumed: AssumedStates,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
     /// The resolved states read last, at most [`KEPT_STATES`] of them and, past
@@ -745,6 +747,7 @@ impl<'a> StateIndex<'a> {
             resolve_calls: std::cell::Cell::new(0),
             ir,
             omitted: OmittedBodies::of(ir),
+            assumed: AssumedStates::of(ir),
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
@@ -1261,11 +1264,19 @@ impl<'a> StateIndex<'a> {
 
     /// The bodies `ids` in the state right after `feature`, in that order, when each of them
     /// [stands there as final](Self::stands_as_final). [`Self::made_by`] leaves such bodies out.
+    /// `None` too when the state before `feature` holds one already, or when the source gave one
+    /// to every state as the design ends with it, which says nothing of how it stood here.
     pub fn final_bodies_after(&self, feature: &str, ids: &[&str]) -> Option<Vec<StateBody>> {
-        if !self.stands_as_final(feature, ids) {
+        if ids.iter().any(|id| self.assumed.inherits(id)) || !self.stands_as_final(feature, ids) {
             return None;
         }
         let place = self.outputs.places.get(feature)?;
+        if self
+            .held_before(place)
+            .is_some_and(|before| ids.iter().any(|id| before.contains(*id)))
+        {
+            return None;
+        }
         let (evaluation, held, _) = bodies(self, place.scope, &place.after)?;
         ids.iter()
             .map(|id| {

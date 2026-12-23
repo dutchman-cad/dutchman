@@ -141,8 +141,9 @@ fn stands_as_final(feature: &Value, ids: &[&str], ctx: &Context) -> bool {
 
 /// Every body of `ids` as the base feature made it, from what the stored states say of each.
 /// The states give no body of its own for one the design ends with unchanged, so a missing one
-/// counts when the state right after the base feature shows it as the design ends. `None` when
-/// any other is missing, or could be one of several.
+/// counts when the state right after the base feature shows it as the design ends, no step before
+/// brought it in, and no later step changes it: that step would work on its own result. `None`
+/// when any other is missing, or could be one of several.
 fn with_final_bodies(
     feature: &Value,
     ids: &[&str],
@@ -158,6 +159,15 @@ fn with_final_bodies(
     let finals = if missing.is_empty() {
         Vec::new()
     } else {
+        let changed = |row: &Value, ids: &[&str]| outputs_any(row, ids) || moves_any(row, ids);
+        if !later_rows(feature, &missing, ctx, changed).is_empty()
+            || ctx
+                .named_bodies
+                .iter()
+                .any(|(known, _)| missing.contains(&known.as_str()))
+        {
+            return None;
+        }
         let id = feature.get("id").and_then(Value::as_str)?;
         ctx.states()?.final_bodies_after(id, &missing)?
     };

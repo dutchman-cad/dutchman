@@ -1389,6 +1389,7 @@ fn decode_native(
     })?;
     let (mut ir, decode_report, fidelity) = decoded.into_parts();
     crate::design_history::omitted::record(&mut ir, &decode_report.losses);
+    crate::design_history::states::AssumedStates::record(&mut ir, &decode_report.losses);
     if let Some(planning) = planning {
         planning.check_features(ir.design.features.len())?;
     }
