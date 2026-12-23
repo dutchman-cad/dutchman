@@ -27953,6 +27953,85 @@ fn a_design_only_extrude_ends_on_a_face_pinned_to_an_earlier_state() {
     }
 }
 
+/// The offset runs along the extrude's own direction, whichever way the pinned face looks.
+#[test]
+fn a_design_only_extrude_keeps_its_offset_from_a_pinned_face_in_both_directions() {
+    let _integration_test = crate::parallel_test();
+    let blind = |length: f64| design_span(json!({"kind": "at_origin"}), design_amount(length));
+    let new_body = || json!({"kind": "new_body"});
+    // The face is at z = 10. Up from z = 0 it is 10 mm away, down from z = 25 it is 15 mm.
+    for (down, to_face) in [(false, 10.0), (true, 15.0)] {
+        for looks in [1.0, -1.0] {
+            for (offset_kind, offset) in
+                [("distance", 2.0), ("distance", -2.0), ("translated", 2.0)]
+            {
+                let pick = json!({"target": {"kind": "native", "value": {}},
+                    "resolved": [{"kind": "face", "value": "synthetic:earlier:face#top"}],
+                    "witness": {"curves": [], "surface": {"kind": "plane",
+                        "origin": {"x": 0.0, "y": 0.0, "z": 10.0},
+                        "normal": {"x": 0.0, "y": 0.0, "z": looks},
+                        "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}});
+                let limit = json!({"kind": "to_geometry", "value": {"target": {
+                    "at": {"kind": "pinned", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": "se:design:feature#1"}}},
+                    "picks": {"kind": "named", "value": [pick]}},
+                    "offset": {"kind": offset_kind,
+                        "value": {"kind": "literal", "value": offset}}}});
+                let origin = json!({"kind": "at_origin"});
+                let mut last = if down {
+                    design_extrude(3, design_span(limit, origin), new_body())
+                } else {
+                    design_extrude(3, design_span(origin, limit), new_body())
+                };
+                if down {
+                    last["value"]["origin"] = json!({"kind": "offset",
+                        "value": {"kind": "literal", "value": 25.0}});
+                }
+                let mut model = design_cube(
+                    vec![
+                        design_feature(1, "Base", design_extrude(1, blind(10.0), new_body())),
+                        design_feature(2, "Between", design_extrude(2, blind(4.0), new_body())),
+                        design_feature(3, "To face", last),
+                    ],
+                    &[(1, 1), (2, 2), (3, 3)],
+                    None,
+                );
+                let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+                let cube = serde_json::to_value(&model.ir.geometry).unwrap();
+                let earlier: Value = serde_json::from_str(
+                    &cube
+                        .to_string()
+                        .replace("synthetic:cube:", "synthetic:earlier:"),
+                )
+                .unwrap();
+                wire["design"]["evaluations"] = json!([{
+                    "id": "se:design:evaluation#1", "scope": "se:design:product-definition#1",
+                    "status": "current",
+                    "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": "se:design:feature#1"}}},
+                    "content": {"base": {"kind": "empty"}, "delta": {"records": earlier,
+                        "removed": [], "names": [], "owners": {}, "members": {},
+                        "instance_bodies": [], "poses": []}}}]);
+                model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+                let (document, report) = projected(model);
+                let line = history_line(&report);
+                assert!(line.starts_with("6 of 6 features rebuilt"), "{line}");
+                let extent = &document["features"][5]["extent"];
+                assert_eq!(
+                    extent["direction"],
+                    if down { "negative" } else { "positive" },
+                    "{extent}"
+                );
+                assert_eq!(
+                    extent["distance"],
+                    format!("{} mm", to_face + offset),
+                    "{extent}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_design_only_extrude_ends_on_a_face_pinned_to_a_later_state() {
     let _integration_test = crate::parallel_test();

@@ -1097,13 +1097,16 @@ pub(super) fn extrude_selected(
             }
         };
         if kind(&face) == Some(PINNED_PLANE) {
+            let mut termination = json!({"kind":"to_plane", "plane":face.get("plane"),
+                "native":"design pinned face plane"});
+            // Both kinds are positive farther along this side's travel, and both move a plane
+            // parallel to the sketch alike. The writer refuses every other plane.
             if offset != 0.0 {
-                return Err("its offset from a pinned face is not supported yet".into());
+                if let Some(fields) = termination.as_object_mut() {
+                    fields.insert("offset".into(), json!(offset));
+                }
             }
-            return Ok(
-                json!({"termination":{"kind":"to_plane", "plane":face.get("plane"),
-                "native":"design pinned face plane"}}),
-            );
+            return Ok(json!({"termination":termination}));
         }
         if body.get("offset").is_none() && !extend {
             Ok(json!({"termination":{"kind":"to_shape","target":face}}))
@@ -2170,7 +2173,7 @@ mod pinned_plane_tests {
     }
 
     #[test]
-    fn a_pinned_plane_ends_the_extrude_and_takes_no_offset() {
+    fn a_pinned_plane_ends_the_extrude_and_keeps_its_offset() {
         let design = json!({});
         let binder = Binder::new(&design);
         let plan = plan("later", &[("a", Ok(plane_at(7.0)))]);
@@ -2189,11 +2192,43 @@ mod pinned_plane_tests {
             assert_eq!(row["side"]["termination"]["kind"], "to_plane");
             assert_eq!(row["side"]["termination"]["plane"]["origin"]["z"], 7.0);
         }
-        limit["value"]["offset"] =
-            json!({"kind":"translated","value":{"kind":"literal","value":2.0}});
+        for offset_kind in ["distance", "translated"] {
+            for amount in [2.0, -2.0, 0.0] {
+                limit["value"]["offset"] =
+                    json!({"kind":offset_kind,"value":{"kind":"literal","value":amount}});
+                for (start, end, reversed) in [(&origin, &limit, false), (&limit, &origin, true)] {
+                    let span = json!({"kind":"between","start":start,"end":end});
+                    let (row, against) =
+                        extrude_selected(&span, &binder, |v| faces(Some(v), "f", &plan)).unwrap();
+                    assert_eq!(against, reversed);
+                    let termination = &row["side"]["termination"];
+                    assert_eq!(termination["kind"], "to_plane");
+                    // The plane stays the face's own; the offset is along the side's travel.
+                    assert_eq!(termination["plane"]["origin"]["z"], 7.0);
+                    assert_eq!(
+                        termination.get("offset").and_then(Value::as_f64),
+                        (amount != 0.0).then_some(amount)
+                    );
+                }
+            }
+        }
+        limit["value"]["offset"] = json!({"kind":"angle","value":{"kind":"literal","value":2.0}});
         let span = json!({"kind":"between","start":origin,"end":limit});
         let reason = extrude_selected(&span, &binder, |v| faces(Some(v), "f", &plan)).unwrap_err();
-        assert!(reason.contains("offset from a pinned face"), "{reason}");
+        assert!(reason.contains("(\"angle\")"), "{reason}");
+    }
+
+    #[test]
+    fn an_offset_from_an_unproven_pinned_face_keeps_the_reason_of_the_plane() {
+        let design = json!({});
+        let plan = plan("later", &[]);
+        let limit = json!({"kind":"to_geometry","value":{
+            "target":selection(vec![pick(Some("gone"), None)]),
+            "offset":{"kind":"distance","value":{"kind":"literal","value":2.0}}}});
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":limit});
+        let reason = extrude_selected(&span, &Binder::new(&design), |v| faces(Some(v), "f", &plan))
+            .unwrap_err();
+        assert!(reason.contains("records no plane"), "{reason}");
     }
 }
 

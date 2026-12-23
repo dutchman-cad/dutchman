@@ -1429,11 +1429,15 @@ the pick records and the face in the stored state at that position must be there
 must agree. The extrude starts or ends on that fixed plane, and the report says for that
 feature that it does not follow the later step.
 
+An end can also lie at an offset from the pinned face. Its plane has to be proven as above; a
+positive offset then ends farther along the extrude's own direction and a negative one short
+of the plane, whichever way the face looks.
+
 The history still stops, with its reason, when the pin is to the extrude itself, or to a
 feature of another component or timeline, when neither plane is there (for a later step, when
 either one is missing), when the two or several picked faces do not lie on one plane, for a
-face that is not planar, on a moved body, or in a component occurrence, for an offset from the
-face, and for a plane that is not parallel to the sketch.
+face that is not planar, on a moved body, or in a component occurrence, for a start at an offset
+from the face, and for a plane that is not parallel to the sketch.
 
 Design-history sketch projection preserves unique entity references when an assembly
 member qualifier is omitted. Stored stream paths remain part of the identity, and
