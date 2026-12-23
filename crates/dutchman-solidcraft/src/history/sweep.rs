@@ -94,6 +94,12 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         let selection = definition.get("path").ok_or("it has no path")?;
         let (inputs, points) = super::blend::historical(feature, selection, ctx)?;
+        if inputs.iter().any(super::blend::Input::is_curve) {
+            return Err(
+                "sweep paths along elliptical or spline input edges are not supported yet"
+                    .to_owned(),
+            );
+        }
         super::blend::connected(&inputs)?;
         if let Some((sketch, path)) = super::edge_path::sketch(feature, selection, &inputs, ctx)? {
             let path = path.into_iter().map(Value::from).collect();
