@@ -169,8 +169,11 @@ This projection currently retains dimensions only at unit scale. Axis constraint
 require an axis-preserving placement (horizontal/vertical line constraints also
 support quarter turns). Other constraint placements retain the final geometry with
 a named reason rather than dropping the constraint. Missing rotation, scale or
-insertion data is not assumed to be an identity placement. Non-uniform placement
-cannot currently be stated by the design-layer block instance schema.
+insertion data is not assumed to be an identity placement. A stated whole placement
+is used as it is, and needs no separate rotation, scale or insertion point. A mirrored or unevenly
+scaled block, statements of one placement that disagree, a curve the sketch shows somewhere other
+than where the placement puts it, and a moved block held to the sketch's origin or axes are not
+supported yet; the report names which. A block definition on its own draws nothing.
 
 A pattern can arrive with decoded directions and instance counts but no seed operands
 (the features or bodies to repeat). In that case, "it patterns nothing" means the CADIR
