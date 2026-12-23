@@ -106,6 +106,20 @@ class MainSignalTests(unittest.TestCase):
         self.assertEqual(self.workflow_needs("ci-result") - self.workflow_needs("main-ci-signal"),
                          {"pin-corpus", "release-build"})
 
+    def test_a_wrong_skip_is_reported_and_a_failed_job_is_named_alone(self):
+        for clippy, named in (("skipped", "ci-result"), ("failure", "clippy")):
+            sent = []
+            def api(path, payload=None, paginate=False):
+                if payload is not None:
+                    sent.append(payload)
+                return [] if paginate else {}
+            signal.update({"test": {"result": "success"}, "clippy": {"result": clippy},
+                           "ci-result": {"result": "failure"}},
+                          "owner/repo", "abc", "100", request=api)
+            self.assertIn(f"Failing checks: {named}", sent[0]["body"])
+            self.assertNotIn(f"{named}, ", sent[0]["body"])
+            self.assertNotIn(f", {named}", sent[0]["body"])
+
     def test_a_failed_plugin_build_is_reported_and_a_skipped_one_is_not(self):
         for result, reported in (("failure", True), ("cancelled", True), ("skipped", False)):
             calls = []

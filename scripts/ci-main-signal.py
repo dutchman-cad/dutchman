@@ -74,6 +74,8 @@ def update(results, repo, sha, run_id, request=api):
                     and not (job in SKIPPABLE and value["result"] == "skipped")
                     and not (job == "test-arm" and value["result"] in ("failure", "cancelled")
                              and results["test-arm-again"]["result"] == "success"))
+    # ci-result is red whenever a job is. By itself it means that a job was skipped that had to run.
+    failed = [job for job in failed if job != "ci-result"] or failed
     pages = request(f"repos/{repo}/issues?state=all&per_page=100", paginate=True)
     matches = [issue for page in pages for issue in page
                if "pull_request" not in issue and MARKER in (issue.get("body") or "")]
