@@ -645,6 +645,12 @@ timeline is in the file, but cadmpeg could not decode it, followed by what it co
 
 ## Trimmed and unresolved profile regions
 
+Profile fragments with stated ends use those ends to trim their analytic carrier,
+including across a closed curve's seam. Dutchman checks that both ends lie on the
+carrier and preserves a stated traversal direction. Without ends, the sketch
+arrangement must still prove the fragment numbering. Coincident ends remain
+unsupported because they do not distinguish an empty span from a complete turn.
+
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
 face present only in the final shape does not prove an entry face for the hole.
@@ -1168,6 +1174,10 @@ faces) arrives as an unresolved Thread. The history stops there with "threads wh
 construction is unresolved are not supported yet", now followed by what is missing: the
 source does not say whether the thread is cosmetic or modeled, so Dutchman cannot map it.
 The fix is in the decoder, which has to recognize that thread's record layout.
+
+Where the file doesn't settle which component owns a body, cadmpeg lists the body in a part of
+its own, placed at the origin. Its features keep the sketches of the component they belong to
+where that component has them, since the stored body is in the same coordinates.
 
 Unreadable local and xref positions, including local stored-frame fallbacks and
 positions assumed to be the identity, count
