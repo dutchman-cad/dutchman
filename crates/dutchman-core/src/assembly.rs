@@ -1199,6 +1199,7 @@ fn local_components_in_document(
     mut document: Value,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
     source_occurrence_order(&mut document);
+    poses::drop_superseded(&mut document);
     let displayed = poses::select(model, &mut document, positions, report)?;
     // Keep the identities of bodies covered by explicit placement refusals.
     // The final body audit must not report those same omissions a second time.
@@ -11183,6 +11184,47 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(first.placements[0].transform[0][3], 0.0);
+        }
+    }
+
+    #[test]
+    fn a_pose_from_before_a_component_moved_places_nothing() {
+        use crate::PartPositions;
+        for arena in ["design_component_occurrences", "xref_references"] {
+            for (superseded, expected) in [(false, 10.0), (true, 0.0)] {
+                let model = with_components(true);
+                let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+                let id = if arena == "xref_references" {
+                    "f3d:xref:reference#1"
+                } else {
+                    "f3d:Design/BulkStream.dat:design-component-occurrence#11"
+                };
+                wire["model"]["occurrences"][0]["native_ref"] = json!(id);
+                let mut pose = json!({"transform": at([1.0, 0.0, 0.0], 0.0)});
+                if superseded {
+                    pose["superseded"] = json!(true);
+                }
+                wire["native"]["f3d"][arena] = json!([
+                    {"id": id, "relative_path": "same.f3d", "transform": at([0.0, 0.0, 0.0], 0.0),
+                     "current_pose": pose}
+                ]);
+                let model = Model {
+                    ir: crate::test_products::read(&wire),
+                    ..model
+                };
+                for mode in [PartPositions::Smart, PartPositions::LastShown] {
+                    let assembly = local_assembly_with_positions(&model, mode)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(
+                        assembly.placements[0].transform[0][3], expected,
+                        "{arena} {mode}"
+                    );
+                }
+                // Nor does it hold the component where joints would place it.
+                poses::drop_superseded(&mut wire);
+                assert_eq!(source_posed(&wire).is_empty(), superseded);
+            }
         }
     }
 
