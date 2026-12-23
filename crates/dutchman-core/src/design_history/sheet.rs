@@ -587,6 +587,7 @@ fn operation(
                 "profile":profile,"thickness":binder.number(data.get("thickness").ok_or("its attached-plate thickness is missing")?)?,
                 "side":side,"attachment":attachment}}))
         }
+        Some("bend") if data.get("line").is_some() => Err(fold_refusal(data)),
         Some("bend") | Some("attached_bend") => {
             super::ops::refuse_stated(
                 data,
@@ -917,6 +918,49 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let mut row = Value::Object(row);
     rule(data, &mut row, plan, binder)?;
     Ok(json!({"kind":"sheet_metal_edge_flange","value":row}))
+}
+
+// A CADIR `bend` with a line folds a flat sheet along it. It is not an attached bend: it
+// names no plate. SolidCraft's `sheet.fold` takes all of these, so say which ones the source
+// leaves out instead of choosing a fold for it.
+fn fold_refusal(data: &Value) -> String {
+    let stated = |pointer: &str| data.pointer(pointer).is_some_and(|value| !value.is_null());
+    let mut missing = Vec::new();
+    if data
+        .pointer("/line/picks/value")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty)
+    {
+        missing.push("which sketch line or edge it folds along");
+    }
+    // A rolled bend states the flat length it takes up in place of its angle.
+    if !stated("/angle") && !stated("/flat_length") {
+        missing.push("its angle");
+    }
+    // A radius the bend leaves out is the governing rule's.
+    if !stated("/radius") && !stated("/rule/bend_radius/value") {
+        missing.push("its radius");
+    }
+    if stated("/radius") && !stated("/radius_side") {
+        missing.push("which side of the sheet its radius is measured on");
+    }
+    for (pointer, what) in [
+        ("/zone", "where the bend lies against the line"),
+        ("/line_face", "which face of the sheet holds the line"),
+        ("/fixed_side", "which side of the line stays put"),
+    ] {
+        if !stated(pointer) {
+            missing.push(what);
+        }
+    }
+    if missing.is_empty() {
+        "a fold of a sheet along a line is not supported yet".to_owned()
+    } else {
+        format!(
+            "a fold of a sheet along a line is not supported yet, and the source does not state {}",
+            missing.join(", ")
+        )
+    }
 }
 
 // This variant proves geometry and topology unchanged. The bend is provenance,

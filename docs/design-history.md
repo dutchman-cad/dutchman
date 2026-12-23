@@ -246,6 +246,10 @@ and `transition_radius` fields and retain both in the projected transition.
 Repeated resolved body picks keep a plain-language refusal even when typed
 selection validation rejects the repeated identities first.
 
+A sheet-metal bend along a line (a fold) is not supported yet. Its refusal names what the source
+leaves out of the line, angle, radius, place of the bend against the line, face that holds the line,
+and side that stays.
+
 Some sources keep only the final body and store no evaluation for a design. Their picked edge
 ids belong to that final body, so a fillet or chamfer finds each edge on the body SolidCraft
 rebuilds just before the blend, by the line or circle the pick's witness states. Exactly one
