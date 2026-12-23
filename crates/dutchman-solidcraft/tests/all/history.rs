@@ -8376,7 +8376,18 @@ fn solidcraft_replays_both_lobes_of_a_self_intersecting_profile() {
 /// Four lines through `corners` in this order, extruded 10 mm, followed by `steps`. `joined`:
 /// named as cadmpeg's SolidWorks reader names lines it joined itself, in stored order.
 fn outline_history(corners: &[[f64; 2]], joined: bool, steps: &[Value]) -> Model {
-    let mut model = cube_with_history(10.0, first_profile(), None);
+    outline_of(first_profile(), corners, joined, steps)
+}
+
+/// A joined or drawn outline whose extrude takes the whole sketch, as cadmpeg's SolidWorks
+/// reader states it: the pick names none of the outline's lines.
+fn whole_outline(corners: &[[f64; 2]], joined: bool) -> Model {
+    let profile = json!({"kind": "sketch", "value": SKETCH});
+    outline_of(profile, corners, joined, &[])
+}
+
+fn outline_of(profile: Value, corners: &[[f64; 2]], joined: bool, steps: &[Value]) -> Model {
+    let mut model = cube_with_history(10.0, profile, None);
     let mut wire = unshared_value(&model.ir).unwrap();
     let m = &mut wire["model"];
     m["sketch_constraints"] = json!([]);
@@ -8498,17 +8509,14 @@ fn a_rectangle_its_relations_state_gets_its_corners_back_in_order() {
     }});
     for corners in [OUT_OF_ORDER, ALSO_OUT_OF_ORDER] {
         for (tilt, stated) in [(false, true), (false, false), (true, true), (true, false)] {
-            let model = changed(
-                held_by(outline_history(&corners, true, &[]), &[5, 4, 5, 4]),
-                |m| {
-                    if tilt {
-                        m["sketches"][0]["placement"] = tilted.clone();
-                    }
-                    if !stated {
-                        m["sketches"][0]["profiles"] = json!([]);
-                    }
-                },
-            );
+            let model = changed(held_by(whole_outline(&corners, true), &[5, 4, 5, 4]), |m| {
+                if tilt {
+                    m["sketches"][0]["placement"] = tilted.clone();
+                }
+                if !stated {
+                    m["sketches"][0]["profiles"] = json!([]);
+                }
+            });
             let (document, report) = convert(
                 &model,
                 &SolidCraftWriter::new().verification(Verification::Off),
@@ -8538,7 +8546,7 @@ fn a_rectangle_already_in_order_is_left_as_it_is() {
     let relations = &[5, 4, 5, 4];
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     let (document, report) = convert(
-        &held_by(outline_history(&RECTANGLE, true, &[]), relations),
+        &held_by(whole_outline(&RECTANGLE, true), relations),
         &writer,
     );
     assert!(!report
@@ -8546,7 +8554,7 @@ fn a_rectangle_already_in_order_is_left_as_it_is() {
         .iter()
         .any(|loss| loss.detail.contains(PUT_BACK)));
     let (plain, _) = convert(
-        &held_by(outline_history(&RECTANGLE, false, &[]), relations),
+        &held_by(whole_outline(&RECTANGLE, false), relations),
         &writer,
     );
     assert_eq!(written_ends(&document), written_ends(&plain));
@@ -8556,7 +8564,7 @@ fn a_rectangle_already_in_order_is_left_as_it_is() {
 fn solidcraft_proves_the_rectangle_its_relations_state_against_the_original() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
-    let model = held_by(outline_history(&OUT_OF_ORDER, true, &[]), &[5, 4, 5, 4]);
+    let model = held_by(whole_outline(&OUT_OF_ORDER, true), &[5, 4, 5, 4]);
     let volume: f64 = volumes(&cli, &written(&model).0).iter().sum();
     assert!((volume - 1000.0).abs() < 1e-6, "{volume}");
     let (document, report) = convert(&model, &replaying(&cli));
@@ -8610,7 +8618,7 @@ fn the_sides_of_a_rejoined_rectangle_keep_their_names_and_nothing_may_name_a_dia
     };
     let (drawn, _) = convert(&outline_history(&IN_ORDER, false, &[]), &writer);
     for key in 1..=4 {
-        let model = held_by(outline_history(&OUT_OF_ORDER, true, &[]), RELATIONS);
+        let model = held_by(whole_outline(&OUT_OF_ORDER, true), RELATIONS);
         let (document, report) = convert(&dimensioned(model, key), &writer);
         let line = history_line(&report);
         if key % 2 == 1 {
@@ -8632,7 +8640,7 @@ fn a_relation_against_a_diagonals_new_direction_keeps_the_outline_refused() {
     // 0 and 2 say vertical, rows 1 and 3 horizontal.
     for (row, fits) in [(0, true), (1, false)] {
         let model = changed(
-            held_by(outline_history(&OUT_OF_ORDER, true, &[]), RELATIONS),
+            held_by(whole_outline(&OUT_OF_ORDER, true), RELATIONS),
             |m| {
                 m["sketch_constraints"][row]["definition"]["entities"] =
                     json!(["sldprt:model:sketch-entity#compact:9:1:1"]);
@@ -8655,9 +8663,8 @@ fn a_relation_against_a_diagonals_new_direction_keeps_the_outline_refused() {
 #[test]
 fn a_crossed_outline_that_is_not_stated_as_one_rectangle_stops() {
     let _integration_test = crate::parallel_test();
-    let crossed = |corners: &[[f64; 2]], relations: &[u32]| {
-        held_by(outline_history(corners, true, &[]), relations)
-    };
+    let crossed =
+        |corners: &[[f64; 2]], relations: &[u32]| held_by(whole_outline(corners, true), relations);
     let uneven = [[0.0, 0.0], [10.0, 10.0], [0.0, 10.0], [12.0, 0.0]];
     let slanted = [[0.0, 0.0], [7.0, 11.0], [-4.0, 8.0], [11.0, 3.0]];
     let construction = changed(crossed(&OUT_OF_ORDER, &[5, 4, 5, 4]), |m| {
