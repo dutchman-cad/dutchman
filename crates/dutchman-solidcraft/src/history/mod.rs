@@ -7021,7 +7021,9 @@ fn is_sheet_metal(feature: &Value) -> bool {
         Some("native") => operation(feature).get("kind").and_then(Value::as_str),
         kind => kind,
     };
-    name.is_some_and(|name| name.starts_with("sheet_metal"))
+    // An unread step's kind can start with its format, as in `sldprt:sheet_metal_bend`.
+    name.and_then(|name| name.rsplit(':').next())
+        .is_some_and(|name| name.starts_with("sheet_metal"))
 }
 
 /// The CADIR operation name of a feature (`extrude`, `fillet`, …).
