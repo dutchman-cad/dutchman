@@ -30,6 +30,9 @@ pub(super) struct Index {
     /// The primitives whose stated frame is proven to be in the coordinates of the one body
     /// they made.
     pub framed: BTreeSet<String>,
+    /// What the body an extrude changed says of where the extrude's sketch lies, for an extrude
+    /// of another component than the one that holds the body.
+    pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -108,6 +111,7 @@ impl Index {
             ids: HashMap::new(),
             feature_bodies: BTreeMap::new(),
             framed: BTreeSet::new(),
+            evidence: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -297,7 +301,7 @@ impl Index {
                     );
             }
         }
-        for history in histories {
+        for history in &histories {
             let ranks: BTreeMap<&str, usize> = history
                 .members
                 .iter()
@@ -399,6 +403,72 @@ impl Index {
                 self.framed.insert(id.to_owned());
             }
         }
+        let mut homes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for part in &ir.model.product_definitions {
+            for body in &part.bodies {
+                homes
+                    .entry(body.as_str())
+                    .or_default()
+                    .insert(part.id.as_str());
+            }
+        }
+        let timelines: BTreeMap<&str, &str> = histories
+            .iter()
+            .flat_map(|history| {
+                history
+                    .members
+                    .iter()
+                    .map(|id| (id.as_str(), history.definition.as_str()))
+            })
+            .collect();
+        let mut evidence = BTreeMap::new();
+        for feature in &ir.design.features {
+            let id = feature.id.as_str();
+            if !matches!(
+                feature.definition.operation,
+                cadmpeg_ir::design::feature::FeatureOperation::Extrude(_)
+            ) {
+                continue;
+            }
+            let Some(changed) = self
+                .feature_bodies
+                .get(id)
+                .filter(|changed| changed.len() == 1)
+            else {
+                continue;
+            };
+            let owner = feature
+                .component
+                .as_ref()
+                .map(|id| id.as_str())
+                .or_else(|| timelines.get(id).copied());
+            let home = |body: &String| {
+                homes
+                    .get(body.as_str())
+                    .is_some_and(|parts| owner.is_some_and(|owner| parts.contains(owner)))
+            };
+            if changed.iter().any(home) {
+                continue;
+            }
+            let Some(records) = stored.records_after(id) else {
+                continue;
+            };
+            let mut held = records.bodies.iter().filter(|body| {
+                self.ids
+                    .get(body.id.as_str())
+                    .and_then(|number| descendants.get(number))
+                    .is_some_and(|targets| targets == changed)
+            });
+            let (Some(body), None) = (held.next(), held.next()) else {
+                continue;
+            };
+            if let Some(found) =
+                super::profile_frame::Evidence::of(feature, &ir.design, body.id.as_str(), &records)
+            {
+                evidence.insert(id.to_owned(), found);
+            }
+        }
+        self.evidence = evidence;
     }
 
     /// Follows each body down through its regions, shells, faces, loops and coedges, and from

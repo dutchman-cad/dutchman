@@ -1100,6 +1100,13 @@ impl<'a> StateIndex<'a> {
         Some((body, self.records(&evaluation)?))
     }
 
+    /// The records of the state right after `feature`. `None` when no state says.
+    pub fn records_after(&self, feature: &str) -> Option<Rc<Topology>> {
+        let place = self.outputs.places.get(feature)?;
+        let (evaluation, _, _) = bodies(self, place.scope, &place.after)?;
+        self.records(&evaluation)
+    }
+
     /// The bodies only a captured result of `feature`'s own tool holds: its complete result, as
     /// the producer stated it, rather than the state of the model where a later feature's input
     /// was sampled.
