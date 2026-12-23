@@ -48,7 +48,17 @@ pub(super) fn project(
             } else {
                 // Splitting input faces only partitions them, so a selection the mapper
                 // cannot use is handed on: the mapper leaves the step out with its reason.
-                let targets = if label == "split_face" {
+                let targets = if label == "split_face"
+                    && row.get("kept").is_some_and(|kept| !kept.is_null())
+                    && row.get("targets").is_some_and(|targets| {
+                        targets.pointer("/picks/kind").and_then(Value::as_str) == Some("unread")
+                            && targets.get("at") == Some(&json!({"kind":"input"}))
+                    })
+                {
+                    // The source names the faces by its own index only. The writer can read them
+                    // from the stored result, as long as no later step changed it.
+                    json!({"kind":"unread","value":{"last":last_body_step(feature, plan)}})
+                } else if label == "split_face" {
                     historical(row.get("targets"), feature, plan)
                         .unwrap_or_else(|_| json!({"kind":"unresolved"}))
                 } else if row.get("kept").is_none_or(Value::is_null)
@@ -1660,12 +1670,12 @@ fn normalize_inventor_options(operation: &Value) -> Result<Value, String> {
                 .filter(|_| {
                     kept.pointer("/value/side/kind").and_then(Value::as_str) == Some("literal")
                 })
-                .ok_or(refusal)?;
+                .ok_or_else(|| kept_refusal(kept))?;
             if side == flag {
                 return Err("its Inventor split Boolean contradicts the stated kept side".into());
             }
         }
-        _ => return Err(refusal.into()),
+        _ => return Err(kept_refusal(kept)),
     }
     if let Some(options) = result
         .pointer_mut("/value/native_options")
@@ -1815,7 +1825,11 @@ fn normalize(operation: &Value) -> Result<Value, String> {
                 .then_some("native")
         })
         .ok_or("its split target kind is missing")?;
+    // Inventor states a split of faces by the form of its pieces, not by its targets.
+    let faces = json!({"kind":"all","value":{"form":"faces"}});
+    let cuts_faces = inventor && mode.get("kept") == Some(&faces);
     let label = match (target_kind, pieces) {
+        ("native", None) if cuts_faces => "split_face",
         ("native", Some(pieces)) => pieces,
         ("body", None | Some("split_body")) | ("native", None) => "split_body",
         ("feature_result", None) if inventor => "split_body",
@@ -1829,11 +1843,20 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         let side = [false, true].into_iter().any(|flag| {
             kept == &json!({"kind":"side","value":{"side":{"kind":"literal","value":flag}}})
         });
-        if label != "split_body" || !(all || side) {
-            return Err("its split kept pieces or piece form are not supported yet".into());
+        let taken = match label {
+            "split_body" => all || side,
+            _ => cuts_faces,
+        };
+        if !taken {
+            return Err(kept_refusal(kept));
         }
     }
     let tools = mode.get("tools").ok_or("its splitting tools are missing")?;
+    if cuts_faces && kind(tools) != Some("plane") {
+        return Err(
+            "splitting faces by a tool other than a work plane is not supported yet".into(),
+        );
+    }
     if inventor && kind(tools) == Some("plane") {
         let mut construction = tools.clone();
         if let Some(fields) = construction.as_object_mut() {
@@ -1865,10 +1888,12 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         let mut row = json!({"targets":targets,"tool":{"kind":"plane","value":{"plane":id}},"kept":mode.get("kept")});
         if label == "split_face" {
             if let Some(fields) = row.as_object_mut() {
+                // A plane has no end, so it always cuts as an extended tool does.
                 fields.insert(
                     "method".into(),
-                    json!({"kind":"surface_intersection","extend":false}),
+                    json!({"kind":"surface_intersection","extend":true}),
                 );
+                fields.insert("pieces".into(), json!("all"));
             }
         }
         return Ok(json!({"kind":label,"value":row}));
@@ -2000,6 +2025,54 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         }
     }
     Ok(json!({"kind":label,"value":mapped}))
+}
+
+/// Why a split that keeps `kept` stops, by the form it states.
+fn kept_refusal(kept: &Value) -> String {
+    match (kind(kept), text(payload(kept), "form")) {
+        (Some("side"), _) => {
+            let side = kept.pointer("/value/side").and_then(kind);
+            if side == Some("literal") {
+                "keeping one side of split faces is not supported yet"
+            } else {
+                "the side its split keeps is not a fixed value, which is not supported yet"
+            }
+        }
+        (Some("pieces"), _) => {
+            "its split keeps or removes picked pieces, which is not supported yet"
+        }
+        (Some("all"), Some("faces")) => {
+            "its split divides faces, but its target is not a face; that is not supported yet"
+        }
+        (Some("all"), Some("regions")) => {
+            "its split keeps the pieces as regions of one body, which is not supported yet"
+        }
+        (Some("all"), Some("bodies")) => {
+            "its split makes bodies, but its target is a face; that is not supported yet"
+        }
+        _ => "its split kept pieces or piece form are not supported yet",
+    }
+    .to_owned()
+}
+
+/// Whether no later step of the same part can have changed a body after `feature`. A step whose
+/// kind or suppression is not known counts as one that can.
+fn last_body_step(feature: &str, plan: &Plan) -> bool {
+    let Some(position) = plan.positions.get(feature) else {
+        return false;
+    };
+    let mut later = plan
+        .positions
+        .iter()
+        .filter(|(id, at)| *at > position && plan.owners.get(*id) == plan.owners.get(feature));
+    later.all(|(id, _)| {
+        plan.features.get(id).is_some_and(|row| {
+            matches!(
+                row.pointer("/definition/operation").and_then(kind),
+                Some("sketch" | "datum")
+            ) || matches!(super::suppressed(row), Ok(Some(true)))
+        })
+    })
 }
 
 /// Why a body split by `tool` with "Extend Splitting Tool" on stops.

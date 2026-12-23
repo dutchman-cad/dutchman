@@ -1085,6 +1085,8 @@ pub(super) fn split_face(
         Some("historical_partial") => {
             return Err("some split input faces are not resolved yet".to_owned())
         }
+        // Found below, once the plane that cut it is known.
+        Some("unread") => Vec::new(),
         found => return Err(super::unsupported_selection("split input face", found)),
     };
     // A split the source states with its pieces stopped the history before; every other one keeps
@@ -1126,6 +1128,17 @@ pub(super) fn split_face(
         // The extension of a surface body is not a plane that is proven by its stored faces.
         Some("body") => return Err("splitting input faces by a surface body with \"Extend Splitting Tool\" on is not supported yet, only by one datum plane, flat faces, or sketch curves".to_owned()),
         _ => return Err("splitting input faces by tools other than one datum plane, flat faces, or sketch curves is not supported yet".to_owned()),
+    };
+    let points = if selection.get("kind").and_then(Value::as_str) == Some("unread") {
+        if tool_kind != Some("plane") {
+            return Err(METHOD.to_owned());
+        }
+        if selection.pointer("/value/last").and_then(Value::as_bool) != Some(true) {
+            return Err("the source names its split faces only by an index, and a later step can have changed the stored shape that shows them; that is not supported yet".to_owned());
+        }
+        vec![super::face_profile::divided::point(origin, normal, ctx)?]
+    } else {
+        points
     };
     let plane = plane(origin, normal)?;
     let sketch = by_sketch.map(|found| match found.copy {
