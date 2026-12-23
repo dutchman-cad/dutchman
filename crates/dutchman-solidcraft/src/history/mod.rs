@@ -1722,6 +1722,17 @@ impl<'a> Context<'a> {
         ));
     }
 
+    /// How far, in millimeters, the source allows an end it stores of an edge to lie from its
+    /// curve, up to what the edge proof takes.
+    fn stored_slack(&self) -> f64 {
+        self.source
+            .map(|source| source.ir.tolerances.linear)
+            .filter(|linear| linear.is_finite() && *linear > 0.0)
+            .map_or(0.0, |linear| {
+                linear.min(crate::tolerances::EDGE_STORED_END_MM)
+            })
+    }
+
     fn states(&self) -> Option<&dutchman_core::design_history::states::StateIndex<'a>> {
         self.states.as_deref()
     }
