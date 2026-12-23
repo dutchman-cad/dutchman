@@ -9,6 +9,7 @@ use super::json::{kind, literal, payload, text, vector, xyz};
 use super::ops::{refuse_stated, stated};
 use super::{sketch::Sketches, Plan};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 
 type Projection = Result<(Value, Vec<String>), String>;
 type V = [f64; 3];
@@ -73,6 +74,7 @@ pub(super) fn project(
     }
     refuse_stated(mode, &["kind", "targets", "tools", "method", "kept"], &[])?;
     let state = input_state(feature, plan)?;
+    let state = state.as_deref();
     if cuts_faces(mode, state) {
         if consumed {
             return Err("splitting faces by a surface it uses up is not supported yet".into());
@@ -184,8 +186,12 @@ fn kept(value: Option<&Value>, form: &str) -> Result<Option<bool>, String> {
     }
 }
 
-/// The stored shape just before the split, when the source has exactly one.
-pub(super) fn input_state<'a>(feature: &str, plan: &'a Plan) -> Result<Option<&'a Value>, String> {
+/// The stored shape just before a step, with every list in place, when the source has exactly
+/// one.
+pub(super) fn input_state<'a>(
+    feature: &str,
+    plan: &'a Plan,
+) -> Result<Option<Cow<'a, Value>>, String> {
     let mut states = plan
         .input_topologies
         .iter()
@@ -194,7 +200,7 @@ pub(super) fn input_state<'a>(feature: &str, plan: &'a Plan) -> Result<Option<&'
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
-    Ok(state)
+    Ok(state.map(|state| plan.whole(state)))
 }
 
 /// The one pick of a selection in the state before the split.

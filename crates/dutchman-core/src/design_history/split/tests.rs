@@ -392,3 +392,20 @@ fn a_split_into_bodies_says_so_or_says_nothing() {
     let regions = json!({"kind": "all", "value": {"form": "regions"}});
     assert!(run(&split(datum_tool(), regions)).is_err());
 }
+
+#[test]
+fn a_flat_face_is_found_in_a_state_that_shares_its_lists() {
+    let operation = split(
+        json!({"kind": "geometry", "tools": picks(open(), "TOP"),
+            "extend": {"kind": "extended"}}),
+        all(),
+    );
+    let (row, _) = run_with(&operation, &design(), |plan| {
+        for state in &mut plan.input_topologies {
+            plan.parts.share(state);
+        }
+    })
+    .unwrap();
+    // The face lies at z = 4.
+    assert_eq!(row["value"]["tool"]["value"]["origin"]["z"], 4.0);
+}

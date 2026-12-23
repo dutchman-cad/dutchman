@@ -254,7 +254,8 @@ impl Placer<'_> {
                 return self.datum_plane(target, id, row).map(Some);
             }
         }
-        let Some(state) = input_state(self.feature, self.plan)? else {
+        let state = input_state(self.feature, self.plan)?;
+        let Some(state) = state.as_deref() else {
             return Ok(None);
         };
         let Some(face) = held(pick, state, "face") else {
@@ -334,7 +335,8 @@ impl Placer<'_> {
         let Some(native) = pick.get("native").filter(|name| !name.is_null()) else {
             return Ok(false);
         };
-        let Some(state) = input_state(self.feature, self.plan)? else {
+        let state = input_state(self.feature, self.plan)?;
+        let Some(state) = state.as_deref() else {
             return Ok(false);
         };
         let mut named = state
