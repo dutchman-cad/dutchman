@@ -202,4 +202,7 @@ fn a_variable_formula_gives_the_volume_freecad_gives() {
     let found = volumes(&cli, &saved);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!((found[0] - 3801.034_037_197_618).abs() < 0.01, "{found:?}");
+    // FreeCAD at Base 220: `Count` is 5.5, rounded to 6.
+    let found = volumes(&cli, &with_param(&saved, "Base", "220"));
+    assert!((found[0] - 5326.725_509_270_473).abs() < 0.01, "{found:?}");
 }

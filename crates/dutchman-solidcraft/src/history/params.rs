@@ -149,7 +149,7 @@ pub(crate) fn map(
         reference_words(value, &mut feature_names);
     }
     let units = settle(&ordered, &renamed, &references, &mut expressions);
-    freecad::check(&ordered, &renamed, &references, &units, &mut expressions);
+    let unchecked = freecad::check(&ordered, &renamed, &references, &units, &mut expressions);
     let mut out = Vec::with_capacity(ordered.len());
     let mut written = BTreeMap::new();
     for ((parameter, name), expression) in ordered.iter().zip(&renamed).zip(expressions) {
@@ -221,6 +221,16 @@ pub(crate) fn map(
                 "was left out: its value is outside the range SolidCraft stores",
             );
             continue;
+        }
+        if unchecked.contains(name) {
+            report.push(
+                Severity::Info,
+                format!("parameter {name}"),
+                format!(
+                    "expression `{}` was written without a check: the file states no value for it",
+                    parameter.expression
+                ),
+            );
         }
         written.insert(parameter.id.as_str().to_owned(), name.clone());
         let mut row = json!({"name": name, "expr": expr,
@@ -1693,8 +1703,53 @@ mod map_tests {
         assert!(rows.contains(&row("Few", "round(n / 24)")), "{rows:?}");
         // Whole as saved, and not after every edit of `n`.
         assert!(rows.contains(&row("Many", "round(n / 20)")), "{rows:?}");
-        assert!(rows.contains(&row("All", "n")), "{rows:?}");
+        // A cell is no whole number: 60 now, and maybe 3.5 after an edit.
+        assert!(rows.contains(&row("All", "round(n)")), "{rows:?}");
         assert_eq!(note(&report, "Few"), "");
+    }
+
+    #[test]
+    fn a_freecad_name_of_a_whole_number_is_not_rounded_again() {
+        let count = |key: u32, name: &str, expression: &str| {
+            let mut row = design_parameter(key, Some(name), expression, Amount::None, Some(2));
+            row["kind"] = json!({"kind": "integer"});
+            row["value"] = json!({"kind": "integer", "value": 3});
+            row.as_object_mut().unwrap().remove("unit");
+            row
+        };
+        let (rows, _) = mapped(vec![
+            cell(1, "w", "3", Amount::Real(3.0)),
+            count(2, "First", "3"),
+            count(3, "Second", "Pad.First"),
+        ]);
+        assert!(rows.contains(&row("Second", "First")), "{rows:?}");
+    }
+
+    /// FreeCAD puts `Sheet.Width / 7`, a length, into a whole-number or a plain property.
+    /// SolidCraft refuses the feature that reads a length as its count.
+    #[test]
+    fn a_freecad_plain_number_set_from_a_length_keeps_its_number() {
+        let mut count =
+            design_parameter(2, Some("Count"), "Sheet.Width / 7", Amount::None, Some(2));
+        count["kind"] = json!({"kind": "integer"});
+        count["value"] = json!({"kind": "integer", "value": 9});
+        count.as_object_mut().unwrap().remove("unit");
+        let (rows, report) = mapped(vec![
+            cell(1, "Width", "60 mm", Amount::Length(60.0)),
+            count,
+            design_parameter(
+                3,
+                Some("Ratio"),
+                "Sheet.Width / 2",
+                Amount::Real(30.0),
+                Some(2),
+            ),
+        ]);
+        for (name, value) in [("Count", "9"), ("Ratio", "30")] {
+            assert!(rows.contains(&row(name, value)), "{rows:?}");
+            let note = note(&report, name);
+            assert!(note.contains("another unit"), "{name}: {note}");
+        }
     }
 
     #[test]
@@ -1719,6 +1774,11 @@ mod map_tests {
             ],
             "{report:?}"
         );
+        assert!(
+            note(&report, "Ratio").contains("without a check"),
+            "{report:?}"
+        );
+        assert_eq!(note(&report, "Width"), "");
     }
 
     #[test]

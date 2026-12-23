@@ -21545,7 +21545,7 @@ fn every_size_a_freecad_spreadsheet_drives_is_written_as_its_expression() {
     assert_eq!(drives(&feature("Plate")["extent"]["distance"]), "Thick");
     assert_eq!(drives(&feature("Drilled")["diameter"]), "Bore");
     assert_eq!(drives(&feature("Drilled")["depth"]), "Drill");
-    assert_eq!(drives(&feature("Row")["pattern"]["count1"]), "Count");
+    assert_eq!(drives(&feature("Row")["pattern"]["count1"]), "round(Count)");
     assert_eq!(drives(&feature("Row")["pattern"]["spacing1"]), "Pitch");
     let dimensions = |name: &str| -> Vec<String> {
         feature(name)["sketch"]["constraints"]
@@ -21589,6 +21589,7 @@ fn a_changed_spreadsheet_parameter_gives_the_size_freecad_gives() {
     let Some(cli) = solidcraft() else { return };
     let target = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
     if !dutchman_solidcraft::VersionGate::DrivenSizes.supported(target) {
+        eprintln!("skipped: holes and patterns follow parameters from SolidCraft 0.60");
         return;
     }
     let (model, _) = spreadsheet_plate();
@@ -21608,6 +21609,8 @@ fn a_changed_spreadsheet_parameter_gives_the_size_freecad_gives() {
         ("Thick", "0.75 in", 44_333.143_923_072_785),
         ("Bore", "8 mm", 28_972.035_526_276_904),
         ("Count", "4", 29_349.026_644_707_67),
+        // FreeCAD rounds the count to 4, and divides the row by the cell as it is.
+        ("Count", "3.5", 29_380.001_465_508_783),
         ("Drill", "5 mm", 30_055.884_991_765_386),
     ] {
         let edited = with_param(&bytes, name, value);

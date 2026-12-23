@@ -107,6 +107,18 @@ pub(super) fn infer_unit(
     }
 }
 
+/// The powers of length and angle SolidCraft gives the result of `expression`. `None` when
+/// they are not known.
+pub(super) fn dimension(
+    expression: &str,
+    names: &BTreeSet<String>,
+    units: &BTreeMap<String, String>,
+) -> Option<(f64, f64)> {
+    parse(expression, names, units, &BTreeMap::new())
+        .ok()?
+        .dimension
+}
+
 /// The value SolidCraft gives `expression` in millimeters and degrees, with the parameters
 /// worth `values` in the same units. `None` when a value it needs is not known, or the result
 /// is not finite.

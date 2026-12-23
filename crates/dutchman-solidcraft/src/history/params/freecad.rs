@@ -3,14 +3,15 @@
 //! The two languages look alike and differ in places that change a value without an error:
 //! `log` is the natural logarithm in FreeCAD and the logarithm to base 10 in SolidCraft, and
 //! `2^3^2` is 64 in one and 512 in the other. [`translate`] rewrites what has an exact
-//! equivalent and refuses the rest. [`check`] then compares the value of every expression with
-//! the one the document stores, so a difference we do not know of keeps the stored number.
+//! equivalent and refuses the rest. [`check`] then holds every written expression to one rule:
+//! it has the unit of its property, the value the document stores, and FreeCAD's value after an
+//! edit too, or the stored number is written instead.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::source_params::{DesignParameter, ParameterValue};
 
-use super::expression::evaluate;
+use super::expression::{dimension, evaluate};
 use super::{follows_number, words, UNITS};
 
 /// Whether a parameter comes from a FreeCAD document.
@@ -171,18 +172,20 @@ fn powers(expression: &str) -> String {
     out
 }
 
-/// Whether FreeCAD's rounding to a whole number can leave `expression` as it is: a number, or
-/// one name.
-fn bare(expression: &str) -> bool {
+/// Whether `expression` is a whole number after every edit too: a number, or the name of a
+/// whole-number parameter. FreeCAD rounds anything else it puts in a whole-number property.
+fn stays_whole(expression: &str, parameters: &[&DesignParameter], names: &[String]) -> bool {
     let text = expression.trim();
-    text.strip_prefix('-')
-        .unwrap_or(text)
-        .chars()
-        .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    let text = text.strip_prefix('-').unwrap_or(text);
+    text.parse::<f64>().is_ok()
+        || parameters.iter().zip(names).any(|(parameter, name)| {
+            name == text && matches!(parameter.value, Some(ParameterValue::Integer(_)))
+        })
 }
 
-/// Keep the stored value of each FreeCAD parameter whose expression gives another one in
-/// SolidCraft, or none.
+/// Keep the stored value of each FreeCAD parameter whose expression gives another value or
+/// unit in SolidCraft, or none. Returns the names of those written with no stored value to
+/// compare with.
 ///
 /// `expressions` are those [`super::settle`] left, so none depends on itself.
 pub(super) fn check(
@@ -191,9 +194,10 @@ pub(super) fn check(
     references: &[BTreeSet<String>],
     units: &BTreeMap<String, String>,
     expressions: &mut [Result<String, String>],
-) {
+) -> BTreeSet<String> {
+    let mut unchecked = BTreeSet::new();
     if !parameters.iter().any(|parameter| is(parameter)) {
-        return;
+        return unchecked;
     }
     let known: BTreeSet<String> = names.iter().cloned().collect();
     let positions: BTreeMap<&str, usize> = parameters
@@ -237,14 +241,29 @@ pub(super) fn check(
         let stored = parameter.value.as_ref().and_then(amount);
         // FreeCAD rounds what it puts in a whole-number property.
         let whole = matches!(parameter.value, Some(ParameterValue::Integer(_))) && is(parameter);
-        if let Some(text) = expression.as_mut().ok().filter(|text| whole && !bare(text)) {
+        if let Some(text) = expression
+            .as_mut()
+            .ok()
+            .filter(|text| whole && !stays_whole(text, parameters, names))
+        {
             *text = format!("round({text})");
         }
         let given = expression
             .as_ref()
             .ok()
             .and_then(|text| evaluate(text, &known, units, &values));
-        if expression.is_ok() && is(parameter) {
+        let other_unit = is(parameter)
+            && expression.as_ref().is_ok_and(|text| {
+                parameter.value.as_ref().is_some_and(|value| {
+                    let found = dimension(text, &known, units);
+                    // A plain result is read in the property's unit.
+                    found != of(value) && found != Some((0.0, 0.0))
+                })
+            });
+        if other_unit {
+            *expression =
+                Err("SolidCraft gives its result another unit than the property has".to_owned());
+        } else if expression.is_ok() && is(parameter) {
             match (stored, given) {
                 (Some(stored), Some(given)) if near(stored, given) => {}
                 (Some(_), Some(given)) => {
@@ -253,7 +272,9 @@ pub(super) fn check(
                         super::super::helpers::clean(given)
                     ));
                 }
-                (None, Some(_)) => {}
+                (None, Some(_)) => {
+                    unchecked.insert(name.clone());
+                }
                 (_, None) => {
                     *expression =
                         Err("SolidCraft gives no value for it that we can check".to_owned());
@@ -268,6 +289,17 @@ pub(super) fn check(
                 ready.push(*user);
             }
         }
+    }
+    unchecked
+}
+
+/// The powers of length and angle of a numeric value.
+fn of(value: &ParameterValue) -> Option<(f64, f64)> {
+    match value {
+        ParameterValue::Length(_) => Some((1.0, 0.0)),
+        ParameterValue::Angle(_) => Some((0.0, 1.0)),
+        ParameterValue::Real(_) | ParameterValue::Integer(_) => Some((0.0, 0.0)),
+        ParameterValue::Boolean(_) | ParameterValue::String(_) => None,
     }
 }
 
