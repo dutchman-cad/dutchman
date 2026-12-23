@@ -182,6 +182,15 @@ class ReleaseCompareTests(unittest.TestCase):
                 self.assertEqual(verdict, COMPARE.OK)
                 self.assertIn('CPU not judged: no run could be counted', notes)
 
+    def test_a_stopped_run_beside_a_finished_one_is_said_to_be_left_out(self):
+        run = {'cpu': 1, 'peak_mb': 100, 'solidcraft_cpu': 0, 'exit': 0, 'wrote': True,
+               'mode': None, 'rebuilt': None, 'memory_stop': None, 'free_gb': 21.0}
+        stopped = dict(run, exit=2, wrote=False, memory_stop={'held': 20.0, 'free': 1.0})
+        verdict, notes = COMPARE.judge([run], [stopped, run], 1.2, 5, 200)
+        self.assertEqual(verdict, COMPARE.OK)
+        self.assertIn('new stopped for lack of memory: held 20.0 GB + free 1.0 GB = 21.0 GB; '
+                      'not compared, only the finished runs of this program are', notes)
+
     def test_every_memory_message_is_read(self):
         for message, held, free in (
             (low_memory(20, 1)['error']['message'], 20.0, 1.0),

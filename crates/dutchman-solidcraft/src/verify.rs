@@ -1700,7 +1700,10 @@ fn compare_measurements(
                 Some(consequence),
             )
         });
+        let started = Instant::now();
+        // A time limit is said in our own words: the error's can name a file.
         evaluate(cli, timeout, name, design)
+            .map_err(|why| crate::evaluator::in_own_words(why, started.elapsed()))
     };
     // A failed source import must not prevent us from finding failed history features.
     let expected = evaluate(timeout, "original", original);

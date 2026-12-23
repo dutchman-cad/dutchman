@@ -717,13 +717,13 @@ pub(crate) const OUT_OF_TIME: &str = "verification/out-of-time";
 /// How [`ran_out`] starts.
 const RAN_OUT: &str = "SolidCraft ran out of time after ";
 
+/// How [`ran_out`] ends.
+const RAN_OUT_END: &str = " s; on a faster or less busy computer it may convert";
+
 /// What a step or check says when its time limit ran out after `time`: nothing was shown about
 /// the design, neither that it is right nor that it is wrong or not supported.
 pub(crate) fn ran_out(time: Duration) -> String {
-    format!(
-        "{RAN_OUT}{:.0} s; on a faster or less busy computer it may convert",
-        time.as_secs_f64()
-    )
+    format!("{RAN_OUT}{:.0}{RAN_OUT_END}", time.as_secs_f64())
 }
 
 /// Whether `why`, from this program or from a host's evaluator, says that a time limit ran out.
@@ -740,21 +740,26 @@ pub(crate) fn out_of_time(why: &str) -> bool {
     .any(|said| text.contains(said))
 }
 
-/// `why`, led by [`ran_out`] when a host says in words of its own that its time ran out.
+/// `why`, or only [`ran_out`] when it says in other words that a time limit ran out: those
+/// words can name a file.
 pub(crate) fn in_own_words(why: String, time: Duration) -> String {
-    if out_of_time(&why) && !why.contains(RAN_OUT) {
-        format!("{} ({why})", ran_out(time))
-    } else {
+    let ours = why
+        .strip_prefix(RAN_OUT)
+        .and_then(|rest| rest.strip_suffix(RAN_OUT_END))
+        .is_some_and(|seconds| seconds.bytes().all(|byte| byte.is_ascii_digit()));
+    if ours || !out_of_time(&why) {
         why
+    } else {
+        ran_out(time)
     }
 }
 
 /// As [`in_own_words`], where `time` is that of a whole check with several starts.
 pub(crate) fn whole_check(why: String, time: Duration) -> String {
-    if why.starts_with(RAN_OUT) {
+    if out_of_time(&why) {
         ran_out(time)
     } else {
-        in_own_words(why, time)
+        why
     }
 }
 
@@ -968,13 +973,13 @@ mod deadline_tests {
     }
 
     #[test]
-    fn a_host_s_own_words_for_its_time_limit_are_led_by_ours() {
+    fn a_host_s_own_words_for_its_time_limit_are_replaced_by_ours() {
         let time = Duration::from_secs(90);
-        assert_eq!(
-            in_own_words("Engine timed out".to_owned(), time),
-            "SolidCraft ran out of time after 90 s; on a faster or less busy computer it may \
-             convert (Engine timed out)"
-        );
+        let said = "cannot read /made-up/folder/a.sc: timed out";
+        assert_eq!(in_own_words(said.to_owned(), time), ran_out(time));
+        assert_eq!(whole_check(said.to_owned(), time), ran_out(time));
+        let led = format!("{} (/made-up/folder/a.sc)", ran_out(time));
+        assert_eq!(in_own_words(led, time), ran_out(time));
         // Said once, and never of anything else.
         assert_eq!(in_own_words(ran_out(time), Duration::ZERO), ran_out(time));
         let memory = "the computer was running low on memory";

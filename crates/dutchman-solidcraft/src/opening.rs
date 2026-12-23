@@ -78,7 +78,8 @@ impl SolidCraftWriter {
                 }
             };
             if let Some(why) = result.get("evaluation_failed").and_then(Value::as_str) {
-                unavailable(report, why);
+                let why = crate::evaluator::in_own_words(why.to_owned(), started.elapsed());
+                unavailable(report, &why);
                 return Ok(bytes);
             }
             let mut unnamed = None;
@@ -633,6 +634,40 @@ mod tests {
             bytes
         );
         assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn an_opening_check_out_of_time_does_not_repeat_the_host_s_words() {
+        let said = "cannot read /made-up/folder/a.sc: timed out";
+        for answer in [Err(said.to_owned()), Ok(json!({"evaluation_failed": said}))] {
+            let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(Said(answer)));
+            let bytes = crate::container::Container::empty()
+                .finish(&json!({"features": []}))
+                .unwrap();
+            let mut report = Report::default();
+            writer.check_opening(bytes, &mut report, None).unwrap();
+            let details: Vec<_> = report.losses().iter().map(|loss| &loss.detail).collect();
+            assert!(
+                details
+                    .iter()
+                    .any(|detail| detail.contains("ran out of time"))
+                    && !details.iter().any(|detail| detail.contains("made-up")),
+                "{details:?}"
+            );
+        }
+    }
+
+    /// Gives every design the same answer.
+    #[derive(Debug)]
+    struct Said(Result<Value, String>);
+
+    impl crate::SolidCraftEvaluator for Said {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            self.0.clone()
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("not used".to_owned())
+        }
     }
 
     #[derive(Debug)]

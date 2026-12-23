@@ -229,8 +229,12 @@ def judge(old, new, limit, cpu_slack, memory_slack):
     """The verdict on the runs of two programs, and the sentences that explain it."""
     old_done = [run for run in old if not run['memory_stop']]
     new_done = [run for run in new if not run['memory_stop']]
-    notes = [f'{which} {text}' for which, runs in (('old', old), ('new', new))
-             for text in dict.fromkeys(describe_stop(run) for run in runs if run['memory_stop'])]
+    notes = []
+    for which, runs in (('old', old), ('new', new)):
+        finished = any(not run['memory_stop'] for run in runs)
+        for text in dict.fromkeys(describe_stop(run) for run in runs if run['memory_stop']):
+            apart = '; not compared, only the finished runs of this program are' if finished else ''
+            notes.append(f'{which} {text}{apart}')
     if old_done and new_done:
         old, new = old_done, new_done
     else:
