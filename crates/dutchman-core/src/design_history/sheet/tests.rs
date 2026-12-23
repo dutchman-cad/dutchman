@@ -442,7 +442,7 @@ fn a_fold_the_row_cannot_hold_is_refused_by_name() {
     ] {
         let mut data = complete_fold();
         data[key] = value;
-        let why = run(sheet("bend", data)).unwrap_err();
+        let why = run(with_factor(sheet("bend", data))).unwrap_err();
         assert!(why.contains(reason), "{key}: {why}");
     }
     let mut data = complete_fold();
@@ -451,7 +451,7 @@ fn a_fold_the_row_cannot_hold_is_refused_by_name() {
         .as_array_mut()
         .unwrap()
         .push(pick);
-    assert!(run(sheet("bend", data))
+    assert!(run(with_factor(sheet("bend", data)))
         .unwrap_err()
         .contains("more than one line"));
 }
