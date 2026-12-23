@@ -625,11 +625,13 @@ options). The final geometry is kept when that disagreement prevents editable hi
 You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file whether a part is sheet metal, and converts it the same way as any other part.
 
 Sheet-metal history includes base flanges (not of symmetric thickness) and full-edge flanges
-on an unchanged rectangular base sheet. An edge flange needs its own CADIR input topology
+on a rectangular base sheet. Several flange steps can follow each other: each can use a free side
+of the sheet, or the free end of an earlier right-angle flange. A corner break becomes a fillet or
+an equal-distance chamfer of the sheet's corner. An edge flange needs its own CADIR input topology
 with edge midpoint, tangent, and end vertices; each midpoint must identify exactly one edge
 of the rebuilt base sheet. Fixed outer-face heights, angles between zero and 180 degrees,
 inside/outside bend placement, and positive bend radii map. Inner-face heights, partial widths,
-object-ended heights, adjacent/tangent bend placement, and picks on already modified sheets
+object-ended heights, adjacent/tangent bend placement, and flanges after a cut or another shape change
 keep the geometry and report the reason. Final-body edges alone never select a flange.
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
