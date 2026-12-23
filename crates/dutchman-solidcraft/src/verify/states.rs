@@ -335,7 +335,10 @@ fn diagonal((low, high): Corners) -> f64 {
 /// both sides say its face count. A filled hole can be too small a volume to see. A count the
 /// source gives only as a range proves nothing: the missing face can be the hole's.
 pub(crate) fn proves_holes(stored: &StoredStep, replayed: &[Replayed]) -> bool {
-    stored.bodies.iter().all(|body| body.faces.is_some_and(|(joined, stored)| joined == stored))
+    stored
+        .bodies
+        .iter()
+        .all(|body| body.faces.is_some_and(|(joined, stored)| joined == stored))
         && replayed.iter().all(|body| body.faces.is_some())
         && compare(stored, replayed) == Agreement::Matches { shape: true }
 }
