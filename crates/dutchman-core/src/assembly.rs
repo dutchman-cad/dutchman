@@ -9654,6 +9654,76 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_that_names_its_bodies_is_not_shared_with_a_body_between_two_steps() {
+        use crate::design_history::tests as design;
+        let passing = "synthetic:fixture:body#passing";
+        let copy = "synthetic:copy:body#copy";
+        let last = json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(2)}});
+        // The last step works on Block's body with `op`. The one stored state, before it, also
+        // holds the body `beside`. Returns the part and the other bodies the step changes.
+        let changed = |op: &str, named: bool, beside: &str| {
+            let mut whole = Value::Null;
+            let part = root_timeline_part_stating(false, false, true, false, None, |wire| {
+                let mut records =
+                    wire["design"]["evaluations"][1]["content"]["delta"]["records"].take();
+                let mut row = records["bodies"][0].take();
+                let body = row["id"].clone();
+                row["id"] = json!(beside);
+                let evaluations = wire["design"]["evaluations"].as_array_mut().unwrap();
+                evaluations.truncate(1);
+                let content = &mut evaluations[0]["content"];
+                content["base"] = json!({"kind":"current","value":last});
+                content["delta"]["removed"] = json!([{"kind":"body","value":body}]);
+                content["delta"]["records"]["bodies"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(row);
+                wire["design"]["scopes"][0]["current"] =
+                    json!([{"at":last,"bodies":[body],"poses":[],"status":"current"}]);
+                let mut pick = json!({"target":{"kind":"native","value":{}},
+                    "native":{"codec":"f3d","value":{"kind":"integers","value":[7]}}});
+                if named {
+                    pick["resolved"] = json!([{"kind":"body","value":body}]);
+                }
+                let step = wire["design"]["features"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|row| row["id"] == design::feature_id(2))
+                    .unwrap();
+                step["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+                    "kind":"apply","op":{"kind":op},
+                    "targets":{"kind":"selected","at":{"kind":"input"},
+                        "picks":{"kind":"named","value":[pick]}}});
+                whole = wire.clone();
+            });
+            let index = stored_states::Index::new(&crate::test_products::read(&whole)).unwrap();
+            let mut bodies = index.feature_bodies[&design::feature_id(2)].clone();
+            let body = whole["design"]["scopes"][0]["current"][0]["bodies"][0]
+                .as_str()
+                .unwrap();
+            assert!(bodies.remove(body), "{bodies:?}");
+            (part, bodies.into_iter().collect::<Vec<_>>())
+        };
+        for op in ["cut", "intersect"] {
+            let (part, others) = changed(op, true, passing);
+            assert!(others.is_empty(), "{op}: {others:?}");
+            let id = design::feature_id(2);
+            assert!(feature_ids(&part).contains(&id), "{op}");
+            assert_eq!(refusal(&part, &id), None, "{op}");
+        }
+        // A body the finished design holds in another part was changed with it. A join can use
+        // the other body up, and an unread pick can name it.
+        for (op, named, beside) in [
+            ("cut", true, copy),
+            ("join", true, passing),
+            ("cut", false, passing),
+        ] {
+            assert_eq!(changed(op, named, beside).1, [beside], "{op} {named}");
+        }
+    }
+
+    #[test]
     fn root_timeline_steps_follow_stored_body_identity_at_the_same_place() {
         use crate::design_history::tests as design;
         let part = root_timeline_part(false, false, true, false);

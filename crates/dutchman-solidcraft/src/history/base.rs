@@ -615,6 +615,9 @@ fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
     // Producer evidence, including ambiguity, takes precedence over any fallback.
     let made = states.made_by(id);
     if made.is_empty() {
+        if let Some(stood) = states.stood_elsewhere(id, ids) {
+            return stood.into_iter().map(Stored::Proven).collect();
+        }
         return ids
             .iter()
             .map(|body| {

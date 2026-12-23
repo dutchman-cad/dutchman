@@ -13058,13 +13058,21 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
 /// `based_cube_changed_later` with a stored state right after the base feature: the cube as the
 /// design ends, or with one point elsewhere.
 fn based_cube_with_a_state_after(as_final: bool) -> Model {
+    based_cube_with_records_after(|records| {
+        if !as_final {
+            records["points"][0]["position"] = records["points"][1]["position"].clone();
+        }
+    })
+}
+
+/// `based_cube_changed_later` with a stored state right after the base feature: the cube as the
+/// design ends, changed by `change`.
+fn based_cube_with_records_after(change: impl FnOnce(&mut Value)) -> Model {
     let model = based_cube_changed_later(false);
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     let scope = wire["design"]["scopes"][0]["definition"].clone();
     let mut records = wire["geometry"].clone();
-    if !as_final {
-        records["points"][0]["position"] = records["points"][1]["position"].clone();
-    }
+    change(&mut records);
     let body = records["bodies"][0]["id"].as_str().unwrap().to_owned();
     let mut delta =
         serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
@@ -13117,6 +13125,54 @@ fn a_base_feature_imports_a_body_that_stands_as_final_after_it() {
             );
         }
     }
+}
+
+/// Adds `by` to the x of every position in `value`.
+fn shift_positions(value: &mut Value, by: f64) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                if matches!(key.as_str(), "position" | "origin" | "center") {
+                    if let Some(x) = field.get("x").and_then(Value::as_f64) {
+                        field["x"] = json!(x + by);
+                        continue;
+                    }
+                }
+                shift_positions(field, by);
+            }
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(|row| shift_positions(row, by)),
+        _ => {}
+    }
+}
+
+/// A later step that moves faces keeps their identities, so the state after the base feature
+/// holds the same faces elsewhere. That state is imported, not the finished body.
+#[test]
+fn a_base_feature_imports_its_body_from_before_its_faces_were_moved() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = based_cube_with_records_after(|records| {
+        for arena in ["points", "curves", "surfaces"] {
+            shift_positions(&mut records[arena], 250.0);
+        }
+    });
+    let (document, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(
+        base.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{}",
+        history_line(&report)
+    );
+    assert!(!base.final_body && !base.reapplied);
+    assert_eq!(document["features"][0]["type"], "import");
 }
 
 fn base_reader_extrude() -> Value {

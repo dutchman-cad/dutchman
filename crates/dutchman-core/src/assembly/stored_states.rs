@@ -93,6 +93,37 @@ fn current_bodies<'a>(design: &'a Design, feature: &str) -> Option<BTreeSet<&'a 
         .map(|current| current.bodies.iter().map(|id| id.as_str()).collect())
 }
 
+/// The bodies a cut or an intersection works on, when it names every one of them and each is in
+/// `finals`. Such a step changes no other body. `None` when the source leaves any of them open.
+fn named_targets(
+    feature: &cadmpeg_ir::design::feature::Feature,
+    finals: &BTreeSet<&str>,
+) -> Option<BTreeSet<String>> {
+    let row = serde_json::to_value(feature).ok()?;
+    let boolean = row.pointer("/definition/operation/value/output/boolean")?;
+    let text = |at: &str| boolean.pointer(at).and_then(serde_json::Value::as_str);
+    if text("/kind") != Some("apply")
+        || !matches!(text("/op/kind"), Some("cut" | "intersect"))
+        || text("/targets/kind") != Some("selected")
+        || text("/targets/picks/kind") != Some("named")
+    {
+        return None;
+    }
+    let picks = boolean.pointer("/targets/picks/value")?.as_array()?;
+    let named = picks
+        .iter()
+        .map(|pick| {
+            let [body] = pick.get("resolved")?.as_array()?.as_slice() else {
+                return None;
+            };
+            let id = body.get("value")?.as_str()?;
+            (body.get("kind")?.as_str() == Some("body") && finals.contains(id))
+                .then(|| id.to_owned())
+        })
+        .collect::<Option<BTreeSet<String>>>()?;
+    (!named.is_empty()).then_some(named)
+}
+
 /// The record that owns `row`, for the arenas whose records have one owner.
 fn owners(topology: &Topology) -> Vec<(&str, &str)> {
     let mut out = Vec::new();
@@ -481,6 +512,20 @@ impl Index {
                 for body in changed {
                     targets.extend(descendants.get(&body).into_iter().flatten().cloned());
                 }
+            }
+        }
+        for feature in &ir.design.features {
+            let Some(changed) = self.feature_bodies.get_mut(feature.id.as_str()) else {
+                continue;
+            };
+            // A state difference also holds bodies that only stood between two steps.
+            if changed.iter().all(|body| finals.contains(body.as_str())) {
+                continue;
+            }
+            if named_targets(feature, &finals)
+                .is_some_and(|targets| targets.iter().all(|body| changed.contains(body)))
+            {
+                changed.retain(|body| finals.contains(body.as_str()));
             }
         }
         let mut features: Vec<_> = ir.design.features.iter().collect();
