@@ -55,6 +55,7 @@ pub mod retention;
 mod shape_binder;
 mod sheet;
 mod sketch;
+pub(crate) mod slice_native;
 mod spatial;
 mod spatial_profiles;
 pub mod states;

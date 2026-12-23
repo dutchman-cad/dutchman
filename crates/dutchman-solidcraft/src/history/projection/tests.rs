@@ -4,8 +4,11 @@ use dutchman_core::Report;
 use serde_json::{json, Value};
 
 use super::super::sketch::Builder;
-use super::super::{History, Mapping, Replayed};
-use super::{bind, face_names, hold, moved, place_role, Edge, Item, Pending, Saved, Source};
+use super::super::{shorten, History, Mapping, Replayed};
+use super::{
+    bind, face_names, hold, moved, place_role, unbound, Edge, Item, Pending, Saved, Source, BROKEN,
+    HELD,
+};
 use crate::verify::{Replay, ReplayedCircle, ReplayedEdge};
 
 /// A sketch 10 mm up on the plate `bodies` gives.
@@ -307,7 +310,103 @@ fn held_curves_share_the_points_of_their_ends() {
     assert!(place_role(&center, &mut builder));
     // The origin and the one center.
     assert_eq!(builder.positions.len(), 2);
-    let points = hold(&[&curve, &center], &mut builder);
-    assert_eq!(points.into_iter().collect::<Vec<_>>(), [1]);
+    let held = hold(&[&curve, &center], &mut builder, &mut Vec::new());
+    assert_eq!(held.points.into_iter().collect::<Vec<_>>(), [1]);
     assert_eq!(builder.curve_json(0).unwrap()["fixed"], true);
+}
+
+/// A drawn line from (25, 0) that ends on the start of a defining projected line.
+fn step(constraints: &mut Vec<Value>) -> (Builder, super::Held) {
+    let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
+        json!({"id": id, "construction": false, "geometry": {"kind": "line",
+            "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+    };
+    let drawn = line("d", [25.0, 0.0], [40.0, 0.0]);
+    let mut side = line("x", [40.0, 0.0], [40.0, 30.0]);
+    side["external"] = json!({"link": "current"});
+    let mut builder = Builder::default();
+    let mut report = Report::default();
+    builder.entity(&drawn, &mut report).unwrap();
+    builder.shared_from = builder.positions.len();
+    builder.entity(&side, &mut report).unwrap();
+    let held = hold(&[&drawn, &side], &mut builder, constraints);
+    (builder, held)
+}
+
+#[test]
+fn a_projected_edge_drawn_onto_without_a_coincidence_stays_joined_and_free() {
+    let mut constraints = Vec::new();
+    let (builder, held) = step(&mut constraints);
+    // The drawn end (point 2) and the projected start (point 3) are made one.
+    assert_eq!(
+        constraints,
+        [json!({"id": "k1", "type": "coincident", "p": 2, "q": 3})]
+    );
+    assert!(held.untied.contains("x"));
+    assert!(held.points.is_empty(), "{:?}", held.points);
+    assert_eq!(builder.positions.len(), 5);
+}
+
+#[test]
+fn a_projected_edge_the_source_ties_is_held() {
+    let mut constraints = vec![json!({"id": "k1", "type": "coincident", "p": 2, "q": 3})];
+    let (_, held) = step(&mut constraints);
+    assert_eq!(constraints.len(), 1);
+    assert!(held.untied.is_empty());
+    assert_eq!(held.points.into_iter().collect::<Vec<_>>(), [3, 4]);
+}
+
+#[test]
+fn a_history_cut_before_a_followed_feature_unlinks_the_sketch_and_says_so() {
+    let mut mapping = mapping(line(right_edge()), None);
+    bind(&mut mapping, |_, _, _| replayed(plate()));
+    assert!(sketch(&mapping).get("links").is_some());
+    mapping.keep_sketches = true;
+    let history = mapping.result.as_mut().unwrap();
+    // The extrude the sketch follows is `F2`; the history stops before its source row.
+    history.sources = [(1, 0), (2, 2), (3, 3)].into_iter().collect();
+    history
+        .features
+        .insert(1, json!({"id": 9, "type": "extrude"}));
+    history.sources.insert(9, 1);
+    shorten(&mut mapping, 2, "replay differs".to_owned());
+    let history = mapping.result.as_ref().unwrap();
+    let sketch = &history.features.last().unwrap()["sketch"];
+    assert!(sketch.get("links").is_none(), "{sketch}");
+    assert!(sketch["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|point| point.get("link").is_none() && point["fixed"] == true));
+    assert!(sketch["curves"][0].get("link").is_none());
+    let losses = mapping.notes.losses();
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].code.as_deref(), Some(HELD));
+}
+
+#[test]
+fn sketches_written_without_a_history_still_name_their_projected_geometry() {
+    let mut mapping = mapping(line(right_edge()), None);
+    let pending = mapping.result.as_mut().unwrap().projections.clone();
+    let mut gone = pending.clone();
+    gone[0].items[0].source = Source::Broken;
+    let mut report = Report::default();
+    unbound(&pending, "no model", &mut report);
+    unbound(&gone, "no model", &mut report);
+    let codes: Vec<_> = report
+        .losses()
+        .iter()
+        .map(|loss| loss.code.as_deref().unwrap())
+        .collect();
+    assert_eq!(codes, [HELD, BROKEN]);
+
+    // A history that did not map leaves the sketch beside the imported shape.
+    let sketch = json!({"id": 3, "type": "sketch"});
+    mapping.references.features = vec![sketch];
+    mapping.references.projections = pending;
+    mapping.result = Err("no feature maps".to_owned());
+    bind(&mut mapping, |_, _, _| panic!("nothing to replay"));
+    let losses = mapping.notes.losses();
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert!(losses[0].detail.contains("Pad.Edge7"), "{losses:?}");
 }

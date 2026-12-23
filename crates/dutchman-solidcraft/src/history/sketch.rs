@@ -17,7 +17,7 @@ pub(super) const COINCIDENT: f64 = 1e-6;
 /// The widest gap between two source points that are still one point: Fusion's modeling
 /// tolerance. An arc's end comes from its angles and can miss the line that meets it by this
 /// much, and SolidCraft cannot extrude a profile left open there.
-const GAP: f64 = 1e-4;
+pub(super) const GAP: f64 = 1e-4;
 
 /// Directions closer than this are the same axis.
 pub(super) const PARALLEL: f64 = 1e-9;
@@ -245,7 +245,7 @@ pub(crate) fn map(
     );
     let mut constraints = constraints;
     let drawn = builder.points.clone();
-    let held = super::projection::hold(&entities, &mut builder);
+    let held = super::projection::hold(&entities, &mut builder, &mut constraints);
     for mut joint in builder.joints.clone() {
         if let Some(fields) = joint.as_object_mut() {
             fields.insert(
@@ -273,7 +273,7 @@ pub(crate) fn map(
         constraints.push(hold);
     }
     // Projected points may yet follow the model, so no later plane counts on where they are.
-    let known = if held.is_empty() {
+    let known = if held.points.is_empty() {
         &builder.points
     } else {
         &drawn
@@ -306,6 +306,7 @@ pub(crate) fn map(
         &format!("sketch \"{name}\""),
         &mapped,
         &builder,
+        &held,
         ctx,
     );
     ctx.sketches.insert(sketch_id.to_owned(), mapped);
@@ -779,7 +780,7 @@ pub(crate) struct Builder {
     pub(crate) positions: Vec<P2>,
     /// The first point another entity may share by lying on it. Never the fixed origin, and for
     /// projected geometry never a point placed before it.
-    shared_from: usize,
+    pub(super) shared_from: usize,
     /// Source endpoint records already placed, with their point index.
     endpoint_refs: Vec<(String, usize)>,
     curves: Vec<Value>,

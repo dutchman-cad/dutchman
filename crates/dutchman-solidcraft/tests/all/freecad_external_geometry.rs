@@ -292,3 +292,42 @@ fn a_dimension_to_projected_geometry_holds_when_the_part_changes() {
         .fold(0.0, f64::max);
     assert!(close(furthest, 55.0, 1e-4), "{step}");
 }
+
+/// Every projection link anywhere in `value`.
+fn projections<'a>(value: &'a Value, out: &mut Vec<&'a Value>) {
+    match value {
+        Value::Object(fields) => {
+            if value["kind"] == "project" {
+                out.push(value);
+            }
+            fields.values().for_each(|value| projections(value, out));
+        }
+        Value::Array(values) => values.iter().for_each(|value| projections(value, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_part_of_an_assembly_follows_or_names_its_projected_geometry() {
+    let _integration_test = crate::parallel_test();
+    if !Format::FreeCadDocument.can_convert() {
+        return;
+    }
+    let cli = solidcraft();
+    let writer = SolidCraftWriter::new()
+        .verification(cli.clone().map_or(Verification::Off, Verification::With));
+    let (bytes, report) = convert("placed", &writer);
+    let document = document(&bytes);
+    let mut links = Vec::new();
+    projections(&document, &mut links);
+    let held = said(&report, HELD);
+    if cli.is_some() {
+        assert!(!links.is_empty(), "{report:?}");
+        assert!(held.is_empty(), "{held:?}");
+    } else if links.is_empty() {
+        assert!(
+            held.iter().any(|line| line.contains("Pad.Edge")),
+            "{held:?}"
+        );
+    }
+}

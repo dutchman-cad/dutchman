@@ -221,9 +221,23 @@ def broken():
     return doc, cut
 
 
+def placed():
+    """The straight-edge part in an App::Part that a link places a second time: an assembly."""
+    doc, cut = straight_edge()
+    doc.Label = "external_placed"
+    part = doc.addObject("App::Part", "Part")
+    part.addObject(doc.getObject("Body"))
+    doc.recompute()
+    link = doc.addObject("App::Link", "Copy")
+    link.LinkedObject = part
+    link.Placement = App.Placement(V(60, 0, 0), App.Rotation())
+    doc.recompute()
+    return doc, cut
+
+
 def main():
     for build in (straight_edge, circle_edge, vertex, edge_changed_later, edge_removed_earlier,
-                  defining, broken):
+                  defining, broken, placed):
         doc, tip = build()
         name = {
             "straight_edge": "edge",

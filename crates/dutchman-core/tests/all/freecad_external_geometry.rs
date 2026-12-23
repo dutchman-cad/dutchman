@@ -113,3 +113,36 @@ fn references_the_writer_reports_are_not_reported_as_left_out() {
         );
     }
 }
+
+#[test]
+fn a_part_of_an_assembly_keeps_what_its_sketch_projects_from() {
+    fn rows(model: &dutchman_core::Model, out: &mut Vec<Value>) {
+        if let Some(assembly) = &model.assembly {
+            assembly.parts.iter().for_each(|part| rows(part, out));
+            return;
+        }
+        let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        out.extend(
+            wire["model"]["sketch_entities"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row.get("external").is_some())
+                .cloned(),
+        );
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/freecad-external-geometry/placed.FCStd");
+    let mut report = Report::default();
+    let model = read(Format::FreeCadDocument, &path, &mut report).unwrap();
+    assert!(model.assembly.is_some());
+    let mut found = Vec::new();
+    rows(&model, &mut found);
+    assert!(!found.is_empty());
+    assert!(
+        found
+            .iter()
+            .all(|row| row["external"]["edge"]["curve_kind"] == "line"),
+        "{found:?}"
+    );
+}

@@ -3230,7 +3230,7 @@ Projected geometry that follows the model gives no loss.
 | Code | Meaning |
 | --- | --- |
 | `history/projected-geometry-held` | The named references are held where the source saved them and do not follow the model. The message says why, with one loss for each reason. |
-| `history/projected-geometry-broken` | The named references are broken in the source file. Their saved curves are held where they were. |
+| `history/projected-geometry-broken` | The named references are missing in the source file. Their saved curves are held where they were. |
 
 ### Loss-code vocabulary
 

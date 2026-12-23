@@ -10,10 +10,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dutchman_core::Severity;
+use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
-use super::sketch::{distance, dot, unit, Builder, Mapped, Shape, P2, PARALLEL, V3};
+use super::sketch::{distance, dot, unit, Builder, Curve, Mapped, Shape, GAP, P2, PARALLEL, V3};
 use super::{Context, History, Mapping, Replayed};
 use crate::verify::{ReplayedBodies, ReplayedEdge};
 
@@ -25,6 +25,10 @@ const NEAR: f64 = 1e-4;
 pub(crate) const HELD: &str = "history/projected-geometry-held";
 /// The report code of projected geometry whose reference is broken in the source.
 pub(crate) const BROKEN: &str = "history/projected-geometry-broken";
+
+/// Why a projection stays free when the sketch draws onto its end without saying so.
+const UNTIED: &str = "a drawn curve ends on it without a coincidence constraint, so it stays \
+    joined to the drawing as it was saved; add that constraint in the source to have it followed";
 
 /// A sketch with projected geometry, until [`bind`] settles what it follows.
 #[derive(Clone, Debug)]
@@ -118,40 +122,172 @@ pub(super) fn place_role(entity: &Value, builder: &mut Builder) -> bool {
     true
 }
 
-/// Holds the projected geometry of `entities` in place, so constraints move what the sketch
-/// draws and never what it refers to. Returns the points it holds.
-pub(super) fn hold(entities: &[&Value], builder: &mut Builder) -> BTreeSet<usize> {
-    let mut held = BTreeSet::new();
-    for entity in entities.iter().filter(|entity| is_external(entity)) {
-        let shape = entity
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| builder.shapes.get(id))
-            .cloned();
-        match shape {
-            Some(Shape::Point(point) | Shape::Collapsed(point)) => {
-                held.insert(point);
+/// What [`hold`] did with the projected geometry of a sketch.
+#[derive(Debug, Default)]
+pub(super) struct Held {
+    /// The points held where they were saved.
+    pub(super) points: BTreeSet<usize>,
+    /// The entities left free because the sketch draws onto them without a coincidence.
+    untied: BTreeSet<String>,
+}
+
+/// Every point of a projected curve, and of each piece of it.
+fn pieces_of(curve: &Curve) -> Vec<&Curve> {
+    if curve.pieces.is_empty() {
+        vec![curve]
+    } else {
+        curve.pieces.iter().chain([curve]).collect()
+    }
+}
+
+/// Which points the coincidences among `constraints` make one with `point`.
+fn joined(point: usize, constraints: &[Value]) -> BTreeSet<usize> {
+    let ends = |constraint: &Value| {
+        let at = |key: &str| usize::try_from(constraint.get(key)?.as_u64()?).ok();
+        (constraint.get("type").and_then(Value::as_str) == Some("coincident"))
+            .then(|| Some((at("p")?, at("q")?)))
+            .flatten()
+    };
+    let mut found = BTreeSet::from([point]);
+    loop {
+        let before = found.len();
+        for (p, q) in constraints.iter().filter_map(ends) {
+            if found.contains(&p) || found.contains(&q) {
+                found.extend([p, q]);
             }
-            Some(Shape::Curve(curve)) => {
-                let pieces = if curve.pieces.is_empty() {
-                    vec![curve.clone()]
-                } else {
-                    curve.pieces.clone()
-                };
-                for piece in pieces.iter().chain([&curve]) {
-                    held.extend([piece.start, piece.end, piece.center].into_iter().flatten());
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// Holds the projected geometry of `entities` in place, so constraints move what the sketch
+/// draws and never what it refers to.
+///
+/// A projected edge that closes a profile may have drawn curves ending on it with nothing in the
+/// source saying they stay there. Holding or linking it would open the profile once either side
+/// moves, so it stays free and joined to them, as one point would be.
+pub(super) fn hold(
+    entities: &[&Value],
+    builder: &mut Builder,
+    constraints: &mut Vec<Value>,
+) -> Held {
+    let shapes: Vec<(&str, Shape)> = entities
+        .iter()
+        .filter(|entity| is_external(entity))
+        .filter_map(|entity| {
+            let id = entity.get("id").and_then(Value::as_str)?;
+            Some((id, builder.shapes.get(id)?.clone()))
+        })
+        .collect();
+    let mut projected_curves = BTreeSet::new();
+    let mut projected_points = BTreeSet::new();
+    for (_, shape) in &shapes {
+        match shape {
+            Shape::Point(point) | Shape::Collapsed(point) => {
+                projected_points.insert(*point);
+            }
+            Shape::Curve(curve) => {
+                for piece in pieces_of(curve) {
+                    projected_curves.insert(piece.index);
+                    projected_points
+                        .extend([piece.start, piece.end, piece.center].into_iter().flatten());
                 }
-                for piece in &pieces {
+            }
+        }
+    }
+    // The ends of the drawn profile curves.
+    let drawn: Vec<usize> = (0..builder.curve_count())
+        .filter(|index| !projected_curves.contains(index))
+        .filter_map(|index| builder.curve_json(index))
+        .filter(|curve| curve.get("construction").and_then(Value::as_bool) == Some(false))
+        .flat_map(|curve| ["a", "b"].map(|end| usize::try_from(curve.get(end)?.as_u64()?).ok()))
+        .flatten()
+        .collect();
+    let mut held = Held::default();
+    let mut ties = Vec::new();
+    for (id, shape) in &shapes {
+        let Shape::Curve(curve) = shape else { continue };
+        let defining = builder
+            .curve_json(curve.index)
+            .and_then(|curve| curve.get("construction"))
+            .and_then(Value::as_bool)
+            == Some(false);
+        if !defining {
+            continue;
+        }
+        for end in [curve.start, curve.end].into_iter().flatten() {
+            let Some(at) = builder.positions.get(end).copied() else {
+                continue;
+            };
+            let here = |index: &usize| {
+                builder
+                    .positions
+                    .get(*index)
+                    .is_some_and(|other| distance(*other, at) <= GAP)
+            };
+            let Some(first) = drawn.iter().copied().find(&here) else {
+                continue;
+            };
+            // Tied to this end, or to another projected point at the same place.
+            let tied = drawn.iter().copied().filter(&here).any(|point| {
+                joined(point, constraints)
+                    .iter()
+                    .any(|other| projected_points.contains(other) && here(other))
+            });
+            if !tied {
+                ties.push((first, end));
+                held.untied.insert((*id).to_owned());
+            }
+        }
+    }
+    for (p, q) in ties {
+        constraints.push(json!({
+            "id": format!("k{}", constraints.len() + 1),
+            "type": "coincident",
+            "p": p,
+            "q": q,
+        }));
+    }
+    for (id, shape) in &shapes {
+        if held.untied.contains(*id) {
+            continue;
+        }
+        match shape {
+            Shape::Point(point) | Shape::Collapsed(point) => {
+                held.points.insert(*point);
+            }
+            Shape::Curve(curve) => {
+                for piece in pieces_of(curve) {
+                    held.points
+                        .extend([piece.start, piece.end, piece.center].into_iter().flatten());
+                }
+                let pieces = if curve.pieces.is_empty() {
+                    std::slice::from_ref(curve)
+                } else {
+                    curve.pieces.as_slice()
+                };
+                for piece in pieces {
                     // A line has no shape of its own beyond its two points.
                     if piece.kind != "line" {
                         builder.fix_curve(piece.index);
                     }
                 }
             }
-            None => {}
         }
     }
-    for point in &held {
+    // A point shared with geometry left free stays free with it.
+    for (id, shape) in &shapes {
+        if let Shape::Curve(curve) = shape {
+            if held.untied.contains(*id) {
+                for point in [curve.start, curve.end, curve.center].into_iter().flatten() {
+                    held.points.remove(&point);
+                }
+            }
+        }
+    }
+    for point in &held.points {
         builder.fix_point(*point);
     }
     held
@@ -163,6 +299,7 @@ pub(super) fn queue(
     subject: &str,
     mapped: &Mapped,
     builder: &Builder,
+    held: &Held,
     ctx: &mut Context,
 ) {
     let mut items = Vec::new();
@@ -177,10 +314,8 @@ pub(super) fn queue(
             .get("name")
             .and_then(Value::as_str)
             .map_or_else(|| format!("reference {}", items.len() + 1), str::to_owned);
-        let shape = entity
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| builder.shapes.get(id));
+        let id = entity.get("id").and_then(Value::as_str);
+        let shape = id.and_then(|id| builder.shapes.get(id));
         let at = |index: Option<usize>| index.and_then(|i| builder.positions.get(i)).copied();
         let (curve, points, saved) = match shape {
             Some(Shape::Point(point)) => (
@@ -212,12 +347,17 @@ pub(super) fn queue(
             // A curve the sketch leaves out has its own note.
             Some(Shape::Collapsed(_)) | None => continue,
         };
+        let source = match Source::read(external) {
+            Source::Broken => Source::Broken,
+            _ if id.is_some_and(|id| held.untied.contains(id)) => Source::Unknown(UNTIED.into()),
+            source => source,
+        };
         items.push(Item {
             name,
             curve,
             points,
             saved,
-            source: Source::read(external),
+            source,
         });
     }
     if items.is_empty() {
@@ -557,6 +697,21 @@ fn link(sketch: &mut Value, item: &Item, kind: &str, found: &Found) -> Option<()
 /// circular edges.
 pub(crate) fn bind(mapping: &mut Mapping, replay: impl FnOnce(&History, &[u64], bool) -> Replayed) {
     let Ok(history) = &mut mapping.result else {
+        // The sketches kept beside the imported shape still hold their projected geometry.
+        let kept: BTreeSet<u64> = mapping
+            .references
+            .features
+            .iter()
+            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+            .collect();
+        let pending = std::mem::take(&mut mapping.references.projections);
+        unbound(
+            pending
+                .iter()
+                .filter(|sketch| kept.contains(&sketch.sketch)),
+            "the model is written without the feature history it would follow",
+            &mut mapping.notes,
+        );
         return;
     };
     let pending = std::mem::take(&mut history.projections);
@@ -628,34 +783,155 @@ pub(crate) fn bind(mapping: &mut Mapping, replay: impl FnOnce(&History, &[u64], 
                 held.entry(reason).or_default().push(&item.name);
             }
         }
-        if !broken.is_empty() {
-            let many = broken.len() > 1;
-            mapping.notes.push_coded(
-                Severity::Degraded,
-                &sketch.subject,
-                BROKEN,
-                format!(
-                    "{} to projected geometry {} broken in the source file ({}); the saved {} where {}, and {} not follow the model. Repair the reference in the source to have it followed",
-                    if many { "references" } else { "its reference" },
-                    if many { "are" } else { "is" },
-                    broken.join(", "),
-                    if many { "curves are kept" } else { "curve is kept" },
-                    if many { "they were" } else { "it was" },
-                    if many { "do" } else { "does" },
-                ),
-            );
+        note(&sketch.subject, &broken, held, &mut mapping.notes);
+    }
+}
+
+/// Says what became of the projected geometry of one sketch that does not follow the model: the
+/// names of the broken references, and of the others by the reason they are held.
+fn note(subject: &str, broken: &[&str], held: BTreeMap<String, Vec<&str>>, report: &mut Report) {
+    if !broken.is_empty() {
+        let many = broken.len() > 1;
+        report.push_coded(
+            Severity::Degraded,
+            subject,
+            BROKEN,
+            format!(
+                "{} to projected geometry {} missing in the source file ({}); the saved {} where {}, and {} not follow the model. Repair the reference in the source to have it followed",
+                if many { "references" } else { "its reference" },
+                if many { "are" } else { "is" },
+                broken.join(", "),
+                if many { "curves are kept" } else { "curve is kept" },
+                if many { "they were" } else { "it was" },
+                if many { "do" } else { "does" },
+            ),
+        );
+    }
+    for (reason, names) in held {
+        report.push_coded(
+            Severity::Degraded,
+            subject,
+            HELD,
+            format!(
+                "the geometry projected from {} is held where it was saved and does not follow later changes to the model: {reason}",
+                names.join(", "),
+            ),
+        );
+    }
+}
+
+/// Reports the projected geometry of sketches that are written where [`bind`] never links them,
+/// for the reason `why` unless an entity has one of its own.
+pub(crate) fn unbound<'a>(
+    pending: impl IntoIterator<Item = &'a Pending>,
+    why: &str,
+    report: &mut Report,
+) {
+    for sketch in pending {
+        let mut broken = Vec::new();
+        let mut held: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for item in &sketch.items {
+            match &item.source {
+                Source::Broken => broken.push(item.name.as_str()),
+                Source::Unknown(reason) => held.entry(reason.clone()).or_default().push(&item.name),
+                Source::Edge(_) | Source::Vertex(_) => {
+                    held.entry(why.to_owned()).or_default().push(&item.name);
+                }
+            }
         }
-        for (reason, names) in held {
-            mapping.notes.push_coded(
-                Severity::Degraded,
-                &sketch.subject,
-                HELD,
-                format!(
-                    "the geometry projected from {} is held where it was saved and does not follow later changes to the model: {reason}",
-                    names.join(", "),
-                ),
-            );
+        note(&sketch.subject, &broken, held, report);
+    }
+}
+
+/// Removes the projections of a sketch feature whose edge or corner name `gone` accepts. What
+/// they linked stays held where it was saved. Returns how many it removed.
+pub(crate) fn unlink(feature: &mut Value, gone: impl Fn(&str) -> bool) -> usize {
+    let Some(sketch) = feature.get_mut("sketch").and_then(Value::as_object_mut) else {
+        return 0;
+    };
+    let Some(links) = sketch.get_mut("links").and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    let mut removed = BTreeSet::new();
+    links.retain(|link| {
+        let name = link
+            .get("edge_name")
+            .or_else(|| link.get("vertex_name"))
+            .and_then(Value::as_str);
+        let drop = name.is_some_and(&gone);
+        if drop {
+            if let Some(id) = link.get("id").and_then(Value::as_str) {
+                removed.insert(id.to_owned());
+            }
         }
+        !drop
+    });
+    let none_left = links.is_empty();
+    if removed.is_empty() {
+        return 0;
+    }
+    if none_left {
+        sketch.remove("links");
+    }
+    for key in ["points", "curves"] {
+        for row in sketch
+            .get_mut(key)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            let linked = row
+                .get("link")
+                .and_then(Value::as_str)
+                .is_some_and(|id| removed.contains(id));
+            if !linked {
+                continue;
+            }
+            row.remove("link");
+            // A point is fixed already; a curve with a shape of its own must be fixed again.
+            if key == "curves" && row.get("type").and_then(Value::as_str) != Some("line") {
+                row.insert("fixed".to_owned(), json!(true));
+            }
+        }
+    }
+    removed.len()
+}
+
+/// Unlinks the projections that follow a feature `features` no longer holds, which SolidCraft
+/// would fail their sketch for, and says so.
+pub(super) fn unlink_removed(features: &mut [Value], report: &mut Report) {
+    let kept: BTreeSet<u64> = features
+        .iter()
+        .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+        .collect();
+    for feature in features {
+        let removed = unlink(feature, |name| {
+            let mut gone = false;
+            renumbered(name, |id| {
+                gone |= !kept.contains(&id);
+                id
+            });
+            gone
+        });
+        if removed == 0 {
+            continue;
+        }
+        let name = feature
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Unnamed");
+        report.push_coded(
+            Severity::Degraded,
+            format!("sketch \"{name}\""),
+            HELD,
+            format!(
+                "{removed} projected {} held where {} saved: the history stops before a feature {} from",
+                if removed == 1 { "reference is" } else { "references are" },
+                if removed == 1 { "it was" } else { "they were" },
+                if removed == 1 { "it comes" } else { "they come" },
+            ),
+        );
     }
 }
 
@@ -689,9 +965,14 @@ fn links(feature: &mut Value) -> impl Iterator<Item = &mut Value> {
         .filter(|link| link.get("kind").and_then(Value::as_str) == Some("project"))
 }
 
-/// `name` with `offset` added to every feature number in it: digits between an `F` that begins
-/// a word and a colon.
+/// `name` with `offset` added to every feature number in it.
 fn moved(name: &str, offset: u64) -> String {
+    renumbered(name, |id| id.saturating_add(offset))
+}
+
+/// `name` with every feature number in it, digits between an `F` that begins a word and a colon,
+/// replaced by what `number` gives for it.
+fn renumbered(name: &str, mut number: impl FnMut(u64) -> u64) -> String {
     let mut out = String::with_capacity(name.len());
     let mut rest = name;
     let mut begins = true;
@@ -699,9 +980,9 @@ fn moved(name: &str, offset: u64) -> String {
         let (head, tail) = rest.split_at(c.len_utf8());
         if begins && c == 'F' {
             let digits = tail.len() - tail.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-            let (number, after) = tail.split_at(digits);
-            if let (Ok(id), true) = (number.parse::<u64>(), after.starts_with(':')) {
-                out.push_str(&format!("F{}", id.saturating_add(offset)));
+            let (stated, after) = tail.split_at(digits);
+            if let (Ok(id), true) = (stated.parse::<u64>(), after.starts_with(':')) {
+                out.push_str(&format!("F{}", number(id)));
                 rest = after;
                 begins = false;
                 continue;

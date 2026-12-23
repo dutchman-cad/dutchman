@@ -24,13 +24,12 @@ use serde_json::{json, Value};
 use super::json::{kind, payload, rows, text};
 use super::states::StateIndex;
 
-const NAMESPACE: &str = "fcstd";
 /// The entity setting that names the link property an external geometry is stored in.
 pub(crate) const LINK_PROPERTY: &str = "fcstd:external_link_property";
 
 /// Adds `external` to the rows of `built` that a FreeCAD sketch projects from elsewhere.
 pub(super) fn annotate(ir: &CadIr, states: &StateIndex<'_>, design: &Value, built: &mut [Value]) {
-    let Some(native) = ir.native.namespace(NAMESPACE) else {
+    let Some(native) = super::slice_native::records(ir) else {
         return;
     };
     let entities: BTreeMap<&str, &Value> = rows(design, "sketch_entities")
@@ -74,6 +73,29 @@ pub(super) fn annotate(ir: &CadIr, states: &StateIndex<'_>, design: &Value, buil
             }
         }
     }
+}
+
+/// The features the picks of a projected entity are elements of.
+pub(super) fn picked_features(entity: &Value) -> Vec<String> {
+    picks(entity)
+        .filter_map(|pick| {
+            let owner = pick.pointer("/target/value/within")?;
+            (kind(owner) == Some("feature"))
+                .then(|| payload(owner).as_str())
+                .flatten()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// The named picks a projected entity was made from.
+pub(crate) fn picks(entity: &Value) -> impl Iterator<Item = &Value> {
+    derivation(entity)
+        .and_then(|derivation| derivation.pointer("/source/picks"))
+        .filter(|picks| kind(picks) == Some("named"))
+        .and_then(|picks| payload(picks).as_array())
+        .into_iter()
+        .flatten()
 }
 
 /// The derivation of an entity projected from outside its sketch.

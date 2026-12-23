@@ -218,14 +218,17 @@ constraints to them. Each reference becomes one of two things:
   dimensions are right, but the curve does not follow later changes to the model. The report
   names each reference, such as `Pad.Edge7`, and says why (`history/projected-geometry-held`).
 
-FreeCAD's *defining* external geometry can be part of a profile, and works the same way.
+FreeCAD's *defining* external geometry can be part of a profile, and works the same way. Where
+a drawn curve ends on a defining edge without a coincidence constraint, nothing says the two stay
+together: the edge stays joined to the drawing, does not follow the model, and the report names
+it. Add the coincidence in FreeCAD to have it followed.
 
 An edge is held, for example, when a feature between the referenced one and the sketch changed
 it (the sketch names `Pad.Edge7`, and a chamfer took that edge away), when its curve is of
 another kind, when it is a section of a face rather than a projection, or when the file keeps
 no names for the part's edges.
 
-A reference that is broken in the FreeCAD file is held too, under its own code
+A reference that the FreeCAD file marks as missing is held too, under its own code
 (`history/projected-geometry-broken`). FreeCAD does not keep a name we can read for it, so the
 report gives its place in the sketch. Repair or delete the reference in FreeCAD, then convert
 again.

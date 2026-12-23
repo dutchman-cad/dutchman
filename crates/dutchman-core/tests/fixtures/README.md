@@ -148,9 +148,9 @@ Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
 
 ### FreeCAD sketches with external geometry
 
-`freecad-external-geometry/` holds seven documents authored for this project by running
+`freecad-external-geometry/` holds eight documents authored for this project by running
 FreeCAD 26.3.0 as an external program on `external_geometry.py`, which uses only FreeCAD's
-public Python scripting API, and dedicated CC0-1.0. Each is one PartDesign Body whose second
+public Python scripting API, and dedicated CC0-1.0. Each has one PartDesign Body whose second
 sketch uses an edge or a corner of the part as external geometry. All dimensions are
 synthetic. The volumes are FreeCAD's own.
 
@@ -163,6 +163,7 @@ synthetic. The volumes are FreeCAD's own.
 | `edge_removed.FCStd` | An edge of the Pad that a chamfer before the sketch took away. | 11657.256661 | `d3b57504bdffb3d5f10fe5109ab25def92e7fb101cdf3bf4654ca08e3d5fa09d` |
 | `defining.FCStd` | A defining edge that closes the profile of a step. | 10200 | `c8fdc3c25c772290d8056c3c058ee649c68d4103c21b94c7e1cb02b0f7ba3eb3` |
 | `broken.FCStd` | A chamfer edge the part no longer has: FreeCAD saves the reference as missing. | 11657.256661 | `433cade59015af3dc41bd7e4648e8771758a222ba5c917a05a4e71874b18f7ee` |
+| `placed.FCStd` | As `edge.FCStd`, in an App::Part that a link places a second time. | 11717.256661 | `4fb1463130b26175b381e79b30ce20a415b5e58aa570e616dfc320fcd2cd9d13` |
 
 Regenerate with `EXTERNAL_GEOMETRY_OUT=/path/to/output flatpak run
 --command=FreeCADCmd org.freecad.FreeCAD external_geometry.py`. FreeCAD writes new

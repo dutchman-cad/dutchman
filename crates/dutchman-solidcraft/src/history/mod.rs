@@ -2858,6 +2858,8 @@ fn map_into(
     }
     params::unsigned_dimensions(references, &ctx);
     references.next_id = ctx.next_id;
+    // A design with no history left to keep still writes these sketches.
+    references.projections.clone_from(&ctx.projections);
     // A sketch-only design has no source bodies to rebuild, even when native
     // timeline operations remain blocked. Other histories still need a body builder.
     let complete_sketches =
@@ -2978,6 +2980,11 @@ pub(crate) fn sketches_where(
             Err(_) => left_out += 1,
         }
     }
+    projection::unbound(
+        &ctx.projections,
+        "the sketch is kept for reference, without the model it would follow",
+        report,
+    );
     kept.params = params.clone();
     params::unsigned_dimensions(&mut kept, &ctx);
     let used = kept
@@ -3813,6 +3820,7 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
         history.stop = Some(reason.clone());
     }
     history.blends.clear();
+    projection::unlink_removed(&mut history.features, &mut mapping.notes);
     if history
         .features
         .iter()

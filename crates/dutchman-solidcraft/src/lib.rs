@@ -627,6 +627,15 @@ impl SolidCraftWriter {
             )
         };
         self.plan_blends(&mut mapping);
+        if sketches_only(model) {
+            if let Ok(history) = &mapping.result {
+                history::projection::unbound(
+                    &history.projections,
+                    NO_MODEL_TO_FOLLOW,
+                    &mut history_report,
+                );
+            }
+        }
         output_links::not_written(&mut mapping.features);
         let undecoded = no_decoded_history(&mapping.features);
         match mapping.result {
@@ -2175,6 +2184,8 @@ impl SolidCraftWriter {
                             .find(|f| f.get("id") == sketch.get("id"))
                         {
                             *reference = sketch.clone();
+                            // A reference sketch has no features before it to follow.
+                            history::projection::unlink(reference, |_| true);
                         }
                     }
                     if let Some(feature) =
@@ -2586,6 +2597,9 @@ fn step_name(history: &history::History, id: u64) -> &str {
         .and_then(Value::as_str)
         .unwrap_or("Unnamed step")
 }
+
+/// Why the projected geometry of a design of sketches alone follows nothing.
+const NO_MODEL_TO_FOLLOW: &str = "the design holds sketches and no model to follow";
 
 /// The reason a checkpoint walk stops at a feature whose checkpoint it could not check.
 const CHECKPOINT_UNVERIFIED: &str = "source checkpoint could not be verified after this feature";
@@ -3197,6 +3211,7 @@ impl SolidCraftWriter {
             }
             let mapping = history::map_with_sketches(model, report, self.resolved_version(), true);
             let history = mapping.result.map_err(Error::Encode)?;
+            history::projection::unbound(&history.projections, NO_MODEL_TO_FOLLOW, report);
             report.push(
                 Severity::Info,
                 GEOMETRY,
