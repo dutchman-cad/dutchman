@@ -307,12 +307,15 @@ mesh count, so the message names none.
 Body moves require SolidCraft 0.45 or newer. This requirement applies only to designs
 with a body move; it does not trigger a general history-loss notice for older targets.
 Dutchman keeps resolved translations
-and axis-angle rotations, including explicit pivots, when every selected body has
+and axis-angle rotations, including explicit pivots and moves stored as one fixed placement
+matrix, when every selected body has
 a proven earlier name; in a design state that holds several bodies, a moved body is the
 one earlier named body whose creating feature affected exactly its history slot. CADIR supplies millimeters and radians; the writer never
 infers a transform from final geometry. Unresolved body selections, unresolved
 point-to-point motion, several copies, and copies of several bodies in one move remain
-blockers; a move that copies one body keeps the original and names the copy. Bodies
+blockers; a move that copies one body keeps the original and names the copy. A matrix that
+scales, shears, or mirrors, and one that disagrees with the result the source stores beside it,
+are blockers too. Bodies
 available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
 

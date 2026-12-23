@@ -345,3 +345,173 @@ fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
     let unstored = input_bodies(&maker, "consumer", &plan).unwrap_err();
     assert!(unstored.contains("without a stored result"), "{unstored}");
 }
+
+#[test]
+fn an_incomplete_motion_names_the_missing_part() {
+    let known = json!({"resolved":{"x":0.0,"y":0.0,"z":0.0}});
+    let up = json!({"resolved":{"x":0.0,"y":0.0,"z":1.0}});
+    for (step, missing) in [
+        (
+            json!({"kind":"translate","value":{"distance":{"kind":"literal","value":7}}}),
+            "the direction",
+        ),
+        (
+            json!({"kind":"translate","value":{"direction":up}}),
+            "distance",
+        ),
+        (
+            json!({"kind":"point_to_point","value":{"from":{},"to":known}}),
+            "the start point",
+        ),
+        (
+            json!({"kind":"point_to_point","value":{"from":known}}),
+            "the end point",
+        ),
+        (
+            json!({"kind":"components","value":{"delta":[]}}),
+            "the frame",
+        ),
+        (
+            json!({"kind":"rotate","value":{"angle":{"kind":"literal","value":1}}}),
+            "the axis",
+        ),
+    ] {
+        let reason = motion(&json!({"steps":[step]})).unwrap_err();
+        assert!(reason.contains(missing), "{reason}");
+    }
+}
+/// A stored placement as cadmpeg states a Fusion Move: one fixed step and the same matrix as
+/// the result of the steps.
+fn fixed(matrix: &Value) -> Value {
+    json!({"steps":[{"kind":"fixed","value":matrix}],"resolved":matrix})
+}
+
+#[test]
+fn a_fixed_translation_keeps_its_stored_coordinates() {
+    let matrix = json!([
+        [1.0, 0.0, 0.0, 12.300_000_000_000_001],
+        [0.0, 1.0, 0.0, -4.7],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    let (delta, rotation) = motion(&fixed(&matrix)).unwrap();
+    assert_eq!(delta, [12.300_000_000_000_001, -4.7, 0.0]);
+    assert!(rotation.is_none());
+}
+
+#[test]
+fn a_fixed_turn_becomes_an_axis_an_angle_and_the_translation_after_it() {
+    let (sin, cos) = 0.3_f64.sin_cos();
+    let turns = [
+        // A quarter turn, half turns about an axis and between two axes, and a small one.
+        (
+            json!([[0, -1, 0, 5], [1, 0, 0, 6], [0, 0, 1, 7]]),
+            std::f64::consts::FRAC_PI_2,
+        ),
+        (
+            json!([[1, 0, 0, 5], [0, -1, 0, 6], [0, 0, -1, 7]]),
+            std::f64::consts::PI,
+        ),
+        (
+            json!([[0, 1, 0, 5], [1, 0, 0, 6], [0, 0, -1, 7]]),
+            std::f64::consts::PI,
+        ),
+        (
+            json!([[cos, 0, sin, 5], [0, 1, 0, 6], [-sin, 0, cos, 7]]),
+            0.3,
+        ),
+        (
+            json!([[-cos, 0, sin, 5], [0, 1, 0, 6], [-sin, 0, -cos, 7]]),
+            std::f64::consts::PI - 0.3,
+        ),
+    ];
+    for (matrix, angle) in turns {
+        let (delta, rotation) = motion(&fixed(&matrix)).unwrap();
+        assert_eq!(delta, [5.0, 6.0, 7.0], "{matrix}");
+        let rotation = rotation.unwrap();
+        assert_eq!(rotation["origin"], xyz([0.0; 3]));
+        assert!((rotation["angle"].as_f64().unwrap() - angle).abs() < 1e-9);
+        // Axis and angle together say the same turn as the matrix, sign included.
+        let written = turned(
+            [0.0; 3],
+            vector(&rotation["direction"]).unwrap(),
+            rotation["angle"].as_f64().unwrap(),
+            delta,
+        )
+        .unwrap();
+        assert!(same_placement(&written, &placement(&matrix).unwrap()));
+    }
+}
+
+#[test]
+fn a_fixed_transform_that_is_no_rigid_motion_is_refused_by_name() {
+    for (matrix, reason) in [
+        (
+            json!([[2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 2, 0]]),
+            "scales or shears",
+        ),
+        (
+            json!([[1, 0.5, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+            "scales or shears",
+        ),
+        (
+            json!([[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+            "mirrors",
+        ),
+        (json!([[1, 0, 0, 0], [0, 1, 0, 0]]), "3 by 4 matrix"),
+        (json!([[1, 0, 0], [0, 1, 0], [0, 0, 1]]), "3 by 4 matrix"),
+        (
+            json!([[1, 0, 0, null], [0, 1, 0, 0], [0, 0, 1, 0]]),
+            "3 by 4 matrix",
+        ),
+    ] {
+        let why = motion(&fixed(&matrix)).unwrap_err();
+        assert!(why.contains(reason), "{matrix}: {why}");
+    }
+}
+
+#[test]
+fn a_stored_transform_result_only_confirms_the_steps() {
+    let matrix = json!([[1, 0, 0, 3], [0, 1, 0, 0], [0, 0, 1, 0]]);
+    let mut value = fixed(&matrix);
+    value["resolved"][0][3] = json!(4);
+    assert!(motion(&value).unwrap_err().contains("disagree"));
+    // Steps of other kinds are checked the same way.
+    let mut value = json!({"steps":[{"kind":"rotate","value":{
+        "axis":{"resolved":{"origin":xyz([1.0,0.0,0.0]),"direction":xyz([0.0,0.0,1.0])}},
+        "angle":{"kind":"literal","value":std::f64::consts::FRAC_PI_2}}}],
+        "resolved":[[0,-1,0,1],[1,0,0,-1],[0,0,1,0]]});
+    assert!(motion(&value).unwrap().1.is_some());
+    value["resolved"][1][3] = json!(1);
+    assert!(motion(&value).unwrap_err().contains("disagree"));
+}
+
+#[test]
+fn a_fixed_turn_after_another_step_is_refused() {
+    let shift = json!({"kind":"fixed","value":[[1,0,0,3],[0,1,0,0],[0,0,1,0]]});
+    let turn = json!({"kind":"fixed","value":[[0,-1,0,0],[1,0,0,0],[0,0,1,0]]});
+    let why = motion(&json!({"steps":[shift, turn]})).unwrap_err();
+    assert!(why.contains("after an earlier step"), "{why}");
+    // The other way round it is one turn and one translation.
+    let (delta, rotation) = motion(&json!({"steps":[turn, shift]})).unwrap();
+    assert_eq!(delta, [3.0, 0.0, 0.0]);
+    assert!(rotation.is_some());
+}
+
+#[test]
+fn a_moved_body_binds_by_its_resolved_identity() {
+    let pick = |resolved: bool| {
+        let mut pick = json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[1]}}});
+        if resolved {
+            pick["resolved"] = json!([{"kind":"body","value":"test:model:body#1"}]);
+        }
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}})
+    };
+    assert_eq!(
+        moved_bodies(Some(&pick(true))).unwrap(),
+        ["test:model:body#1"]
+    );
+    assert!(moved_bodies(Some(&pick(false)))
+        .unwrap_err()
+        .contains("native body reference"));
+}
