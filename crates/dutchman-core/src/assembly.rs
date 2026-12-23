@@ -9012,6 +9012,18 @@ mod tests {
         scope_owner: bool,
         second: Option<f64>,
     ) -> Model {
+        root_timeline_part_stating(moved, mixed, stored, scope_owner, second, |_| {})
+    }
+
+    /// [`root_timeline_part_placed`], with `restate` applied to the design before it is read.
+    fn root_timeline_part_stating(
+        moved: bool,
+        mixed: bool,
+        stored: bool,
+        scope_owner: bool,
+        second: Option<f64>,
+        restate: impl FnOnce(&mut Value),
+    ) -> Model {
         use crate::design_history::tests as design;
         let mut model = component_histories(
             design::scopes(
@@ -9125,6 +9137,7 @@ mod tests {
             .get("bodies")
             .and_then(Value::as_array)
             .is_none_or(Vec::is_empty));
+        restate(&mut wire);
         *model.ir = crate::test_products::read(&wire);
         if stored {
             let mut resolver = model.ir.evaluation_resolver();
@@ -9233,6 +9246,35 @@ mod tests {
             true,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_last_root_timeline_step_is_placed_by_the_current_geometry() {
+        use crate::design_history::tests as design;
+        // The source stores the state before the last step only, as a difference from the
+        // current geometry, which holds the body after it.
+        let last = json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(2)}});
+        let mut whole = Value::Null;
+        root_timeline_part_stating(false, false, true, false, None, |wire| {
+            let body = wire["design"]["evaluations"][1]["content"]["delta"]["records"]["bodies"][0]
+                ["id"]
+                .clone();
+            let evaluations = wire["design"]["evaluations"].as_array_mut().unwrap();
+            evaluations.truncate(1);
+            evaluations[0]["content"]["base"] = json!({"kind":"current","value":last});
+            evaluations[0]["content"]["delta"]["removed"] = json!([{"kind":"body","value":body}]);
+            wire["design"]["scopes"][0]["current"] =
+                json!([{"at":last,"bodies":[body],"poses":[],"status":"current"}]);
+            whole = wire.clone();
+        });
+        let index =
+            |wire: &Value| stored_states::Index::new(&crate::test_products::read(wire)).unwrap();
+        let stated = index(&whole);
+        let evidence = stated.evidence.get(&design::feature_id(2)).unwrap();
+        assert!(evidence.fits(&IDENTITY));
+        // A current state the source marks as out of date shows nothing about the step.
+        whole["design"]["scopes"][0]["current"][0]["status"] = json!("stale");
+        assert!(!index(&whole).evidence.contains_key(&design::feature_id(2)));
     }
 
     #[test]

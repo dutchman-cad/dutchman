@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use cadmpeg_ir::design::evaluation::{Evaluation, StateBase, StateContent, StateDelta};
+use cadmpeg_ir::design::evaluation::{
+    Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
+};
 use cadmpeg_ir::design::ids::ContainerId;
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position, RecordRef};
 use cadmpeg_ir::design::scope::DesignScope;
@@ -60,6 +62,21 @@ enum Read<'a> {
 struct Extent {
     records: Vec<usize>,
     names: BTreeMap<EntityRef, cadmpeg_ir::design::names::NameEntry>,
+}
+
+/// The bodies of the current geometry that are the state right after `feature`, when a scope
+/// states that its current state stands there. A source stores no other state after the last
+/// step of a timeline.
+fn current_bodies<'a>(design: &'a Design, feature: &str) -> Option<BTreeSet<&'a str>> {
+    design
+        .scopes
+        .iter()
+        .flat_map(|scope| &scope.current)
+        .find(|current| {
+            current.status == EvaluationStatus::Current
+                && matches!(&current.at, Position::After(Member::Feature(id)) if id.as_str() == feature)
+        })
+        .map(|current| current.bodies.iter().map(|id| id.as_str()).collect())
 }
 
 /// The record that owns `row`, for the arenas whose records have one owner.
@@ -483,14 +500,21 @@ impl Index {
             if changed.iter().any(home) {
                 continue;
             }
-            let Some(records) = stored.records_after(id) else {
+            let after = stored.records_after(id);
+            let current = current_bodies(&ir.design, id);
+            let Some(records) = after.as_deref().or(current.as_ref().map(|_| &ir.geometry)) else {
                 continue;
             };
             let mut held = records.bodies.iter().filter(|body| {
-                self.ids
-                    .get(body.id.as_str())
-                    .and_then(|number| descendants.get(number))
-                    .is_some_and(|targets| targets == changed)
+                (after.is_some()
+                    || current
+                        .as_ref()
+                        .is_some_and(|current| current.contains(body.id.as_str())))
+                    && self
+                        .ids
+                        .get(body.id.as_str())
+                        .and_then(|number| descendants.get(number))
+                        .is_some_and(|targets| targets == changed)
             });
             let (Some(body), None) = (held.next(), held.next()) else {
                 continue;
