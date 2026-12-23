@@ -22,8 +22,9 @@ use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::transform::Transform;
 
 use super::{file_name, input_folder, Decode, MAX_PARTS};
-use crate::locate::Finder;
+use crate::locate::{Finder, LinkedRead};
 use crate::placement::{mirror_plane, rigid};
+use crate::report::BodyRoles;
 use crate::{Format, Model, Report, MAX_INPUT_BYTES};
 
 /// The body a linked copy starts from, or why there is none to start from. A reason names the
@@ -65,6 +66,8 @@ impl LinkedBody {
     pub fn placed(&self, name: String) -> Result<Model, String> {
         let mut part = crate::with_bodies(&self.source, &[self.body.as_str()], name)?;
         for body in &mut part.ir.geometry.bodies {
+            // Hidden in its own file says nothing about the copy.
+            body.visible = None;
             let own = body.transform.unwrap_or_default();
             body.transform = Some(
                 self.transform
@@ -133,8 +136,8 @@ fn find(
     crate::names::saw_stored(stored, report);
     // Known before the linked file is read: a body that cannot be placed is no use.
     let (transform, mirror) = placement(link)?;
-    let source = source(stored, input, report, decode, finder)?;
-    let body = body(&source, link)?;
+    let (source, roles) = source(stored, input, report, decode, finder)?;
+    let body = body(&source, &roles, link)?;
     Ok(LinkedBody {
         source,
         body,
@@ -191,14 +194,15 @@ fn definition(link: &Link) -> Option<&DefinitionRef> {
     stated.all(|other| other == Some(first)).then_some(first)
 }
 
-/// The geometry of the file `stored` names, read once however many copies link to it.
+/// The geometry of the file `stored` names and the role of its bodies, read once however many
+/// copies link to it.
 fn source(
     stored: &str,
     input: &Path,
     report: &mut Report,
     decode: &Decode,
     finder: &Finder,
-) -> Result<Arc<Model>, String> {
+) -> LinkedRead {
     let file = file_name(stored);
     let format = match Format::from_path(Path::new(file)) {
         Some(format @ (Format::SolidEdgePart | Format::SolidEdgeSheetMetal)) => format,
@@ -242,13 +246,14 @@ fn read(
     input: &Path,
     report: &mut Report,
     decode: &Decode,
-) -> Result<Arc<Model>, String> {
+) -> LinkedRead {
     // A reader without file access has no sizes to ask for; it caps each file itself.
     let size = |path: &Path| std::fs::metadata(path).map_or(0, |meta| meta.len());
     affordable(format, size(path), size(input), crate::available_memory())?;
     // What the linked file could not bring over says nothing about this design: the rebuilt
     // body is accepted only when it matches the body this file stores.
-    let mut source = decode(format, path, &mut Report::default())
+    let mut decoded = Report::default();
+    let mut source = decode(format, path, &mut decoded)
         .map_err(|_| "the file its body was copied from could not be read".to_owned())?;
     crate::names::saw_model(&source, report);
     crate::decode::geometry_only(&mut source.ir);
@@ -257,7 +262,7 @@ fn read(
     // Nothing written from this geometry may name the linked file.
     "Linked file".clone_into(&mut source.name);
     source.source_file = None;
-    Ok(Arc::new(source))
+    Ok((Arc::new(source), decoded.body_roles))
 }
 
 /// Whether a linked file of `bytes` can be read beside an input of `input` bytes: both count
@@ -289,9 +294,13 @@ fn affordable(
     Ok(())
 }
 
-/// The body the link copies: the one it names, else the one body of the linked file. The link
-/// does not say which body it means when the file has several, so none is chosen.
-fn body(source: &Model, link: &Link) -> Result<String, String> {
+/// The body the link copies: the one it names, else the one design body of the linked file.
+///
+/// A construction body is never the copied one, and only the file's own mark makes a body
+/// construction geometry: not its kind, and not whether it is shown. When several bodies are
+/// left, or a mark names no one body, the link does not say which one was copied and none is
+/// chosen.
+fn body(source: &Model, roles: &BodyRoles, link: &Link) -> Result<String, String> {
     let bodies = &source.ir.geometry.bodies;
     if let Some(named) = named_body(link) {
         return bodies
@@ -303,15 +312,22 @@ fn body(source: &Model, link: &Link) -> Result<String, String> {
                     .to_owned()
             });
     }
-    // Construction bodies are hidden, and are no part of the design.
-    let mut shown = bodies.iter().filter(|body| body.visible != Some(false));
-    match (shown.next(), shown.next()) {
+    if roles.unmatched > 0 {
+        return Err(
+            "the file its body was copied from holds construction bodies that cannot be told apart from its design body yet"
+                .to_owned(),
+        );
+    }
+    let mut design = bodies
+        .iter()
+        .filter(|body| !roles.construction.contains(body.id.as_str()));
+    match (design.next(), design.next()) {
         (Some(body), None) if body.kind == BodyKind::Solid => Ok(body.id.as_str().to_owned()),
         (Some(_), Some(_)) => Err(
-            "the file its body was copied from holds several bodies, and the link does not say which one was copied"
+            "the file its body was copied from holds several bodies that are not marked as construction geometry, and the link does not say which one was copied"
                 .to_owned(),
         ),
-        _ => Err("the file its body was copied from holds no solid body".to_owned()),
+        _ => Err("the file its body was copied from holds no solid design body".to_owned()),
     }
 }
 
@@ -410,6 +426,8 @@ mod tests {
     struct Project {
         dir: tempfile::TempDir,
         parts: Vec<(&'static str, Model)>,
+        /// What the decoder says about the bodies of every file it reads.
+        roles: BodyRoles,
         reads: RefCell<Vec<String>>,
     }
 
@@ -422,8 +440,37 @@ mod tests {
             Project {
                 dir,
                 parts,
+                roles: BodyRoles::default(),
                 reads: RefCell::default(),
             }
+        }
+
+        /// A part that copies from a file holding `bodies`: each a kind, whether the file
+        /// shows it, and whether the file marks it as construction geometry.
+        fn copying_from(bodies: &[(BodyKind, Option<bool>, bool)]) -> Self {
+            let mut source = cube();
+            let first = source.ir.geometry.bodies[0].clone();
+            let mut roles = BodyRoles::default();
+            source.ir.geometry.bodies = bodies
+                .iter()
+                .enumerate()
+                .map(|(at, (kind, visible, construction))| {
+                    let mut body = first.clone();
+                    body.id = serde_json::from_value(json!(body_id(at))).unwrap();
+                    body.kind = *kind;
+                    body.visible = *visible;
+                    if *construction {
+                        roles.construction.insert(body_id(at));
+                    }
+                    body
+                })
+                .collect();
+            let mut project = Project::new(vec![
+                ("part.par", copied("source.par", json!({}))),
+                ("source.par", source),
+            ]);
+            project.roles = roles;
+            project
         }
 
         fn read(&self, name: &str) -> (Model, Report) {
@@ -432,10 +479,11 @@ mod tests {
         }
 
         fn read_with(&self, name: &str, finder: &Finder) -> (Model, Report) {
-            let decode = |_: Format, path: &Path, _: &mut Report| -> Result<Model, Error> {
+            let decode = |_: Format, path: &Path, report: &mut Report| -> Result<Model, Error> {
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
                 let (_, model) = self.parts.iter().find(|(part, _)| *part == name).unwrap();
                 self.reads.borrow_mut().push(name);
+                report.body_roles = self.roles.clone();
                 Ok(model.clone())
             };
             let mut report = Report::default();
@@ -450,6 +498,10 @@ mod tests {
             .unwrap();
             (model, report)
         }
+    }
+
+    fn body_id(at: usize) -> String {
+        format!("test:brep:body#{at}")
     }
 
     fn found(model: &Model) -> &LinkedBody {
@@ -626,24 +678,91 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_several_bodies_leaves_the_choice_open() {
-        let mut two = cube();
-        let second = two.ir.geometry.bodies[0].clone();
-        two.ir.geometry.bodies.push(second);
-        let project = Project::new(vec![
-            ("part.par", copied("source.par", json!({}))),
-            ("source.par", two.clone()),
+    fn the_one_design_body_is_copied_and_construction_bodies_never_count() {
+        use BodyKind::{Sheet, Solid, Wire};
+        // Construction bodies can be shown, and a construction body can be a solid.
+        for shown in [None, Some(false), Some(true)] {
+            let project = Project::copying_from(&[
+                (Sheet, shown, true),
+                (Solid, Some(true), false),
+                (Sheet, shown, true),
+                (Wire, shown, true),
+                (Solid, shown, true),
+            ]);
+            assert_eq!(found(&project.read("part.par").0).body, body_id(1));
+        }
+    }
+
+    #[test]
+    fn a_solid_beside_unmarked_bodies_is_not_guessed() {
+        use BodyKind::{Sheet, Solid, Wire};
+        // The only solid, or the only body shown, is not thereby the design body.
+        for others in [None, Some(false)] {
+            let project = Project::copying_from(&[
+                (Solid, Some(true), false),
+                (Sheet, others, false),
+                (Wire, others, false),
+            ]);
+            let (model, _) = project.read("part.par");
+            let why = unavailable(&model);
+            assert!(why.contains("holds several bodies"), "{why}");
+        }
+    }
+
+    #[test]
+    fn two_design_solids_leave_the_choice_open() {
+        for second in [None, Some(true), Some(false)] {
+            let project = Project::copying_from(&[
+                (BodyKind::Solid, Some(true), false),
+                (BodyKind::Solid, second, false),
+            ]);
+            let (model, _) = project.read("part.par");
+            let why = unavailable(&model);
+            assert!(why.contains("holds several bodies"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_design_solid_is_still_the_copied_body() {
+        let project = Project::copying_from(&[
+            (BodyKind::Sheet, Some(true), true),
+            (BodyKind::Solid, Some(false), false),
         ]);
         let (model, _) = project.read("part.par");
-        assert!(unavailable(&model).contains("holds several bodies"));
+        let body = found(&model);
+        assert_eq!(body.body, body_id(1));
+        let bodies = &body.source.ir.geometry.bodies;
+        assert_eq!(bodies[1].visible, Some(false));
 
-        // A hidden construction body is no part of the design.
-        two.ir.geometry.bodies[1].visible = Some(false);
+        // The copy is not hidden because its source is.
+        let mut source = cube();
+        source.ir.geometry.bodies[0].visible = Some(false);
         let project = Project::new(vec![
             ("part.par", copied("source.par", json!({}))),
-            ("source.par", two),
+            ("source.par", source),
         ]);
-        found(&project.read("part.par").0);
+        let (model, _) = project.read("part.par");
+        let placed = found(&model).placed("Copy".to_owned()).unwrap();
+        assert_eq!(placed.ir.geometry.bodies[0].visible, None);
+    }
+
+    #[test]
+    fn a_file_without_a_design_solid_gives_no_body() {
+        for bodies in [
+            [(BodyKind::Solid, None, true)],
+            [(BodyKind::Sheet, None, false)],
+        ] {
+            let (model, _) = Project::copying_from(&bodies).read("part.par");
+            assert!(unavailable(&model).contains("no solid design body"));
+        }
+    }
+
+    #[test]
+    fn a_mark_that_names_no_body_leaves_the_choice_open() {
+        let mut project = Project::copying_from(&[(BodyKind::Solid, None, false)]);
+        project.roles.unmatched = 1;
+        let (model, _) = project.read("part.par");
+        assert!(unavailable(&model).contains("cannot be told apart"));
     }
 
     #[test]

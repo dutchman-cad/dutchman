@@ -60,6 +60,10 @@ fn hide_solid_edge_construction(
             continue;
         };
         if let Some(body) = ir.geometry.bodies.get_mut(*at) {
+            report
+                .body_roles
+                .construction
+                .insert(body.id.as_str().to_owned());
             if body.visible != Some(false) {
                 body.visible = Some(false);
                 hidden = hidden.saturating_add(1);
@@ -69,6 +73,7 @@ fn hide_solid_edge_construction(
             }
         }
     }
+    report.body_roles.unmatched = report.body_roles.unmatched.saturating_add(unmatched);
     if hidden > 0 {
         let (noun, verb) = if hidden == 1 {
             ("body", "it")
@@ -3672,6 +3677,8 @@ mod tests {
         assert!(report.losses()[0]
             .detail
             .contains("1 construction surface could not be told apart from design geometry"));
+        assert_eq!(report.body_roles.unmatched, 1);
+        assert!(report.body_roles.construction.is_empty());
         let mut report = Report::default();
         // Node 9 names the sheet once, however often the note repeats.
         let acted = hide_solid_edge_construction(
@@ -3681,6 +3688,11 @@ mod tests {
             &mut report,
         );
         assert_eq!(acted.len(), 1);
+        assert_eq!(report.body_roles.unmatched, 0);
+        assert_eq!(
+            report.body_roles.construction.iter().collect::<Vec<_>>(),
+            [model.ir.geometry.bodies[1].id.as_str()]
+        );
         assert_eq!(model.ir.geometry.bodies.len(), 2);
         assert_eq!(model.ir.geometry.bodies[1].visible, Some(false));
         assert_ne!(model.ir.geometry.bodies[0].visible, Some(false));
