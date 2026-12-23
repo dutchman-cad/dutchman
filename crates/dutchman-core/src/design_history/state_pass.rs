@@ -467,7 +467,7 @@ fn reads_bodies_only(plan: &Plan<'_>, id: &str) -> bool {
     // reference, read the shape of what is picked.
     operation(plan, id).is_some_and(|operation| {
         kind(operation) == Some("pattern")
-            && !pattern::mirrors_across_a_pick(operation)
+            && !pattern::mirrors_across_a_pick(operation, id)
             && !pattern::reverses_a_pick(operation, id)
     })
 }

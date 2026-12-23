@@ -727,6 +727,39 @@ fn sweep_options_keep_their_units_and_result_mode() {
 }
 
 #[test]
+fn a_sweep_from_partway_along_its_path_stops() {
+    let _integration_test = crate::parallel_test();
+    // The profile lies on XY, and the path runs up from and to these heights. Only the first
+    // path passes through the plane; the check judges the others, as it does without an extent.
+    for (from, to, stops) in [(-5.0, 10.0, true), (2.0, 10.0, false), (-1e-4, 10.0, false)] {
+        let mut model = sweep_history(|_| {});
+        let mut wire = unshared_value(&model.ir).unwrap();
+        for entity in wire["model"]["sketch_entities"].as_array_mut().unwrap() {
+            if entity["sketch"] == PATH {
+                *entity = line(21, [0.0, from], [0.0, to]);
+                entity["sketch"] = json!(PATH);
+            }
+        }
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let line = history_line(&report);
+        assert_eq!(
+            line.contains("its profile is not at an end of its path"),
+            stops,
+            "{from}: {line}"
+        );
+        assert_eq!(
+            line.contains("3 of 3 features rebuilt"),
+            !stops,
+            "{from}: {line}"
+        );
+    }
+}
+
+#[test]
 fn a_single_curve_whole_sketch_maps_as_a_sweep_path() {
     let _integration_test = crate::parallel_test();
     let model = sweep_history(|d| d["path"] = json!({"kind": "sketch", "value": PATH}));

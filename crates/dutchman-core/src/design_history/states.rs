@@ -16,7 +16,9 @@ use std::rc::Rc;
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, ResourceLimits};
 use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::edit::state_view::{EvaluationResolver, ResolvedState};
-use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, StateDelta};
+use cadmpeg_ir::design::evaluation::{
+    CurrentState, Evaluation, EvaluationStatus, StateBase, StateDelta,
+};
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
 use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
@@ -1138,9 +1140,16 @@ impl<'a> StateIndex<'a> {
         if let Some(earlier) = &place.input_after {
             return held(&Position::After(Member::Feature(earlier.clone())));
         }
-        // Nothing before the first step of a scope that can build a body.
-        let rank = self.outputs.positions.get(&place.after)?;
-        let first = !self.outputs.places.iter().any(|(id, other)| {
+        self.first_step(place).then(BTreeSet::new)
+    }
+
+    /// Whether no step that can build a body comes before `place` in its scope, so that the model
+    /// held nothing before it.
+    fn first_step(&self, place: &Place<'_>) -> bool {
+        let Some(rank) = self.outputs.positions.get(&place.after) else {
+            return false;
+        };
+        !self.outputs.places.iter().any(|(id, other)| {
             other.scope.definition == place.scope.definition
                 && !self.outputs.bodyless.contains(id.as_str())
                 && self
@@ -1148,8 +1157,7 @@ impl<'a> StateIndex<'a> {
                     .positions
                     .get(&other.after)
                     .is_none_or(|other| other < rank)
-        });
-        first.then(BTreeSet::new)
+        })
     }
 
     /// The bodies stored states prove `feature` made. [`Self::made_by`] counts every body after a
@@ -1392,6 +1400,75 @@ impl<'a> StateIndex<'a> {
             return Vec::new();
         }
         final_outputs_at(self, self.outputs.places.get(feature))
+    }
+    /// The bodies first appearing after the last step that changes bodies. A Fusion file stores
+    /// no state after that step: the current model is its end state. Nothing is claimed unless
+    /// the state before the step is stored too, or no earlier step can have built a body.
+    fn born_into_current(&self, place: &Place<'a>) -> Vec<String> {
+        let fusion = self.ir.source.as_ref().map(|source| source.format()) == Some("f3d");
+        if !fusion || self.evaluations.any_stale(place.scope) {
+            return Vec::new();
+        }
+        let Some(current) = self.current_after(place) else {
+            return Vec::new();
+        };
+        let before: BTreeSet<String> = match self.bodies_before(place) {
+            Some((_, before, _)) => before.into_keys().collect(),
+            // A state stored before the step that can't be read is no proof of an empty model.
+            None if self.evaluations.at(place.scope, &place.before).is_none()
+                && place.input_after.is_none()
+                && self.first_step(place) =>
+            {
+                BTreeSet::new()
+            }
+            None => return Vec::new(),
+        };
+        current
+            .bodies
+            .iter()
+            .filter(|body| !place.scope.unproduced.contains(*body))
+            .map(|body| body.as_str())
+            .filter(|id| !before.contains(*id) && self.final_faces().bodies.contains(*id))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The scope's one current state, when it is the state right after `place`: at its
+    /// position, or past nothing but steps that never change a body, with no state stored
+    /// anywhere on the way.
+    fn current_after(&self, place: &Place<'a>) -> Option<&'a CurrentState> {
+        let scope: &'a DesignScope = place.scope;
+        let [current] = scope.current.as_slice() else {
+            return None;
+        };
+        if current.status != EvaluationStatus::Current {
+            return None;
+        }
+        let mut at = &place.after;
+        for _ in 0..=self.outputs.places.len() {
+            if self.evaluations.states_at(scope, at).next().is_some() {
+                return None;
+            }
+            if current.at == *at {
+                if !self.omitted.is_empty() {
+                    let state = self.ir.resolved_current_state(&scope.definition, at).ok()?;
+                    if self
+                        .omitted
+                        .hides(scope.definition.as_str(), state.records())
+                    {
+                        return None;
+                    }
+                }
+                return Some(current);
+            }
+            let (_, next) = self.outputs.places.iter().find(|(id, other)| {
+                other.scope.definition == scope.definition
+                    && self.outputs.bodyless.contains(id.as_str())
+                    && other.before == *at
+            })?;
+            at = &next.after;
+        }
+        None
     }
     /// Body identities explicitly named as outputs of this feature, including
     /// modified bodies that already existed in its input state.
@@ -2945,12 +3022,12 @@ pub(super) fn final_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
     StateIndex::new(ir).final_outputs(feature)
 }
 
-fn final_outputs_at(index: &StateIndex<'_>, place: Option<&Place<'_>>) -> Vec<String> {
+fn final_outputs_at<'a>(index: &StateIndex<'a>, place: Option<&Place<'a>>) -> Vec<String> {
     let Some(place) = place.filter(|place| !index.omits_around(place)) else {
         return Vec::new();
     };
     let Some((_, after, records)) = bodies(index, place.scope, &place.after) else {
-        return Vec::new();
+        return index.born_into_current(place);
     };
     if after.is_empty() {
         return Vec::new();

@@ -1,5 +1,5 @@
 //! Design operands projected for the existing history mapper.
-use super::json::{kind, number, payload, text, vector, xyz};
+use super::json::{kind, payload, text, vector, xyz};
 use super::{boolean_scope, parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,11 +8,11 @@ pub(super) fn project(
     feature: &str,
     plan: &Plan,
     _sketches: &Sketches<'_>,
-    _binder: &Binder<'_>,
+    binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
     let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
-    if let Some(result) = super::helix::sweep(operation, feature, plan, _sketches, _binder) {
+    if let Some(result) = super::helix::sweep(operation, feature, plan, _sketches, binder) {
         return result;
     }
     let several_allowed = native_options(operation)?;
@@ -78,11 +78,11 @@ pub(super) fn project(
         }
         Some(json!({"kind":"profile","value":{"kind":"planar","value":selected}}))
     } else if operation.get("section").and_then(kind) == Some("generated") {
-        Some(generated_section(operation, _binder)?)
+        Some(generated_section(operation, binder)?)
     } else {
         None
     };
-    let mut row = normalize(&normalized, &selections)?;
+    let mut row = normalize(&normalized, &selections, binder)?;
     boolean_scope::insert(&mut row, scope);
     if let Some(section) = section {
         if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
@@ -805,7 +805,11 @@ fn targets(value: &Value) -> Result<Option<Value>, String> {
     Ok(Some(json!({"kind":"bodies","value":bodies})))
 }
 
-fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
+fn normalize(
+    op: &Value,
+    selections: &Selections<'_>,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
     let section = op
         .get("section")
         .ok_or("its sweep section is not resolved")?;
@@ -854,7 +858,7 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
         fields.insert("targets".into(), targets);
     }
     if let Some(extent) = op.get("extent") {
-        fields.insert("path_extent".into(), extent_row(extent)?);
+        fields.insert("path_extent".into(), extent_row(extent, binder)?);
     }
     if op
         .get("placement")
@@ -906,23 +910,23 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
         if kind(twist) != Some("angle") {
             return Err("sweep twist laws are not supported yet".into());
         }
-        fields.insert("twist".into(), json!(number(payload(twist))?));
+        fields.insert("twist".into(), json!(binder.angle(payload(twist))?));
     }
     if let Some(scaling) = controls.get("scaling") {
         match kind(scaling) {
             Some("taper") => {
-                fields.insert("taper".into(), json!(number(payload(scaling))?));
+                fields.insert("taper".into(), json!(binder.angle(payload(scaling))?));
             }
             Some("law") if kind(payload(scaling)) == Some("linear") => {
                 let law = payload(payload(scaling));
-                let start = number(
+                let start = binder.plain(
                     law.get("start")
                         .ok_or("its sweep start scale is not resolved")?,
                 )?;
                 if start != 1.0 {
                     return Err("sweeps with a scaled start section are not supported yet".into());
                 }
-                let end = number(
+                let end = binder.plain(
                     law.get("end")
                         .ok_or("its sweep end scale is not resolved")?,
                 )?;
@@ -942,7 +946,7 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
         let mut rail = json!({"path":selections.read(guide.get("path").ok_or("its guide rail is missing")?, "guide rail")?});
         if let Some(extent) = guide.get("extent") {
             if let Some(fields) = rail.as_object_mut() {
-                fields.insert("extent".into(), extent_row(extent)?);
+                fields.insert("extent".into(), extent_row(extent, binder)?);
             }
         }
         fields.insert("guide_rail".into(), rail);
@@ -950,11 +954,11 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     Ok(row)
 }
 
-fn extent_row(extent: &Value) -> Result<Value, String> {
+fn extent_row(extent: &Value, binder: &Binder<'_>) -> Result<Value, String> {
     let mut row = serde_json::Map::new();
     for (source, target) in [("along", "along_fraction"), ("against", "against_fraction")] {
         if let Some(value) = extent.get(source) {
-            row.insert(target.into(), json!(number(value)?));
+            row.insert(target.into(), json!(binder.plain(value)?));
         }
     }
     Ok(Value::Object(row))
@@ -1087,6 +1091,126 @@ mod all_target_tests {
         assert_eq!(
             targets(&json!({"kind":"native"})).unwrap_err(),
             "its sweep target form is not supported yet"
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod bound_value_tests {
+    use super::*;
+    use crate::design_history::tests::{
+        design_with_parameters, feature, feature_id, length_parameter, sketch_id, square_sketch,
+        whole_sketch,
+    };
+
+    fn parameter(name: &str, angle: i32, value: Value) -> Value {
+        json!({"id":format!("test:design:parameter#{name}"),"name":name,
+            "kind":{"kind":"quantity","value":{"length":0,"mass":0,"angle":angle,"time":0}},
+            "value":value})
+    }
+
+    /// A sweep whose path fractions and twist are bound to parameters.
+    fn sweep(parameters: Vec<Value>) -> Result<(Value, Vec<String>), String> {
+        let bound = |name: &str| json!({"kind":"parameter","value":format!("test:design:parameter#{name}")});
+        let (first, mut entities) = square_sketch(1, 1);
+        let (other, more) = square_sketch(2, 2);
+        entities.extend(more);
+        let mut section = whole_sketch(1);
+        section["kind"] = json!("profile");
+        let operation = json!({"section":section,"path":whole_sketch(2),
+            "extent":{"along":bound("d2"),"against":bound("d3")},
+            "controls":{"twist":{"kind":"angle","value":bound("d6")}},
+            "guides":[],"limits":{},
+            "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
+            "native_options":{},"source_settings":{}});
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)},
+                {"kind":"feature","value":feature_id(3)}]}}],
+            "features":[
+                {"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"sketch","value":sketch_id(2)}}},
+                {"id":feature_id(3),"definition":{"operation":{"kind":"sweep","value":operation}}}],
+            "sketches":[first,other],"sketch_entities":entities,"parameters":parameters});
+        let plan = Plan::new(&design).unwrap();
+        let sketches = Sketches::new(&design);
+        let binder = Binder::new(&design);
+        let (row, _) = project(&operation, &feature_id(3), &plan, &sketches, &binder)?;
+        Ok((row, binder.take()))
+    }
+
+    #[test]
+    fn a_sweep_takes_the_resolved_values_of_the_parameters_it_binds() {
+        let number = |value: f64| json!({"kind":"number","value":value});
+        let (row, bound) = sweep(vec![
+            parameter("d2", 0, number(0.25)),
+            parameter("d3", 0, number(0.0)),
+            parameter("d6", 1, number(0.5)),
+        ])
+        .unwrap();
+        assert_eq!(
+            row["value"]["path_extent"],
+            json!({"along_fraction":0.25,"against_fraction":0.0})
+        );
+        assert_eq!(row["value"]["twist"], json!(0.5));
+        assert_eq!(bound, ["d2", "d3", "d6"]);
+    }
+
+    #[test]
+    fn a_sweep_whose_parameter_has_no_resolved_value_is_refused_by_name() {
+        let number = |value: f64| json!({"kind":"number","value":value});
+        let reason = sweep(vec![
+            parameter("d2", 0, Value::Null),
+            parameter("d3", 0, number(0.0)),
+            parameter("d6", 1, number(0.0)),
+        ])
+        .unwrap_err();
+        assert!(reason.contains("d2"), "{reason}");
+    }
+
+    #[test]
+    fn the_history_keeps_a_bound_sweep_and_says_that_it_holds_the_values() {
+        let fraction = |n: u32, name: &str, value: f64| {
+            let mut row = length_parameter(n, name, Some(value));
+            row["kind"]["value"]["length"] = json!(0);
+            row["unit"] = json!([]);
+            row
+        };
+        let bound =
+            |n: u32| json!({"kind":"parameter","value":format!("test:design:parameter#{n}")});
+        let mut section = whole_sketch(1);
+        section["kind"] = json!("profile");
+        let operation = json!({"kind":"sweep","value":{"section":section,
+            "path":whole_sketch(2),"extent":{"along":bound(1),"against":bound(2)},
+            "controls":{},"guides":[],"limits":{},
+            "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
+            "native_options":{},"source_settings":{}}});
+        let ir = design_with_parameters(
+            vec![feature(1, "Sweep", operation)],
+            vec![square_sketch(1, 1), square_sketch(2, 1)],
+            None,
+            vec![fraction(1, "d2", 0.25), fraction(2, "d3", 0.0)],
+        );
+        let mut report = crate::Report::default();
+        let _ = crate::design_history::project(&ir, &mut report);
+        let wire = crate::ir_wire::to_value(&ir).unwrap();
+        let row = wire["model"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Sweep")
+            .unwrap();
+        assert_eq!(
+            row["source_properties"]["bound_parameter"], "d2, d3",
+            "{report:?}"
+        );
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("design-history/sweep-values-resolved")),
+            "{report:?}"
         );
     }
 }

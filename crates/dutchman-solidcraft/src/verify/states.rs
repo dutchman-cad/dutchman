@@ -582,6 +582,44 @@ mod tests {
         assert!(proves_holes(&state(&stored), &[replayed]));
     }
 
+    #[test]
+    fn a_pattern_of_unknown_compute_option_stays_only_where_a_stored_state_bears_it_out() {
+        // A through-all bolt circle is row 2, written as the pattern with id 7.
+        let mut history = crate::history::History::default();
+        history
+            .copies_unknown
+            .insert(7, "f3d:design:feature#3".to_owned());
+        history.sources.insert(7, 2);
+        let (stored, replayed) = cube_at(0.0);
+        let step = StoredStep {
+            bodies: vec![stored],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        let proven = |replay: &[Replayed]| -> std::collections::BTreeSet<usize> {
+            proves_holes(&step, replay)
+                .then_some(2)
+                .into_iter()
+                .collect()
+        };
+        assert!(history.unproven_copies(&proven(&[replayed])).is_empty());
+        // A to-next seed that ends elsewhere per instance leaves another volume.
+        let differs = Replayed {
+            volume: 900.0,
+            ..replayed
+        };
+        assert_eq!(
+            history.unproven_copies(&proven(&[differs])),
+            ["f3d:design:feature#3"]
+        );
+        // No state is stored after the step.
+        assert_eq!(
+            history.unproven_copies(&Default::default()),
+            ["f3d:design:feature#3"]
+        );
+    }
+
     fn cube_at(x: f64) -> (MeasuredBody, Replayed) {
         let bounds = ([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);
         (

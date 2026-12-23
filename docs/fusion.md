@@ -429,7 +429,7 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | Spatial (3D) sketches. | Mapped as SolidCraft 3D sketches at their solved positions (lines, arcs, circles, splines, points). On targets 0.44 and newer, neutral point joins, point distances, line lengths (including repeated lengths), principal-axis directions, and line-to-line and line-to-arc endpoint tangencies carry across; dimensions keep their parameters. Meeting endpoints alone do not create relations. Sweep paths and rails follow their selected curves. Other constraints and links to model edges are reported as not carried; a relation that cannot be read does not drop the curves. Curves and points projected, intersected, or included from model geometry, such as a model edge included in the sketch, are kept where the source last solved them, with a note of how many no longer follow the model. A curve projected onto a curved face comes in as a drawn curve, with no link to the model and no such note. A curve that cannot be written, such as an ellipse or elliptical arc, is left out and reported alone, and a feature that uses it stops with its own reason. |
 | A sketch whose plane or 3D curves cadmpeg does not state, or a Sketch item with no plane or curves that could be read. | Left out with the Degraded loss `history/sketch-unresolved`; it no longer stops the history. A Sketch item with nothing readable leaves later features no curves of its own. Otherwise, a later extrude, sweep, or other feature that names the sketch's planar or 3D curves directly still maps with them, and on SolidCraft 0.44 and newer a 3D sketch it names is written just before it. When reference sketches are kept, 3D sketches nothing uses are kept as reference geometry on 0.44 and newer. An unresolved planar attachment no longer blocks independently resolved features; its spatial curves are retained even when the source also has a planar record without a usable plane. Older targets keep the original geometry for a feature that needs a 3D sketch, with its reason. |
 | Cosmetic thread annotations with diameter, pitch, extent, and a resolved cylindrical face. | Writes a cosmetic ISO metric thread, including a blind length or the whole face. The designation supplies the nominal size (a Unified numbered size such as 2-56 UNC or #10-32 UNF is read by its gauge diameter, 0.060 + 0.013 x N inches); secondary diameter and pitch may agree at their stated decimal precision. An absent designation is derived exactly from diameter and pitch. Contradictions name both sizes; UNC/UNF cosmetic Thread output (written only on a SolidCraft release with Unified thread support, none yet), modeled threads, and unresolved faces remain reported losses. A thread whose stored face is slightly smaller than the nominal-size sketch circle or revolved profile line that made it (the thread class's diameter, such as Ø9.85 for M10) is rebuilt as an offset-face feature that sets the cylinder to the stored size, then the cosmetic thread: a SolidCraft cosmetic thread cannot change the size itself. Unspecified construction keeps the annotation with a Degraded note. Historical face IDs without input surface geometry remain reported losses. |
-| Body Mirror and Remove steps. | A Mirror of bodies maps when its bodies are named by earlier features, are a body the final model leaves out that cadmpeg names by the extrude that made it, or are the only body in the Mirror's own input; it joins its copy to the body when Fusion did, also when only the stored states before and after the Mirror show that. A mirror plane given as a picked flat face is read from that face in the Mirror's input, when the source's own point and normal agree with it. A Remove of such bodies maps as a SolidCraft Remove on SolidCraft 0.40 and newer. |
+| Body Mirror and Remove steps. | A Mirror of bodies maps when its bodies are named by earlier features, are a body the final model leaves out that cadmpeg names by the extrude that made it, or are the only body in the Mirror's own input; it joins its copy to the body when Fusion did, also when only the stored states before and after the Mirror show that. A mirror plane given as a picked flat face is read from that face in the Mirror's input, when the source's own point and normal agree with it. A mirror plane given as one of a component's own origin planes is that plane in the component's frame, so it moves with the component; another component's origin plane is not read yet. A Remove of such bodies maps as a SolidCraft Remove on SolidCraft 0.40 and newer. |
 | Typed extrudes, revolves, fillets, chamfers, and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils, and whole cylinders map and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore, and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and 45-degree distance-and-angle chamfers along a round's arc, the edges beside it, or only those edges, when SolidCraft's replay shows their faces, and those of the edges its tangent chain carries the chamfer on to, meeting square, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; groups of the same size whose edges run on smoothly into each other (an edge, then a round's arc beside it) become one blend, since SolidCraft's first blend would otherwise take the next group's edges along; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused, curvature-continuous (G2) fillets map on SolidCraft 0.54.1 and newer only along straight edges between planar faces with planar end faces, when replay verification passes; older targets and unproven or unsupported geometry stop the history there; a fillet or chamfer set with its tangent chain off blends only its listed edges; a chord-length fillet maps as SolidCraft's chord fillet, with the same width between its contact lines; a fillet or chamfer that states non-default or unknown corner options, vertex setbacks, overflow options, or a second size value beside its radius or distance is refused by name rather than mapped with the wrong shape); a fillet with an edge cadmpeg picked as the likeliest of several possible edges (its loss `history.fillet-edge-ambiguous`) stops the history there with the Degraded loss `history/fillet-edge-ambiguous`, since a mirror-image edge would round to the same size and can pass the final check; other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
 
 Typed fillets accept an explicit rolling-ball corner style or no corner style. Setback
@@ -1154,6 +1154,12 @@ transform, and each component as a product definition.
   the design and its part list, and an Info `suppressed components` note names them. A
   component a Fusion insertion does not hold (the suppression Fusion uses to select a stored
   layout) is left out as before.
+- **A joint inside a component or an inserted design** is stated once and written in every copy.
+  Where copies are placed differently, a further copy gets the joint only if its stored parts
+  already hold it, with the angle or distance they show. Where the first copy's parts don't hold
+  it, it is written at the value the file states, and the report says that the parts will move. Where they don't, or a copy lacks a
+  part that the joint names, the report says that it is left out there. A rigid group holds each
+  copy's parts where that copy stores them.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
   A joint that is suppressed in the file is written suppressed. It moves no part, and no
@@ -1515,8 +1521,11 @@ discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
 
-Component history keeps the design parameters its features reference, including their
-parameter dependencies, even when the complete parameter table cannot be projected.
+Component history keeps the design parameters its features own or reference, including their
+parameter dependencies, even when the complete parameter table cannot be projected. A
+parameter that several components use is written once. A parameter that nothing names is kept
+only where the component's parameters can still be read with it. The report counts the design
+parameters that no written component history keeps, and names the first 20.
 Bindings use the full parameter identity, including member-document qualifiers and source
 paths; similarly named parameters in other components are not substitutes. A binding still
 needs a resolved numeric value.
@@ -1584,6 +1593,15 @@ every input body is written as before, without a list. A list of some bodies nee
 SolidCraft 0.69 or newer: sweeps and coils keep it as their target bodies, and primitives
 keep it as the feature's participants. A body that is unknown, already used up, or ambiguous
 stops the history with a reason; the step never changes other bodies instead.
+
+A sweep's path fractions, twist, taper, and end scale that are bound to parameters are read as
+the values the parameters resolve to. The written step holds those values, so a later change to
+a parameter does not change the sweep, and the report says so. A circular section whose diameter
+is bound to a parameter gets the same report line, as does an Onshape sweep's bound end scale. A
+parameter with no resolved value stops the history and is named. A sweep along only part of its
+path is still not mapped. That includes a Fusion sweep that runs forward from a profile partway
+along its path: it stops where the ends of the path's sketch curves are on different sides of
+the profile's plane.
 
 Design-history projection indexes stored evaluations once per projection and resolves states
 only when needed for input topology or body bindings. Tool evaluations whose result is not
@@ -1732,6 +1750,40 @@ the timeline, and later history continues on the retained bodies. This requires 
 0.69 or newer and complete stored input and output states. A rectangular pattern with
 only its original slot keeps the native pattern because it makes no adjusted copies.
 Patterns using identical compute keep their existing output.
+
+When the file's compute option of a feature pattern is not read, as for circular, mirror,
+and path patterns, the pattern is not assumed to be a copy. It stays an editable pattern
+with no further check only when every seed has a fixed extent, where both options give the
+same result: an extrusion or a revolution of sketch geometry only, over fixed distances or
+angles, along no direction or about no axis picked from the model; a hole of fixed depth
+with no start face or stages; a primitive; or a sweep or loft that picks only sketches and
+datums. A seed that ends at the next face, at an object, or through all, starts from a face,
+or picks edges or faces (a fillet, chamfer, or shell) is written as SolidCraft's pattern
+only if the copies are then borne out: the finished solids match the original's face for
+face, or the replay matches the state stored right after the pattern in bodies, volume, and
+face count. Otherwise the pattern retains its stored result as above, or the history stops
+with "Fusion's compute option for this pattern isn't known, and nothing stored proves its
+copies". Where verification is off, there is no SolidCraft, or the target is older than
+0.69, a stop says instead "Fusion's compute option for this pattern isn't known, and this
+conversion can't prove its copies or import their stored result (proving takes verification
+and SolidCraft; importing takes a stored result and SolidCraft 0.69 or newer)". The two
+bodies are compared as wholes; faces that would show from the geometry alone that both
+options agree are not examined.
+
+A pattern is judged only after earlier sketch profiles have been measured, and where the
+checks cut the history at an earlier step, the pattern's stored result is not imported.
+Where the finished check did not match, or timed out, the stored result stands in for a
+written pattern only if the stored states confirm every step before it that builds a body;
+otherwise the history stops at the pattern. A step that can't be written as a pattern
+either stops with that reason, and its stored result is not imported. A part rebuilt on a
+body from a linked file never takes a pattern's stored result, because only its finished
+shape is checked.
+
+Judging rebuilds the design. One rebuild settles every pattern the comparison speaks
+against, but not those after a step where the history was cut, so a design can need one
+for each pattern. There are at most four. The fourth writes no further pattern of unknown
+compute option and imports none but those already judged: the history stops at the first
+other one, with the sentence above, even one an earlier build had borne out.
 
 Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft
 0.69 and newer when every section has one material region and the same hole count.

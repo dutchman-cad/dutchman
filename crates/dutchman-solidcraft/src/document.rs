@@ -822,6 +822,7 @@ mod history_tests {
             stored_results: Default::default(),
             stored_states: Default::default(),
             params: vec![json!({"name": "d1", "expr": "10 mm", "unit": "mm", "model": true})],
+            param_names: Default::default(),
             features: vec![
                 json!({"id": 1, "name": "Sketch1", "type": "sketch", "suppressed": false}),
                 json!({"id": 2, "name": "Extrude1", "type": "extrude", "sketch": 1, "suppressed": false}),
@@ -851,6 +852,7 @@ mod history_tests {
             only_bodies: Default::default(),
             unsided: Default::default(),
             holes_unknown: Default::default(),
+            copies_unknown: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,

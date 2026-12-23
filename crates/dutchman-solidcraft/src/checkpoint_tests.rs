@@ -1180,6 +1180,7 @@ fn a_flange_search_evaluates_the_original_once() {
         stored: &stored,
         search: None,
         rejected: None,
+        refuted_copies: None,
         choices: Default::default(),
         clock: Default::default(),
     };

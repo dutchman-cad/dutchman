@@ -134,6 +134,8 @@ pub(crate) struct History {
     pub(crate) stored_states:
         BTreeMap<usize, dutchman_core::design_history::states::measures::StoredStep>,
     pub(crate) params: Vec<Value>,
+    /// The name each source parameter of `params` had when they were mapped, by its identity.
+    pub(crate) param_names: BTreeMap<String, String>,
     pub(crate) features: Vec<Value>,
     /// The looks of the bodies the history makes, by body name.
     pub(crate) looks: BTreeMap<String, Value>,
@@ -204,6 +206,10 @@ pub(crate) struct History {
     /// would fill them, so each is kept only when the source's bodies prove the result
     /// ([`History::first_unproven_holes`]).
     pub(crate) holes_unknown: BTreeSet<u64>,
+    /// Ids of patterns written although the source's compute option isn't known, each with its
+    /// source feature. Each is kept only when the source's bodies prove its copies
+    /// ([`History::unproven_copies`]).
+    pub(crate) copies_unknown: BTreeMap<u64, String>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -1034,6 +1040,21 @@ impl History {
         })
     }
 
+    /// The source features of the patterns whose copies nothing proves. `proven`: the rows
+    /// after which the source's stored bodies agree with the replay in number, volume and face
+    /// count.
+    pub(crate) fn unproven_copies(&self, proven: &BTreeSet<usize>) -> Vec<String> {
+        self.copies_unknown
+            .iter()
+            .filter(|(id, _)| {
+                self.sources
+                    .get(id)
+                    .is_some_and(|row| !proven.contains(row))
+            })
+            .map(|(_, feature)| feature.clone())
+            .collect()
+    }
+
     /// The source row of the first kept feature whose selection needs confirmation,
     /// and why it cannot stay unconfirmed. The bodies after the rows in `confirmed` were
     /// themselves found to match the source's.
@@ -1315,6 +1336,25 @@ impl History {
         prefix: &str,
         taken: &mut std::collections::BTreeSet<String>,
     ) {
+        self.relocate_sharing(offset, component, prefix, taken, BTreeMap::new());
+    }
+
+    /// [`Self::relocate`], where each parameter named by a key of `shared` is one already written
+    /// under that key's value: it is dropped here, and what names it follows the one written.
+    pub(crate) fn relocate_sharing(
+        &mut self,
+        offset: u64,
+        component: u64,
+        prefix: &str,
+        taken: &mut std::collections::BTreeSet<String>,
+        shared: BTreeMap<String, String>,
+    ) {
+        self.params.retain(|param| {
+            param
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| !shared.contains_key(name))
+        });
         self.sketch_sources = std::mem::take(&mut self.sketch_sources)
             .into_iter()
             .filter_map(|(id, source)| Some((id.checked_add(offset)?, source)))
@@ -1323,7 +1363,7 @@ impl History {
             .into_iter()
             .filter_map(|(id, frame)| Some((id.checked_add(offset)?, frame)))
             .collect();
-        let mut renamed = BTreeMap::new();
+        let mut renamed = shared;
         // Driven dimensions publish names of their own beside the parameters'.
         let measured = pattern::measured_names(&self.features);
         let names = self
@@ -1817,6 +1857,12 @@ pub(crate) struct Context<'a> {
     /// Set by the feature being mapped: it takes a whole sketch that may hold a hole nothing
     /// states.
     holes_unknown: bool,
+    /// Whether the caller compares the copies of the pattern being mapped with the original
+    /// ([`infer::Host::copies`]).
+    copies: infer::Copies,
+    /// Set by the feature being mapped, to its source id: it is a pattern kept only where its
+    /// copies are proven.
+    copies_unknown: Option<String>,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
@@ -1968,6 +2014,8 @@ impl<'a> Context<'a> {
             cap_results: Default::default(),
             profile_mismatch: false,
             holes_unknown: false,
+            copies: infer::Copies::default(),
+            copies_unknown: None,
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
@@ -2522,13 +2570,14 @@ pub(crate) fn map_until(
     keep_sketches: bool,
     source_losses: &[dutchman_core::Loss],
     deadline: Option<dutchman_core::time::Instant>,
+    compares_copies: &dyn Fn() -> bool,
 ) -> Mapping {
     map_checked_until(
         model,
         report,
         target_version,
         keep_sketches,
-        &mut infer::Unmeasured,
+        &mut infer::Planned(compares_copies),
         None,
         source_losses,
         deadline,
@@ -3072,6 +3121,7 @@ fn map_into(
     let base_source = captured_base_source(model, wire);
     let (params, param_names) = params::map(model, report);
     references.params = params.clone();
+    references.param_names = param_names.clone();
     let mut ctx =
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
     // Base imports use their explicit tool output; face-selection proofs continue
@@ -3412,6 +3462,16 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        // Asked only for such a pattern: answering looks for SolidCraft.
+        ctx.copies = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|_| {
+                operation_kind(feature) == Some("pattern")
+                    && operation(feature).get("compute").and_then(Value::as_str) == Some("unstated")
+            })
+            .map(|id| check.copies(id))
+            .unwrap_or_default();
         let assumed = base::assumed_pick(feature, ctx.design, source_losses);
         let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_chain(feature, &ctx);
@@ -3577,7 +3637,9 @@ fn map_into(
                     Err(why) => no_body(why),
                 });
             }
-            if !freeze || (!custom && !history.frozen.is_empty()) {
+            // Holding the stored result as a frozen shape would import it after all.
+            let withheld = matches!(ctx.copies, infer::Copies::Unconfirmed | infer::Copies::Limit);
+            if !freeze || (!custom && (withheld || !history.frozen.is_empty())) {
                 return Err(reason);
             }
             ctx.builds = builds;
@@ -4001,6 +4063,7 @@ fn map_into(
         }
         let measured = ctx.measured.take();
         let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
+        let copies_unknown = ctx.copies_unknown.take();
         let profiles_measured = std::mem::take(&mut ctx.profiles_measured);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
@@ -4026,6 +4089,9 @@ fn map_into(
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
+                    if let Some(source) = &copies_unknown {
+                        history.copies_unknown.insert(id, source.clone());
+                    }
                     if let Some(mut centers) = out.last().and_then(|outcome| {
                         compared_state(outcome, feature).or_else(|| {
                             (!outcome.final_body)
@@ -4199,6 +4265,7 @@ fn map_into(
             })
     });
     history.params = params;
+    history.param_names = ctx.params.clone();
     params::unsigned_dimensions(&mut history, &ctx);
     let mut appearance_report = Report::default();
     history.face_looks = faces::looks(&mut ctx, &mut appearance_report);
@@ -4307,6 +4374,7 @@ pub(crate) fn sketches_where(
         }
     }
     kept.params = params.clone();
+    kept.param_names = param_names.clone();
     params::unsigned_dimensions(&mut kept, &ctx);
     let used = kept
         .features
@@ -7139,11 +7207,18 @@ fn map_feature(
         {
             modify::mirror(feature, definition, ctx).map(Mapped::Feature)
         }
-        Some("pattern") if definition.get("compute").and_then(Value::as_str) == Some("adjust")
+        Some("pattern") if definition.get("compute").and_then(Value::as_str) == Some("unstated")
             && !pattern::adjust_is_identity(definition) => {
-            let mapped = base::adjusted_pattern(feature, ctx)?;
-            report.push_coded(Severity::Degraded, describe(feature), "history/adjust-pattern-imported",
-                "Stored result imported because Adjust re-evaluates each instance and identical copies are not proven; later features continue on the retained bodies");
+            pattern::unstated(feature, definition, ctx, preceding, report).map(Mapped::Feature)
+        }
+        Some("pattern") if pattern::copies_unproven(definition).is_some()
+            && !pattern::adjust_is_identity(definition) => {
+            let (code, unproven) = pattern::copies_unproven(definition)
+                .ok_or("its compute option is not read")?;
+            let mapped = base::adjusted_pattern(feature, ctx)
+                .map_err(|why| format!("{unproven}; {why}"))?;
+            report.push_coded(Severity::Degraded, describe(feature), code,
+                format!("Stored result imported because {unproven}; later features continue on the retained bodies"));
             Ok(Mapped::Feature(mapped))
         }
         Some("pattern") => pattern::map(feature, definition, ctx, preceding).map(Mapped::Feature),
@@ -8635,6 +8710,7 @@ mod tests {
             false,
             notes.losses(),
             None,
+            &|| false,
         )
         .result
         .unwrap_err()

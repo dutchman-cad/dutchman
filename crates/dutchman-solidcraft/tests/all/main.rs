@@ -13,6 +13,7 @@ mod only_body;
 mod onshape;
 mod openscad;
 mod parts_package;
+mod pattern_compute;
 mod preflight;
 mod robustness;
 mod several_profiles;

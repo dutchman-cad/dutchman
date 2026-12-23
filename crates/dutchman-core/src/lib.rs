@@ -17,6 +17,7 @@ mod alibre_companions;
 mod assembly;
 /// The file name of a bulk export's manifest.
 pub const EXPORT_MANIFEST: &str = export_folder::MANIFEST;
+mod blend_gaps;
 mod cam_note;
 pub mod camtools;
 mod companion;
@@ -33,6 +34,7 @@ pub mod drawing;
 mod edge_gaps;
 mod failed_steps;
 mod edge_repair;
+pub use blend_gaps::{BLEND_SELECTION_UNREAD, BLEND_WEIGHT_UNREAD};
 pub use edge_gaps::EdgeGap;
 pub use failed_steps::FailedStep;
 mod error;

@@ -28,6 +28,11 @@ fn document() -> Value {
 }
 
 fn operand(doc: &Value) -> Result<Value, String> {
+    let nothing = Value::Null;
+    operand_with(doc, &Binder::new(&nothing))
+}
+
+fn operand_with(doc: &Value, binder: &Binder<'_>) -> Result<Value, String> {
     let design = &doc["design"];
     let sketches_rows: Vec<Value> = super::super::json::rows(design, "sketches")
         .cloned()
@@ -45,7 +50,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
         topologies: &[],
     };
     let op = &design["features"][0]["definition"]["operation"]["value"];
-    normalize(op, &selections)
+    normalize(op, &selections, binder)
 }
 #[test]
 fn projects_source_operands_and_refuses_unknown_options() {
@@ -418,4 +423,45 @@ fn only_one_outline_counts_as_one_face() {
     assert!(one(vec![circle("a", 0.0, 2.0), circle("b", 0.0, 1.0)]));
     assert!(!one(vec![circle("a", 0.0, 2.0), circle("b", 10.0, 1.0)]));
     assert!(!one(Vec::new()));
+}
+
+#[test]
+fn a_guide_rail_and_the_scale_take_the_values_of_their_parameters() {
+    let parameter = |n: u32, angle: u32, value: Option<f64>| {
+        let mut row = super::super::tests::length_parameter(n, &format!("d{n}"), value);
+        row["kind"]["value"]["length"] = json!(0);
+        row["kind"]["value"]["angle"] = json!(angle);
+        row.as_object_mut().unwrap().remove("unit");
+        row
+    };
+    let bound = |n: u32| json!({"kind":"parameter","value":format!("test:design:parameter#{n}")});
+    let design = json!({"parameters":[
+        parameter(1, 0, Some(0.75)), parameter(2, 0, Some(0.25)), parameter(3, 1, Some(0.125)),
+        parameter(4, 0, Some(1.0)), parameter(5, 0, Some(2.0)), parameter(6, 0, None)]});
+    let binder = Binder::new(&design);
+    let with = |field: &str, value: Value| {
+        let mut doc = document();
+        doc["design"]["features"][0]["definition"]["operation"]["value"][field] = value;
+        operand_with(&doc, &binder)
+    };
+    let guide = |along: u32| {
+        let rail = selection(json!({"kind":"sketch","value":"test:model:sketch#s"}));
+        json!([{"path":rail,"extent":{"along":bound(along),"against":bound(2)}}])
+    };
+    assert_eq!(
+        with("guides", guide(1)).unwrap()["guide_rail"]["extent"],
+        json!({"along_fraction":0.75,"against_fraction":0.25})
+    );
+    let taper = json!({"scaling":{"kind":"taper","value":bound(3)}});
+    assert_eq!(with("controls", taper).unwrap()["taper"], json!(0.125));
+    let law = |start: u32| {
+        json!({"scaling":{"kind":"law","value":{"kind":"linear",
+            "value":{"start":bound(start),"end":bound(5)}}}})
+    };
+    assert_eq!(with("controls", law(4)).unwrap()["scale"], json!(2.0));
+    // A start that is not the section's own size, and a parameter without a value, still stop.
+    assert!(with("controls", law(5))
+        .unwrap_err()
+        .contains("scaled start"));
+    assert!(with("guides", guide(6)).unwrap_err().contains("d6"));
 }
