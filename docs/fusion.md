@@ -109,6 +109,17 @@ the previous mapping. Native participant expressions are not interpreted. A join
 with several output bodies still uses the previous mapping because its surviving
 body identities are not established by those outputs.
 
+An extrude whose typed record says its join, cut or intersection applies to only some
+bodies, each picked as a body an earlier feature made, combines with only those bodies on
+SolidCraft 0.57 and newer; those stored targets take the place of the scope inferred from
+its outputs. A pick must name one body an earlier feature has named, or the extrude stops
+the history with "its target bodies are not resolved" and the reason. Older targets keep
+the final geometry with "an extrude that combines with only some bodies needs SolidCraft
+0.57 or newer". A pick that also carries the resolved identity of its input body is listed
+from the input state instead where the older rule reaches it, from SolidCraft 0.60. A native
+pick with no resolved identity names nothing: unless the picks are proven to be every input
+body, the extrude stops the history.
+
 On SolidCraft 0.44 and newer, a consumed boolean tool with no final body row
 keeps a name only when its identity is proved: the source retains exactly one
 history body with `produced_by` matching its single-output producer, or the

@@ -2019,14 +2019,12 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     }
     let mut kept = Vec::new();
     let mut face_geometry = Vec::new();
+    let mut unsampled_faces = Vec::new();
     let mut owners = Vec::new();
     for (face, row) in &faces {
         let face = face.as_str();
         if let Some(body) = owner(face) {
             owners.push(json!({"face": face, "body": body}));
-        }
-        if unsampled.contains(face) {
-            continue;
         }
         let Some(surface) = row
             .surface
@@ -2038,6 +2036,11 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         else {
             continue;
         };
+        // Left out of the members, but its surface still makes a witness of it ambiguous.
+        if unsampled.contains(face) {
+            unsampled_faces.push(object([("face", json!(face)), ("surface", surface)]));
+            continue;
+        }
         let reversed = match row.sense.as_ref().and_then(Value::as_str) {
             Some("forward") => false,
             Some("reversed") => true,
@@ -2072,6 +2075,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         ("entity_names", Value::Array(entity_names)),
         ("face_geometry", Value::Array(face_geometry)),
         ("face_owners", Value::Array(owners)),
+        ("unsampled_faces", Value::Array(unsampled_faces)),
         ("body_writers", json!([])),
         ("vertices", json!([])),
     ]))

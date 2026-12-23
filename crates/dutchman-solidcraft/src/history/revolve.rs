@@ -27,6 +27,7 @@ const IN_PLANE: f64 = 1e-6;
 
 /// Maps a revolve feature whose operation is `definition`.
 pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let scoped_targets = super::extrude::boolean_targets(feature, definition, ctx)?;
     let construction = definition.get("construction").unwrap_or(&Value::Null);
     if construction.get("kind").and_then(Value::as_str) != Some("resolved") {
         let missing = construction
@@ -187,6 +188,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         if let Some(names) = body_names {
             fields.insert("body_names".to_owned(), json!(names));
+        }
+    }
+    if let Some(targets) = scoped_targets {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("targets".into(), json!(targets));
         }
     }
     Ok(out)

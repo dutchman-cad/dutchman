@@ -692,6 +692,9 @@ fn input_faces_in<'a>(
                 .and_then(Value::as_array)
                 .filter(|rows| rows.len() <= 10_000)
                 .ok_or("its input face geometry is missing")?;
+            if super::native_picks::unsampled_face_on(state, surface) {
+                return Err("its extent face witness may be a face of the input that could not be read; this is not supported yet".into());
+            }
             let mut matches = geometry
                 .iter()
                 .filter(|row| row.get("surface") == Some(surface))
@@ -1440,6 +1443,24 @@ mod input_proof_tests {
         assert!(run(json!({"target":{"kind":"native"}}))
             .unwrap_err()
             .contains("no resolved input face or witness"));
+    }
+
+    #[test]
+    fn a_witness_is_refused_beside_an_unsampled_face_on_the_same_plane() {
+        let plane = |x: i32, z: i32| json!({"kind":"plane","origin":{"x":x,"y":0,"z":z},"normal":{"x":0,"y":0,"z":1}});
+        let run = |unsampled: Value| {
+            let state = json!({"id":"input","input_of":"f","faces":["sampled"],
+                "face_geometry":[{"face":"sampled","surface":plane(0, 7)}],
+                "unsampled_faces":[{"face":"unsampled","surface":unsampled}]});
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native"},"witness":{"surface":plane(0, 7)}}]}});
+            input_faces(&selection, "f", &[state])
+        };
+        assert!(run(plane(5, 7)).unwrap_err().contains("could not be read"));
+        assert_eq!(
+            run(plane(0, 9)).unwrap()["value"]["faces"],
+            json!(["sampled"])
+        );
     }
 }
 
