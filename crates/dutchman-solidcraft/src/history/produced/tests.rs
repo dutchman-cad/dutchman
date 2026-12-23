@@ -52,6 +52,7 @@ fn found(surface: Value, change: impl FnOnce(&mut Value, &mut Vec<Value>)) -> Re
         &sketch,
         &entities.iter().collect::<Vec<_>>(),
         &swept,
+        Trim::default(),
     )
 }
 
