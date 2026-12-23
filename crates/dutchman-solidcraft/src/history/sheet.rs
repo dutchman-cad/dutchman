@@ -1038,6 +1038,22 @@ fn solidcraft_position(
 pub(super) const UNSTATED_EDGE: &str = "unread";
 /// What such a flange's refusals start with. The source may well state the edge.
 pub(super) const UNREAD_EDGE: &str = "its edge was not read from the file";
+/// What the refusal of a flange with no stated height datum starts with.
+pub(super) const UNSTATED_DATUM: &str =
+    "the source doesn't state where its flange height is measured from";
+
+/// Whether the height datum is the only thing a flange on a read edge leaves to be found.
+/// Anything else it lacks is refused by [`edge_flange`] under its own name.
+pub(super) fn only_height_datum_unstated(definition: &Value) -> bool {
+    let stated = |key: &str| definition.get(key).is_some_and(|value| !value.is_null());
+    !stated("height_datum")
+        && ["edges", "height", "angle", "bend_radius"]
+            .into_iter()
+            .all(stated)
+        && definition.pointer("/height/kind").and_then(Value::as_str) == Some("distance")
+        && definition.pointer("/edges/kind").and_then(Value::as_str) != Some(UNSTATED_EDGE)
+}
+
 /// An edge of the rebuilt base sheet tried for such a flange. Only [`edge_candidates`]
 /// writes it.
 const BASE_EDGE: &str = "rebuilt_base_edge";
@@ -1128,12 +1144,7 @@ pub(super) fn edge_flange(
         Some("outer_faces") => false,
         Some("inner_faces") => true,
         Some(_) => return Err("its flange height datum is not supported yet".to_owned()),
-        None => {
-            return Err(
-                "the source doesn't state where its flange height is measured from; this is not supported yet"
-                    .to_owned(),
-            )
-        }
+        None => return Err(format!("{UNSTATED_DATUM}; this is not supported yet")),
     };
     if definition.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
         return Err("a flange spanning only part of its edge is not supported yet".to_owned());

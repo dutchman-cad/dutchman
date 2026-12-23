@@ -639,6 +639,11 @@ edge was not read from the file, and exactly one candidate on the base sheet reb
 original shape. The message says what was inferred: the edge, and the bend position and width
 when those were not read either. Its `inferred` object uses `selection: "edges"` and `measured_against: "original_shape"`.
 
+`history/flange-datum-inferred` has level `Degraded` and names the flange in `subject`: the
+source doesn't state where its height is measured from, and of the outer and the inner faces
+exactly one rebuilt the original shape. The message says which. The feature has no `inferred`
+object.
+
 An unresolved `sketch_selection` may retain a candidate built from selected neutral curve ids or
 its carrier sketch only after the same source body comparison confirms it. The loss
 `history/profile-region-inferred` has level `Degraded`, names the consuming feature in `subject`,
