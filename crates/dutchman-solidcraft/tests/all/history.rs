@@ -39924,11 +39924,11 @@ fn a_refused_sheet_keeps_the_earlier_sketch() {
     let (document, report) = convert(&model, &writer);
     assert_eq!(
         types(&document),
-        [("import".to_owned(), false), ("sketch".to_owned(), false)]
+        [("sketch".to_owned(), false), ("import".to_owned(), false)]
     );
     assert_eq!(
         writer.plan(&model, &mut Report::default()).mode,
-        Mode::Import
+        Mode::PartialHistory
     );
     assert!(report
         .outcome()

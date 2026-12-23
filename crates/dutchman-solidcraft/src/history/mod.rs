@@ -2751,6 +2751,7 @@ fn map_into(
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
+    let mut blocked_at_sheet = false;
     // A history cut short on request (`--stop-at-feature`) still carries the finished design's
     // stored shape. No feature it keeps is the source's last, so none is checked against it:
     // the kept prefix stops there, and the rest is that stored shape.
@@ -3421,7 +3422,10 @@ fn map_into(
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
-                blocked.get_or_insert_with(|| format!("{}: {reason}", describe(feature)));
+                if blocked.is_none() {
+                    blocked_at_sheet = is_sheet_metal(feature);
+                    blocked = Some(format!("{}: {reason}", describe(feature)));
+                }
                 out.push(outcome(FeatureStatus::Blocked, Some(reason)));
             }
         }
@@ -3580,8 +3584,14 @@ fn map_into(
     // timeline operations remain blocked. Other histories still need a body builder.
     let complete_sketches =
         keep_sketches && crate::sketches_only(model) && !history.features.is_empty();
-    // Without one, the sketches come across beside the original as reference sketches.
-    if !ctx.builds && !complete_sketches {
+    // A refused sheet metal step keeps the editable sketches before it as partial history.
+    let sheet_prefix = blocked_at_sheet
+        && history
+            .features
+            .iter()
+            .any(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"));
+    // Otherwise the sketches come across beside the original as reference sketches.
+    if !ctx.builds && !complete_sketches && !sheet_prefix {
         return Err(blocked.unwrap_or_else(|| {
             if no_timeline {
                 if dutchman_core::design_history::without_design_history(&model.ir) {
@@ -6528,6 +6538,15 @@ fn operation(feature: &Value) -> &Value {
 
 fn operation_kind(feature: &Value) -> Option<&str> {
     operation_enum(feature).get("kind").and_then(Value::as_str)
+}
+
+/// Whether a step is a sheet metal operation, also where it was not projected.
+fn is_sheet_metal(feature: &Value) -> bool {
+    let name = match operation_kind(feature) {
+        Some("native") => operation(feature).get("kind").and_then(Value::as_str),
+        kind => kind,
+    };
+    name.is_some_and(|name| name.starts_with("sheet_metal"))
 }
 
 /// The CADIR operation name of a feature (`extrude`, `fillet`, …).
