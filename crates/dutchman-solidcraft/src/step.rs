@@ -480,6 +480,22 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
         return None;
     }
     let owners = dutchman_core::recovery_body_owners(&model.ir)?;
+    // The omission below leaves these bodies: without a solid among them the part is refused,
+    // which needs no copy of it.
+    let stays = |id: &str| {
+        owners
+            .get(id)
+            .is_none_or(|bodies| bodies.iter().any(|body| !omitted.contains(body)))
+    };
+    if !model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .any(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid && stays(body.id.as_str()))
+    {
+        return None;
+    }
     // The bodies have to be told apart in every configuration too. Each document is made and
     // dropped in turn; nothing selects a configuration after this.
     for configuration in model.configuration_geometry.values() {
@@ -667,7 +683,7 @@ fn restate_with_limit(
     split: bool,
 ) -> Result<String, Error> {
     let plan = plan(model)?;
-    let endpoints_unstated = serde_json::to_value(&model.ir.geometry)
+    let endpoints_unstated = bounds::stated_rows(&model.ir.geometry)
         .ok()
         .and_then(|geometry| bounds::endpoints_unstated(&geometry))
         .unwrap_or(0);
