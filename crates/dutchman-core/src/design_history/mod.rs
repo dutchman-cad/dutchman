@@ -721,8 +721,19 @@ fn project_planned<'a>(
             if matches!(kind(operation), Some("fillet" | "chamfer")) {
                 continue;
             }
+            // An extrude's start and end faces pinned away from its input are proofs only,
+            // which `collect_pinned_faces` reads: they add no input topology.
+            let proofs: Vec<&Value> = EXTRUDE_FACE_SELECTIONS
+                .iter()
+                .filter(|_| kind(operation) == Some("extrude"))
+                .filter_map(|pointer| operation.pointer(pointer))
+                .filter(|selection| {
+                    extent::pinned_after(selection)
+                        .is_some_and(|after| plan.input_after(id) != Some(after))
+                })
+                .collect();
             let mut pins = Vec::new();
-            pinned_selections(payload(operation), 0, &mut pins);
+            pinned_selections(payload(operation), &proofs, 0, &mut pins);
             for at in pins {
                 if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
                     if !plan.input_topologies.contains(&topology) {
@@ -1530,11 +1541,7 @@ impl<'a> Plan<'a> {
             else {
                 continue;
             };
-            for pointer in [
-                "/value/origin/value/faces",
-                "/value/span/start/value/target",
-                "/value/span/end/value/target",
-            ] {
+            for pointer in EXTRUDE_FACE_SELECTIONS {
                 let Some(selection) = operation.pointer(pointer) else {
                     continue;
                 };
@@ -3074,9 +3081,21 @@ fn implicit_input_of(state: &Value, feature: &str) -> bool {
     text(state, "input_of") == Some(feature) && state.get("selection_at").is_none()
 }
 
+/// Where an extrude states the faces its start and end lie on.
+const EXTRUDE_FACE_SELECTIONS: [&str; 3] = [
+    "/value/origin/value/faces",
+    "/value/span/start/value/target",
+    "/value/span/end/value/target",
+];
+
 /// The `at` of each pinned pick selection within `value`, to a bounded depth and count.
-fn pinned_selections<'v>(value: &'v Value, depth: usize, pins: &mut Vec<&'v Value>) {
-    if depth > 12 || pins.len() >= 256 {
+fn pinned_selections<'v>(
+    value: &'v Value,
+    skipped: &[&Value],
+    depth: usize,
+    pins: &mut Vec<&'v Value>,
+) {
+    if depth > 12 || pins.len() >= 256 || skipped.iter().any(|s| std::ptr::eq(*s, value)) {
         return;
     }
     match value {
@@ -3087,12 +3106,12 @@ fn pinned_selections<'v>(value: &'v Value, depth: usize, pins: &mut Vec<&'v Valu
                 }
             }
             for child in fields.values().take(256) {
-                pinned_selections(child, depth + 1, pins);
+                pinned_selections(child, skipped, depth + 1, pins);
             }
         }
         Value::Array(rows) => {
             for child in rows.iter().take(10_000) {
-                pinned_selections(child, depth + 1, pins);
+                pinned_selections(child, skipped, depth + 1, pins);
             }
         }
         _ => {}

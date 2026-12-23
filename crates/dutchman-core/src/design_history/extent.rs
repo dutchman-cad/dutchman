@@ -2004,6 +2004,7 @@ mod pinned_plane_tests {
             .unwrap();
         plan.input_topologies = vec![json!({"id":"input","input_of":"f","input_after":previous,
                 "faces":["held-now"],"face_geometry":[]})];
+        plan.input_topologies_by_feature = [("f".to_owned(), vec![0])].into();
         let faces = held
             .iter()
             .map(|(face, surface)| ((*face).to_owned(), surface.clone()))

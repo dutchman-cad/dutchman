@@ -238,14 +238,21 @@ impl Selections<'_> {
                 }
                 let selected = self.projected.selected(selection, owner);
                 // One stated boundary can turn out to be an outline with holes in it.
-                if selected
+                // Holes are kept only when the pick states them.
+                let count =
+                    |holes: Option<&Value>| holes.and_then(Value::as_array).map_or(0, Vec::len);
+                let read: Vec<usize> = selected
                     .pointer("/value/regions")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .filter_map(|r| r.get("holes").or_else(|| r.get("hole_boundaries")))
-                    .any(|holes| holes.as_array().is_some_and(|holes| !holes.is_empty()))
-                {
+                    .map(|r| count(r.get("holes").or_else(|| r.get("hole_boundaries"))))
+                    .collect();
+                let stated: Vec<usize> = picks
+                    .iter()
+                    .map(|p| count(p.pointer("/target/value/region/holes")))
+                    .collect();
+                if read.iter().any(|holes| *holes > 0) && read != stated {
                     return Err("loft regions with holes are not supported yet".into());
                 }
                 return Ok(super::sketch::whole_loops_as_profiles(selected));

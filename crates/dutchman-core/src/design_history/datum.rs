@@ -1126,19 +1126,20 @@ pub(super) mod tests {
             assert!(project(&wire).is_err());
         }
         wire["unstated"] = json!("members");
-        for (key, reason) in [
-            ("placement", "datum result placement is not supported yet"),
-            ("driven_by", "datum driving features are not supported yet"),
-        ] {
+        // Unread members are not reused beside a placement or a driving feature.
+        for key in ["placement", "driven_by"] {
             let mut other = wire.clone();
             other[key] = json!({});
-            assert_eq!(project(&other).unwrap_err(), reason);
+            assert_eq!(
+                project(&other).unwrap_err(),
+                "it states unread datum operands; not supported yet"
+            );
         }
         let mut other = wire.clone();
         other["definition"]["assembly"] = json!({});
         assert_eq!(
             project(&other).unwrap_err(),
-            "assembly datums are not supported yet"
+            "it states assembly participants for the datum; not supported yet"
         );
         for key in ["origin", "normal", "x_axis"] {
             let mut incomplete = wire.clone();

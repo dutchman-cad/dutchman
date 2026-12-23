@@ -154,7 +154,13 @@ fn a_design_with_states_keeps_its_refusal_for_a_pick_they_do_not_resolve() {
 fn picks_that_state_no_usable_plane_keep_or_name_their_refusal() {
     let bare = json!({"target": {"kind": "native"}});
     let row = projected(offset(&selection(&[pick(&wall()), bare])), false);
-    assert_eq!(reason(&row), "its dress-up input state is missing");
+    // An offset keeps its type and says why its faces are unread; the writer refuses it.
+    assert_eq!(row["kind"], "move_face", "{row}");
+    assert_eq!(row["value"]["faces"]["kind"], "unresolved", "{row}");
+    assert_eq!(
+        row["value"]["faces"]["value"]["reason"],
+        "its dress-up input state is missing"
+    );
     let round = json!({"kind": "cylinder", "origin": xyz([0.0; 3]), "axis": xyz([0.0, 0.0, 1.0]),
         "ref_direction": xyz([1.0, 0.0, 0.0]), "radius": 2.0});
     let row = projected(offset(&selection(&[pick(&round)])), false);

@@ -9,7 +9,7 @@ fn document(law: &str, hand: &str) -> Value {
         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[{"kind":"feature","value":"sketch-owner"},{"kind":"feature","value":"coil"}]}}],
         "sketches":[{"id":"test:model:sketch#s","owner":"sketch-owner"}],
         "features":[{"id":"sketch-owner","definition":{"operation":{"kind":"sketch"}}},
-            {"id":"coil","name":"Helix","suppressed":false,"definition":{"operation":{"kind":"helical_sweep","value":{
+            {"id":"coil","name":"Helix","suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"helical_sweep","value":{
                 "section":{"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":"test:model:sketch#s"}}]}},
                 "helix":{"placement":{"inputs":[],"after":[],"resolved_in":{},"resolved":{"origin":{"x":0.0,"y":0.0,"z":0.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0},"y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}}},
                     "shape":{"kind":"helix","value":{"law":{"kind":law,"value":{"pitch":{"kind":"literal","value":5.0},"height":{"kind":"literal","value":20.0}}}}},
@@ -206,19 +206,27 @@ fn resolved_region_keeps_earlier_sketch_and_suppression_guards() {
         Some("test:model:sketch#s")
     )
     .is_err());
-    let suppressed = json!({"suppressed":true});
-    let earlier = BTreeMap::from([("sketch-owner", &suppressed)]);
-    assert_eq!(
-        normalize(
-            operation,
-            &sketches,
-            &earlier,
-            &binder,
-            Some("test:model:sketch#s")
-        )
-        .unwrap_err(),
-        "its helix profile is suppressed"
-    );
+    for (state, reason) in [
+        (json!({"kind":"literal","value":true}), "its helix profile is suppressed"),
+        (
+            json!({"kind":"parameter","value":"test:design:parameter#1"}),
+            "its helix profile cannot be used: its suppression is bound to a parameter, which is not projected yet",
+        ),
+    ] {
+        let owner = json!({"suppressed":state});
+        let earlier = BTreeMap::from([("sketch-owner", &owner)]);
+        assert_eq!(
+            normalize(
+                operation,
+                &sketches,
+                &earlier,
+                &binder,
+                Some("test:model:sketch#s")
+            )
+            .unwrap_err(),
+            reason
+        );
+    }
 }
 
 #[test]
@@ -291,14 +299,14 @@ fn taper_is_refused_and_spiral_has_radial_travel() {
         assert!(operand(&doc).unwrap_err().contains(reason));
     }
     let mut doc = document("pitch_height", "right");
-    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"] = json!({"kind":"spiral","value":{"law":{"kind":"pitch_turns","value":{
-            "pitch":{"kind":"literal","value":5.0},"turns":{"kind":"literal","value":4.0}}}}});
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"] = json!({"kind":"spiral","value":{"law":{"kind":"pitch_turns",
+            "pitch":{"kind":"literal","value":5.0},"turns":{"kind":"literal","value":4.0}}}});
     assert_eq!(
         operand(&doc).unwrap()["construction"]["travel"]["kind"],
         "radial"
     );
     doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"]["value"]
-        ["law"]["value"]["pitch"]["value"] = json!(-5.0);
+        ["law"]["pitch"]["value"] = json!(-5.0);
     assert_eq!(
         operand(&doc).unwrap_err(),
         "a spiral that shrinks toward its axis is not supported yet"
