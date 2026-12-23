@@ -1223,6 +1223,11 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
             regions.retain(|name, _| retained.contains(name.as_str()));
             ctx.unwritten_bodies.extend(omitted);
         }
+        // Unprovable order: no names is right, since each shape carries its own.
+        let Some(listed) = in_listed_order(&named, step) else {
+            return Vec::new();
+        };
+        named = listed;
     }
     if defaults {
         // These imports previously had no explicit CADIR names. Keep the STEP
@@ -1258,21 +1263,45 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
 }
 
 pub(crate) fn shape_count(step: &str) -> usize {
-    step.lines()
+    shape_ids(step).len()
+}
+
+/// The entity ids of `step`'s solids and surface models, ascending: the order their regions
+/// were written in.
+fn shape_ids(step: &str) -> Vec<u64> {
+    let mut ids: Vec<u64> = step
+        .lines()
         .filter_map(|line| line.split_once('='))
-        .filter(|(id, definition)| {
-            id.trim()
-                .strip_prefix('#')
-                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-                && [
-                    "MANIFOLD_SOLID_BREP(",
-                    "BREP_WITH_VOIDS(",
-                    "SHELL_BASED_SURFACE_MODEL(",
-                ]
-                .iter()
-                .any(|kind| definition.trim_start().starts_with(kind))
+        .filter(|(_, definition)| {
+            [
+                "MANIFOLD_SOLID_BREP(",
+                "BREP_WITH_VOIDS(",
+                "SHELL_BASED_SURFACE_MODEL(",
+            ]
+            .iter()
+            .any(|kind| definition.trim_start().starts_with(kind))
         })
-        .count()
+        .filter_map(|(id, _)| id.trim().strip_prefix('#')?.parse().ok())
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// Puts `named`, one per shape in the order the shapes were written, in the order SolidCraft
+/// gives `body_names` out: the order the representations list the shapes. A STEP whose
+/// representations list none of them is read in written order. `None` when they list only some.
+fn in_listed_order<T: Clone>(named: &[T], step: &str) -> Option<Vec<T>> {
+    let shapes = shape_ids(step);
+    let listed: Vec<T> = crate::step::listed_items(step)
+        .iter()
+        .filter_map(|id| named.get(shapes.binary_search(id).ok()?))
+        .cloned()
+        .collect();
+    match listed.len() {
+        0 => Some(named.to_vec()),
+        n if n == named.len() => Some(listed),
+        _ => None,
+    }
 }
 
 /// The faces of `body`.
@@ -1885,6 +1914,44 @@ mod import_tests {
             );
             assert!(ctx.default_bodies.is_empty());
         }
+    }
+
+    #[test]
+    fn body_names_follow_the_order_the_representation_lists_the_shapes() {
+        let model = json!({
+            "bodies": [{"id": "low", "name": "Low box", "kind": "solid"},
+                       {"id": "mid", "name": "Mid box", "kind": "solid"},
+                       {"id": "top", "name": "Top box", "kind": "solid"}],
+            "regions": [{"id": "rt", "body": "top", "shells": ["st"]},
+                        {"id": "rl", "body": "low", "shells": ["sl"]},
+                        {"id": "rm", "body": "mid", "shells": ["sm"]}]
+        });
+        let shapes = "#10=MANIFOLD_SOLID_BREP('Top box',#11);\n\
+                      #20=MANIFOLD_SOLID_BREP('Low box',#21);\n\
+                      #30=MANIFOLD_SOLID_BREP('Mid box',#31);\n";
+        let list = |items: &str| {
+            format!("{shapes}#40=ADVANCED_BREP_SHAPE_REPRESENTATION('(boxes)',({items}),#5);")
+        };
+        let step = list("#20,#30,#10,#50");
+        let mut ctx = Context::testing(&model);
+        assert_eq!(
+            import_names(&mut ctx, &["low", "mid", "top"], Some(&step)),
+            ["Low box", "Mid box", "Top box"]
+        );
+        // Looks are keyed by name, so each name keeps its own body's region.
+        assert_eq!(ctx.imported_regions["Top box"], "rt");
+        assert_eq!(ctx.imported_regions["Low box"], "rl");
+        let names: Vec<_> = crate::step::items(&format!(
+            "ISO-10303-21;\nDATA;\n{step}\nENDSEC;\nEND-ISO-10303-21;\n"
+        ))
+        .unwrap()
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
+        assert_eq!(names, ["Low box", "Mid box", "Top box"]);
+        let partial = list("#20,#30");
+        let mut ctx = Context::testing(&model);
+        assert!(import_names(&mut ctx, &["low", "mid", "top"], Some(&partial)).is_empty());
     }
 
     #[test]

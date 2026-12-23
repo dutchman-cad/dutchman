@@ -694,6 +694,11 @@ preservation and mapping are covered by synthetic tests against the current neut
 
 ## Appearances
 
+SolidCraft gives an import's body names out in the order the STEP's shape representations list
+the shapes, which need not be the order the shapes are written. Dutchman puts the names in
+that order. When the representations list only some of the shapes, it states no names, and
+each body keeps the name its STEP shape carries.
+
 Body and face appearance bindings follow the component definition's own BREP ids into its
 written geometry, including imported and stored solids. Every placement inherits that
 geometry's looks. Complete xref and instance identities are kept distinct through the shared
