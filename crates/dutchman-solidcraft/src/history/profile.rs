@@ -676,12 +676,16 @@ pub(super) fn keep_holes(
     let kind = reference
         .and_then(|reference| reference.get("kind"))
         .and_then(Value::as_str);
-    if selection.get("type").and_then(Value::as_str) != Some("all")
-        || !matches!(
-            kind,
-            Some("sketch" | "sketch_profiles" | "sketch_selection")
-        )
-    {
+    // A whole sketch's stated loops can leave out a hole its curves hold.
+    let listed = match selection.get("type").and_then(Value::as_str) {
+        Some("all") => false,
+        Some("whole_boundaries") if kind == Some("sketch") => true,
+        _ => return,
+    };
+    if !matches!(
+        kind,
+        Some("sketch" | "sketch_profiles" | "sketch_selection")
+    ) {
         return;
     }
     let (Some(row), Some(mapped)) = (ctx.row("sketches", sketch), ctx.sketches.get(sketch)) else {
@@ -704,7 +708,23 @@ pub(super) fn keep_holes(
                 .is_some_and(|id| demoted.crossing.contains(id) || demoted.stray.contains(id))
         })
         .collect();
-    let stated = match super::crossing::holes(&solid) {
+    if listed {
+        // Stated loops that name every curve are the source's own reading.
+        let named: BTreeSet<&str> = super::crossing::loops(row)
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member.get("entity").and_then(Value::as_str))
+            .collect();
+        if solid.iter().all(|entity| {
+            entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| named.contains(id))
+        }) {
+            return;
+        }
+    }
+    let shown = match super::crossing::holes(&solid) {
         super::crossing::Holes::Solid => return,
         // A list of the sketch's loops keeps the source's own reading; only a reference to the
         // whole sketch is written with the holes its curves show.
@@ -713,10 +733,30 @@ pub(super) fn keep_holes(
         }
         _ => None,
     };
-    match stated {
-        Some(whole) => *selection = whole,
+    match shown {
+        Some(whole) => {
+            if !listed || holds_more(&whole, selection) {
+                *selection = whole;
+            }
+        }
         None => ctx.holes_unknown = true,
     }
+}
+
+/// Whether the whole-boundary selection `a` has more material loops or more holes than `b`.
+fn holds_more(a: &Value, b: &Value) -> bool {
+    let size = |selection: &Value| {
+        let profiles = selection.get("profiles").and_then(Value::as_array);
+        let holes: usize = profiles
+            .into_iter()
+            .flatten()
+            .filter_map(|profile| profile.get("holes").and_then(Value::as_array))
+            .map(Vec::len)
+            .sum();
+        (profiles.map_or(0, Vec::len), holes)
+    };
+    let (a, b) = (size(a), size(b));
+    a.0 > b.0 || a.1 > b.1
 }
 
 /// SolidCraft refuses to load a whole-boundary pick of more than this many profiles, or a

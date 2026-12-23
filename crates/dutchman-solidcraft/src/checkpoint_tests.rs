@@ -34,7 +34,7 @@ impl Host {
         } else {
             5.0
         };
-        let mut body = json!({"volume_mm3":1000.0,"center_of_mass":[5,5,z],"bbox":{"min":[0,0,z-5.0],"max":[10,10,z+5.0]}});
+        let mut body = json!({"volume_mm3":1000.0,"faces":6,"center_of_mass":[5,5,z],"bbox":{"min":[0,0,z-5.0],"max":[10,10,z+5.0]}});
         if id == 3 && matches!(self.fault, Fault::MissingBox) {
             body.as_object_mut().unwrap().remove("bbox");
         }
@@ -679,10 +679,19 @@ fn confirmed(walk: &StateWalk) -> Vec<usize> {
 
 #[test]
 fn a_step_that_may_fill_a_hole_is_kept_only_when_a_stored_volume_proves_it() {
-    // The replay holds 1000 mm3, the filled shape. A source that stored less there had a hole.
-    for (volume, kept) in [(Some(1000.0), true), (Some(900.0), false), (None, false)] {
+    // The replay holds 1000 mm3 and six faces, the filled shape. A source with a hole there
+    // stores less volume, or more faces: a small hole in a large plate changes only the faces.
+    for (volume, faces, kept) in [
+        (Some(1000.0), Some((6, 6)), true),
+        (Some(900.0), Some((7, 7)), false),
+        (Some(999.95), Some((7, 7)), false),
+        (Some(1000.0), Some((7, 7)), false),
+        (Some(1000.0), None, false),
+        (None, Some((6, 6)), false),
+    ] {
         let (model, step, mut history) = stated_fixture();
         set_volume(&mut history, 1, volume);
+        history.stored_states.get_mut(&1).unwrap().bodies[0].faces = faces;
         history.holes_unknown.insert(3);
         let (found, _) = walk(&model, &history, &step, false, Fault::None);
         let mut mapping =
@@ -697,7 +706,7 @@ fn a_step_that_may_fill_a_hole_is_kept_only_when_a_stored_volume_proves_it() {
             .filter_map(|feature| feature["id"].as_u64())
             .collect();
         let expected: &[u64] = if kept { &[1, 2, 3, 4] } else { &[1, 2] };
-        assert_eq!(left, expected, "{volume:?}");
+        assert_eq!(left, expected, "{volume:?} {faces:?}");
     }
 }
 
@@ -968,6 +977,7 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
     let walk = StateWalk {
         stop: None,
         confirmed: [10, 13].into(),
+        holes_proven: Default::default(),
         unsure: vec![(12, "Mirror".to_owned()), (13, "Cut off".to_owned())],
     };
     for (walk, end, confirmed) in [

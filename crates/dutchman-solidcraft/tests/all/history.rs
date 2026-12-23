@@ -1942,6 +1942,62 @@ fn a_sketch_that_states_no_loops_keeps_its_holes_or_the_step_is_refused() {
     }
 }
 
+/// The number of holes of each material region of a written whole-boundary selection.
+fn holes_written(feature: &Value) -> Vec<usize> {
+    let profiles = &feature["profiles"];
+    assert_eq!(profiles["type"], "whole_boundaries", "{profiles}");
+    let mut holes: Vec<usize> = profiles["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|region| region["holes"].as_array().unwrap().len())
+        .collect();
+    holes.sort_unstable();
+    holes
+}
+
+#[test]
+fn a_hole_the_stated_loops_leave_out_is_still_a_hole() {
+    let _integration_test = crate::parallel_test();
+    let base = unstated_loops(&[(8.0, -5.0, 1.0), (12.0, -5.0, 1.0)], false);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let id =
+        |key: u32| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false});
+    // The square and one of the two circles.
+    wire["model"]["sketches"][0]["profiles"] = json!([[id(1), id(2), id(3), id(4)], [id(11)]]);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    };
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(holes_written(&document["features"][1]), [2]);
+}
+
+#[test]
+fn a_base_flange_keeps_the_hole_its_sketch_does_not_state() {
+    let _integration_test = crate::parallel_test();
+    let base = flanged_cube(1.0, "forward");
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(circle(11, [5.0, 5.0], 2.0));
+    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    };
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(document["features"][1]["type"], "sheet_base");
+    assert_eq!(holes_written(&document["features"][1]), [1]);
+}
+
 fn convert(model: &Model, writer: &SolidCraftWriter) -> (Value, Report) {
     convert_reporting(model, writer, Report::default())
 }

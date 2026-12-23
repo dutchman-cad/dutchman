@@ -336,6 +336,49 @@ fn diagonal((low, high): Corners) -> f64 {
 /// the number of stored bodies is no evidence. A stored body of several pieces can be several
 /// bodies in the replay, since STEP brings each piece in by itself, so no difference is certain
 /// with one.
+/// Whether the stored state proves that no hole was filled: every body agrees in shape, and
+/// both sides say its face count. A filled hole can be too small a volume to see.
+pub(crate) fn proves_holes(stored: &StoredStep, replayed: &[Replayed]) -> bool {
+    stored.bodies.iter().all(|body| body.faces.is_some())
+        && replayed.iter().all(|body| body.faces.is_some())
+        && compare(stored, replayed) == Agreement::Matches { shape: true }
+}
+
+/// As [`proves_holes`] for a finished history, against the source's own geometry as SolidCraft
+/// evaluates it: the same bodies, each with the same known face count, volume and box.
+pub(crate) fn same_solids(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    history: &[u8],
+    original: &[u8],
+) -> bool {
+    match (
+        replay(cli, timeout, original),
+        replay(cli, timeout, history),
+    ) {
+        (Some(want), Some(got)) => equal_solids(&want, &got),
+        _ => false,
+    }
+}
+
+fn equal_solids(want: &[Replayed], got: &[Replayed]) -> bool {
+    if want.is_empty() || want.len() != got.len() || want.len() > MAX_BODIES {
+        return false;
+    }
+    let mut free: Vec<&Replayed> = got.iter().collect();
+    want.iter().all(|want| {
+        let found = free.iter().position(|got| {
+            let most = VOLUME_TOLERANCE * want.volume.abs().max(got.volume.abs());
+            want.faces.is_some()
+                && got.faces == want.faces
+                && want.volume.abs() > 0.0
+                && within((want.volume - got.volume).abs(), most)
+                && furthest(want.bounds, got.bounds) <= allowance(want.bounds)
+        });
+        found.map(|index| free.swap_remove(index)).is_some()
+    })
+}
+
 pub(crate) fn compare(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     match compare_whole(stored, replayed) {
         Agreement::Differs(_) if stored.bodies.iter().any(|body| body.pieces > 1) => {
@@ -438,6 +481,41 @@ mod tests {
 
     const PLACE: Agreement = Agreement::Matches { shape: false };
     const SHAPE: Agreement = Agreement::Matches { shape: true };
+
+    #[test]
+    fn a_filled_hole_too_small_to_weigh_shows_in_the_face_count() {
+        // A 100 by 100 mm plate with a 1 mm hole, filled by the replay.
+        let (mut stored, mut replayed) = cube_at(0.0);
+        stored.volume = Some((99_999.2, 0.001));
+        replayed.volume = 100_000.0;
+        stored.faces = Some((7, 7));
+        let state = |body: &MeasuredBody| StoredStep {
+            bodies: vec![body.clone()],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        assert!(!proves_holes(&state(&stored), &[replayed]));
+        assert!(!equal_solids(
+            &[Replayed {
+                faces: Some(7),
+                ..replayed
+            }],
+            &[replayed]
+        ));
+        assert!(equal_solids(&[replayed], &[replayed]));
+        // A face count either side doesn't say proves nothing.
+        let unknown = Replayed {
+            faces: None,
+            ..replayed
+        };
+        assert!(!equal_solids(&[unknown], &[replayed]));
+        assert!(!equal_solids(&[replayed], &[unknown]));
+        stored.faces = None;
+        assert!(!proves_holes(&state(&stored), &[replayed]));
+        stored.faces = Some((6, 6));
+        assert!(proves_holes(&state(&stored), &[replayed]));
+    }
 
     fn cube_at(x: f64) -> (MeasuredBody, Replayed) {
         let bounds = ([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);

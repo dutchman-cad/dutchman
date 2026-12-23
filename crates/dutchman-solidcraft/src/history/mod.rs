@@ -138,7 +138,7 @@ pub(crate) struct History {
     /// profile. Which of them it takes isn't stated, so each is kept only when SolidCraft's
     /// check confirms the replay ([`History::first_unconfirmed`]).
     pub(crate) unconfirmed: BTreeSet<u64>,
-    /// Ids of extrudes and revolves that take a whole sketch whose holes aren't known. SolidCraft
+    /// Ids of solid features that take a whole sketch whose holes aren't known. SolidCraft
     /// would fill them, so each is kept only when the source's bodies prove the result
     /// ([`History::first_unproven_holes`]).
     pub(crate) holes_unknown: BTreeSet<u64>,
@@ -710,7 +710,7 @@ impl History {
 
     /// The source row of the first kept feature that may fill a hole of its sketch, and why it
     /// is refused. `proven`: the rows after which the source's stored bodies agree with the
-    /// replay in number and volume.
+    /// replay in number, volume and face count.
     pub(crate) fn first_unproven_holes(&self, proven: &BTreeSet<usize>) -> Option<(usize, String)> {
         self.features.iter().find_map(|feature| {
             let id = feature.get("id").and_then(Value::as_u64)?;
@@ -2749,7 +2749,7 @@ fn map_into(
                 if holes_unknown
                     && matches!(
                         emitted.get("type").and_then(Value::as_str),
-                        Some("extrude" | "revolve")
+                        Some("extrude" | "revolve" | "sweep" | "coil" | "sheet_base")
                     )
                 {
                     history.holes_unknown.insert(id);

@@ -50,7 +50,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             "sweeps that simplify linear edges and planar faces are not mapped yet".to_owned(),
         );
     }
-    let (sketch_id, profiles) = profile(section.get("value"), ctx)?;
+    let (sketch_id, mut profiles) = profile(section.get("value"), ctx)?;
+    if !surface {
+        let reference = section.get("value").map(super::profile::planar);
+        super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
+    }
     let sketch = ctx
         .sketches
         .get(&sketch_id)

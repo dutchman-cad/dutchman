@@ -541,14 +541,17 @@ well as that whole loop on its own, the whole loop is not a region of the sketch
 inside divide it), so it is written as the ring around them plus the disc of each: the same
 material, in regions SolidCraft knows.
 
-An extrude or revolve that takes a whole sketch must not fill a hole. Where the sketch states no
-loops, or not all of them, Dutchman follows its own solid curves: when they close into loops that
-do not touch or cross, each hole is written as a hole, and an island inside a hole as material
-again. Where the curves can enclose a hole that they don't settle (loops that touch or share an
-edge, branches, or crossing curves), the step is kept only when the source's bodies prove the
-result: the final shape of a complete history, or the body count and volumes stored right after
-the step. Otherwise it is refused with `its sketch doesn't say which of its loops are holes, and
-nothing stored proves the result`. A sketch whose curves bound one region has no hole to fill.
+An extrude, revolve, sweep, coil, or base flange that takes a whole sketch must not fill a hole.
+Where the sketch states no loops, or not all of them, Dutchman follows its own solid curves: when
+they close into loops that do not touch or cross, each hole is written as a hole, and an island
+inside a hole as material again. Loops that touch beside each other (two rectangles with a common
+side, two circles touching from outside) enclose no hole and stay as they are. Where the curves
+can enclose a hole that they don't settle (a loop touching the one around it from inside, curves
+that cross or end partway along another), the step is kept only when the source's bodies prove the
+result: the final shape of a complete history, or the state stored right after the step, with the
+same number of bodies, the same volumes and the same face counts, all of them known. Otherwise it
+is refused with `its sketch doesn't say which of its loops are holes, and nothing stored proves
+the result`. A sketch whose curves bound one region has no hole to fill.
 
 Selected faces of two bodies that meet along an edge each of them lists on its own (two half
 rings around one hole) are refused: neither face's loops show the hole they surround together.

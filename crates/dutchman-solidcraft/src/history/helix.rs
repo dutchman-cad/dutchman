@@ -60,7 +60,9 @@ pub(crate) fn map(
     } else {
         axis
     };
-    let (sketch_id, profiles) = profile(construction.get("profile"), ctx)?;
+    let (sketch_id, mut profiles) = profile(construction.get("profile"), ctx)?;
+    let reference = construction.get("profile").map(super::profile::planar);
+    super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
     let mapped = ctx
         .sketches
         .get(&sketch_id)

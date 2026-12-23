@@ -989,7 +989,9 @@ fn prepare_history(
             checked = Some(verify::Outcome::Matches);
         }
     }
-    writer.stop_unverified_holes(part, &mut mapping, checked.as_ref(), stored, step);
+    if writer.stop_unverified_holes(part, &mut mapping, checked.as_ref(), stored, step) {
+        checked = None;
+    }
     writer.measure_states(&mut mapping, checked.as_ref(), stored, part);
     let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
         Some(writer.partial(
