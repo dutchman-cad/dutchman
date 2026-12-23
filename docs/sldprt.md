@@ -434,3 +434,12 @@ don't change.
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+### Imported bodies
+
+A SolidWorks Imported step has no recipe, so its body comes across as an Import at the same
+place in the history, and later steps stay editable. That needs proof of which body the step
+made: a stored copy from right after the import, or a final body that no later step changes or
+picks. When an import made both a body that a later step changes and one that stays as it was, or
+the file doesn't say which body the import made, the history stops there. The original geometry is
+kept, and the report gives the reason.

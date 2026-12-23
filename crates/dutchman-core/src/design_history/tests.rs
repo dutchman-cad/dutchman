@@ -4141,3 +4141,317 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+/// The import of a SolidWorks step the reader left native.
+fn native_import(n: u32) -> Value {
+    feature(n, "Imported", native("sldprt:Imported"))
+}
+
+/// What each SolidWorks import of `ir` brings in, by feature id.
+fn imports(
+    ir: &CadIr,
+) -> std::collections::BTreeMap<String, Result<super::imported::Import, String>> {
+    let plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+    super::imported::read(&plan, ir, &super::states::StateIndex::new(ir))
+}
+
+/// The import of the first feature of `ir`.
+fn first_import(ir: &CadIr) -> Result<super::imported::Import, String> {
+    imports(ir).remove(&feature_id(1)).unwrap()
+}
+
+fn final_body(ir: &CadIr) -> super::imported::Import {
+    super::imported::Import::Final(ir.geometry.bodies[0].id.as_str().to_owned())
+}
+
+/// `ir` with its design changed by `edit`.
+fn with_design(ir: &CadIr, edit: impl FnOnce(&mut Value)) -> CadIr {
+    let mut wire = crate::ir_wire::to_value(ir).unwrap();
+    edit(&mut wire["design"]);
+    crate::ir_wire::from_value(wire).unwrap()
+}
+
+/// States that feature `n` made `body`.
+fn name_body(ir: &mut CadIr, body: cadmpeg_ir::ids::BodyId, n: u32) {
+    use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+    let mut entries = ir.design.names.entries().clone();
+    entries.insert(
+        cadmpeg_ir::design::refs::EntityRef::Body(body),
+        NameEntry {
+            name: Some(TopoName::Generated {
+                kind: NameKind::Body,
+                feature: feature_id(n).into(),
+                role: Some(GenerationRole::Body),
+                generator: None,
+                index: None,
+            }),
+            native: None,
+        },
+    );
+    ir.design.names = entries.into();
+}
+
+/// An import, an independent extrude, and two final bodies.
+fn import_beside_an_extrude() -> CadIr {
+    let mut ir = design_only(
+        vec![
+            native_import(1),
+            feature(2, "Separate", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![],
+        None,
+    );
+    let mut second = ir.geometry.bodies[0].clone();
+    second.id = "test:body#second".into();
+    ir.geometry.bodies.push(second);
+    ir
+}
+
+#[test]
+fn a_solidworks_import_alone_brings_in_the_final_body() {
+    for ir in [
+        design_only(vec![native_import(1)], vec![], None),
+        with_final_cube(design_only(vec![native_import(1)], vec![], None)),
+    ] {
+        assert_eq!(first_import(&ir), Ok(final_body(&ir)));
+        let mut report = Report::default();
+        let (rows, _) = super::project(&ir, &mut report).unwrap();
+        let row = &rows["features"][0];
+        assert_eq!(row["definition"]["value"]["kind"], "stored_geometry");
+        assert_eq!(
+            row["outputs"],
+            json!([ir.geometry.bodies[0].id.as_str()]),
+            "{report:?}"
+        );
+    }
+}
+
+/// The reader types most imports as stored solids and names no body for them.
+#[test]
+fn a_stored_solidworks_import_without_bodies_uses_the_same_proof() {
+    let stored = json!({"kind":"stored","value":{"tessellations":[],
+        "origin":{"kind":"imported"},"native_options":{},"source_settings":{}}});
+    let ir = design_only(vec![feature(1, "Imported1", stored)], vec![], None);
+    // Another program's import keeps the projection it has.
+    assert!(imports(&ir).is_empty());
+    let text = crate::ir_wire::to_value(&ir).unwrap().to_string();
+    let ir =
+        crate::ir_wire::from_str(&text.replace(&feature_id(1), "sldprt:model:feature#1")).unwrap();
+    assert_eq!(
+        imports(&ir).remove("sldprt:model:feature#1").unwrap(),
+        Ok(final_body(&ir))
+    );
+    let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+    assert_eq!(
+        rows["features"][0]["outputs"],
+        json!([ir.geometry.bodies[0].id.as_str()])
+    );
+}
+
+#[test]
+fn a_solidworks_import_that_a_later_cut_may_change_is_refused() {
+    let ir = design_only(
+        vec![
+            native_import(1),
+            feature(2, "Cut", extrude(1, Some(blind(2.0)), cut())),
+        ],
+        vec![],
+        None,
+    );
+    assert!(first_import(&ir)
+        .unwrap_err()
+        .contains("a later step may change the imported body"));
+}
+
+#[test]
+fn a_solidworks_import_after_another_body_is_refused() {
+    let ir = design_only(
+        vec![
+            feature(2, "Block", extrude(1, Some(blind(2.0)), new_body())),
+            native_import(1),
+        ],
+        vec![],
+        None,
+    );
+    assert!(first_import(&ir)
+        .unwrap_err()
+        .contains("steps before the import"));
+}
+
+#[test]
+fn a_solidworks_import_that_is_off_or_rolled_back_claims_no_body() {
+    let mut off = native_import(1);
+    off["suppressed"] = lit(json!(true));
+    assert!(imports(&design_only(vec![off], vec![], None)).is_empty());
+    assert!(imports(&design_only(vec![native_import(1)], vec![], Some(1))).is_empty());
+}
+
+#[test]
+fn a_solidworks_import_never_claims_a_body_no_step_made() {
+    let ir = design_only(vec![native_import(1)], vec![], None);
+    let body = ir.geometry.bodies[0].id.as_str().to_owned();
+    let ir = with_design(&ir, |design| {
+        design["scopes"][0]["unproduced"] = json!([body]);
+    });
+    assert!(first_import(&ir).is_err());
+}
+
+#[test]
+fn a_stored_solid_that_names_its_bodies_keeps_its_projection() {
+    let ir = design_only(vec![], vec![], None);
+    let body = ir.geometry.bodies[0].id.as_str().to_owned();
+    let mut ir = design_only(
+        vec![feature(
+            1,
+            "Imported",
+            json!({"kind":"stored","value":{
+                "bodies":[body], "tessellations":[], "origin":{"kind":"imported"},
+                "native_options":{}, "source_settings":{}
+            }}),
+        )],
+        vec![],
+        None,
+    );
+    assert!(imports(&ir).is_empty());
+    assert!(project(&mut ir, &mut Report::default()).is_some());
+}
+
+#[test]
+fn a_solidworks_import_survives_a_later_independent_body() {
+    let mut ir = import_beside_an_extrude();
+    // Two final bodies and no word on which step made either.
+    assert!(first_import(&ir)
+        .unwrap_err()
+        .contains("which bodies the later steps made"));
+    name_body(&mut ir, "test:body#second".into(), 2);
+    assert_eq!(first_import(&ir), Ok(final_body(&ir)));
+}
+
+/// A generated name proves which body the import made without names for the later bodies, but a
+/// later step that picks the imported body still stops it.
+#[test]
+fn a_named_solidworks_import_checks_later_picks() {
+    let mut ir = import_beside_an_extrude();
+    let body = ir.geometry.bodies[0].id.clone();
+    name_body(&mut ir, body, 1);
+    assert_eq!(first_import(&ir), Ok(final_body(&ir)));
+
+    let states = super::states::StateIndex::new(&ir);
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let read = |design: &Value| {
+        let plan = super::Plan::new(design).unwrap();
+        super::imported::read(&plan, &ir, &states)
+            .remove(&feature_id(1))
+            .unwrap()
+    };
+    let mut filleted = design.clone();
+    filleted["features"][1]["definition"]["operation"] =
+        json!({"kind":"fillet","value":{"groups":[]}});
+    assert!(read(&filleted).is_err());
+
+    // Even a step that only adds a body can borrow an edge of the imported one.
+    let mut picked = design;
+    picked["features"][1]["definition"]["operation"]["value"]["reference"] =
+        json!({"kind":"edge","value":ir.geometry.edges[0].id.as_str()});
+    assert!(read(&picked)
+        .unwrap_err()
+        .contains("picks the imported body"));
+}
+
+/// An import whose stored state holds the cube with other faces than the final geometry, and,
+/// when `mixed`, a second body that stays as it was.
+fn changed_import(mixed: bool) -> CadIr {
+    fn rename(value: &mut Value, ids: &BTreeSet<String>) {
+        match value {
+            Value::String(text) if ids.contains(text) => text.push_str("-second"),
+            Value::Array(rows) => rows.iter_mut().for_each(|row| rename(row, ids)),
+            Value::Object(fields) => fields.values_mut().for_each(|field| rename(field, ids)),
+            _ => {}
+        }
+    }
+    let ir = design_only(
+        vec![
+            native_import(1),
+            feature(2, "Later", native("test:changed")),
+        ],
+        vec![],
+        None,
+    );
+    let original = serde_json::to_value(&ir.geometry).unwrap();
+    let mut captured = original.clone();
+    if mixed {
+        let ids: BTreeSet<String> = original
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|record| record["id"].as_str().map(str::to_owned))
+            .collect();
+        let mut second = original.clone();
+        rename(&mut second, &ids);
+        for (arena, rows) in second.as_object().unwrap() {
+            if let Some(rows) = rows.as_array() {
+                captured[arena].as_array_mut().unwrap().extend(rows.clone());
+            }
+        }
+    }
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["geometry"] = captured.clone();
+    // Only the first body's faces change in the final geometry.
+    wire["geometry"]["faces"].as_array_mut().unwrap().remove(0);
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#import", "scope":SCOPE, "status":"current",
+        "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}}},
+        "content":{"base":{"kind":"empty"},"delta":{"records":captured,
+            "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+    }]);
+    crate::ir_wire::from_value(wire).unwrap()
+}
+
+#[test]
+fn a_changed_solidworks_import_uses_its_stored_body() {
+    let ir = changed_import(false);
+    assert_eq!(first_import(&ir), Ok(super::imported::Import::Historical));
+    let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+    assert_eq!(
+        rows["features"][0]["definition"]["value"]["kind"],
+        "base_feature"
+    );
+}
+
+/// One changed body must not hide a second body of the same import.
+#[test]
+fn a_solidworks_import_accounts_for_every_body_it_made() {
+    let ir = changed_import(true);
+    assert_eq!(
+        super::states::StateIndex::new(&ir)
+            .made_by(&feature_id(1))
+            .len(),
+        1
+    );
+    assert!(first_import(&ir)
+        .unwrap_err()
+        .contains("every body the import made"));
+}
+
+#[test]
+fn a_stale_state_does_not_prove_a_solidworks_import() {
+    let ir = with_design(&changed_import(false), |design| {
+        design["evaluations"][0]["status"] = json!("stale");
+    });
+    assert!(first_import(&ir).is_err());
+}
+
+/// A state after an import that follows another body step says nothing about which of its bodies
+/// were there before.
+#[test]
+fn a_missing_state_before_a_solidworks_import_is_not_an_empty_part() {
+    let ir = with_design(&changed_import(false), |design| {
+        design["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+    });
+    assert!(first_import(&ir).is_err());
+}

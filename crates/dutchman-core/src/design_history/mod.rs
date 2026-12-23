@@ -41,6 +41,7 @@ mod extent;
 mod helix;
 pub mod hidden;
 mod hole;
+mod imported;
 mod json;
 mod loft;
 mod ops;
@@ -332,6 +333,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         plan.references = reference::references(ir, &plan.features);
     }
     let outputs_index = states::StateIndex::new(ir);
+    plan.imported = imported::read(&plan, ir, &outputs_index);
     plan.datum_inputs = plan
         .order
         .members
@@ -623,6 +625,11 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                         .map(str::to_owned)
                         .collect::<Vec<_>>()
                 });
+            // An import proven to have made a final body states that body too.
+            let held = held.or_else(|| match plan.imported.get(id) {
+                Some(Ok(imported::Import::Final(body))) => Some(vec![body.clone()]),
+                _ => None,
+            });
             let named = held.is_none();
             let mut outputs = held.unwrap_or_else(|| outputs_index.final_outputs(id));
             if named && outputs.is_empty() {
@@ -675,6 +682,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
 
 /// The history the design states, ahead of any row.
 struct Plan {
+    /// The body each SolidWorks import brings in, or why it can't be told.
+    imported: BTreeMap<String, Result<imported::Import, String>>,
     design: Value,
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
@@ -830,6 +839,7 @@ impl Plan {
             .map(|(position, id)| (id.clone(), position))
             .collect();
         Ok(Self {
+            imported: BTreeMap::new(),
             design: design.clone(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),

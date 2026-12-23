@@ -741,6 +741,39 @@ impl<'a> StateIndex<'a> {
         )
     }
 
+    /// Every body an import made, final or not, when current states prove the list complete:
+    /// the state after it, and the state before it unless the import is the `first` step that
+    /// makes a body.
+    pub(super) fn imported_outputs(&self, feature: &str, first: bool) -> Option<BTreeSet<String>> {
+        let place = self.outputs.places.get(feature)?;
+        let input = self.evaluations.at(place.scope, &place.before);
+        if input.is_none() && !first {
+            return None;
+        }
+        let tools = self.evaluations.tools.get(feature).into_iter().flatten();
+        if input
+            .iter()
+            .chain(self.evaluations.at(place.scope, &place.after).iter())
+            .chain(tools)
+            .any(|evaluation| {
+                evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+            })
+        {
+            return None;
+        }
+        let (_, after, _) = bodies(self, place.scope, &place.after)?;
+        let before = match input {
+            Some(_) => bodies(self, place.scope, &place.before)?.1,
+            None => BTreeMap::new(),
+        };
+        Some(
+            after
+                .into_keys()
+                .filter(|id| !before.contains_key(id))
+                .collect(),
+        )
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;
