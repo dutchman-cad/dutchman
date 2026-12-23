@@ -157,13 +157,40 @@ impl<'a> Sketches<'a> {
             .filter_map(|(sketch, list)| Some((*sketch, sketch_text::written(list, sketch)?)))
             .collect();
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        let helices: std::collections::BTreeSet<&str> = rows(design, "features")
+            .filter(|feature| {
+                feature
+                    .pointer("/definition/operation")
+                    .is_some_and(|operation| {
+                        kind(operation) == Some("curve")
+                            && payload(operation).pointer("/definition/kind")
+                                == Some(&json!("helix"))
+                    })
+            })
+            .filter_map(|feature| text(feature, "id"))
+            .collect();
         for feature in rows(design, "features") {
             let operation = feature
                 .pointer("/definition/operation/value")
                 .unwrap_or(&Value::Null);
+            // A coil's section, stated as a helical sweep or as a sweep along a helix.
+            let coiled = match feature.pointer("/definition/operation").and_then(kind) {
+                Some("helical_sweep") => true,
+                Some("sweep") => operation
+                    .pointer("/path/picks/value/0/target")
+                    .filter(|target| kind(target) == Some("feature_result"))
+                    .and_then(|target| payload(target).as_str())
+                    .is_some_and(|id| helices.contains(id)),
+                _ => false,
+            };
+            let section = operation
+                .get("section")
+                .filter(|_| coiled)
+                .map(|section| section.get("value").unwrap_or(section));
             let selections = operation
                 .get("profile")
                 .into_iter()
+                .chain(section)
                 .chain(operation.pointer("/kind/value/profile"))
                 .chain(rows(operation, "sections").filter_map(|section| section.get("form")));
             for selection in selections {
@@ -1948,7 +1975,7 @@ impl Sketches<'_> {
                         && boundary.as_array().is_some_and(|edges| edges.len() == 1)
                         && boundary.pointer("/0/entity") == Some(*entity)
                     {
-                        return Ok(());
+                        return self.require_no_other_curve(sketch, &boundaries);
                     }
                 }
                 return Err(failure.into());
@@ -1961,7 +1988,64 @@ impl Sketches<'_> {
         {
             return Err(failure.into());
         }
-        Ok(())
+        self.require_no_other_curve(sketch, &boundaries)
+    }
+
+    /// The loop table can list only what a feature picked, so a coil also proves that the
+    /// sketch has no curve outside it. A second copy of a picked line or circle adds nothing.
+    fn require_no_other_curve(&self, sketch: &str, boundaries: &[Value]) -> Result<(), String> {
+        let used: std::collections::BTreeSet<&str> = boundaries
+            .iter()
+            .flat_map(|ring| ring.as_array().into_iter().flatten())
+            .filter_map(|edge| text(edge, "entity"))
+            .collect();
+        let entities = self.entities.get(sketch).map_or(&[][..], Vec::as_slice);
+        if entities.len() > 2048 {
+            return Err("its sketch exceeds the supported size".into());
+        }
+        let geometry = |entity: &Value| {
+            entity_row(entity, sketch)
+                .ok()
+                .flatten()
+                .and_then(|row| row.get("geometry").cloned())
+        };
+        let picked: Vec<Value> = entities
+            .iter()
+            .filter(|entity| text(entity, "id").is_some_and(|id| used.contains(id)))
+            .filter_map(|entity| geometry(entity))
+            .collect();
+        let bounding = self.without_helpers(sketch, &self.solid_boundary(sketch));
+        let bounding: std::collections::BTreeSet<&str> = bounding
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|edge| text(edge, "entity"))
+            .collect();
+        let outside: Vec<String> = entities
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entity)| {
+                let id = text(entity, "id")?;
+                if used.contains(id) || !bounding.contains(id) {
+                    return None;
+                }
+                let curve = geometry(entity);
+                let name = curve.as_ref().and_then(kind).unwrap_or("curve");
+                let spare = name == "point"
+                    || curve
+                        .as_ref()
+                        .is_some_and(|curve| picked.iter().any(|other| same_curve(curve, other)));
+                (!spare).then(|| format!("{name} {}", index.saturating_add(1)))
+            })
+            .take(8)
+            .collect();
+        if outside.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "a coil takes the whole sketch, and this one also has {} outside the picked profile",
+            outside.join(", ")
+        ))
     }
 
     /// The sketch operands a selection names, for a feature that takes one region for each
@@ -2158,6 +2242,30 @@ impl Sketches<'_> {
             .map(ring)
             .collect();
         json!({"kind":"trimmed", "outer_boundary":outer, "hole_boundaries":holes})
+    }
+}
+
+/// Whether two lines or two circles are the same curve. Other curve families must match as
+/// stated.
+fn same_curve(a: &Value, b: &Value) -> bool {
+    let number = |v: &Value, path: &str| v.pointer(path).and_then(Value::as_f64);
+    let near = |x: &str, y: &str| {
+        number(a, x)
+            .zip(number(b, y))
+            .is_some_and(|(p, q)| (p - q).abs() <= 1e-9)
+    };
+    let at = |x: &str, y: &str| {
+        near(&format!("/{x}/u"), &format!("/{y}/u")) && near(&format!("/{x}/v"), &format!("/{y}/v"))
+    };
+    if kind(a) != kind(b) {
+        return false;
+    }
+    match kind(a) {
+        Some("line") => {
+            (at("start", "start") && at("end", "end")) || (at("start", "end") && at("end", "start"))
+        }
+        Some("circle") => at("center", "center") && near("/radius", "/radius"),
+        _ => a == b,
     }
 }
 

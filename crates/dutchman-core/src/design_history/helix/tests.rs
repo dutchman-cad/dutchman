@@ -872,3 +872,96 @@ fn a_spiral_that_states_its_start_is_refused() {
     let reason = sweep["value"]["projection_reason"].as_str().unwrap();
     assert!(reason.contains("spiral"), "{reason}");
 }
+
+const SECTION_SKETCH: &str = "test:model:sketch#section";
+
+fn curve(name: &str, kind: &str, value: Value) -> Value {
+    let id = format!("test:model:sketch-entity#{name}");
+    crate::design_history::tests::typed_region_carrier(SECTION_SKETCH, &id, kind, value)
+}
+
+fn line(name: &str, a: [f64; 2], b: [f64; 2]) -> Value {
+    curve(
+        name,
+        "line",
+        json!({"start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}),
+    )
+}
+
+fn circle(name: &str, u: f64) -> Value {
+    curve(name, "circle", json!({"center":{"u":u,"v":0.},"radius":2.}))
+}
+
+/// The coil's verdict on a region bounded by `picked`, for a section that is a helical sweep
+/// or a sweep along a helix.
+fn coil_region(entities: Vec<Value>, picked: &[&str], along_helix: bool) -> Result<(), String> {
+    let outer: Vec<Value> = picked
+        .iter()
+        .map(|name| json!({"entity":format!("test:model:sketch-entity#{name}"),"reversed":false}))
+        .collect();
+    let section = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"sketch_region","value":{"sketch":SECTION_SKETCH,
+            "region":{"outer":outer,"holes":[]}}}}]}});
+    let consumer = if along_helix {
+        json!({"kind":"sweep","value":{"section":section,"path":{"picks":{"value":[
+            {"target":{"kind":"feature_result","value":"helix"}}]}}}})
+    } else {
+        json!({"kind":"helical_sweep","value":{"section":section}})
+    };
+    let design = json!({"sketches":[{"id":SECTION_SKETCH}],"sketch_entities":entities,
+        "features":[
+            {"id":"helix","definition":{"operation":{"kind":"curve",
+                "value":{"definition":{"kind":"helix","value":{}}}}}},
+            {"id":"coil","definition":{"operation":consumer}}]});
+    let sketches = Sketches::new(&design);
+    let selection = sketches.profile_selection(&section, SECTION_SKETCH)?;
+    let selected = sketches.selected(&selection, SECTION_SKETCH);
+    sketches.require_complete_profile(&selected, SECTION_SKETCH)
+}
+
+fn corners() -> Vec<Value> {
+    vec![
+        line("bottom", [0., 0.], [1., 0.]),
+        line("right", [1., 0.], [1., 4.]),
+        line("top", [1., 4.], [0., 4.]),
+        line("left", [0., 4.], [0., 0.]),
+    ]
+}
+
+#[test]
+fn a_coil_section_of_lines_is_read_whole() {
+    let picked = ["bottom", "right", "top", "left"];
+    for along_helix in [false, true] {
+        coil_region(corners(), &picked, along_helix).unwrap();
+    }
+    let mut doubled = corners();
+    doubled.push(line("left-again", [0., 0.], [0., 4.]));
+    coil_region(doubled, &picked, true).unwrap();
+    let mut stray = corners();
+    stray.push(line("stray", [3., 0.], [3., 4.]));
+    let reason = coil_region(stray, &picked, true).unwrap_err();
+    assert!(reason.contains("line 5"), "{reason}");
+}
+
+#[test]
+fn a_coil_takes_one_circle_only_when_the_sketch_has_no_other_curve() {
+    coil_region(vec![circle("a", 0.)], &["a"], true).unwrap();
+    let mut guide = line("guide", [0., 0.], [9., 0.]);
+    guide["construction"] = json!(true);
+    coil_region(vec![circle("a", 0.), guide], &["a"], true).unwrap();
+    let reason = coil_region(vec![circle("a", 0.), circle("b", 9.)], &["a"], true).unwrap_err();
+    assert!(reason.contains("circle 2"), "{reason}");
+}
+
+#[test]
+fn a_coil_section_may_close_an_arc_but_an_arc_alone_is_no_region() {
+    let arc = curve(
+        "arc",
+        "arc",
+        json!({"center":{"u":0.,"v":0.},"radius":3.,
+            "start_angle":-std::f64::consts::FRAC_PI_2,"end_angle":std::f64::consts::FRAC_PI_2}),
+    );
+    let chord = line("chord", [0., 3.], [0., -3.]);
+    coil_region(vec![arc.clone(), chord], &["arc", "chord"], true).unwrap();
+    assert!(coil_region(vec![arc], &["arc"], true).is_err());
+}
