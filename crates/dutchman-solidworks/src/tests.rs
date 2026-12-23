@@ -339,32 +339,24 @@ fn forms_beyond_the_first_slice_are_refused_by_name() {
             "through-all boss extrusions",
         ),
         (
-            with(1, "extent", extent(json!({"taper": "1 deg"}))),
-            "tapered",
+            with(1, "extent", extent(json!({"taper": "90 deg"}))),
+            "draft angles",
         ),
         (
-            with(1, "extent", extent(json!({"taper2": "1 deg"}))),
-            "tapered",
+            with(1, "extent", extent(json!({"taper2": "-91 deg"}))),
+            "draft angles",
         ),
         (
             with(1, "extent", extent(json!({"to": {"type": "face"}}))),
-            "up to a face",
-        ),
-        (
-            with(1, "extent", extent(json!({"start_offset": "1 mm"}))),
-            "start off",
+            "up to a plane",
         ),
         (
             with(1, "profiles", json!({"type": "curves", "ids": ["c1"]})),
             "selected sketch regions",
         ),
         (
-            with(
-                0,
-                "plane",
-                json!({"type": "offset", "base": {"type": "origin", "name": "XZ"}, "distance": "5 mm"}),
-            ),
-            "off the origin planes",
+            with(0, "plane", json!({"type": "face", "at": [0.0, 0.0, 0.0]})),
+            "sketches on face planes",
         ),
         (
             with(0, "plane", json!({"type": "origin", "name": "ZX"})),
@@ -398,11 +390,9 @@ fn a_frame_plane_equal_to_xy_is_the_front_plane() {
     rows[0]["plane"] = json!({"plane": {"origin": [0.0, 0.0, 0.0], "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]}});
     assert_eq!(generated(&rows).unwrap(), generated(&slot_rows()).unwrap());
     rows[0]["plane"]["plane"]["origin"] = json!([0.0, 0.0, 3.0]);
-    assert!(generated(&rows)
-        .unwrap_err()
-        .contains("off the origin planes"));
+    assert!(generated(&rows).unwrap().contains("    OpenSketchAt "));
     // XZ and YZ frames are the Top and Right planes; the same plane with its axes turned
-    // or flipped is not one of them.
+    // or flipped is not one of them, and gets a plane of its own.
     for (x_dir, y_dir, named) in [
         ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], Some("XZ")),
         ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some("YZ")),
@@ -418,7 +408,7 @@ fn a_frame_plane_equal_to_xy_is_the_front_plane() {
                 rows[0]["plane"] = json!({"type": "origin", "name": name});
                 assert_eq!(result.unwrap(), generated(&rows).unwrap());
             }
-            None => assert!(result.unwrap_err().contains("off the origin planes")),
+            None => assert!(result.unwrap().contains("    OpenSketchAt ")),
         }
     }
 }
@@ -593,14 +583,8 @@ fn revolves_beyond_full_and_symmetric_turns_are_refused_by_name() {
     let line =
         |origin: [f64; 3], dir: [f64; 3]| json!({"type": "line", "origin": origin, "dir": dir});
     for (error, expected) in [
-        (
-            with(1, "angle", json!("180 deg")),
-            "one-sided revolves of less than a full turn",
-        ),
-        (
-            with(1, "angle", json!("-360 deg")),
-            "one-sided revolves of less than a full turn",
-        ),
+        (with(1, "angle", json!("0 deg")), "with these angles"),
+        (with(1, "angle", json!("-400 deg")), "with these angles"),
         (with(1, "angle", json!("-(Angle1)")), "set by a parameter"),
         (
             with(5, "angle", json!("-90 deg")),
@@ -784,8 +768,7 @@ fn blind_cuts_keep_extent_guards_and_require_a_solid() {
     for extent in [
         json!({"distance": "0 mm"}),
         json!({"distance": "-1 mm"}),
-        json!({"distance": "1 mm", "taper": "1 deg"}),
-        json!({"distance": "1 mm", "start_offset": "1 mm"}),
+        json!({"distance": "1 mm", "taper": "90 deg"}),
         json!({"distance": "1 mm", "to": {"type": "face"}}),
     ] {
         let mut rows = base.clone();
@@ -826,6 +809,22 @@ fn other_extrusion_ends_call_their_own_helpers() {
     assert!(pockets.contains("Private Function Cut(") && !pockets.contains("Ends("));
 }
 
+/// SolidCraft saves how a symmetric distance is measured on one-sided extrusions as well,
+/// where it changes nothing.
+#[test]
+fn a_one_sided_extrusion_ignores_how_a_symmetric_distance_is_measured() {
+    let with = |extent: Value| {
+        let mut rows = extent_rows();
+        rows[1]["extent"] = extent;
+        generated(&rows).unwrap()
+    };
+    let plain = with(json!({"direction": "positive", "distance": "10 mm"}));
+    for convention in ["total_distance", "legacy_per_side"] {
+        let row = json!({"direction": "positive", "convention": convention, "distance": "10 mm"});
+        assert_eq!(with(row), plain, "{convention}");
+    }
+}
+
 #[test]
 fn extrusion_ends_without_a_safe_placement_are_refused_by_name() {
     let base = extent_rows();
@@ -841,13 +840,6 @@ fn extrusion_ends_without_a_safe_placement_are_refused_by_name() {
                 json!({"direction": "symmetric", "convention": "half", "distance": "10 mm"}),
             ),
             "not measured by their total distance",
-        ),
-        (
-            with(
-                1,
-                json!({"direction": "positive", "convention": "total_distance", "distance": "10 mm"}),
-            ),
-            "these extrusion extents",
         ),
         (
             with(

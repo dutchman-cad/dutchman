@@ -1,0 +1,3 @@
+[
+{"body_names":["Body1"],"center":[1.0,2.0,3.0],"id":1,"name":"Ball","operation":"new_body","param_names":["d1"],"radius":"9","suppressed":false,"type":"sphere"}
+]

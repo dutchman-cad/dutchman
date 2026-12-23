@@ -38,6 +38,69 @@ pub fn with_solidworks_macro<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
     run()
 }
 
+/// Whether `--to fusion` writes a script. Only an explicit "1" in
+/// `DUTCHMAN_FEATURE_FUSION_SCRIPT` enables it while the writer grows.
+pub fn fusion_script() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(enabled) = TEST_FUSION_SCRIPT.get() {
+        return enabled;
+    }
+    std::env::var("DUTCHMAN_FEATURE_FUSION_SCRIPT")
+        .ok()
+        .as_deref()
+        == Some("1")
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_FUSION_SCRIPT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run a test with the Fusion script setting on or off for this thread, restoring it even on
+/// unwind.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn with_fusion_script<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_FUSION_SCRIPT.set(self.0);
+        }
+    }
+    let _restore = Restore(TEST_FUSION_SCRIPT.replace(Some(enabled)));
+    run()
+}
+
+/// Whether a saved SolidCraft design (`.sc`) is read as an input. Only an explicit "1" in
+/// `DUTCHMAN_FEATURE_SC_INPUT` enables it while the way back out of SolidCraft grows.
+pub fn sc_input() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(enabled) = TEST_SC_INPUT.get() {
+        return enabled;
+    }
+    std::env::var("DUTCHMAN_FEATURE_SC_INPUT").ok().as_deref() == Some("1")
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_SC_INPUT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run a test with the SolidCraft input setting on or off for this thread, restoring it even
+/// on unwind.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn with_sc_input<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_SC_INPUT.set(self.0);
+        }
+    }
+    let _restore = Restore(TEST_SC_INPUT.replace(Some(enabled)));
+    run()
+}
+
 /// Whether TechDraw views are drawn at their effective scale (the page's, or their projection
 /// group's) with a named loss when none is found. Only an explicit "1" in
 /// `DUTCHMAN_FEATURE_DRAWING_EFFECTIVE_SCALE` enables it while drawing support grows.

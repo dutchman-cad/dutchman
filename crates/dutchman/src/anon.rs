@@ -324,7 +324,8 @@ impl Run {
             crate::OutputFormat::Freecad
             | crate::OutputFormat::Fcstd
             | crate::OutputFormat::Dxf
-            | crate::OutputFormat::Solidworks => None,
+            | crate::OutputFormat::Solidworks
+            | crate::OutputFormat::Fusion => None,
         };
         let solidcraft_search = (options.to == crate::OutputFormat::Solidcraft
             && solidcraft.is_none()

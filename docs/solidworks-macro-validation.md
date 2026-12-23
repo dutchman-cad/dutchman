@@ -1,21 +1,53 @@
 # SolidWorks rebuild macro volunteer checks
 
 The experimental macro writer remains off by default. This developer checklist covers
-its blind cut extrusions, its symmetric, two-sided and through-all extrusion ends, its
-sketches on the XZ and YZ origin planes, and its revolves; it does not enable a new public
-output option.
-The writer accepts boss and cut extrusions of all closed sketch regions, on the XY, XZ or
-YZ origin plane (offset and custom sketch planes remain not supported yet): one-sided
-blind, symmetric blind (measured by total distance), and two-sided blind whose first side
-follows the sketch normal. Cuts may also run through all: one way, both ways, or through
-all with a blind second side. A cut requires an earlier solid. Selected regions,
-through-all bosses, taper, offsets, and up-to-face ends remain not supported yet. Revolves
-of all closed sketch regions may make the first solid, join, or cut, through a full turn or
-symmetric about the sketch plane, about a line that lies in the sketch plane (a model-space
-line or a line of the sketch) and that the profile does not cross. One-sided partial turns,
-two-sided revolves, surface and thin revolves and revolves of open curves or faces remain
-not supported yet. Other feature families and partial-history body fallback remain future
-work.
+what it writes; it does not enable a new public output option.
+
+The writer accepts sketches on origin, offset, and custom planes, with their relations,
+dimensions, and parameters as global variables; extrusions of all or selected closed
+regions (blind, symmetric, two-sided, through-all cuts, taper, start offsets, and up to a
+face); revolves through a full turn, symmetric, one way, or two ways; boxes, cylinders,
+spheres, tori, and combined bodies; constant fillets, equal-distance chamfers, shells,
+and neutral-plane drafts; plain, drilled, counterbored, and countersunk holes written as
+cuts; rectangular and circular patterns; and mirrors. Faces that hold sketches, thread
+geometry, variable fillets, other chamfer forms, thin extrusions, chosen extrude targets,
+shells that open tangent faces, path patterns, lofts, sweeps, and other feature families
+remain not supported yet. A refusal names the feature, and the setting where one setting
+is the reason.
+
+Some saved settings change what is written. "All" profiles fill a loop inside another, so
+only outer boundaries are drawn for the feature; "drawn material" keeps every contour. A
+through-all cut goes to the side its saved distance points. A chamfer or fillet with
+tangent chain off keeps to the picked edges. SolidCraft moves a hole's start along its axis
+onto the first face; the macro does not, so it stops where the saved start is on no face.
+For holes at sketch points, SolidCraft picks the side that has material, whatever the saved
+direction says. The macro reads that side from the flat face at each start while it runs, and
+stops where a start has material on both sides or on neither, or where the holes of one step
+would drill opposite ways. Outlines that share a side are extruded as one outline; branching sketches with
+arcs are not supported yet.
+A pattern reads back which way SolidWorks made its axis and turns itself to match.
+
+For a saved design with its finished shape, the history ends at the first step the writer
+cannot write, or that fails while the macro runs. The macro then brings in the finished
+shape from the STEP file beside it and names the step. The partial bodies are deleted or
+hidden only after the STEP bodies are in the part; if the file cannot be read, the macro
+says so and keeps them.
+
+After each step that SolidCraft measured, the macro compares the body count, the volume
+(within 1e-6, relative), and the box (within 0.001 mm), and treats a difference as that
+step failing.
+
+It writes `<macro>-result.json` beside itself, in the form `dutchman.rebuild-result/1`:
+the design's name, `script_id` (SHA-256 of the macro without its `DUTCHMAN_SCRIPT_ID`
+line), every step with its id, name, outcome, and reason, whether the finished shape was
+brought in, the measured volume, area, box, center of mass, body count, and face count,
+and the number of dropped constraints. The macro writes no other file and reads only the
+STEP file. Please attach the result file to a report.
+
+A relation or dimension that SolidWorks refuses, or that moves the sketch, is undone and
+counted; it never stops the macro. Relations are still written for every sketch that has
+them, which is acceptable while this output is off by default. Macros for sketches without
+constraints contain none of this code.
 
 The plain-text macros in `crates/dutchman-solidworks/tests/golden/` are synthetic,
 authored in Rust tests, with no SolidWorks input file or vendor code. Their text tests
@@ -113,3 +145,47 @@ These revolve assumptions are unverified too:
   sketch; a construction line serves as the revolve axis like a centerline does.
 - The sketch segment object stays valid for selection after the sketch is closed.
 - A cut revolve with merge off still removes material from the single body.
+
+## Further steps
+
+| Macro | Expected volume (mm³) | Created features |
+| --- | --- | --- |
+| `solids.swb` | 800 + 12π + 16π/3 + 3π² ≈ 884.063086 | 8: four sketches, two bosses, two revolved bosses |
+| `relations.swb` | 1000 | 2: sketch, boss |
+| `ends.swb` | ≈ 765.775286 | 9: five sketches, two bosses, two cuts |
+| `turns.swb` | 88π/3 ≈ 92.153385 | 4: two sketches, one revolved boss, one revolved cut |
+| `blends.swb` | 1000 − 5(1 − π/4) − 2.5 ≈ 996.426991 | 4: sketch, boss, fillet, chamfer |
+| `shell.swb` | 424 | 3: sketch, boss, shell |
+| `draft.swb` | 1000 − 125 tan 2° ≈ 995.634904 | 3: sketch, boss, draft |
+| `combine.swb` | 800 + 16π ≈ 850.265482 | 5: two sketches, two bosses, combine |
+| `holes.swb` | 4000 − 123.75π ≈ 3611.227909 | 9: three sketches, one boss, two cuts, two patterns, mirror |
+| `partial.swb` | 800, after importing its STEP file | 2 before the imported body |
+
+Construction planes, 3D sketches, and construction axes the macros add are not counted.
+`draft.swb` may measure 1004.365096 if the draft turns the other way; report which.
+`partial.swb` stops at a step the writer does not write; put a STEP file of a
+20 × 10 × 4 mm box beside it under the name its second comment line gives.
+
+Calls these macros use that our other SolidWorks macros have not run, or whose arguments
+the authors could not check, are **unverified**; report any mismatch against them:
+
+- First to settle: `FeatureExtrusion2` and `FeatureCut3`, which every extrusion and cut
+  uses. Our other macros have run `FeatureExtrusion3` and `FeatureCut4` instead.
+- `IFace2.Normal` as the outward normal that settles which way a sketch-point hole drills,
+  and drawing and cutting such a hole the other way (check that a plate pulled up from the
+  holes' sketch gets them).
+- A reference plane through three 3D sketch points (`InsertRefPlane` with coincident
+  constraints), and `ISketch::ModelToSketchTransform` for points on it.
+- The relation names passed to `SketchAddConstraints`, dimensions from `AddDimension2`,
+  `AddHorizontalDimension2`, and `AddVerticalDimension2`, and global variables and links
+  through `IEquationMgr::Add2`, with `mm` and `deg` units.
+- Draft flags in `FeatureExtrusion2` and `FeatureCut3`, end condition 4 with the face at
+  mark 1, and the reverse direction of a partial `FeatureRevolve2`.
+- That one `EditUndo2` takes back one relation, and at most two take back a dimension and
+  its value.
+- `InsertMultiFaceDraft`, `InsertCombineFeature`, renaming a body, `InsertAxis2`,
+  `IRefAxis::GetRefAxisParams`, the flip arguments of the pattern calls, and
+  `InsertMirrorFeature` across a made plane.
+- `GetCurrentMacroPathName`, `LoadFile4`, `CreateFeatureFromBody3`,
+  `InsertDeleteBody2`, `IMassProperty2::SurfaceArea` and `CenterOfMass`, and
+  `IBody2::GetExtremePoint`.
