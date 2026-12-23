@@ -1419,9 +1419,10 @@ impl Builder<'_> {
     }
 
     /// Grounds one occurrence in each set of occurrences the joints tie together but none
-    /// ties to the design and none of which is held already: the second side of the set's first joint, the side a joint moves
-    /// the other towards. A source that grounds nothing leaves SolidCraft's solver free to
-    /// move the whole set; holding that side keeps every part where the source places it.
+    /// ties to the design and none of which is held already: the second side of the set's
+    /// first joint, the side a joint moves the other towards. A source that grounds nothing
+    /// leaves SolidCraft's solver free to move the whole set; holding that side keeps every
+    /// part where the source places it.
     fn ground(&mut self, joints: &[Value]) {
         let side = |row: &Value, key: &str| row.pointer(&format!("/{key}/occurrence"))?.as_u64();
         // Union-find over the occurrences the joints name, 0 being the design.
