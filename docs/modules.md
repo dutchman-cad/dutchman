@@ -230,8 +230,13 @@ The rules that keep this safe:
 - **A module never starts because a file has its extension.** When a file's type is not one
   Dutchman knows and an installed module is known to read it, the error names the module and the
   exact command to run, and starts nothing. The module has to have been installed with
-  `dutchman module install`, and unchanged since, for this hint. (The record of an install does not
-  yet say which types the module reads, so the hint appears once it does.)
+  `dutchman module install`, and unchanged since, for this hint, and its record has to say which
+  types it reads (one made by an older Dutchman may not; updating or reinstalling the module adds
+  them).
+- **In the desktop app,** such a file gets a card that names the module, its version, and its
+  author, with a button that converts it (see [Convert a file with an installed
+  module](desktop.md#convert-a-file-with-an-installed-module)). The module starts only when the button is
+  pressed, only while its program's SHA-256 is the recorded one, and the choice is not remembered.
 - **A module never takes over a type Dutchman reads itself,** or the electronics module's types,
   unless you name it with `--with`. Without the option, a `.step` file is read by Dutchman, whatever
   an installed module lists.
@@ -242,7 +247,7 @@ The report says which module read the file: the text output adds a line, the JSO
 `community_module` with the module's `name` and `version` (see
 [the JSON reference](json.md)), and the report's notes carry an `Info` note to the same effect.
 Modules are not part of Dutchman, and a module can read anything you can: name only modules you
-trust.
+trust. The desktop app's result card says the same.
 
 [`examples/module-summary`](../examples/module-summary/README.md) holds a test module of this kind,
 `dutchman-readbox`, which reads an invented list of boxes; its tests are the working example.

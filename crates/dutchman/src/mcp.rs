@@ -1002,6 +1002,7 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
         },
         models_dir: None,
         with_module: None,
+        module_sha256: None,
         board_variant: arguments
             .get("board_variant")
             .map(|v| {
@@ -1118,6 +1119,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         board_variant: search.board_variant.clone(),
         models_dir: search.models_dir.clone(),
         with_module: None,
+        module_sha256: None,
         part: None,
     })
 }

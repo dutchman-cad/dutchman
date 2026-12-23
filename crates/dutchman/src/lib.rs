@@ -349,6 +349,10 @@ pub struct ConvertOptions {
     /// A community module that reads the file (set by `convert --with`).
     #[arg(skip)]
     pub with_module: Option<String>,
+    /// The SHA-256 the module's program must have (set by the desktop app, for a module we
+    /// installed).
+    #[arg(skip)]
+    pub module_sha256: Option<String>,
     /// Convert only this part of the design (set by `convert --part`).
     #[arg(skip)]
     pub part: Option<dutchman_core::PartSelection>,
@@ -395,6 +399,7 @@ impl Default for ConvertOptions {
             board_variant: None,
             models_dir: None,
             with_module: None,
+            module_sha256: None,
             part: None,
         }
     }
@@ -491,6 +496,7 @@ impl ConvertOptions {
             board_variant: self.board_variant.clone(),
             models_dir: self.models_dir.clone(),
             with_module: self.with_module.clone(),
+            module_sha256: self.module_sha256.clone(),
         }
     }
 

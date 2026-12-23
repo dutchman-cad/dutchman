@@ -1339,6 +1339,19 @@ pub fn reads_name(info: &ModuleInfo, input: &Path) -> bool {
     crate::module::name_suffix(input, info.reads.iter().map(String::as_str)).is_some()
 }
 
+/// Refuses `program` unless its SHA-256 is still `expected`, the one recorded when it was
+/// installed.
+pub fn check_unchanged(program: &Path, name: &str, expected: &str) -> Result<(), String> {
+    let found = crate::module_package::sha256_file(program, crate::module_package::MAX_PROGRAM);
+    match found {
+        Ok((hash, _)) if hash == expected => Ok(()),
+        _ => Err(format!(
+            "the {} changed since we installed it, so we did not start it",
+            label(name)
+        )),
+    }
+}
+
 /// Reads `input` with a module the person named: `program read <input> --out <folder> --json`.
 ///
 /// The input must end with an extension the module listed in `info`. The module writes a
@@ -1737,6 +1750,66 @@ mod tests {
             parse_written(&fine, &steps, "demo module").unwrap().history,
             Kept::Nothing
         );
+    }
+
+    #[test]
+    fn a_program_with_another_checksum_is_not_started_to_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join(file_name("boxes"));
+        std::fs::write(&program, "#!/bin/sh\ntouch started\n").unwrap();
+        let input = dir.path().join("plate.boxes");
+        std::fs::write(&input, "synthetic").unwrap();
+        let search = crate::PartSearch {
+            module_sha256: Some("ab".repeat(32)),
+            ..Default::default()
+        };
+        let with = program.to_str().unwrap();
+        let mut report = Report::default();
+        let error = crate::read_with_module(with, &input, &search, &mut report, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("the boxes module changed since we installed it"),
+            "{error}"
+        );
+        assert!(!dir.path().join("started").exists());
+    }
+
+    /// The program is right when it is asked `info`, and another one by the time it would read.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_swapped_after_info_is_not_started_to_read() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("dutchman-boxes");
+        let marker = dir.path().join("started");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = read ]; then touch '{}'; exit 0; fi\n\
+             echo '{{\"schema\":\"{INFO_SCHEMA}\",\"name\":\"boxes\",\"version\":\"1.0.0\",\"interface\":1,\"extensions\":[\"boxes\"]}}'\n\
+             echo '# changed' >> '{}'\nexit 0\n",
+            marker.display(),
+            program.display()
+        );
+        let mut file = std::fs::File::create(&program).unwrap();
+        file.write_all(script.as_bytes()).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (hash, _) = crate::module_package::sha256_file(&program, 1 << 20).unwrap();
+        let input = dir.path().join("plate.boxes");
+        std::fs::write(&input, "synthetic").unwrap();
+        let search = crate::PartSearch {
+            module_sha256: Some(hash),
+            ..Default::default()
+        };
+        let with = program.to_str().unwrap();
+        let mut report = Report::default();
+        let error = crate::read_with_module(with, &input, &search, &mut report, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("changed since we installed it"), "{error}");
+        assert!(!marker.exists());
     }
 
     #[test]

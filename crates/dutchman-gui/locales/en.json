@@ -1181,5 +1181,17 @@
   "module_write.note_line": "{severity}: {message}",
   "module_write.close": "Close",
   "module_write.close_accessible": "Close the result of writing",
-  "module_write.unknown": "We don't know which files these modules write: {list}. Update or reinstall them in Settings > Community modules."
+  "module_write.unknown": "We don't know which files these modules write: {list}. Update or reinstall them in Settings > Community modules.",
+  "module_read.heading": "Convert with an installed module",
+  "module_read.offer": "The {name} module {version}, made by {author}, can read {file}. Dutchman can't read this type of file itself.",
+  "module_read.offer_unknown_author": "The {name} module {version} can read {file}. We don't know who made it. Dutchman can't read this type of file itself.",
+  "module_read.warning": "A module is a program made by someone else. It can do anything you can do on this computer, and we don't maintain it. It starts only when you press the button.",
+  "module_read.file_label": "File",
+  "module_read.button": "Convert with {name}",
+  "module_read.button_accessible": "Convert {file} with the {name} module",
+  "module_read.remove_accessible": "Remove {file} from this card",
+  "module_read.working": "Converting {file} with the {name} module. {seconds} s so far.",
+  "module_read.cancel_accessible": "Cancel converting {file}",
+  "module_read.canceled": "Canceled. {file} was not converted.",
+  "module_read.read_by": "Read by the community module {name} {version}, which is not part of Dutchman."
 }

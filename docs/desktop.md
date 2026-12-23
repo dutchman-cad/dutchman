@@ -731,6 +731,35 @@ the command instead. To replace one, run `dutchman module install NAME --force`.
 run `dutchman module remove NAME --force`. An update to an installed module needs
 `--force` on the command line when we didn't install it. The Electronics module keeps its own updater, in **Updates**.
 
+### Convert a file with an installed module
+
+Dutchman doesn't read every type of file. When you add one it doesn't read, and you installed a
+[module that reads](modules.md#reading-with-a-community-module) that type with **Settings >
+Community modules**, a card under the list says which module can read the file, its version, and
+who made it, and that it is a program made by someone else. **Convert with NAME** converts the
+file as `dutchman convert FILE --with NAME` does.
+
+Nothing of the module is started before you press that button. What the card says comes from the
+record of what Dutchman installed, and only for a module whose program hasn't changed since. The
+program is checked again right before each time it is started. A file Dutchman reads itself never
+gets this card. When no installed module reads the type, the app says what it always said: the file
+isn't a supported design. That is also so for a module installed before the record kept what it
+reads, until you update or reinstall it.
+
+1. Choose the file (when several are waiting) and the module (when several read it).
+2. Press **Convert with NAME**. The design goes to the output folder. A design that is already
+   there is kept, and the new one gets the next free name, unless Dutchman made the old one from this
+   same file and it hasn't changed since.
+3. The card shows the time so far. **Cancel**, or **Stop** at the bottom, ends the module and keeps
+   nothing. Closing the app ends it too.
+4. The result card says which module and version read the file. A failure shows the reason the
+   module gave.
+
+The choice isn't remembered: every conversion needs its own press. For the same reason Dutchman
+Sync doesn't keep these designs up to date. **Remove** takes the file off the card. The card's text
+is in English and German, and its controls have labels for screen readers that name the file and
+the module.
+
 ### Write a design for another program
 
 When you have a design listed under **1. Add your designs** and you installed a [module that

@@ -44,7 +44,7 @@ pub const MAX_INDEX: u64 = 4 << 20;
 /// The most modules in the list.
 pub const MAX_ENTRIES: usize = 2000;
 /// The most bytes of one program, as for the Electronics updater.
-pub const MAX_PROGRAM: u64 = 256 << 20;
+pub const MAX_PROGRAM: u64 = module_package::MAX_PROGRAM;
 /// The most bytes of our own small files (the record, the saved copy of the list).
 const MAX_SMALL: u64 = 6 << 20;
 const MAX_RECORDS: usize = 2000;
