@@ -82,7 +82,7 @@ pub(super) fn project(
     } else {
         None
     };
-    let mut row = normalize(&normalized, &selections)?;
+    let mut row = normalize(&normalized, &selections, _binder)?;
     boolean_scope::insert(&mut row, scope);
     if let Some(section) = section {
         if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
@@ -508,7 +508,12 @@ fn generated_section(operation: &Value, binder: &Binder<'_>) -> Result<Value, St
     let diameter = payload(shape)
         .get("diameter")
         .ok_or("the diameter of its circular section is not stated")?;
-    Ok(json!({"kind":"generated","value":{"kind":"circle","diameter":binder.number(diameter)?}}))
+    let mut circle = json!({"kind":"circle","diameter":binder.number(diameter)?});
+    // The writer draws the diameter as a dimension, which can follow the parameter.
+    if let (Some("parameter"), Some(fields)) = (kind(diameter), circle.as_object_mut()) {
+        fields.insert("diameter_parameter".into(), payload(diameter).clone());
+    }
+    Ok(json!({"kind":"generated","value":circle}))
 }
 
 /// Why a sweep stops when the Onshape reader's note names a setting it did not read that shapes
@@ -805,7 +810,11 @@ fn targets(value: &Value) -> Result<Option<Value>, String> {
     Ok(Some(json!({"kind":"bodies","value":bodies})))
 }
 
-fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
+fn normalize(
+    op: &Value,
+    selections: &Selections<'_>,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
     let section = op
         .get("section")
         .ok_or("its sweep section is not resolved")?;
@@ -854,7 +863,7 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
         fields.insert("targets".into(), targets);
     }
     if let Some(extent) = op.get("extent") {
-        fields.insert("path_extent".into(), extent_row(extent)?);
+        fields.insert("path_extent".into(), extent_row(extent, binder)?);
     }
     if op
         .get("placement")
@@ -906,25 +915,27 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
         if kind(twist) != Some("angle") {
             return Err("sweep twist laws are not supported yet".into());
         }
-        fields.insert("twist".into(), json!(number(payload(twist))?));
+        fields.insert("twist".into(), json!(unbound(payload(twist), "twist")?));
     }
     if let Some(scaling) = controls.get("scaling") {
         match kind(scaling) {
             Some("taper") => {
-                fields.insert("taper".into(), json!(number(payload(scaling))?));
+                fields.insert("taper".into(), json!(unbound(payload(scaling), "taper")?));
             }
             Some("law") if kind(payload(scaling)) == Some("linear") => {
                 let law = payload(payload(scaling));
-                let start = number(
+                let start = unbound(
                     law.get("start")
                         .ok_or("its sweep start scale is not resolved")?,
+                    "start scale",
                 )?;
                 if start != 1.0 {
                     return Err("sweeps with a scaled start section are not supported yet".into());
                 }
-                let end = number(
+                let end = unbound(
                     law.get("end")
                         .ok_or("its sweep end scale is not resolved")?,
+                    "end scale",
                 )?;
                 fields.insert("scale".into(), json!(end));
             }
@@ -942,7 +953,7 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
         let mut rail = json!({"path":selections.read(guide.get("path").ok_or("its guide rail is missing")?, "guide rail")?});
         if let Some(extent) = guide.get("extent") {
             if let Some(fields) = rail.as_object_mut() {
-                fields.insert("extent".into(), extent_row(extent)?);
+                fields.insert("extent".into(), extent_row(extent, binder)?);
             }
         }
         fields.insert("guide_rail".into(), rail);
@@ -950,11 +961,36 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     Ok(row)
 }
 
-fn extent_row(extent: &Value) -> Result<Value, String> {
+/// The number of a setting whose link to a parameter would be lost, so only a literal is taken.
+fn unbound(dimension: &Value, what: &str) -> Result<f64, String> {
+    if matches!(kind(dimension), Some("parameter" | "negated")) {
+        return Err(format!(
+            "its {what} is bound to a parameter, which is not projected yet"
+        ));
+    }
+    number(dimension)
+}
+
+/// Whether a parameter states how much of its path or guide rail the sweep `operation` covers.
+pub(super) fn binds_extent(operation: &Value) -> bool {
+    let sweep = payload(operation);
+    kind(operation) == Some("sweep")
+        && sweep
+            .get("extent")
+            .into_iter()
+            .chain(super::json::rows(sweep, "guides").filter_map(|guide| guide.get("extent")))
+            .flat_map(|extent| [extent.get("along"), extent.get("against")])
+            .flatten()
+            .any(|fraction| matches!(kind(fraction), Some("parameter" | "negated")))
+}
+
+/// The fractions of a path or rail the sweep covers. The writer takes the whole of it only, a
+/// form without a number to edit, so a bound fraction is read as its value and reported.
+fn extent_row(extent: &Value, binder: &Binder<'_>) -> Result<Value, String> {
     let mut row = serde_json::Map::new();
     for (source, target) in [("along", "along_fraction"), ("against", "against_fraction")] {
         if let Some(value) = extent.get(source) {
-            row.insert(target.into(), json!(number(value)?));
+            row.insert(target.into(), json!(binder.plain(value)?));
         }
     }
     Ok(Value::Object(row))

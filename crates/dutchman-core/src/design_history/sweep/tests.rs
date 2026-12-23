@@ -45,7 +45,11 @@ fn operand(doc: &Value) -> Result<Value, String> {
         topologies: &[],
     };
     let op = &design["features"][0]["definition"]["operation"]["value"];
-    normalize(op, &selections)
+    normalize(
+        op,
+        &selections,
+        &super::super::parameters::Binder::new(design),
+    )
 }
 #[test]
 fn projects_source_operands_and_refuses_unknown_options() {
@@ -418,4 +422,143 @@ fn only_one_outline_counts_as_one_face() {
     assert!(one(vec![circle("a", 0.0, 2.0), circle("b", 0.0, 1.0)]));
     assert!(!one(vec![circle("a", 0.0, 2.0), circle("b", 10.0, 1.0)]));
     assert!(!one(Vec::new()));
+}
+
+/// A plain number a parameter of the design holds, by the parameter's name.
+fn plain_parameter(name: &str, value: f64) -> Value {
+    json!({"id":format!("test:design:parameter#{name}"), "name":name,
+        "kind":{"kind":"quantity","value":{"length":0,"mass":0,"angle":0,"time":0}},
+        "value":{"kind":"number","value":value}})
+}
+
+fn bound_to(name: &str) -> Value {
+    json!({"kind":"parameter","value":format!("test:design:parameter#{name}")})
+}
+
+#[test]
+fn a_path_extent_stated_by_parameters_is_read_and_reported_as_fixed() {
+    let mut doc = document();
+    doc["design"]["parameters"] =
+        json!([plain_parameter("ahead", 1.0), plain_parameter("back", 0.0)]);
+    let extent = json!({"along":bound_to("ahead"),"against":bound_to("back")});
+    let value = "/design/features/0/definition/operation/value";
+    doc.pointer_mut(value).unwrap()["extent"] = extent;
+    let row = operand(&doc).unwrap();
+    assert_eq!(
+        row["path_extent"],
+        json!({"along_fraction":1.0,"against_fraction":0.0})
+    );
+    let operation = |doc: &Value| doc["design"]["features"][0]["definition"]["operation"].clone();
+    assert!(binds_extent(&operation(&doc)));
+    // A partial extent keeps its value, which the writer refuses.
+    doc["design"]["parameters"][0]["value"]["value"] = json!(0.5);
+    assert_eq!(operand(&doc).unwrap()["path_extent"]["along_fraction"], 0.5);
+    doc.pointer_mut(value).unwrap()["extent"] =
+        json!({"along":{"kind":"literal","value":1.0},"against":{"kind":"literal","value":0.0}});
+    assert!(!binds_extent(&operation(&doc)));
+    // A parameter without a value is named.
+    doc["design"]["parameters"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("value");
+    doc.pointer_mut(value).unwrap()["extent"] = json!({"along":bound_to("ahead")});
+    assert!(operand(&doc).unwrap_err().contains("ahead"));
+}
+
+#[test]
+fn a_twist_or_scale_bound_to_a_parameter_is_refused_by_name() {
+    for (controls, what) in [
+        (
+            json!({"twist":{"kind":"angle","value":bound_to("turn")}}),
+            "twist",
+        ),
+        (
+            json!({"scaling":{"kind":"taper","value":bound_to("turn")}}),
+            "taper",
+        ),
+        (
+            json!({"scaling":{"kind":"law","value":{"kind":"linear","value":{
+                "start":{"kind":"literal","value":1.0},"end":bound_to("turn")}}}}),
+            "end scale",
+        ),
+    ] {
+        let mut doc = document();
+        doc["design"]["parameters"] = json!([plain_parameter("turn", 0.0)]);
+        doc["design"]["features"][0]["definition"]["operation"]["value"]["controls"] = controls;
+        assert_eq!(
+            operand(&doc).unwrap_err(),
+            format!("its {what} is bound to a parameter, which is not projected yet")
+        );
+    }
+}
+
+#[test]
+fn a_round_section_names_the_parameter_of_its_diameter() {
+    let mut design = document()["design"].clone();
+    let mut size = plain_parameter("bore", 6.0);
+    size["kind"]["value"]["length"] = json!(1);
+    design["parameters"] = json!([size]);
+    let binder = super::super::parameters::Binder::new(&design);
+    let section = |diameter: Value| {
+        let operation = json!({"section":{"kind":"generated","shape":{"kind":"circle",
+            "value":{"diameter":diameter}}}});
+        generated_section(&operation, &binder).unwrap()["value"].clone()
+    };
+    assert_eq!(
+        section(bound_to("bore")),
+        json!({"kind":"circle","diameter":6.0,"diameter_parameter":"test:design:parameter#bore"})
+    );
+    assert_eq!(
+        section(json!({"kind":"literal","value":6.0})),
+        json!({"kind":"circle","diameter":6.0})
+    );
+}
+
+#[test]
+fn a_sweep_reports_that_its_bound_extent_stays_fixed() {
+    use super::super::tests::{feature_id, sketch_id, square_sketch, whole_sketch};
+    let (first, mut entities) = square_sketch(1, 1);
+    let (second, more) = square_sketch(2, 2);
+    entities.extend(more);
+    let mut section = whole_sketch(1);
+    section["kind"] = json!("profile");
+    let sketch = |n| {
+        json!({"id":feature_id(n),"name":format!("Sketch{n}"),"suppressed":{"kind":"literal","value":false},
+            "definition":{"operation":{"kind":"sketch","value":sketch_id(n)}}})
+    };
+    let mut design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+            {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)},
+            {"kind":"feature","value":feature_id(3)}]}}],
+        "features":[sketch(1),sketch(2),{"id":feature_id(3),"name":"Sweep","suppressed":{"kind":"literal","value":false},
+            "definition":{"operation":{"kind":"sweep","value":{"section":section,
+                "path":whole_sketch(2),"controls":{},"guides":[],"limits":{},
+                "extent":{"along":bound_to("ahead")},
+                "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
+                "native_options":{},"source_settings":{}}}}}],
+        "sketches":[first,second],"sketch_entities":entities,
+        "parameters":[plain_parameter("ahead",1.0)]});
+    let fixed = |design: &Value| {
+        let mut out = super::super::Rows::default();
+        let mut report = crate::Report::default();
+        Plan::new(design).unwrap().feature(
+            &feature_id(3),
+            &Sketches::new(design),
+            &super::super::parameters::Binder::new(design),
+            &mut out,
+            &mut report,
+        );
+        assert_eq!(out.unprojected, 0, "{report:?}");
+        let named = out.features[0]["source_properties"]["bound_parameter"].clone();
+        let noted = report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("design-history/sweep-extent-fixed")
+                && loss.severity == crate::Severity::Degraded
+                && loss.subject == "Sweep"
+        });
+        (named, noted)
+    };
+    assert_eq!(fixed(&design), (json!("ahead"), true));
+    design["features"][2]["definition"]["operation"]["value"]["extent"] =
+        json!({"along":{"kind":"literal","value":1.0}});
+    assert_eq!(fixed(&design), (Value::Null, false));
 }

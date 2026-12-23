@@ -1643,6 +1643,12 @@ SolidCraft 0.69 or newer: sweeps and coils keep it as their target bodies, and p
 keep it as the feature's participants. A body that is unknown, already used up, or ambiguous
 stops the history with a reason; the step never changes other bodies instead.
 
+A sweep or pipe can state how far it runs along its path through a parameter. When the value is
+the whole path, the step is rebuilt along the whole path. SolidCraft has no setting for a part of
+a path, so a later change to that parameter does not carry over, and the report says so. The
+diameter of a round pipe follows its parameter. A twist, taper, or end scale that a parameter
+sets is not supported yet.
+
 Design-history projection indexes stored evaluations once per projection and resolves states
 only when needed for input topology or body bindings. Tool evaluations whose result is not
 used are no longer resolved in a discarded preliminary pass. These performance changes keep
