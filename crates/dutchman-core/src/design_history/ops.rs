@@ -20,19 +20,21 @@ pub(super) fn is_imported_solid(stored: &Value) -> bool {
     )
 }
 
-/// Only source-stated markers, proven native kinds, and reference geometry the reader could not
-/// place may bypass body history. A plane, axis, point, or frame shapes no body; a step that
-/// needs its position is refused by `unresolved_body_free_reference`.
+/// Only source-stated markers, proven native kinds, decals, and reference geometry the reader
+/// could not place may bypass body history. A plane, axis, point, or frame shapes no body; a step
+/// that needs its position is refused by `unresolved_body_free_reference`.
 pub(super) fn body_free_marker(operation: &Value) -> Option<&'static str> {
     match kind(operation) {
         Some("native") => {}
         Some("unresolved") if text(payload(operation), "family") == Some("datum") => {
             return Some("tree_node");
         }
+        _ if is_decal(operation) => return Some("reference_image"),
         _ => return None,
     }
     match text(payload(operation), "marker") {
         Some("reference_image") => Some("reference_image"),
+        Some("grounding") => Some("tree_node"),
         Some(_) => None,
         None => match text(payload(operation), "kind") {
             Some("f3d:Canvas") => Some("reference_image"),
@@ -49,6 +51,18 @@ pub(crate) const PASTE_CHANGES_BODIES: &str =
 /// Whether this is Fusion's Copy/Paste of a component.
 pub(super) fn pastes_a_component(operation: &Value) -> bool {
     kind(operation) == Some("native") && text(payload(operation), "kind") == Some("f3d:CopyPaste")
+}
+
+/// Whether a step lays an image on faces, read whole or only by its family. It shapes no body.
+pub(super) fn is_decal(operation: &Value) -> bool {
+    kind(operation) == Some("decal")
+        || kind(operation) == Some("unresolved")
+            && text(payload(operation), "family") == Some("decal")
+}
+
+/// Whether a step fixes an occurrence in place, by the source's own marker.
+pub(super) fn is_grounding(operation: &Value) -> bool {
+    kind(operation) == Some("native") && text(payload(operation), "marker") == Some("grounding")
 }
 
 pub(super) fn project(

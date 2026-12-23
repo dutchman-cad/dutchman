@@ -942,6 +942,18 @@ fn input_after_skips_planes_and_sketches_between_the_feature_and_the_consumer() 
 }
 
 #[test]
+fn input_after_skips_a_decal_and_a_ground_step() {
+    use crate::design_history::tests::{decal, ground};
+    assert_eq!(
+        input_after_of_cut_after(vec![
+            feature(2, "Label", decal()),
+            feature(3, "Ground", ground()),
+        ]),
+        Some(feature_id(1))
+    );
+}
+
+#[test]
 fn input_after_is_unset_when_only_sketches_come_before_the_consumer() {
     // The state stored after the cube is not this feature's input: nothing precedes it.
     let ir = design_only(

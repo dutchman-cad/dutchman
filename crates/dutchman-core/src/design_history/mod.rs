@@ -281,6 +281,10 @@ pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// A datum plane nothing refers to was left out because its position was not read.
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
+/// The loss code of a decal, whose image is not written.
+pub const CODE_DECAL: &str = "design-history/decal-left-out";
+/// The loss code of a step that fixes a component in place, which the source names by no id.
+pub const CODE_GROUNDING: &str = "design-history/grounding-not-read";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 
@@ -2123,7 +2127,10 @@ impl<'a> Plan<'a> {
         let built = built
             .and_then(|(definition, mut dependencies)| {
                 let mut picks = Vec::new();
-                native_pick_producers(&normalized, &mut picks);
+                // A step that shapes no body needs nothing of what its picks name.
+                if ops::body_free_marker(operation).is_none() {
+                    native_pick_producers(&normalized, &mut picks);
+                }
                 for producer in picks {
                     if self.order.refusals.contains_key(producer)
                         || self
@@ -2888,7 +2895,25 @@ impl Rows {
                 return;
             }
         }
-        if built.is_ok() && ops::body_free_marker(operation).is_some() {
+        if built.is_ok() && (ops::is_decal(operation) || ops::is_grounding(operation)) {
+            // A suppressed or rolled back step does nothing, so nothing is missing.
+            if header.suppressed != Some(true) && !header.rolled_back {
+                let (severity, code, detail) = if ops::is_decal(operation) {
+                    (
+                        Severity::Dropped,
+                        CODE_DECAL,
+                        "left out: decals are not supported yet, so its image is missing. It changes no shape, and the steps after it go on.",
+                    )
+                } else {
+                    (
+                        Severity::Degraded,
+                        CODE_GROUNDING,
+                        "left out: this step fixes a component in place, but which one can't be read yet. It changes no shape. Check that the component is fixed in the converted design.",
+                    )
+                };
+                report.push_coded(severity, &header.name, code, detail);
+            }
+        } else if built.is_ok() && ops::body_free_marker(operation).is_some() {
             report.push_coded(
                 Severity::Info,
                 &header.name,

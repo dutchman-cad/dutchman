@@ -6140,6 +6140,69 @@ fn design_history_body_free_items_keep_the_timeline() {
     }
 }
 
+/// A decal on faces the reader did not read.
+pub(crate) fn decal() -> Value {
+    json!({"kind": "decal", "value": {"image": "test:model:asset#1",
+        "faces": {"at": {"kind": "input"}, "picks": {"kind": "unread"}},
+        "native_options": {}, "source_settings": {}}})
+}
+
+/// The step that fixes an occurrence in place, as the source marks it.
+pub(crate) fn ground() -> Value {
+    let mut operation = native("f3d:Ground");
+    operation["value"]["marker"] = json!("grounding");
+    operation
+}
+
+#[test]
+fn design_history_decals_and_grounding_keep_the_timeline() {
+    let unread = json!({"kind": "unresolved", "value": {"family": "decal",
+        "native_options": {}, "source_settings": {}}});
+    for (operation, row, code) in [
+        (decal(), "reference_image", super::CODE_DECAL),
+        (unread, "reference_image", super::CODE_DECAL),
+        (ground(), "tree_node", super::CODE_GROUNDING),
+    ] {
+        for suppressed in [false, true] {
+            for position in 0..=2 {
+                let mut step = feature(3, "Step", operation.clone());
+                step["suppressed"] = lit(json!(suppressed));
+                let mut features = vec![
+                    feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(2, "Block", extrude(1, Some(blind(10.0)), new_body())),
+                ];
+                features.insert(position, step);
+                let ir = design_only(features, vec![square_sketch(1, 1)], None);
+                let mut report = Report::default();
+                let (rows, summary) = super::project(&ir, &mut report).unwrap();
+                assert_eq!(summary.unprojected, 0, "{report:?}");
+                let step = rows["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["id"] == feature_id(3))
+                    .unwrap();
+                assert_eq!(step["definition"]["value"]["kind"], row);
+                // One note for what the user misses, none where nothing is missing.
+                let notes: Vec<_> = report
+                    .losses()
+                    .iter()
+                    .filter(|loss| loss.subject == "Step")
+                    .collect();
+                assert_eq!(notes.len(), usize::from(!suppressed), "{notes:?}");
+                assert!(notes.iter().all(|loss| loss.code.as_deref() == Some(code)));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_native_step_without_a_marker_still_stops_the_history() {
+    for kind in ["f3d:Ground", "f3d:MotionLink"] {
+        assert_eq!(super::ops::body_free_marker(&native(kind)), None);
+    }
+}
+
 #[test]
 fn design_history_coordinate_reference_requires_resolved_geometry() {
     for resolved in [false, true] {

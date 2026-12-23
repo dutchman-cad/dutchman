@@ -17,7 +17,7 @@ use cadmpeg_core::decode::{DecodeArena, DecodeContext, ResourceLimits};
 use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::edit::state_view::{EvaluationResolver, ResolvedState};
 use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, StateDelta};
-use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::feature::{FeatureOperation, OperationFamily, TimelineMarker};
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
 use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
@@ -341,8 +341,8 @@ impl<'a> OutputIndex<'a> {
                     .push(body.as_str().to_owned());
             }
         }
-        // Features that only state a sketch, a datum or a spreadsheet: the model after one is the
-        // model before it.
+        // Features that only state a sketch, a datum, a spreadsheet, a decal or the grounding of an
+        // occurrence: the model after one is the model before it.
         let bodyless: BTreeSet<&str> = ir
             .design
             .features
@@ -355,6 +355,15 @@ impl<'a> OutputIndex<'a> {
                             | FeatureOperation::SpatialSketch(_)
                             | FeatureOperation::Spreadsheet(_)
                             | FeatureOperation::Datum(_)
+                            | FeatureOperation::Decal(_)
+                            | FeatureOperation::Unresolved {
+                                family: OperationFamily::Decal,
+                                ..
+                            }
+                            | FeatureOperation::Native {
+                                marker: Some(TimelineMarker::Grounding),
+                                ..
+                            }
                     ) || matches!(
                         feature.definition.operation,
                         FeatureOperation::Native { .. } | FeatureOperation::Mesh(_)
