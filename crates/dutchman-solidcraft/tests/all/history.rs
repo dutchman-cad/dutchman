@@ -41114,7 +41114,7 @@ fn push_move(wire: &mut Value, bodies: &[Value]) {
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "id":"synthetic:feature#move", "ordinal": 2, "name":"Move",
+            "id":"synthetic:history:feature#move", "ordinal": 2, "name":"Move",
             "suppressed":false, "definition":{"kind":"operation","value":motion},
             "dependencies":[], "outputs":bodies, "source_properties":{}, "source_content":[]
         }));
@@ -41152,7 +41152,7 @@ fn bodies_of_one_stored_state_keep_the_order_the_base_feature_selects_them_in() 
     // One state before the move holds both bodies.
     for nest in wire["model"]["history_bodies"].as_array_mut().unwrap() {
         nest.as_object_mut().unwrap().remove("produced_by");
-        nest["consumed_by"] = json!("synthetic:feature#move");
+        nest["consumed_by"] = json!("synthetic:history:feature#move");
     }
     push_move(&mut wire, &bodies);
     let (document, report) = assert_base_names_its_cubes(model, &wire, &[1, 0]);
@@ -41178,7 +41178,7 @@ fn a_move_without_outputs_works_on_the_base_bodies_stored_before_it() {
         let (model, mut wire) = several_stored_base_bodies(2);
         for nest in wire["model"]["history_bodies"].as_array_mut().unwrap() {
             nest.as_object_mut().unwrap().remove("produced_by");
-            nest["consumed_by"] = json!("synthetic:feature#move");
+            nest["consumed_by"] = json!("synthetic:history:feature#move");
         }
         let bodies: Vec<Value> = moved
             .iter()
@@ -41345,7 +41345,7 @@ fn native_sketch_loft_sections_match_stated_regions_and_verify() {
             assert!(sketch.is_string(), "{section}");
             section["form"]["picks"]["value"] = json!([{
                 "target":{"kind":"native","value":{"within":{"kind":"sketch","value":sketch}}},
-                "native":{"codec":"test","value":{"kind":"integer","value":7}}}]);
+                "native":{"codec":"test","value":{"kind":"integers","value":[7]}}}]);
         }
     }
     native.ir.design = serde_json::from_value(design).unwrap();
@@ -42871,7 +42871,7 @@ fn extrude_checkpoint(model: &Model) -> Value {
         serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
     delta["records"] = records;
     json!({
-        "id": "synthetic:evaluation#extrude",
+        "id": "synthetic:history:evaluation#extrude",
         "scope": wire["design"]["scopes"][0]["definition"],
         "of": {"kind": "state", "value": {"kind": "after", "value": {
             "kind": "feature", "value": wire["design"]["features"][1]["id"]}}},
@@ -42921,7 +42921,7 @@ fn measured_regions_use_the_state_right_after_their_own_step() {
             }
             "ambiguous" => {
                 let mut second = state.clone();
-                second["id"] = json!("synthetic:evaluation#second");
+                second["id"] = json!("synthetic:history:evaluation#second");
                 json!([state, second])
             }
             _ => json!([state]),
@@ -43009,7 +43009,7 @@ fn an_inferred_partial_profile_requires_a_unique_center_match() {
             *model.ir = common::legacy::from_value(wire).unwrap();
             let mut wire = unshared_value(&model.ir).unwrap();
             wire["design"]["evaluations"] = json!([{
-                "id": "synthetic:output",
+                "id": "synthetic:history:evaluation#output",
                 "scope": wire["design"]["scopes"][0]["definition"],
                 "of": {"kind": "state", "value": {"kind": "after", "value": {
                     "kind": "feature", "value": wire["design"]["features"][1]["id"]}}},
@@ -43510,13 +43510,13 @@ fn blocked_between_two_extrudes(stored: Option<usize>, later: Value) -> Model {
     let mut wire = unshared_value(&model.ir).unwrap();
     let features = wire["model"]["features"].as_array_mut().unwrap();
     let mut join = features[1].clone();
-    join["id"] = json!("synthetic:join");
+    join["id"] = json!("synthetic:history:feature#join");
     join["ordinal"] = json!(3);
     join["name"] = json!("Join");
     join["definition"]["value"]["value"]["op"] = json!("join");
     join["definition"]["value"]["value"]["profile"]["value"] = later;
     features.push(json!({
-        "id": "synthetic:unsupported", "ordinal": 2, "name": "Unsupported step",
+        "id": "synthetic:history:feature#unsupported", "ordinal": 2, "name": "Unsupported step",
         "suppressed": false, "definition": {"kind": "operation", "value": {
             "kind": "native", "value": {"kind": "Synthetic edit", "parameters": {}}
         }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
@@ -43537,7 +43537,7 @@ fn blocked_between_two_extrudes(stored: Option<usize>, later: Value) -> Model {
         serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
     delta["records"] = records;
     wire["design"]["evaluations"] = json!([{
-        "id": "synthetic:evaluation#stored",
+        "id": "synthetic:history:evaluation#stored",
         "scope": wire["design"]["scopes"][0]["definition"],
         "of": {"kind": "state", "value": {"kind": "after", "value": {
             "kind": "feature", "value": wire["design"]["features"][stored]["id"]}}},
