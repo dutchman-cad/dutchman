@@ -631,6 +631,17 @@ pub struct StateIndex<'a> {
     sampled: RefCell<Option<Sample>>,
 }
 
+/// The two bodies a stored result holds where a split cut one.
+#[derive(Clone, Debug)]
+pub(super) struct SplitKeep {
+    /// The id the body had before the split and one piece keeps.
+    pub(super) body: String,
+    /// The id of the other piece.
+    pub(super) piece: String,
+    /// A point on the piece that keeps the id, clear of the other.
+    pub(super) at: [f64; 3],
+}
+
 /// The id of a composed state and its sampled input rows.
 type Sample = (String, Option<Value>);
 
@@ -2244,6 +2255,82 @@ impl<'a> StateIndex<'a> {
         }
         let omits = self.hides(evaluation, &state);
         Some((state, omits))
+    }
+
+    /// Which piece keeps `body` after `feature`, a split of it into two: the other piece's id,
+    /// and a point on the piece that keeps the id. The point is a vertex the other piece does
+    /// not share, the one farthest from all of them, so it lies off the cut.
+    pub(super) fn split_keep(&self, feature: &str, body: &str) -> Result<SplitKeep, String> {
+        let place = self
+            .outputs
+            .places
+            .get(feature)
+            .ok_or("it has no place in the timeline")?;
+        let before = self.step_state(place, false)?;
+        let after = self.step_state(place, true)?;
+        let records = after.records();
+        let held = &before.records().bodies;
+        if records.bodies.len() > SAMPLED_EDGES || records.faces.len() > SAMPLED_EDGES {
+            return Err("its stored states are too large to read".into());
+        }
+        let in_after = |id: &str| records.bodies.iter().any(|row| row.id.as_str() == id);
+        let made: Vec<&str> = records
+            .bodies
+            .iter()
+            .map(|row| row.id.as_str())
+            .filter(|id| !held.iter().any(|row| row.id.as_str() == *id))
+            .collect();
+        let [piece] = made.as_slice() else {
+            return Err("its stored result does not add exactly one body".into());
+        };
+        if !held.iter().any(|row| row.id.as_str() == body)
+            || !held.iter().all(|row| in_after(row.id.as_str()))
+        {
+            return Err("its stored result does not keep the body it cuts".into());
+        }
+        let owned = body_records(records).ok_or("its stored result cannot be read")?;
+        let positions = |id: &str| -> Option<Vec<[f64; 3]>> {
+            let transform = records
+                .bodies
+                .iter()
+                .find(|row| row.id.as_str() == id)?
+                .transform
+                .unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
+            let rows = owned.get(id)?;
+            records
+                .points
+                .iter()
+                .filter(|point| rows.contains_key(point.id.as_str()))
+                .map(|point| {
+                    let at = transform.apply_point(point.position().get())?.get();
+                    Some([at.x, at.y, at.z])
+                })
+                .collect()
+        };
+        let unplaced = "its stored pieces have no placed vertices";
+        let (kept, other) = (
+            positions(body).ok_or(unplaced)?,
+            positions(piece).ok_or(unplaced)?,
+        );
+        let clearance = |a: &[f64; 3]| {
+            other
+                .iter()
+                .map(|b| a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum::<f64>())
+                .fold(f64::INFINITY, f64::min)
+        };
+        // Squared mm: nearer than a micrometre is the same point.
+        let at = kept
+            .iter()
+            .map(|at| (clearance(at), *at))
+            .filter(|(clear, _)| clear.is_finite() && *clear > 1e-6)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, at)| at)
+            .ok_or("no stored vertex tells which piece keeps the body")?;
+        Ok(SplitKeep {
+            body: body.to_owned(),
+            piece: (*piece).to_owned(),
+            at,
+        })
     }
 
     /// Whether the states stored exactly before and after `feature` hold different numbers of

@@ -926,6 +926,8 @@ struct Plan<'a> {
     /// The flat faces of the one new solid each loft made, for lofts with a section whose
     /// source names its sketch and not the region.
     made_flats: BTreeMap<String, Vec<states::FlatFace>>,
+    /// By split by sketch curves: which stored piece keeps the body, or why that is not known.
+    split_keeps: BTreeMap<String, Result<states::SplitKeep, String>>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, &'a Value>,
@@ -1320,6 +1322,7 @@ impl<'a> Plan<'a> {
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
+            split_keeps: BTreeMap::new(),
             positions,
             order,
             features,
