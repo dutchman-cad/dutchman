@@ -635,6 +635,14 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+// Keep proof collection and its sole reader on the same exact output contract.
+pub(super) fn reads_join_proof(output: &Value) -> bool {
+    output
+        == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+        "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+        "picks":{"kind":"unread"}}}})
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -699,12 +707,7 @@ pub(super) fn extrude_op(
     {
         return required_op(output);
     }
-    if output
-        == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
-        "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
-        "picks":{"kind":"unread"}}}})
-        && plan.proven_joins.contains_key(feature)
-    {
+    if reads_join_proof(output) && plan.proven_joins.contains_key(feature) {
         return Ok("join");
     }
     let refusal = "unread join targets are not supported yet when an earlier body may exist";
@@ -1399,6 +1402,17 @@ fn refuse_blend_stated(
             ("fillet", Some("setback")) => {
                 return Err("setback fillet corners are not supported yet".into());
             }
+            // The source's default chamfer corner is what SolidCraft's ordinary chamfer does.
+            ("chamfer", Some("native")) => match style.get("value").and_then(Value::as_str) {
+                Some("f3d:chamfer") => {}
+                Some("f3d:miter") => {
+                    return Err("mitered chamfer corners are not supported yet".into());
+                }
+                Some("f3d:blend") => {
+                    return Err("blended chamfer corners are not supported yet".into());
+                }
+                _ => return Err("its corner style is not supported yet".into()),
+            },
             _ => return Err("its corner style is not supported yet".into()),
         }
     }
@@ -3565,5 +3579,47 @@ mod base_mesh_tests {
             value["origin"] = json!({"kind":origin});
             assert!(stored(value).unwrap_err().contains("stored tessellations"));
         }
+    }
+
+    #[test]
+    fn resolved_native_blend_picks_bind_without_names_or_witnesses() {
+        // Synthetic design-layer selection, with no native file bytes or geometry.
+        let pick = json!({"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"edge","value":"synthetic:cube:edge#input"}]});
+        let _: cadmpeg_ir::design::selection::Picked =
+            serde_json::from_value(pick.clone()).unwrap();
+        let selection = json!({"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[pick]}});
+        let state = json!({"id":"before","input_of":"blend",
+            "edges":["synthetic:cube:edge#input","synthetic:cube:edge#other"]});
+        for kind in ["fillet", "chamfer"] {
+            let dimension = if kind == "fillet" {
+                json!({"radius":{"kind":"constant","radius":{"kind":"literal","value":0.5}}})
+            } else {
+                json!({"spec":{"kind":"distance","distance":{"kind":"literal","value":0.5}}})
+            };
+            let mut group = dimension;
+            group["edges"] = selection.clone();
+            let operation = json!({"groups":[group]});
+            let (row, _) = blend(
+                kind,
+                &operation,
+                "blend",
+                std::slice::from_ref(&state),
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
+            assert_eq!(
+                row["value"]["groups"][0]["edges"]["value"]["edges"],
+                json!(["synthetic:cube:edge#input"])
+            );
+        }
+        let mut missing = state.clone();
+        missing["edges"] = json!(["synthetic:cube:edge#final"]);
+        assert!(blend_edges(&selection, "blend", &[missing])
+            .unwrap_err()
+            .contains("no resolved input edge or witness"));
+        assert!(blend_edges(&selection, "blend", &[]).is_err());
     }
 }
