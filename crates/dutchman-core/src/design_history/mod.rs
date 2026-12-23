@@ -269,6 +269,9 @@ pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 
+/// A body copied from another file was brought over without its link to that file.
+pub const CODE_LINK_SEVERED: &str = "design-history/linked-copy-severed";
+
 /// A sweep or loft whose source states no body form was written as a solid.
 pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
 /// A step's target body is taken together with the copies a pattern made of it.
@@ -2699,6 +2702,17 @@ impl Rows {
                             .collect()
                     });
                 let unstated_body = definition.pointer("/value/unstated_body").is_some();
+                // A copy of another file's body whose own file stores the result.
+                let link_severed = kind(operation) == Some("stored")
+                    && operation
+                        .pointer("/value/origin/kind")
+                        .and_then(Value::as_str)
+                        == Some("linked")
+                    && kind(&definition) == Some("base_feature")
+                    && definition
+                        .pointer("/value/bodies/kind")
+                        .and_then(Value::as_str)
+                        == Some("resolved");
                 let assumptions: Vec<String> = definition
                     .pointer("/value/assumptions")
                     .and_then(Value::as_array)
@@ -2721,6 +2735,14 @@ impl Rows {
                             &header.name,
                             CODE_SHEET_ASSUMED,
                             assumption,
+                        );
+                    }
+                    if link_severed {
+                        report.push_coded(
+                            Severity::Degraded,
+                            &header.name,
+                            CODE_LINK_SEVERED,
+                            "it is a copy of a body from another file; the stored solid comes over, and the link to that file is severed, so later changes of that file are not followed",
                         );
                     }
                     let options = payload(operation)

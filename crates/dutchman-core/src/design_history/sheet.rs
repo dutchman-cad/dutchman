@@ -9,6 +9,9 @@ use super::Plan;
 
 mod chain;
 
+/// The miter position code of a contour flange without miters.
+const NO_MITER: f64 = 44.0;
+
 const RADIUS_ASSUMED: &str = "the bend radius of its sheet-metal rule is taken as the inside radius; the file doesn't say which radius it is";
 const RULE_RELIEF_DROPPED: &str =
     "the bend relief of its sheet-metal rule isn't kept; a bend over a whole edge has no notch";
@@ -706,6 +709,16 @@ fn contour_flange(
         ],
         &[("vertex_bends", "vertex bends")],
     )?;
+    // Position 44 is Solid Edge's "no miter". Any other one cuts the ends of the walls, which
+    // the written flange would not have.
+    if let Some((_, position)) = native_option(sheet, "miter_position") {
+        if !binder
+            .plain(position)
+            .is_ok_and(|code| (code - NO_MITER).abs() < 0.5)
+        {
+            return Err("its walls are mitered at their ends; this is not supported yet".into());
+        }
+    }
     let attached = data.get("edges").filter(|v| !v.is_null());
     let mut assumed = Vec::new();
     let mut read = Vec::new();

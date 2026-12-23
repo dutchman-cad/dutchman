@@ -1972,3 +1972,17 @@ fn a_flange_whose_stored_edge_or_relief_is_not_complete_is_refused() {
         assert!(why.contains(reason), "{path}: {why}");
     }
 }
+
+#[test]
+fn a_mitered_contour_flange_is_refused() {
+    let position = |code: i64| json!({"kind":"integer","value":{"kind":"literal","value":code}});
+    let mut value = contour(json!({"kind":"symmetric","measure":"total",
+        "amount":{"kind":"literal","value":12.0}}));
+    value["native_options"] = json!({"solidedge:miter_position":position(44)});
+    assert!(run_in(&open_design(), &value).is_ok());
+    for code in [6, 29] {
+        value["native_options"] = json!({"solidedge:miter_position":position(code)});
+        let refused = run_in(&open_design(), &value).unwrap_err();
+        assert!(refused.contains("mitered"), "{refused}");
+    }
+}

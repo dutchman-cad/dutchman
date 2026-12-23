@@ -95,7 +95,9 @@ still stop the history until cadmpeg states that they make a construction body o
 
 ## Part copies
 
-A part copy brings in the body of another part and keeps a link to that part's file. When later
+A part copy brings in the body of another part and keeps a link to that part's file. When the
+part stores the copied body itself, that solid comes over, and the report says on the step that
+the link to the other file is severed. When later
 features change the body, the part no longer stores it as it was copied, so Dutchman looks for
 the linked file the way it looks for the parts of an assembly: beside the part first, then at the
 stored path and in the search folders. The body found there becomes an Import named after the

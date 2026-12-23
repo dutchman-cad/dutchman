@@ -6698,3 +6698,32 @@ fn a_sweep_or_loft_note_names_a_recorded_recipe() {
         );
     }
 }
+
+#[test]
+fn a_part_copy_with_a_stored_body_says_its_link_is_severed() {
+    let ir = design_only(vec![], vec![], None);
+    let body = ir.geometry.bodies.first().unwrap().id.as_str().to_owned();
+    for (origin, severed) in [("linked", true), ("base", false)] {
+        let mut ir = design_only(
+            vec![feature(
+                1,
+                "Copied block",
+                json!({"kind":"stored","value":{
+                    "bodies":[body], "tessellations":[], "origin":{"kind":origin},
+                    "native_options":{}, "source_settings":{}
+                }}),
+            )],
+            vec![],
+            None,
+        );
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        assert_eq!(
+            report.losses().iter().any(|loss| {
+                loss.code.as_deref() == Some(super::CODE_LINK_SEVERED)
+                    && loss.to_string().contains("Copied block")
+            }),
+            severed
+        );
+    }
+}
