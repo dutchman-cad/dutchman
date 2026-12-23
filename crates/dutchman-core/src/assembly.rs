@@ -982,6 +982,26 @@ pub(crate) fn local(
     }
 }
 
+/// An Onshape assembly as cadmpeg nests it, with `parts` filling each occurrence of a part
+/// (see [`crate::onshape::assembly::placed_parts`]) and its mates as joints.
+#[cfg(feature = "onshape")]
+pub(crate) fn onshape(
+    model: &Model,
+    parts: &ExternalParts,
+    report: &mut Report,
+) -> Result<Assembly, Error> {
+    let smart = crate::PartPositions::Smart;
+    match local_components_with_threads(model, parts, 1, smart, report) {
+        Ok(Some((assembly, _))) => Ok(assembly),
+        Ok(None) => Err(Error::Decode(
+            "The Onshape assembly places no parts; fetch a new assembly bundle".into(),
+        )),
+        Err(reason) => Err(Error::Decode(format!(
+            "The Onshape assembly cannot be placed: {reason}"
+        ))),
+    }
+}
+
 /// The components a design defines and places itself, as an assembly of part models each
 /// holding only its component's bodies, plus the design's loose bodies; `None` when it places
 /// no components of its own, `Err` with the reason when they cannot be placed.
@@ -1051,6 +1071,22 @@ fn local_components_with_threads(
         return Ok(None);
     }
     restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);
+    // An Onshape instance of one part of a studio names it as a representation. Its part is
+    // built already (in `external`), so the placed tree needs only its place.
+    for row in document
+        .pointer_mut("/model/occurrences")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let built = row
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("onshape:") && external.contains_key(id));
+        if let Some(fields) = row.as_object_mut().filter(|_| built) {
+            fields.remove("representation");
+        }
+    }
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
@@ -1399,7 +1435,16 @@ fn local_components_in_document(
         })
         .collect();
     leave_out_solidworks_suppressed(&mut occurrences, report);
-    if occurrences.is_empty() {
+    // An Onshape assembly's parts each come from their own Part Studio (see [`onshape`]):
+    // its bodies and appearances here aren't what is written, and its mates are read from the
+    // design.
+    let onshape = model
+        .ir
+        .model
+        .product_definitions
+        .iter()
+        .any(|definition| definition.id.as_str().starts_with("onshape:"));
+    if occurrences.is_empty() && !onshape {
         if let Some(first) = unstated.first() {
             return Err(first.reason.clone());
         }
@@ -1445,7 +1490,7 @@ fn local_components_in_document(
     }
 
     // Bodies no component owns are the design's own, placed where they are.
-    let loose: Vec<&str> = document
+    let mut loose: Vec<&str> = document
         .pointer("/geometry/bodies")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice)
@@ -1453,6 +1498,9 @@ fn local_components_in_document(
         .filter_map(|row| row.get("id")?.as_str())
         .filter(|id| !owned.contains(id))
         .collect();
+    if onshape {
+        loose.clear();
+    }
     let prepared = prepare_slices(
         model,
         &slices,
@@ -1564,6 +1612,9 @@ fn local_components_in_document(
     }
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
+    if onshape {
+        source_joints.clear();
+    }
     let mut member_joints = per_instance_member_joints(&source_joints, &occurrences);
     require_placed_key_paths(&mut member_joints, &frame_paths);
     let normalized = joint_container_frames(
@@ -1686,7 +1737,8 @@ fn local_components_in_document(
             !kept_bodies.contains(body.id.as_str()) && !refused_bodies.contains(body.id.as_str())
         })
         .count();
-    if missing != 0 {
+    // A studio part the assembly doesn't instance is no part of it.
+    if missing != 0 && !onshape {
         let reason = "A decoded body belongs to a component with no written occurrence";
         assembly.left_out.extend((0..missing).map(|_| LeftOut {
             name: None,
@@ -1720,12 +1772,43 @@ fn local_components_in_document(
     let mut kept = BTreeSet::new();
     bindings(&assembly, &mut kept);
     for binding in &model.ir.model.appearance_bindings {
-        if !kept.contains(binding.id.as_str()) {
+        if !onshape && !kept.contains(binding.id.as_str()) {
             report.push_appearance(
                 model.unplaced_appearance_cause(binding),
                 model.unplaced_appearance_binding(binding),
             );
         }
+    }
+    #[cfg(feature = "onshape")]
+    if onshape {
+        let sites: crate::onshape::assembly::mates::Sites = tree
+            .paths
+            .iter()
+            .map(|(id, located)| {
+                let site = world_at(&assembly, &located.path).map(|world| {
+                    crate::onshape::assembly::mates::Site {
+                        path: located.path.clone(),
+                        world,
+                    }
+                });
+                ((*id).to_owned(), site)
+            })
+            .collect();
+        let roots: Vec<&str> = model
+            .ir
+            .model
+            .product_definitions
+            .iter()
+            .filter(|definition| definition.is_root())
+            .filter(|definition| {
+                definition.kind == Some(cadmpeg_ir::products::ProductDefinitionKind::Assembly)
+            })
+            .map(|definition| definition.id.as_str())
+            .collect();
+        let mates = crate::onshape::assembly::mates::read(&model.ir, &roots, &sites);
+        mates.report_left_out(report);
+        assembly.joints = mates.joints;
+        left_out = mates.notes;
     }
     assembly.remember_placements();
     left_out.extend(
@@ -4381,7 +4464,10 @@ impl<'a> Tree<'a> {
                 return Ok(*part);
             }
             let mut copy = model.as_ref().clone();
-            self.keep_studio_step(&mut copy);
+            // An Onshape part built from its Part Studio keeps what that studio states.
+            if !id.starts_with("onshape:") {
+                self.keep_studio_step(&mut copy);
+            }
             self.parts.push(copy);
             self.part_definitions.push(None);
             self.part_identities.push(self.layout_identity(id));

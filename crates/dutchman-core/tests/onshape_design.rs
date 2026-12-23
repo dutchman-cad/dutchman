@@ -404,37 +404,203 @@ fn with_subassembly(bytes: &[u8]) -> Vec<u8> {
     })
 }
 
-/// Stored states after a step leave cadmpeg's rollback evidence incomplete, so the in-tree reader
-/// reads the assembly: every part at its position in the whole assembly, without subassemblies.
-#[test]
-fn an_assembly_with_stored_states_places_every_part_in_one_list() {
-    let (model, report) = read(&with_subassembly(&assembly_of(
-        &fixture("plate-fillet"),
-        false,
-    )));
-    let model = model.unwrap();
-    assert!(
-        report.losses().iter().any(|loss| loss
-            .detail
-            .contains("does not state complete rollback evidence")),
-        "{:?}",
-        report.losses()
-    );
+/// The index of the root placement that places a sub-assembly, and of the other one.
+fn sub_and_leaf(model: &Model) -> (usize, usize) {
     let assembly = model.assembly.as_ref().unwrap();
-    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
-    assert!(assembly.parts.iter().all(|part| part.assembly.is_none()));
-    let origin = |index: usize| {
-        let [x, y, z] = assembly.placements[index].transform;
-        [x[3], y[3], z[3]]
+    assert_eq!(assembly.placements.len(), 2);
+    let sub = assembly
+        .placements
+        .iter()
+        .position(|placement| assembly.parts[placement.part].assembly.is_some())
+        .unwrap();
+    (sub, 1 - sub)
+}
+
+/// Stored states after a step leave cadmpeg's rollback evidence incomplete, which is no reason
+/// to lose the subassemblies or a history.
+#[test]
+fn an_assembly_with_stored_states_keeps_its_subassemblies() {
+    let studio = fixture("plate-fillet");
+    let (single, _) = read(&studio);
+    let single = single.unwrap();
+    let (model, report) = read(&with_subassembly(&assembly_of(&studio, false)));
+    let model = model.unwrap();
+    assert!(in_tree_note(&report).is_none(), "{:?}", report.losses());
+    let (sub, leaf) = sub_and_leaf(&model);
+    let assembly = model.assembly.as_ref().unwrap();
+    let inner = assembly.parts[assembly.placements[sub].part]
+        .assembly
+        .as_ref()
+        .unwrap();
+    assert_eq!(inner.placements.len(), 2, "{:?}", report.losses());
+    let world = |index: usize| {
+        dutchman_core::placement::compose(
+            &assembly.placements[sub].transform,
+            &inner.placements[index].transform,
+        )
     };
-    for (index, expected) in [[0., 0., 0.], [40., 20., 3.], [-10., 0., 0.]]
-        .into_iter()
-        .enumerate()
-    {
-        for (actual, expected) in origin(index).into_iter().zip(expected) {
-            assert!((actual - expected).abs() < 1e-9, "{:?}", origin(index));
+    for (transform, expected) in [
+        (world(0), [0., 0., 0.]),
+        (world(1), [40., 20., 3.]),
+        (assembly.placements[leaf].transform, [-10., 0., 0.]),
+    ] {
+        for (row, expected) in transform.iter().zip(expected) {
+            assert!((row[3] - expected).abs() < 1e-9, "{transform:?}");
         }
     }
+    for part in [
+        &inner.parts[inner.placements[0].part],
+        &assembly.parts[assembly.placements[leaf].part],
+    ] {
+        assert_eq!(design_kinds(part), design_kinds(&single));
+        assert_eq!(part.source_step, single.source_step);
+    }
+}
+
+/// A connector on the instance at `path`, `origin` metres in that part, its z axis along the
+/// part's z and its x axis along `x`.
+fn mated(path: &[&str], origin: [f64; 3], x: [f64; 3]) -> Value {
+    let y = [-x[1], x[0], 0.0];
+    json!({"matedOccurrence": path, "matedCS": {
+        "origin": origin, "xAxis": x, "yAxis": y, "zAxis": [0.0, 0.0, 1.0]}})
+}
+
+fn mate(kind: &str, first: Value, second: Value) -> Value {
+    json!([{"id": "mate", "featureType": "mate",
+        "featureData": {"mateType": kind, "matedEntities": [first, second]}}])
+}
+
+/// The assembly with instances `one` and `two` in a subassembly, and `features` in the
+/// definition at `pointer`.
+fn mated_assembly(pointer: &str, features: &Value) -> Vec<u8> {
+    changed(&with_subassembly(&assembly_bundle(false)), |path, value| {
+        if path == "assemblies/assembly/definition.json" {
+            value.pointer_mut(pointer).unwrap()["features"] = features.clone();
+        }
+    })
+}
+
+#[test]
+fn a_mate_inside_a_subassembly_joins_its_two_parts() {
+    // `two` is turned a quarter turn about z and sits at (40, 20, 3) mm, so the world origin,
+    // where `one` is, is at (-20, 40, -3) mm in it, and world x is its -y.
+    let features = mate(
+        "FASTENED",
+        mated(&["one"], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        mated(&["two"], [-0.02, 0.04, -0.003], [0.0, -1.0, 0.0]),
+    );
+    let (model, report) = read(&mated_assembly("/subAssemblies/0", &features));
+    let model = model.unwrap();
+    let (sub, _) = sub_and_leaf(&model);
+    let joints = &model.assembly.as_ref().unwrap().joints;
+    assert_eq!(joints.len(), 1, "{:?}", report.losses());
+    assert_eq!(joints[0].a, [sub, 0]);
+    assert_eq!(joints[0].b, [sub, 1]);
+    assert_eq!(joints[0].motion, dutchman_core::Motion::Rigid);
+    assert!(!joints[0].suppressed);
+}
+
+#[test]
+fn a_mate_across_subassemblies_joins_parts_at_different_levels() {
+    // `three` sits at (-10, 0, 0) mm, so the world origin is at (10, 0, 0) mm in it.
+    let features = mate(
+        "REVOLUTE",
+        mated(&["sub", "one"], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        mated(&["three"], [0.01, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    );
+    let (model, report) = read(&mated_assembly("/rootAssembly", &features));
+    let model = model.unwrap();
+    let (sub, leaf) = sub_and_leaf(&model);
+    let joints = &model.assembly.as_ref().unwrap().joints;
+    assert_eq!(joints.len(), 1, "{:?}", report.losses());
+    assert_eq!(joints[0].a, [sub, 0]);
+    assert_eq!(joints[0].b, [leaf]);
+    let dutchman_core::Motion::Revolute { angle, limits } = joints[0].motion else {
+        panic!("{:?}", joints[0].motion);
+    };
+    assert!(angle.abs() < 1e-9, "{angle}");
+    assert_eq!(limits, None);
+}
+
+/// The design features of the part placed by root placement `index`, as JSON text.
+fn features_of(model: &Model, index: usize) -> String {
+    let assembly = model.assembly.as_ref().unwrap();
+    let part = &assembly.parts[assembly.placements[index].part];
+    serde_json::to_string(&part.ir.design.features).unwrap()
+}
+
+#[test]
+fn a_history_diagnostic_stays_in_the_studio_that_has_it() {
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path == "partstudios/second/features.json" {
+            // Named as a step of the other studio is.
+            value["features"].as_array_mut().unwrap().push(json!({
+                "btType": "BTMFeature-134", "featureType": "fixtureCustom",
+                "featureId": "Custom feature", "name": "Plate",
+                "parameters": [], "namespace": "synthetic"
+            }));
+        }
+    });
+    let (model, report) = read(&bytes);
+    let model = model.unwrap();
+    assert!(in_tree_note(&report).is_none());
+    assert_eq!(model.assembly.as_ref().unwrap().placements.len(), 3);
+    assert!(!features_of(&model, 0).contains("dutchman:projection_refusal"));
+    let native = |index: usize| {
+        let assembly = model.assembly.as_ref().unwrap();
+        design_kinds(&assembly.parts[assembly.placements[index].part])
+            .iter()
+            .any(|kind| kind == "native")
+    };
+    assert!(!native(0));
+    assert!(native(2));
+    let subjects: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.starts_with("onshape/"))
+        })
+        .filter_map(|loss| loss.detail.rsplit_once("; subject: "))
+        .map(|(_, subject)| subject)
+        .collect();
+    assert!(
+        subjects.iter().any(|s| s.starts_with("second: ")),
+        "{subjects:?}"
+    );
+    // No note names a step alone, which would be taken for a step of either studio.
+    assert!(
+        subjects
+            .iter()
+            .all(|s| s.starts_with("first: ") || s.starts_with("second: ")),
+        "{subjects:?}"
+    );
+}
+
+#[test]
+fn an_option_left_out_in_an_assembly_is_named_and_refuses_its_step() {
+    let bytes = changed(&assembly_bundle(false), |path, value| {
+        if path == "partstudios/second/features.json" {
+            for parameter in value["features"][1]["parameters"].as_array_mut().unwrap() {
+                if parameter["parameterId"] == "domain" {
+                    parameter["value"] = json!("FLAT");
+                }
+            }
+        }
+    });
+    let (model, report) = read(&bytes);
+    let model = model.unwrap();
+    assert!(in_tree_note(&report).is_none(), "{:?}", report.losses());
+    let loss = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some("onshape/history.option-not-supported"))
+        .unwrap();
+    assert_eq!(loss.subject, "second: step \"Plate\"");
+    assert!(loss.detail.contains("the option domain"), "{}", loss.detail);
+    assert!(!features_of(&model, 0).contains("dutchman:projection_refusal"));
+    assert!(features_of(&model, 2).contains("leaves out its option domain"));
 }
 
 #[test]

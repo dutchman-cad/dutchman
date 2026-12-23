@@ -18,20 +18,28 @@ use cadmpeg_ir::CadIr;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::assembly::{as_built, Joint, JointNote, Motion, Placement, FACING};
+use crate::assembly::{as_built, Joint, JointNote, Motion, FACING};
 use crate::placement::{compose, inverse, Placement3x4, IDENTITY};
 
 /// How far outside its limits a saved position may lie by rounding: the solver's own noise.
 const ANGLE_SLACK: f64 = 1e-6;
 const LENGTH_SLACK: f64 = 1e-3;
 
-/// Where each occurrence of a part is placed: its index in the assembly's placements, or `None`
-/// for an occurrence placed more than once.
-pub(super) type Sites = BTreeMap<String, Option<usize>>;
+/// Where an occurrence is placed in the assembly.
+#[derive(Clone, Debug)]
+pub(crate) struct Site {
+    /// The placement indices that lead to it, as [`Joint::a`].
+    pub path: Vec<usize>,
+    /// Its placement in the assembly's coordinates.
+    pub world: Placement3x4,
+}
+
+/// Where each placed occurrence is, by its id; `None` for one placed more than once.
+pub(crate) type Sites = BTreeMap<String, Option<Site>>;
 
 /// The joints of an assembly, and what the report says about them.
 #[derive(Debug, Default)]
-pub(super) struct Mates {
+pub(crate) struct Mates {
     pub joints: Vec<Joint>,
     pub notes: Vec<JointNote>,
     /// How many mates the assembly states.
@@ -40,12 +48,29 @@ pub(super) struct Mates {
     pub left_out: usize,
 }
 
+impl Mates {
+    /// Says in the report how many mates became no joint; the joint notes name each one.
+    pub(crate) fn report_left_out(&self, report: &mut crate::Report) {
+        if self.left_out > 0 {
+            report.push_coded(
+                crate::Severity::Degraded,
+                "Onshape mates",
+                "onshape/assembly.mates-not-supported",
+                format!(
+                    "{} of {} assembly mates are not converted; their parts keep their saved positions",
+                    self.left_out, self.total
+                ),
+            );
+        }
+    }
+}
+
 /// Reads a dimension's number: a literal, or the value of the parameter it binds.
 type Numbers<'a> = &'a dyn Fn(&Value) -> Result<f64, String>;
 
 /// Every mate of `ir` as a joint where its parts are saved, with a note for each that is left
 /// out or loses something. `roots` are the root assemblies' definitions.
-pub(super) fn read(ir: &CadIr, roots: &[&str], sites: &Sites, placements: &[Placement]) -> Mates {
+pub(crate) fn read(ir: &CadIr, roots: &[&str], sites: &Sites) -> Mates {
     let mut out = Mates::default();
     let mates: Vec<&Feature> = ir
         .design
@@ -68,7 +93,7 @@ pub(super) fn read(ir: &CadIr, roots: &[&str], sites: &Sites, placements: &[Plac
                     family: None,
                 });
             };
-            match joint(feature, roots, sites, placements, number) {
+            match joint(feature, roots, sites, number) {
                 Ok((joint, notes)) => {
                     notes.iter().for_each(|text| note(text));
                     out.joints.push(joint);
@@ -83,19 +108,14 @@ pub(super) fn read(ir: &CadIr, roots: &[&str], sites: &Sites, placements: &[Plac
         }
     });
     if !out.joints.is_empty() {
-        fixed_parts(ir, roots, sites, placements, &mut out);
+        fixed_parts(ir, sites, &mut out);
     }
     out
 }
 
-/// Holds each part the root assembly fixes to the design, so its joints move the other parts.
-fn fixed_parts(
-    ir: &CadIr,
-    roots: &[&str],
-    sites: &Sites,
-    placements: &[Placement],
-    out: &mut Mates,
-) {
+/// Holds each part or sub-assembly the root assembly fixes to the design, so its joints move
+/// the other parts.
+fn fixed_parts(ir: &CadIr, sites: &Sites, out: &mut Mates) {
     let mut unheld = 0_usize;
     for id in ir
         .design
@@ -105,29 +125,24 @@ fn fixed_parts(
         .filter(|(_, state)| state.grounded == Some(true))
         .map(|(id, _)| id)
     {
-        let direct = ir.model.product_definitions.iter().any(|product| {
-            roots.contains(&product.id.as_str()) && product.occurrences.contains(id)
-        });
-        let site = sites.get(id.as_str()).copied().flatten();
-        match site.and_then(|index| Some((index, placements.get(index)?))) {
-            Some((index, placement)) if direct => out.joints.push(Joint {
+        match sites.get(id.as_str()).and_then(Option::as_ref) {
+            Some(site) => out.joints.push(Joint {
                 as_built_group: false,
                 a: Vec::new(),
-                b: vec![index],
-                frame_a: placement.transform,
+                b: site.path.clone(),
+                frame_a: site.world,
                 frame_b: FACING,
                 suppressed: false,
                 motion: Motion::Rigid,
                 flip: false,
             }),
-            _ => unheld += 1,
+            None => unheld += 1,
         }
     }
     if unheld > 0 {
         out.notes.push(JointNote {
             text: format!(
-                "fixed instances not held in place: {unheld}; each is a sub-assembly, is inside one, \
-                 or was left out"
+                "fixed instances not held in place: {unheld}; each was left out of the assembly"
             ),
             family: None,
         });
@@ -139,7 +154,6 @@ fn joint(
     feature: &Feature,
     roots: &[&str],
     sites: &Sites,
-    placements: &[Placement],
     number: Numbers<'_>,
 ) -> Result<(Joint, Vec<String>), String> {
     let FeatureOperation::Joint(source) = &feature.definition.operation else {
@@ -197,8 +211,8 @@ fn joint(
         .as_ref()
         .is_none_or(|owner| roots.contains(&owner.as_str()));
     let [first, second] = &source.connectors;
-    let (a, a_at, frame_a) = side(first, in_root, sites, placements)?;
-    let (b, b_at, frame_b) = side(second, in_root, sites, placements)?;
+    let (a, a_at, frame_a) = side(first, in_root, sites)?;
+    let (b, b_at, frame_b) = side(second, in_root, sites)?;
     if a == b {
         return Err("it joins a part to itself".to_owned());
     }
@@ -339,12 +353,7 @@ fn bounds<Q: Serialize>(
 type Side = (Vec<usize>, Placement3x4, Placement3x4);
 
 /// The part a connector is on, its placement, and the connector's frame in it.
-fn side(
-    connector: &JointConnector,
-    in_root: bool,
-    sites: &Sites,
-    placements: &[Placement],
-) -> Result<Side, String> {
+fn side(connector: &JointConnector, in_root: bool, sites: &Sites) -> Result<Side, String> {
     let JointConnector::Frame(frame) = connector else {
         return Err("its connector is not a frame".to_owned());
     };
@@ -363,14 +372,12 @@ fn side(
         None if in_root => Ok((Vec::new(), IDENTITY, local)),
         None => Err("it joins a part to its sub-assembly's own origin".to_owned()),
         Some(id) => {
-            let index = sites
+            let site = sites
                 .get(id)
                 .ok_or("a part it joins is not placed")?
+                .as_ref()
                 .ok_or("a part it joins is placed more than once")?;
-            let placement = placements
-                .get(index)
-                .ok_or("a part it joins is not placed")?;
-            Ok((vec![index], placement.transform, local))
+            Ok((site.path.clone(), site.world, local))
         }
     }
 }

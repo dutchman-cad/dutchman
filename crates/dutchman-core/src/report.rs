@@ -1071,6 +1071,31 @@ impl Report {
         }
     }
 
+    /// Keeps, of what was recorded since this report was `before`, only the losses `keep`
+    /// accepts and no missing geometry.
+    #[cfg(feature = "onshape")]
+    pub(crate) fn retain_since(&mut self, before: &Report, keep: impl Fn(&Loss) -> bool) {
+        let start = before.losses.len();
+        let mut at = 0_usize;
+        self.losses.retain(|loss| {
+            at += 1;
+            at <= start || keep(loss)
+        });
+        self.missing_geometry
+            .truncate(before.missing_geometry.len());
+    }
+
+    /// Names `owner` before the step that a loss's `; subject: ` suffix names, in the losses
+    /// from number `start` on.
+    #[cfg(feature = "onshape")]
+    pub(crate) fn qualify_step_subjects(&mut self, start: usize, owner: &str) {
+        for loss in self.losses.iter_mut().skip(start) {
+            if let Some((note, subject)) = loss.detail.rsplit_once("; subject: ") {
+                loss.detail = format!("{note}; subject: {owner}: {subject}");
+            }
+        }
+    }
+
     /// Records a dropped appearance with a fixed cause and a human-readable explanation.
     pub fn push_appearance(&mut self, cause: AppearanceLoss, detail: impl Into<String>) {
         self.losses.push(Loss {
