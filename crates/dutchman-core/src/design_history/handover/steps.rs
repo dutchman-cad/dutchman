@@ -354,6 +354,9 @@ fn end(
     let stop = side
         .get("termination")
         .ok_or("where it ends is not stated")?;
+    if stop.get("offset_side").is_some() {
+        return Err("the side its end offset runs to is not stated".to_owned());
+    }
     let amount = stated
         .filter(|limit| kind(limit) == Some("amount"))
         .map(payload);

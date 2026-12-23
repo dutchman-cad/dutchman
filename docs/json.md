@@ -3538,4 +3538,6 @@ offset along its own normals (CADIR LimitOffset::Distance). Without this field, 
 moved rigidly along the travel. The offset is positive farther along that side's travel in
 both cases, whichever way the face looks. Curved and unresolved carriers retain a named
 refusal of a distance. A `to_plane` termination for a pinned face may include the same
-`offset`, from the stated plane, which has to be parallel to the profile.
+`offset`, from the stated plane, which has to be parallel to the profile. On either
+termination, `offset_side: "unsettled"` means that the source gives the size of the offset but
+not its side: its sign says nothing, and only the stored result can settle it.

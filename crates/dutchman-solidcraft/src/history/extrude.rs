@@ -55,6 +55,9 @@ pub(super) const AXIAL_NOTE: &str = "_axial_end_note";
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
 
+/// Why an end whose offset the source states without its side stops.
+const UNSETTLED_SIDE: &str = "the file does not state which side of its end object the offset runs to, and the stored result does not prove one, so it is not supported yet";
+
 /// Resolve a scoped Boolean only through bodies already written by the history.
 pub(super) fn boolean_targets(
     feature: &Value,
@@ -2008,6 +2011,10 @@ fn side(
 ) -> Result<Side, String> {
     let side = side.ok_or("its extent has no side")?;
     let termination = side.get("termination").unwrap_or(&Value::Null);
+    if termination.get("offset_side").is_some() {
+        return settled_end(feature, termination, ctx, normal, travel)
+            .map_err(|why| format!("{UNSETTLED_SIDE}: {why}"));
+    }
     match termination.get("kind").and_then(Value::as_str) {
         Some("blind") => number(termination.get("length"))
             .filter(|length| *length > 0.0)
@@ -2243,6 +2250,32 @@ fn plane_end(point: V3, offset: f64, ctx: &Context) -> Result<Side, String> {
         );
     }
     Ok(Side::ToPlane(point, offset))
+}
+
+/// The end of an extrude whose offset from its end object is stated without a side. The stored
+/// result has to hold one new end plane, at that distance from the object on either side.
+fn settled_end(
+    feature: &Value,
+    termination: &Value,
+    ctx: &Context,
+    normal: V3,
+    travel: V3,
+) -> Result<Side, String> {
+    let amount = number(termination.get("offset")).ok_or("the offset is malformed")?;
+    let pinned = termination.get("kind").and_then(Value::as_str) == Some("to_plane");
+    let (origin, plane_normal) = if pinned {
+        v3(termination.pointer("/plane/origin"))
+            .zip(v3(termination.pointer("/plane/normal")).and_then(unit))
+            .ok_or("the end plane is malformed")?
+    } else {
+        super::faces::start_plane(ctx, feature, termination.get("face"))
+            .map_err(|_| "the end object is not one flat face of the stored input")?
+    };
+    if dot(plane_normal, normal).abs() < ALONG_NORMAL {
+        return Err("the end object is not parallel to the sketch".to_owned());
+    }
+    let point = super::face_profile::offset_end_plane(feature, ctx, origin, amount, travel)?;
+    plane_end(point, 0.0, ctx)
 }
 
 /// The start offset from the sketch plane, if any.

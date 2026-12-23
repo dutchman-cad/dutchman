@@ -41482,6 +41482,93 @@ fn an_offset_that_leaves_no_length_is_refused() {
     );
 }
 
+/// `axial_cylinder_join`, its extrude ending instead on the boss's flat top at z = 16, with an
+/// offset of 3 mm that the source states without the side it runs to.
+fn unsettled_offset_join(stored: Option<(&str, &[f64])>) -> Model {
+    let model = axial_cylinder_join(0.0, stored);
+    let mut design = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let operation = &mut design["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#3")
+        .unwrap()["definition"]["operation"]["value"];
+    let mut end: Value = serde_json::from_str(
+        &operation["span"]["end"]
+            .to_string()
+            .replace("historical-face#wall", "historical-face#boss-top"),
+    )
+    .unwrap();
+    end["value"].as_object_mut().unwrap().remove("offset");
+    operation["span"]["end"] = end;
+    operation["native_options"]["f3d:Side1Offset"] =
+        json!({"kind": "length", "value": {"kind": "literal", "value": 3.0}});
+    Model {
+        ir: dutchman_core::ir_wire::from_value(design).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_stored_result_settles_the_side_of_an_end_offset() {
+    let _integration_test = crate::parallel_test();
+    for (top, distance) in [(19.0, "19 mm"), (13.0, "13 mm")] {
+        let (document, report) = convert(
+            &unsettled_offset_join(Some(("current", &[top][..]))),
+            &trim_extent_writer(),
+        );
+        let row = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "Face extent" && f["type"] == "extrude")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        assert_eq!(row["extent"]["direction"], "positive", "{row}");
+        assert_eq!(row["extent"]["distance"], distance, "{row}");
+        assert!(row["extent"].get("to").is_none(), "{row}");
+    }
+}
+
+#[test]
+fn an_end_offset_whose_side_no_stored_result_proves_is_refused() {
+    let _integration_test = crate::parallel_test();
+    let on_the_face: &[f64] = &[16.0];
+    for (stored, reason) in [
+        (None, "no body is stored immediately after the step"),
+        // Leaving the offset out would end here, on the face itself.
+        (
+            Some(("current", on_the_face)),
+            "agrees with no stated input plane or distance",
+        ),
+        (
+            Some(("current", &[19.0, 13.0][..])),
+            "do not prove one forward end plane",
+        ),
+        (Some(("stale", &[19.0][..])), "is not current"),
+    ] {
+        let (document, report) = convert(&unsettled_offset_join(stored), &trim_extent_writer());
+        let row = &report.outcome().unwrap().features[2];
+        assert_eq!(
+            row.status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{stored:?}: {report:?}"
+        );
+        let why = row.reason.as_deref().unwrap_or_default();
+        assert!(
+            why.contains("which side of its end object") && why.contains(reason),
+            "{stored:?}: {why}"
+        );
+        assert!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["name"] != "Face extent" || f["type"] != "extrude"),
+            "{stored:?}"
+        );
+    }
+}
+
 /// Two coincident cubes, then `definition`, whose design names only the first as its target.
 fn targeted_solid(definition: Value) -> Model {
     let base = scoped_extrude("join");
