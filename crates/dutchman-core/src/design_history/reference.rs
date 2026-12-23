@@ -11,7 +11,7 @@ const BUDGET: usize = 256 << 20;
 
 pub(super) fn references(
     ir: &CadIr,
-    features: &BTreeMap<String, Value>,
+    features: &BTreeMap<String, &Value>,
 ) -> BTreeMap<String, Result<String, String>> {
     let mut budget = BUDGET;
     features
@@ -254,13 +254,9 @@ mod tests {
         let mut second_op = op.clone();
         second_op["value"]["source_settings"]["onshape:body_bindings"]["value"][0]["value"][0]
             ["value"]["value"] = json!("second-tool");
-        let features = BTreeMap::from([
-            (id, json!({"definition":{"operation":op}})),
-            (
-                second_id.clone(),
-                json!({"definition":{"operation":second_op}}),
-            ),
-        ]);
+        let first_row = json!({"definition":{"operation":op}});
+        let second_row = json!({"definition":{"operation":second_op}});
+        let features = BTreeMap::from([(id, &first_row), (second_id.clone(), &second_row)]);
         let projected = references(&ir, &features);
         assert_eq!(projected.len(), 2);
         let second: Value =

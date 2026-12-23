@@ -62,6 +62,11 @@ region is refused with a named solid/void relationship reason, because separate 
 can turn cavities into bodies or leave an open body with no measured volume. Export STEP from
 the source application and convert that file instead.
 
+Only a solid's own cavities count. When cadmpeg names the solid whose shells it could not close
+and that solid has no cavities, the part converts: the solid with cavities stays whole, the open
+one is written as an open surface, and the result is partial (exit code 3). When cadmpeg doesn't
+name the solid, the part is refused as above.
+
 
 | What the codec gives | What Dutchman does |
 |---|---|
@@ -102,6 +107,7 @@ Shells map a resolved thickness and inward or outward direction with faces from 
 own historical input topology and one earlier named target body. Native selections,
 final-body faces, unsupported offset modes, and unresolved historical boundaries remain
 specific blockers. The selected input faces must exist before shelling removes them.
+When a one-sided shell leaves its direction unstated, Dutchman tries inward and outward in SolidCraft and reports it as inferred only when exactly one matches the stored body or, for the last body-changing step, the original shape; unavailable or ambiguous checks keep the shell blocked.
 
 A through-all extrusion cut needs an earlier named body. Features replay in neutral
 ordinal order even when stored in a different order. When no earlier producer supplies a
@@ -141,11 +147,27 @@ SolidWorks set:
 | Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
 | Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
-| Sweeps | "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
+| Sweeps | A circular profile stated by its diameter is drawn in a sketch of its own at an end of the open path; "a circular section along a closed path is not mapped yet". Other sweeps stop at "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
 | Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
 | Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
 | Sheet metal | Sheet-Metal, Corner Relief, and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
 | Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
+
+Design-layer `block_instance` sketch entities also expand into editable points, lines,
+circles, arcs, conics and NURBS curves when the block definition, rotation, uniform
+scale and insertion point are resolved. Nested uniform placements expand recursively
+(up to 32 levels and 100,000 entities per sketch). Existing placed member IDs and
+solved curves are retained without duplicating them. Construction flags and internal
+geometric relations are retained with separate identities for each placement.
+SolidCraft stores expanded entities rather than a reusable block; the feature's
+source properties and conversion report carry an expansion note.
+
+This projection currently retains dimensions only at unit scale. Axis constraints
+require an axis-preserving placement (horizontal/vertical line constraints also
+support quarter turns). Other constraint placements retain the final geometry with
+a named reason rather than dropping the constraint. Missing rotation, scale or
+insertion data is not assumed to be an identity placement. Non-uniform placement
+cannot currently be stated by the design-layer block instance schema.
 
 A pattern can arrive with decoded directions and instance counts but no seed operands
 (the features or bodies to repeat). In that case, "it patterns nothing" means the CADIR
@@ -217,11 +239,41 @@ feature states and parameter values are not supported yet by the history writer.
 When membership is unresolved, Dutchman places
 the available active configuration and reports a Degraded loss for each occurrence.
 The note names the requested configuration and, when its identity is known, the saved
-configuration used instead. Multiple active records cannot confirm a configuration. Mates are not
-converted yet ([#487](https://github.com/dutchman-cad/dutchman/issues/487)).
+configuration used instead. Multiple active records cannot confirm a configuration.
 Suppressed components and mirrored placements follow cadmpeg's projection and loss notes:
 Dutchman does not reconstruct components that the reader leaves out. Reader resource limits
 still apply, so an assembly can be refused before any parts are resolved.
+
+### Mates
+
+A mate is rarely a joint by itself, so Dutchman combines the active mates between the same two
+parts (or a part and the assembly's own planes and axes) and writes one joint when they leave
+exactly the freedom that joint has:
+
+| Mates between two parts, for example | Joint |
+| --- | --- |
+| Concentric, and a coincident or distance mate on planes across the axis | Revolute |
+| Two coincident or distance mates on planes at an angle to each other | Slider |
+| Concentric, and a plane along the axis, a second parallel axis, or an angle across it | Slider |
+| Three planes facing different ways, or any other set that leaves nothing free | Rigid |
+
+It reads coincident, concentric, distance, angle, parallel, and perpendicular mates between two
+planes, and coincident, concentric, parallel, and perpendicular mates between two axes, when
+cadmpeg resolves their geometry. The joint's frames are taken where the file places the parts,
+so no part moves.
+
+Every other mate is named in the report with its reason ([#487](https://github.com/dutchman-cad/dutchman/issues/487)):
+
+- The mates leave some other freedom. One plane mate leaves a part sliding and turning on that
+  plane, and one concentric mate leaves it sliding along and turning about the axis. Dutchman
+  doesn't write those as joints yet.
+- cadmpeg gives only the stored names of what a mate picks, or the mate is of a kind not listed
+  above, such as tangent, width, or limit mates.
+- The mate locks a concentric mate's rotation, flips its dimension, picks a part inside a
+  sub-assembly, does not hold where the file places the parts, or is suppressed.
+
+A mate that can't be read may still hold its parts, so the other mates of those parts become a
+joint only when they already leave nothing free.
 
 Folder and ZIP projects read assembly references to select top-level `.sldasm` files.
 Local sub-assembly holders are matched to saved `.sldasm` files by their source document
@@ -290,9 +342,11 @@ Multiple unnamed producers, intervening body operations, and stored result bodie
 that do not resolve to one body retain the named
 `history/through-all-body-unresolved` loss. A face-profile extrude starting from
 the same historical input face with zero offset uses its proven profile plane;
-the existing boundary and outward-normal replay checks still apply. Other
-face-profile object starts and ends retain `history/face-extrude-object`. Older
-targets retain both previous refusals and the original geometry.
+the existing boundary and outward-normal replay checks still apply. On
+SolidCraft 0.52 and newer a face profile can also start at another face and end
+at a face or a parallel work plane. Older targets, and an object end after a
+starting face with an offset, retain `history/face-extrude-object` and the
+original geometry.
 
 Through-next extrudes can use a planar face from the feature's stored input
 geometry on SolidCraft 0.52 or newer. The current search accepts 2 to 64 input
@@ -417,12 +471,25 @@ input body, when body names do not match the targets, or when the region is too 
 for a measured input body. A region that is too small is rebuilt from the measured
 input boxes with the existing margin and size limits, then checked again. This can
 retain consecutive outside cuts; all other result and replay checks still apply.
+Outside cuts can retain selected whole regions, including their holes, while
+leaving other sketch loops unused. The
+cut selects the enclosing frame with the selected outer loops as holes, plus
+each selected region's hole interior, using `whole_boundaries`. Point selections
+need exactly one region per point with separated, resolved loops; ambiguous,
+touching, or crossed boundaries aren't supported yet.
 
-When model checks fail after the existing retries, we convert the remaining bodies
-only when each error is attributed to a body and the retained model passes the
+When one saved copy of an edge is wrong and the other copies agree, we drop the wrong copy
+and keep the exact solid, if the repaired model passes every check and still closes. A
+degraded `edge.check-failed` loss names the edge, the check, the distance, and the dropped
+copy. [The guide](guide.md) lists the exact conditions. When that isn't possible, the rule
+below applies.
+
+When model checks fail, we give up only what the errors name: a body loses its
+shape, a history step loses its editability, and the retained model must pass the
 checks again. We name each omitted body in a dropped `body.check-failed` loss
-and mark the result partial. Unattributed failures and failures affecting every
-body still stop conversion.
+and mark the result partial. If an error names nothing we can leave out, we drop
+the history and check the geometry alone. Errors that remain there with no owner,
+and failures affecting every body, still stop conversion.
 
 When a void in one solid of a SolidWorks part can't be written as a closed shell, we
 leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names
@@ -434,3 +501,31 @@ don't change.
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+Reference planes can reuse a complete stored frame despite unread definition members,
+with a warning. Result placements, driving features and assembly definitions remain
+unsupported. Unmodified whole-plane coincidence can also reuse a stored built plane
+or a preceding datum plane; an unresolved axis still needs explicit line evidence.
+
+### Helix paths and Wrap
+
+A sweep can use an earlier helix curve with a resolved start plane, radius (or
+diameter), start angle and constant pitch law. A single circular section must
+match that start point and lie in an axial plane or normal to the start tangent.
+Unconsumed helix curves remain reference helpers; they do not create solids.
+Twist, guide curves, tapered paths and unresolved operands keep named refusals.
+A radius mismatch still refuses: the exact radius must come from the helix's
+defining sketch circle, pending cadmpeg's defining-sketch support and its pin.
+Wrap remains unsupported because the writer has no surface-wrap command.
+
+Native Imported solids can use a captured historical body, or an unchanged final
+body whose identity and later independent outputs prove it survives. Historical
+imports require the complete new-body inventory: a mixed result containing a
+historical body and an unchanged final body is not supported yet, rather than
+silently importing only one of them. Missing or ambiguous evidence keeps the
+original geometry and a named reason.
+
+Sheet-metal rule applications validate thickness, inside bend radius and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal.
+
+Assembly placement counts describe source component occurrences; the document container does not add an occurrence.
+When a referenced part cannot be found, the report names the missing file to add beside the assembly before converting again.
