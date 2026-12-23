@@ -62,7 +62,8 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
             .flatten()
             .filter(|p| p.field("owner").as_ref().and_then(Value::as_str) == Some(object.id()))
             .collect();
-        let mut emit = |code: &str, detail: &str| {
+        // The report is passed in: an arm below also writes to it directly.
+        let emit = |report: &mut Report, code: &str, detail: &str| {
             report.push_coded(
                 Severity::Dropped,
                 &name,
@@ -72,6 +73,7 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
         };
         if kind.as_str() == Some("Spreadsheet::Sheet") {
             emit(
+                report,
                 "freecad/spreadsheet-layout",
                 "spreadsheet grid, formatting, and text cells",
             );
@@ -107,6 +109,7 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
                             "references"
                         };
                         emit(
+                            report,
                             "freecad/sketch-reference",
                             &format!("{unread} external geometry {noun}"),
                         );
@@ -115,7 +118,7 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
                 }
             }
             match property_name.as_str() {
-                Some("ExternalGeometry" | "CarbonCopy") => emit("freecad/sketch-reference", "associative sketch reference (external geometry or carbon copy)"),
+                Some("ExternalGeometry" | "CarbonCopy") => emit(report, "freecad/sketch-reference", "associative sketch reference (external geometry or carbon copy)"),
                 // A variable set's expressions convert with it, or the writer names them.
                 Some("ExpressionEngine") if kind.as_str() == Some("App::VarSet") => {}
                 Some("ExpressionEngine") => {
@@ -143,7 +146,7 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
                         kept.as_deref(),
                     );
                 }
-                Some("AssemblyType" | "SolverId" | "AttachedBy" | "Assembly3Version") => emit("freecad/assembly-workbench", "Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert"),
+                Some("AssemblyType" | "SolverId" | "AttachedBy" | "Assembly3Version") => emit(report, "freecad/assembly-workbench", "Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert"),
                 _ => {}
             }
         }
