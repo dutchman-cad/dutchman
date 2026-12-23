@@ -3144,6 +3144,10 @@ Datum history projection reports provenance keys retained as notes with Info cod
 `design-history/native-options-kept`; the subject names the datum and the detail lists
 its native option keys. This uses the existing loss fields.
 
+A Fusion canvas or coordinate system in the design history is reported with the Info code
+`design-history/body-free-item-omitted`; the subject names the item. Its row in
+`history.features` has status `not_needed`. This uses the existing loss fields.
+
 A helical sweep that states native options is projected with them unread, and reports
 the Info code `design-history/native-options-unread`; the subject names the feature and
 the detail lists the option keys.
