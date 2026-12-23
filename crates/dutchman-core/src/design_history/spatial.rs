@@ -10,6 +10,8 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
     let [sketch] = matches.as_slice() else {
         return Err("spatial sketch identities are ambiguous or missing".into());
     };
+    // Only Fusion keeps the solved curves of a sketch it cannot read in full.
+    let fusion = id.starts_with("f3d:");
     if sketch
         .get("profiles")
         .is_some_and(|v| v.as_array().is_none_or(|v| !v.is_empty()))
@@ -45,11 +47,27 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
     };
     let rows = entities
         .iter()
-        .map(|e| entity_row(e, id, &ids, unused(e)))
+        .map(|e| entity_row(e, id, &ids, unused(e), fusion))
         .collect::<Result<Vec<_>, _>>()?;
+    // A curve the sketch leaves out is not carried as construction either.
+    let left_out: BTreeSet<&str> = rows
+        .iter()
+        .filter(|row| {
+            let geometry = row.get("geometry").and_then(kind);
+            fusion && matches!(geometry, Some("native" | "not_carried"))
+        })
+        .filter_map(|row| text(row, "id"))
+        .collect();
     let constraints = super::json::rows(design, "spatial_sketch_constraints")
         .filter(|r| text(r, "sketch") == Some(id))
-        .map(|r| constraint_row(r, id, &ids))
+        .map(|r| {
+            let row = constraint_row(r, id, &ids);
+            if fusion {
+                row.or_else(|_| uncarried(r, id))
+            } else {
+                row
+            }
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let solved: BTreeSet<&str> = rows
         .iter()
@@ -74,7 +92,7 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
             }
         }
     }
-    let notes: Vec<_> = entities.iter().filter(|e| unused(e)).filter(|e| e.get("construction").and_then(Value::as_bool).is_none()).filter_map(|e| text(e, "id")).map(|id| format!("spatial entity {id} has no stated construction state; carried as construction because no feature picks it")).collect();
+    let notes: Vec<_> = entities.iter().filter(|e| unused(e)).filter(|e| e.get("construction").and_then(Value::as_bool).is_none()).filter_map(|e| text(e, "id")).filter(|id| !left_out.contains(id)).map(|id| format!("spatial entity {id} has no stated construction state; carried as construction because no feature picks it")).collect();
     let mut row = json!({"id":id,"profiles":[],"construction_notes":notes});
     if entities
         .iter()
@@ -134,6 +152,7 @@ fn entity_row(
     sketch: &str,
     entities: &BTreeSet<&str>,
     unused: bool,
+    fusion: bool,
 ) -> Result<Value, String> {
     let id = text(entity, "id").ok_or("a spatial entity has no id")?;
     let construction = entity
@@ -161,7 +180,7 @@ fn entity_row(
         .ok_or("a spatial entity has no definition")?;
     let mut row = json!({"id":id,"sketch":sketch,"construction":construction});
     let geometry = match kind(definition) {
-        Some("free") => curve(payload(definition))?,
+        Some("free") => curve_row(payload(definition), fusion)?,
         Some("defined") => {
             let body = payload(definition);
             let form = body
@@ -182,24 +201,30 @@ fn entity_row(
                 }
                 return Ok(row);
             }
-            if kind(form) != Some("derived")
-                || payload(form).get("mode").and_then(kind) != Some("include")
-            {
+            if kind(form) != Some("derived") {
                 return Err("this spatial defining form is not supported yet".into());
             }
-            let source = payload(form)
-                .get("source")
-                .ok_or("spatial Include source instances are missing")?;
-            ordered_selection(source)?;
-            // The solved curve is already in the host sketch's coordinates. Applying
-            // the occurrence transform again would place an Include twice.
+            let derivation = payload(form);
+            // Other sources carry only an Include with every source instance.
+            if !fusion {
+                if derivation.get("mode").and_then(kind) != Some("include") {
+                    return Err("this spatial defining form is not supported yet".into());
+                }
+                let source = derivation
+                    .get("source")
+                    .ok_or("spatial Include source instances are missing")?;
+                ordered_selection(source)?;
+            }
+            // The solved curve is already in the host sketch's coordinates, whatever model
+            // geometry it came from. Applying a source transform again would place it twice.
             let solved = body
                 .get("solved")
-                .ok_or("spatial Include solved geometry is missing")?;
-            if let Some(fields) = row.as_object_mut() {
-                fields.insert("design_derivation".into(), payload(form).clone());
+                .ok_or("spatial derived curve geometry is missing")?;
+            // Written at its solved position, it no longer follows its source.
+            if let (true, Some(fields)) = (fusion, row.as_object_mut()) {
+                fields.insert("frozen".into(), json!(true));
             }
-            curve(solved)?
+            curve_row(solved, fusion)?
         }
         _ => {
             return Err(
@@ -216,9 +241,9 @@ fn entity_row(
     Ok(row)
 }
 
-/// Validate the public wire contract before retaining the complete selection. In
-/// particular, occurrence paths are part of identity: two instances of one edge
-/// must not collapse to one pick. Rules without a cached result are incomplete.
+/// Validate the public wire contract of an Include. In particular, occurrence paths
+/// are part of identity: two instances of one edge must not collapse to one pick.
+/// Rules without a cached result are incomplete.
 fn ordered_selection(source: &Value) -> Result<(), String> {
     let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(source.clone())
         .map_err(|e| format!("spatial Include source instances cannot be read: {e}"))?;
@@ -239,6 +264,20 @@ fn ordered_selection(source: &Value) -> Result<(), String> {
         return Err("spatial region winding and frame are not supported yet".into());
     }
     Ok(())
+}
+
+/// A relation that cannot be read into a row keeps only its name, so the writer
+/// reports it as not carried and the sketch keeps its solved curves.
+fn uncarried(row: &Value, sketch: &str) -> Result<Value, String> {
+    let id = text(row, "id").ok_or("a spatial constraint has no id")?;
+    let relation = row.get("relation").unwrap_or(&Value::Null);
+    let family = match kind(relation) {
+        Some("native") => payload(relation).get("kind").and_then(Value::as_str),
+        other => other,
+    }
+    .unwrap_or("unstated");
+    let family = family.rsplit(':').next().unwrap_or(family);
+    Ok(json!({"id":id,"sketch":sketch,"definition":{"kind":family}}))
 }
 
 fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result<Value, String> {
@@ -377,6 +416,23 @@ fn scalar(body: &Value, field: &str) -> Result<f64, String> {
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())
         .ok_or_else(|| format!("a spatial curve's {field} is missing"))
+}
+
+/// The geometry row of one solved curve. A curve that cannot be written does not take
+/// a Fusion sketch with it: its row says why, and the writer leaves out that one curve.
+fn curve_row(solved: &Value, fusion: bool) -> Result<Value, String> {
+    match curve(solved) {
+        Err(why) if fusion => {
+            let carrier = payload(solved).get("carrier").and_then(kind);
+            let why = if carrier == Some("ellipse") {
+                "ellipses and elliptical arcs in a 3D sketch are not supported yet".into()
+            } else {
+                why
+            };
+            Ok(json!({"kind":"not_carried","why":why}))
+        }
+        row => row,
+    }
 }
 
 fn curve(curve: &Value) -> Result<Value, String> {

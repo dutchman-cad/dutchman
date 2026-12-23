@@ -1,7 +1,8 @@
 # Test fixtures
 
 Every file here is a synthetic test input from cadmpeg (<https://github.com/cadmpeg/cadmpeg>,
-Apache-2.0; its donated FreeCAD corpus is CC0-1.0), or a CC0 CAD Fixture Recipes model.
+Apache-2.0; its donated FreeCAD corpus is CC0-1.0), a CC0 CAD Fixture Recipes model, or a CC0
+model made for these tests, as its row says.
 None is a real design.
 
 The CLI test `oversized_input_reports_size_cap_and_next_step` creates a sparse,
@@ -18,6 +19,14 @@ geometry. It uses no external design or fixture file.
 | `container_metadata_only.f3d` | A Fusion archive with container metadata and no geometry. | Copied unchanged from cadmpeg `main` at `5f01055eb1fd`, same folder. |
 | `design_sketch_constraints.f3d` | A Fusion design whose history is one sketch on XY: an arc, points, dimensions and two parameters. | Copied unchanged from cadmpeg `main` at `5d345a29ccd6`, same folder. |
 | `design_copy_paste.f3d` | A Fusion design placing one component twice (a copy and paste), whose component does not list its bodies. | Copied unchanged from cadmpeg `main` at `5d345a29ccd6`, same folder as the other Fusion files. |
+| `fusion_split_body_plane.f3d` | A Fusion design of a 40 x 30 x 10 mm box split into two bodies (4500 and 7500 mm³) by a construction plane 15 mm from YZ, with "Extend Splitting Tool" on. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitbody_plane_on.f3d`, and dedicated CC0-1.0 (SHA-256 `9d6da1a8…958de025`). |
+| `fusion_split_face_plane.f3d` | The same box with its top face split by the same plane: one body of 12000 mm³ and seven faces. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitface_plane_on.f3d`, and dedicated CC0-1.0 (SHA-256 `483f3379…5e454825`). |
+| `fusion_split_body_origin.f3d` | A Fusion design of two boxes, one of them split by the YZ origin plane: three bodies of 8000 mm³. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitbody_origin.f3d`, and dedicated CC0-1.0 (SHA-256 `5e2672f4…5d9190e4`). |
+| `fusion_split_extended_reaches.f3d` | A Fusion design of a 40 x 30 x 10 mm box split at 15 mm from YZ by the flat face of a second box that reaches past it, with "Extend Splitting Tool" on: pieces of 4500 and 7500 mm³ beside the tool box. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `a523a9f6…ed414d09`). |
+| `fusion_split_extended_short.f3d` | The same with a tool face that covers only 20 of the box's 30 mm, with "Extend Splitting Tool" on: the same two pieces. Fusion refuses this split with the setting off. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `6d0c63e2…401896bc`). |
+| `fusion_split_extended_two_posts.f3d` | A Fusion design of a plate with two posts, split by a flat face that covers one post only, with "Extend Splitting Tool" on: both posts are cut off, pieces of 1000, 1000, and 14000 mm³ beside the tool box. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `8c0947c9…2520ba91`). |
+| `fusion_sketch_3d_fixed.f3d` | A Fusion design of a 3D sketch of two lines, 30 mm up Z and then 20 mm along X, the first one fixed, and a 2 mm circle swept along them. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `b7f5d728…fdecb5c6`). |
+| `fusion_sketch_on_cylinder.f3d` | A Fusion design of a 40 mm cylinder 30 mm long with a line projected along Y onto its wall as two arcs, a pipe along one of them, and a 5 mm box. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `4507eb35…4e6842d2`). |
 | `synthetic_cube.ipt` | An Inventor part envelope holding one solid 10 mm cube (one body, six faces) as its ASM kernel stream. | Generated (see below). |
 | `solidworks_cube.sldprt` | A SolidWorks part holding one solid 10 mm cube (one body, six faces) as a Parasolid partition in an authored native envelope, with no feature history. | Generated at cadmpeg `f4f0e51c299a556c3359be91e9e325100c25b0eb` (see below). |
 | `body_history.sldprt` | A SolidWorks part with a one-triangle body and an encoder-generated Keywords history summary, deliberately ignored by cadmpeg#2608 because SolidWorks does not store native history there. | Copied unchanged from cadmpeg `892efade6b496a0af7ac409568d4b165644b88d4`, `crates/cadmpeg-codec-sldprt/tests/golden/fixtures/authored_complete_history.sldprt` (introduced in PR #286, commit `3134762abc`). |
@@ -745,6 +754,11 @@ No external STEP file or design is used.
 Document.xml strings authored for issue #919. They cover sketch references,
 spreadsheet aliases, expressions, and Assembly3/Assembly4 markers. No external
 CAD file supplies their contents.
+
+`tests/onshape_design.rs` builds assembly bundles in memory by duplicating the
+synthetic Part Studio members above and adding invented instances, references and
+occurrence transforms. These regressions originate in #1711; no captured CAD
+design or network response is used.
 
 The truncated-script tests in `src/openscad.rs` build synthetic OpenSCAD text inline:
 an unclosed module body, an unterminated string, and a call ending after an argument's

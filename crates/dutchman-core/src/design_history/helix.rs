@@ -14,12 +14,12 @@ pub(super) fn project(
     if operation.get("section").and_then(kind) == Some("generated") {
         return super::coil::project(operation, feature, plan, binder);
     }
-    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
-        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+    let sketches_rows: Vec<Value> = super::json::rows(plan.design, "sketches")
+        .chain(super::json::rows(plan.design, "spatial_sketches"))
         .cloned()
         .collect();
-    let _entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
-        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+    let _entity_rows: Vec<Value> = super::json::rows(plan.design, "sketch_entities")
+        .chain(super::json::rows(plan.design, "spatial_sketch_entities"))
         .cloned()
         .collect();
     let sketches = sketches_rows
@@ -34,7 +34,7 @@ pub(super) fn project(
         .features
         .iter()
         .filter(|(id, _)| plan.positions.get(*id).is_some_and(|p| p < current))
-        .map(|(id, row)| (id.as_str(), row))
+        .map(|(id, row)| (id.as_str(), *row))
         .collect();
     let section = operation
         .get("section")
@@ -53,7 +53,8 @@ pub(super) fn project(
             return Err("its helix path/section is unresolved".into());
         }
         let (sketch, _) = super::ops::profile(Some(section), feature, plan, _sketches)?;
-        let (selected, _) = super::ops::swept_profile(Some(section), feature, plan, _sketches)?;
+        let (selected, _) =
+            super::ops::swept_profile(Some(section), feature, plan, _sketches, false)?;
         _sketches
             .require_complete_profile(&selected, sketch)
             .map_err(|reason| {

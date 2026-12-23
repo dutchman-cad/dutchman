@@ -85,6 +85,12 @@ subset is imported.
   solids against the original, and `--to freecad --verify` runs the same check on a macro.
 - Every conversion lists what it could not carry across, as Info, Degraded, or Dropped.
 
+When the rebuilt final shape differs, Dutchman retains the longest prefix accepted by the partial-history proof within its replay bound and uses the stored shape as the finished body; without a proven prefix, it keeps imported geometry.
+When no step can be named as the cause, a kept prefix must match every measure the source records at
+its end: the body centers, and the box size, volume, and face count where the file gives them. If
+SolidCraft can't replay the shorter history, its edits are not kept. A source that records only
+centers can't show an error that leaves the center in place.
+
 ## How a history is checked
 
 A converted history is checked by replaying it in `solidcraft-cli` and comparing the bodies
@@ -164,6 +170,12 @@ none. For a single solid body with multiple regions, every imported region must 
 volume. There is no independent source measurement to compare with; SolidCraft's warnings
 also apply.
 
+**A part against the mesh its file keeps for the screen:** the part is incomplete when a side of
+the mesh's box is longer than the part's by more than 1% of the mesh's diagonal (at least
+0.01 mm), or when the mesh has over 2% more area. Only a smaller part counts. The mesh must go
+through most corners of the bodies that were read, within 0.01 mm, or it isn't compared. See
+[Missing geometry](json.md#missing-geometry).
+
 **Proofs against the source before a feature maps** (a failed proof leaves the feature out or
 refuses the choice rather than failing the replay):
 
@@ -200,6 +212,7 @@ is built on belong to features the imported shape holds. They go into one timeli
 reports the count. Folders keep no description or open state in the design, so the line carries
 the explanation. The folder is worked out on each conversion, so a sketch leaves it once its
 feature converts.
+A sketch whose points a kept hole drills at, or whose curves a kept pattern follows, is in use and stays before that step.
 
 An assembly keeps the sketches of its own file the same way, hidden, in the design itself
 (SolidCraft's root component), with the parameters their dimensions use; one Info line
@@ -421,10 +434,20 @@ resolved placement or binder source geometry remains a blocker, with its reason 
 These Info notes remain when another feature or a replay mismatch flattens the history.
 A body inside a hidden container is hidden even when its own flag says it is shown.
 
-Fusion Split Body keeps editable history when its tool is a resolved datum plane or
-input faces whose boundaries prove they lie on one plane. The faces' plane extends through
-the target body. Curved or noncoplanar tools, incomplete input selections, and final-body
-face selections receive specific refusal reasons; conversion keeps the original geometry.
+Fusion Split Body keeps editable history when its tool is one whole construction or origin
+plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
+no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
+source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
+too: their plane extends through the target body. With "Extend Splitting Tool"
+off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
+the faces reach across the body. With the setting on, a Split Body by flat
+faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
+it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
+as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
+body or a sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
+yet. Curved or noncoplanar tools, incomplete input selections, and
+final-body face selections receive specific refusal reasons; conversion keeps the original
+geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
@@ -465,7 +488,11 @@ yet, and the report says which.
 
 3D sketches (Fusion spatial sketches) become SolidCraft sketches with 3D Sketch on, written at
 their solved positions: lines, exact arcs, full circles (as two half arcs), NURBS splines and
-points. A spline is written as a dense curve through the source curve with fit points along
+points. Fusion curves and points projected, intersected, or included from model geometry, such
+as a model edge included in the sketch, are kept where the source last solved them and no longer
+follow the model; the report says how many. A curve projected onto a curved face comes in as a
+drawn curve, with no link to the model and no such note. A Fusion constraint that cannot be read is reported and does
+not drop the sketch. A spline is written as a dense curve through the source curve with fit points along
 it, so it keeps its shape but a moved fit point redraws it as a SolidCraft spline. Constraints,
 links to model edges and vertices, construction styling, surfaces, and source-native geometry
 are not carried; each is reported with the sketch, and a curve that cannot be written leaves
@@ -473,7 +500,10 @@ out only that curve. A sweep path or guide rail picked from the sketch's curves 
 its wires; one given by native selection records is reported and keeps the original geometry.
 
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
-sketch containing a single non-construction curve, for their path and optional guide rail. Taper, explicit right or round corners,
+sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
+may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.45
+or newer. Guide rails, surface sweeps and 3D sketches across several sketches keep the original geometry.
+Taper, explicit right or round corners,
 changing sections, tangent-path extension, and post-sweep simplification keep the original
 geometry and report the unsupported option. Twist, end scale, and the supported orientations
 remain editable; a guide rail requires the default orientation without twist or scale.
@@ -524,6 +554,14 @@ material, in regions SolidCraft knows.
 A cut or intersection that comes before any feature builds a body has nothing to cut, so it is
 not mapped: the report says so ("it cuts or intersects a body, and no earlier feature in the
 history builds one") instead of SolidCraft refusing the history when it replays it.
+
+A through-all cut can also follow joins, cuts, holes, fillets, chamfers, and patterns
+or mirrors of joins, cuts, or holes, as long as the history has one original solid
+body. It is not rebuilt after a second new body, a pattern of whole bodies, or a step
+that Dutchman cannot follow.
+
+An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
+with both. A pattern of such an extrude that makes a new body is not supported yet.
 
 A selection that takes several separate regions of a sketch can arrive as one loop that crosses
 itself (four openings around two crossing ribs given as one loop that follows both diagonals).
@@ -579,6 +617,9 @@ profiles) is not mapped yet either: the source can loft the filled outer loop wh
 read as a ring, so whether an inner loop is a hole is not known.
 A loft section that is an open curve chain (a surface loft through arcs, for example) is not
 supported yet: SolidCraft lofts take closed profiles only.
+An Inventor loft from a regular polygon to a circle centered on it (two sections, no rails) can
+differ slightly in volume in SolidCraft, which matches points around a circle differently; see the
+[Inventor page](inventor.md).
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
 and text without solved outlines still prevent history replay.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
@@ -728,15 +769,26 @@ history body for that feature, or its final body when no later feature changes i
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts, and extrudes with no stored result still stop there.
 
-A sketch whose plane or 3D curves the source does not state (a Fusion sketch on a non-planar
-face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
-of stopping the history. Later features that name the sketch's curves directly still map with
-them; one that needs curves the source does not give stops with its own reason.
+A sketch whose plane or 3D curves the source does not state, or a Fusion Sketch item with no
+plane or curves that could be read, is left out with the Degraded loss `history/sketch-unresolved` instead
+of stopping the history. Where only the plane or 3D curves are not stated, later features that
+name the sketch's curves directly still map with them; one that needs curves the source does not
+give stops with its own reason. A Fusion Sketch item with nothing readable leaves later features
+no curves of its own.
 
 When no final source shape is available, conversion keeps the editable history before the
 failed feature, leaves out its dependent suffix, and checks the remaining design again.
 The report names the omitted features and the rebuild reason. Conversion stops only if
 no usable history remains or the remaining design cannot be made to open.
+
+SolidCraft numbers the bodies a design leaves unnamed through the whole design. A part whose
+source does not name a body can still hold a round, a chamfer, or another step on it, proven
+on a replay of the part alone. Before such a part joins an assembly, Dutchman replays the part
+up to the feature that makes the body, writes the name on that feature (`Body 1`, `Body 2`,
+...), and makes every later step use it. So one part's steps never depend on the parts before
+it, and the cleanup of a part whose history stops removes only that part's bodies. When a
+replay does not show which feature makes the body, the history stays as it was, and the final
+opening check decides.
 
 When SolidCraft reports a feature that fails to rebuild, conversion removes that feature and
 its dependent body history and keeps the final source shape with the editable prefix before the
@@ -808,8 +860,16 @@ faces, unresolved trims, planar faces with holes and other surface kinds retain
 a named unsupported reason. SolidCraft 0.52 starts at a level on a curved starting
 face rather than following its surface. Straight polygon selections retain their
 existing picks.
-An extrusion parallel to its terminal cylinder axis has no unique intersection depth; it
-retains the original geometry with `history/terminal-cylinder-axis`.
+An extrusion parallel to its terminal cylinder axis has no unique surface-intersection
+depth. A one-sided, undrafted historical to-face end with no terminal offset can instead
+use a blind distance when the feature's own stored body has exactly one fresh planar cap
+matching the selected profile area and one of the cylinder's two rim planes. Either rim
+can supply the distance; Dutchman does not assume the near or far rim. The report notes
+the reduction. The complete cylinder boundary must still match uniquely in the replay
+before the extrude, and the reduced feature must pass a source-result replay check.
+Input-state ownership alone does not establish that the face existed before the feature.
+A missing, later, ambiguous, or unmatched cap keeps `history/terminal-cylinder-axis`
+and the original geometry.
 Older targets preserve the original geometry with a named version reason.
 
 A planar face profile is matched to a rebuilt face by its outline, not by how its
@@ -1005,6 +1065,61 @@ SolidCraft 0.69.0 folds its design format and still opens earlier designs, inclu
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
 
+Through-next profile bounds can use stored spline control points when the knot domain is resolved and every rational weight is positive. Projected curves and text without resolved bounded geometry remain unsupported. Existing profile enclosures and next-face proofs are preserved.
+
+An extrusion along the axis of its selected terminal cylinder can retain an exact
+length when a unique body captured immediately after the step proves one new cap
+plane perpendicular to travel. That plane must also agree with a stored input
+plane or a stated distance. The length is measured from the extrusion's start,
+including a sketch-plane offset. Cylinder rim heights alone never establish an
+end. Missing, stale, or failed captures, multiple cap heights, and unclassified
+new curved or slanted faces remain unsupported.
+
+An extrusion that ends at a vertex becomes a fixed length, measured from the
+profile plane to the stored point, and the report says so. It is not rebuilt
+when the point lies on the profile plane or on the other side of it, when the
+limit names more than one point, or when the limit has an offset or a taper. An
+extrusion can run to the next face on one side or on both.
+A simple hole that ends at the first face it meets gets a fixed depth when one stored
+cylindrical wall proves it: the wall has the hole's radius and axis, starts at the entry
+face, and has two complete circular rims. The report says that the link to the face is not
+kept, and the replay must match the stored result. When later steps can change the body, the
+report also says that the depth assumes none of them shortened that wall. The sketch that holds a hole's places
+stays before the hole when the history stops at a later step.
+Planar solid cuts with a stated left or right open profile material side use tangent
+extensions and helper boundary lines to close one chain of lines, arcs, and splines, or
+the overlap of two noncrossing chains. The stated side belongs to the first listed curve
+of a chain, and the curves may be stored in any direction and order. Two parallel lines
+keep the strip between them, and either stated side gives that strip. A spline must be clamped and nonperiodic
+with equal weights, and its control points must prove that it stays clear of itself, of
+every other curve, and of the helper rectangle; an unproven spline is refused. Extension
+and boundary lines are helper lines, and the source curves are written unchanged.
+Points in the profile sketch, such as hole centers, are ignored.
+The helper region is rebuilt when the input body grows, with the same containment
+check as an outside cut. A cut that runs to both sides checks each half on its own region
+and its own input body. An open profile cut, or a cut outside a profile, that ends at the next
+face is not rebuilt: the first face is proven only over the drawn profile. Where the file stores no result for the step, a cut that names no
+target body is refused when several bodies exist before it. Ambiguous chains retain the
+original geometry with a reason.
+
+When the two tangent extensions of one open chain meet, their meeting point can
+close the cut. The stated material side selects the enclosed region or its
+complement. The rebuilt cut must agree with the stored result of the step. When the
+file stores no result there, the meeting point must lie outside the measured body
+before the cut. Otherwise the original geometry stays, with a reason.
+
+An open profile join uses no helper rectangle. It closes inside the material of one
+earlier extrude that is itself rebuilt. That extrude has a closed profile of lines, arcs,
+and circles, a straight fixed depth, no draft, and no thin wall. It runs parallel to the
+join and holds the join's whole depth. The open ends run on along their own direction
+until they are inside that material, and the closing edge is straight or on a line parallel
+to the chord of the profile. The whole closing edge must be inside the material, holes
+excluded; an edge on the boundary counts as inside. The closed region must lie on the
+stated side, except between two parallel lines. When a step in between can have removed
+material, the report says so. A join always needs the comparison with the stored result of
+the step or the final body, because the region it adds can also fill a hole or a gap that
+the profile spans. An open profile that makes a new body retains the original geometry.
+
 Shell face overrides equal to the default thickness use the uniform wall only
 after proving every selected face in the feature's input topology. Unequal walls
 remain unsupported. Face and full-round fillet sets receive a named refusal before
@@ -1023,8 +1138,7 @@ pick one proven input face. Method options, post steps, configured values, furth
 constraints, nonparallel planes, and work point planes still stop the history with
 a reason. Replay and geometry verification still apply.
 
-Hole location sketches stay before the holes that use them, including in a partial
-history. A fixed constraint on a 3D sketch with stored solved geometry is reported
+A fixed constraint on a 3D sketch with stored solved geometry is reported
 as not supported yet and left out; its solved curve is retained. A fixed operand
 without stored solved geometry still stops that sketch. Replay and geometry
 verification continue to apply.

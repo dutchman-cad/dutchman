@@ -3565,6 +3565,19 @@ mod partial_body_exit_tests {
             &report,
             "5 of 27 faces are missing from \"Cover\"; it opens as an open surface, not a solid.",
         );
+        // Every face that was read is there, but the file's own preview shows more.
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            preview_area: Some(dutchman_core::PreviewArea {
+                preview: dutchman_core::Area::from_mm2(900.0),
+                written: dutchman_core::Area::from_mm2(700.0),
+                stated: None,
+            }),
+            ..part.clone()
+        });
+        assert_partial(
+            &report,
+            "geometry is missing from \"Cover\": the preview in the file has an area of 900.0 mm², the result only 700.0 mm². Export the part as STEP from the program that made it to get the whole shape.",
+        );
         // SolidCraft opens it whole after all.
         report.record_missing_geometry(part);
         let fields = crate::json::success("dutchman.convert/1", serde_json::json!({}), &report);

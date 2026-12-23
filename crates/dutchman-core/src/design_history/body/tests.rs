@@ -126,6 +126,426 @@ fn split_dispatch_uses_resolved_topology_instead_of_the_producer() {
     assert!(selection_kind(&ambiguous).is_none());
 }
 
+/// A Fusion split by one plane, as cadmpeg states it: every piece kept, the picked record
+/// beside the plane, and "Extend Splitting Tool" as a setting without effect. A body split
+/// states no method.
+fn fusion_split(target: &str, pieces: &str, plane: Value, extend: bool) -> Value {
+    let mut split = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[103]}},
+            "resolved":[{"kind":target,"value":format!("test:model:{target}#1")}]}]}},
+        "tools":{"kind":"plane","inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":plane,
+                    "native":{"codec":"f3d","value":{"kind":"integers","value":[101]}}}]}}}}],
+            "after":[],"resolved_in":{}},
+        "kept":{"kind":"all","value":{"form":pieces}}},
+        "native_options":{},
+        "source_settings":{"f3d:extend_splitting_tool":{"kind":"bool",
+            "value":{"kind":"literal","value":extend}}}}});
+    if pieces == "faces" {
+        split["value"]["mode"]["method"] = json!({"kind":"intersect"});
+    }
+    split
+}
+
+fn datum_target() -> Value {
+    json!({"kind":"datum","value":{"feature":"test:design:feature#plane"}})
+}
+
+#[test]
+fn fusion_splits_by_a_plane_ignore_the_extension_and_keep_every_piece() {
+    for extend in [true, false] {
+        for (target, pieces, label) in [
+            ("body", "bodies", "split_body"),
+            ("face", "faces", "split_face"),
+        ] {
+            let operation = fusion_split(target, pieces, datum_target(), extend);
+            // The test states what cadmpeg's own type writes.
+            let typed: cadmpeg_ir::design::ops::body::Split =
+                serde_json::from_value(payload(&operation).clone()).unwrap();
+            assert_eq!(&serde_json::to_value(&typed).unwrap(), payload(&operation));
+            let row = normalize(&operation).unwrap();
+            assert_eq!(row["kind"], label);
+            assert_eq!(row["value"]["pieces"], "all");
+            assert_eq!(
+                row["value"]["tool"],
+                json!({"kind":"plane","value":{"plane":"test:design:feature#plane"}})
+            );
+            assert_eq!(
+                row["value"].get("method"),
+                (label == "split_face")
+                    .then(|| json!({"kind":"surface_intersection","extend":true}))
+                    .as_ref()
+            );
+        }
+    }
+    // Unresolved picks are what the source says the pieces are.
+    let mut native = fusion_split("face", "faces", datum_target(), true);
+    native["value"]["mode"]["targets"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    assert_eq!(normalize(&native).unwrap()["kind"], "split_face");
+}
+
+#[test]
+fn an_origin_plane_splits_by_its_own_frame() {
+    for (entity, normal) in [
+        ("xy_plane", [0.0, 0.0, 1.0]),
+        ("xz_plane", [0.0, 1.0, 0.0]),
+        ("yz_plane", [1.0, 0.0, 0.0]),
+    ] {
+        let target = json!({"kind":"principal","value":{"entity":entity}});
+        let row = normalize(&fusion_split("body", "bodies", target, true)).unwrap();
+        let frame = &row["value"]["tool"]["value"]["frame"];
+        assert_eq!(frame["origin"], xyz([0.0; 3]), "{entity}");
+        assert_eq!(frame["normal"], xyz(normal), "{entity}");
+    }
+    for value in [
+        json!({"entity":"x_axis"}),
+        json!({"entity":"xy_plane","container":"test:design:container#body"}),
+    ] {
+        let target = json!({"kind":"principal","value":value});
+        assert!(normalize(&fusion_split("body", "bodies", target, true))
+            .unwrap_err()
+            .contains("not one whole datum or origin plane"));
+    }
+}
+
+#[test]
+fn a_split_that_states_anything_else_is_refused_by_name() {
+    let refusal = |edit: &dyn Fn(&mut Value)| {
+        let mut operation = fusion_split("body", "bodies", datum_target(), true);
+        edit(&mut operation["value"]);
+        normalize(&operation).unwrap_err()
+    };
+    for (option, value) in [
+        (
+            "f3d:other",
+            json!({"kind":"bool","value":{"kind":"literal","value":true}}),
+        ),
+        (
+            "f3d:extend_splitting_tool",
+            json!({"kind":"bool","value":{"kind":"parameter","value":"test:model:parameter#1"}}),
+        ),
+        (
+            "f3d:extend_splitting_tool",
+            json!({"kind":"integer","value":{"kind":"literal","value":1}}),
+        ),
+    ] {
+        let why = refusal(&|split| split["source_settings"] = json!({option: value}));
+        if option == "f3d:other" {
+            assert!(
+                why.contains("source_settings") && why.contains(option),
+                "{why}"
+            );
+        } else {
+            assert!(why.contains("set it to one of the two"), "{why}");
+            assert!(!why.contains(option), "{why}");
+        }
+        let why = refusal(&|split| {
+            split["source_settings"] = json!({});
+            split["native_options"] = json!({option: value});
+        });
+        assert!(
+            why.contains("split native_options is not supported yet"),
+            "{why}"
+        );
+    }
+    for kept in [
+        json!({"kind":"side","value":{"side":{"kind":"literal","value":false}}}),
+        json!({"kind":"pieces","value":{}}),
+        json!({"kind":"native","value":"f3d:kept"}),
+        json!({"kind":"all","value":{}}),
+        json!({"kind":"all","value":{"form":"regions"}}),
+        json!({"kind":"all","value":{"form":"faces"}}),
+    ] {
+        let why = refusal(&|split| split["mode"]["kept"] = kept.clone());
+        assert!(why.contains("kept pieces"), "{why}");
+    }
+    // A plane the split does not take as it stands.
+    for (key, value) in [
+        ("after", json!([{"kind":"flip"}])),
+        ("solution", json!(1)),
+        ("inputs", json!([])),
+    ] {
+        let why = refusal(&|split| split["mode"]["tools"][key] = value.clone());
+        assert!(why.contains("not one whole datum"), "{key}: {why}");
+    }
+    for (key, value) in [
+        ("context", json!({"occurrence":"instance"})),
+        ("resolution", json!({"kind":"unresolved"})),
+    ] {
+        let why = refusal(&|split| {
+            split["mode"]["tools"]["inputs"][0]["reference"]["value"]["picks"]["value"][0][key] =
+                value.clone();
+        });
+        assert!(why.contains("not one whole datum"), "{key}: {why}");
+    }
+    let method = json!({"kind":"project","value":{"kind":"surface_normal"}});
+    let why = refusal(&|split| split["mode"]["method"] = method.clone());
+    assert!(why.contains("split method"), "{why}");
+
+    // cadmpeg states the setting of any other tool beside the tool, never here.
+    let mut operation = split_by_a_face("body", "bodies", "off");
+    operation["value"]["source_settings"] =
+        fusion_split("body", "bodies", datum_target(), true)["value"]["source_settings"].clone();
+    let why = normalize(&operation).unwrap_err();
+    assert!(why.contains("\"Extend Splitting Tool\""), "{why}");
+    assert!(why.contains("split by a construction plane"), "{why}");
+    assert!(!why.contains("f3d:"), "{why}");
+}
+
+/// A Fusion split by a face, as cadmpeg states it: every piece kept, the extension beside the
+/// tool, and a method for faces only.
+fn split_by_a_face(target: &str, pieces: &str, extend: &str) -> Value {
+    let mut operation = fusion_split(target, pieces, datum_target(), true);
+    operation["value"]["source_settings"] = json!({});
+    operation["value"]["mode"]["tools"] = json!({"kind":"geometry","tools":{
+        "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "resolved":[{"kind":"face","value":"test:model:face#tool"}]}]}},
+        "extend":{"kind":extend}});
+    operation
+}
+
+#[test]
+fn every_tool_may_keep_all_pieces_and_a_body_split_needs_no_method() {
+    for (tool, mapped) in [
+        ("face", "faces"),
+        ("body", "body"),
+        ("feature_result", "plane"),
+        ("sketch", "sketch"),
+    ] {
+        let mut operation = split_by_a_face("body", "bodies", "off");
+        operation["value"]["mode"]["tools"]["tools"]["picks"]["value"] = if tool == "sketch" {
+            json!([{"target":{"kind":"sketch","value":"test:model:sketch#1"}}])
+        } else if tool == "feature_result" {
+            json!([{"target":{"kind":"feature_result","value":"test:design:feature#plane"}}])
+        } else {
+            json!([{"target":{"kind":"feature_result","value":"test:design:feature#1"},
+                "resolved":[{"kind":tool,"value":"test:model:tool#1"}]}])
+        };
+        let row = normalize(&operation).unwrap();
+        assert_eq!(row["kind"], "split_body", "{tool}");
+        assert_eq!(row["value"]["tool"]["kind"], mapped, "{tool}");
+        assert_eq!(row["value"]["pieces"], "all", "{tool}");
+
+        // A trim states neither a method nor that every piece stays.
+        operation["value"]["mode"]
+            .as_object_mut()
+            .unwrap()
+            .remove("kept");
+        assert!(normalize(&operation).unwrap_err().contains("split method"));
+        // With a method, a source that states no pieces maps as before, without the mark.
+        operation["value"]["mode"]["method"] = json!({"kind":"intersect"});
+        assert!(normalize(&operation).unwrap()["value"]
+            .get("pieces")
+            .is_none());
+    }
+
+    for extend in ["extended", "off"] {
+        let row = normalize(&split_by_a_face("face", "faces", extend)).unwrap();
+        assert_eq!(row["kind"], "split_face");
+        assert_eq!(row["value"]["pieces"], "all");
+        assert_eq!(
+            row["value"]["method"],
+            json!({"kind":"surface_intersection","extend":extend == "extended"})
+        );
+    }
+
+    let mut unread = split_by_a_face("body", "bodies", "off");
+    unread["value"]["mode"]["tools"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extend");
+    assert!(normalize(&unread).unwrap_err().contains("tool extension"));
+
+    // A face split without a method is one whose method was not read, and a sketch curve
+    // projected along its normal is another method.
+    let mut faces = split_by_a_face("face", "faces", "extended");
+    faces["value"]["mode"]
+        .as_object_mut()
+        .unwrap()
+        .remove("method");
+    let mut projected = split_by_a_face("body", "bodies", "off");
+    projected["value"]["mode"]["method"] =
+        json!({"kind":"project","value":{"kind":"sketch_normal"}});
+    for operation in [faces, projected] {
+        assert!(normalize(&operation).unwrap_err().contains("split method"));
+    }
+}
+
+#[test]
+fn an_extended_tool_of_a_body_split_is_a_face_or_a_plane() {
+    let row = normalize(&split_by_a_face("body", "bodies", "extended")).unwrap();
+    assert_eq!(row["value"]["extend"], true);
+    let off = normalize(&split_by_a_face("body", "bodies", "off")).unwrap();
+    assert!(off["value"].get("extend").is_none());
+
+    let picking = |target: Value| {
+        let mut operation = split_by_a_face("body", "bodies", "extended");
+        operation["value"]["mode"]["tools"]["tools"]["picks"]["value"] =
+            json!([{"target": target}]);
+        normalize(&operation)
+    };
+    // A datum plane has no end.
+    let row =
+        picking(json!({"kind":"feature_result","value":"test:design:feature#plane"})).unwrap();
+    assert_eq!(row["value"]["tool"]["kind"], "plane");
+    assert!(row["value"].get("extend").is_none());
+    let sketch = picking(json!({"kind":"sketch","value":"test:model:sketch#1"})).unwrap_err();
+    assert!(sketch.contains("by sketch curves"), "{sketch}");
+    let mut surface = split_by_a_face("body", "bodies", "extended");
+    surface["value"]["mode"]["tools"]["tools"]["picks"]["value"] = json!([{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:tool#1"}]}]);
+    let surface = normalize(&surface).unwrap_err();
+    assert!(surface.contains("by a surface body"), "{surface}");
+    for why in [sketch, surface] {
+        assert!(why.contains("the final shape is kept"), "{why}");
+    }
+
+    // With a method but no kept pieces, as for a plane tool, the kept side is not known.
+    let mut unstated = split_by_a_face("body", "bodies", "extended");
+    let mode = unstated["value"]["mode"].as_object_mut().unwrap();
+    mode.remove("kept");
+    mode.insert("method".into(), json!({"kind":"intersect"}));
+    assert_eq!(
+        normalize(&unstated).unwrap_err(),
+        "which pieces its split keeps is not read"
+    );
+}
+
+#[test]
+fn a_split_by_a_face_uses_its_input_topology_and_is_refused_when_partly_read() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"split",
+        "bodies":["test:model:body#1"],"faces":["test:model:face#tool"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let mut operation = split_by_a_face("body", "bodies", "off");
+    operation["value"]["mode"]["targets"]["picks"]["value"] = json!([{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:body#1"}]}]);
+    let (row, _) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(row["value"]["pieces"], "all");
+    assert_eq!(
+        row["value"]["tool"]["value"]["value"]["faces"],
+        json!(["test:model:face#tool"])
+    );
+
+    plan.features.insert(
+        "split".into(),
+        Box::leak(Box::new(json!({"id":"split","unstated":"members"}))),
+    );
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("part of its split is not read"));
+    // A source that states no kept pieces keeps the outcome it had.
+    let mode = operation["value"]["mode"].as_object_mut().unwrap();
+    mode.remove("kept");
+    mode.insert("method".into(), json!({"kind":"intersect"}));
+    assert!(project(&operation, "split", &plan, &sketches, &binder).is_ok());
+}
+
+#[test]
+fn a_trim_by_a_plane_is_never_a_split() {
+    // cadmpeg states a Fusion Trim whose removed pieces it did not read as a split by the
+    // plane with no kept pieces and no method.
+    for (target, pieces) in [("body", "bodies"), ("face", "faces")] {
+        for method in [None, Some(json!({"kind":"intersect"}))] {
+            let mut operation = fusion_split(target, pieces, datum_target(), true);
+            operation["value"]["source_settings"] = json!({});
+            let mode = operation["value"]["mode"].as_object_mut().unwrap();
+            mode.remove("kept");
+            mode.remove("method");
+            mode.extend(method.map(|method| ("method".to_owned(), method)));
+            assert!(normalize(&operation)
+                .unwrap_err()
+                .contains("which pieces its split keeps is not read"));
+        }
+    }
+}
+
+#[test]
+fn an_inventor_split_by_a_work_plane_keeps_both_pieces() {
+    // Inventor names the body in text, states the method, and has no extension setting.
+    let operation = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"inventor","value":{"kind":"text","value":"inventor:body#1"}}}]}},
+        "tools":{"kind":"plane","inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":datum_target()}]}}}}],
+            "after":[],"resolved_in":{}},
+        "method":{"kind":"intersect"},
+        "kept":{"kind":"all","value":{"form":"bodies"}}},
+        "native_options":{},"source_settings":{}}});
+    let typed: cadmpeg_ir::design::ops::body::Split =
+        serde_json::from_value(payload(&operation).clone()).unwrap();
+    assert_eq!(&serde_json::to_value(&typed).unwrap(), payload(&operation));
+    let row = normalize(&operation).unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(row["value"]["pieces"], "all");
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"plane","value":{"plane":"test:design:feature#plane"}})
+    );
+}
+
+#[test]
+fn a_split_depends_on_its_plane_and_refuses_another_components() {
+    let plane = "test:design:feature#plane";
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.features.insert(
+        plane.into(),
+        Box::leak(Box::new(
+            json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{}}}}),
+        )),
+    );
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"split","bodies":["test:model:body#1"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    // The body pick as the shared native-pick step leaves it.
+    let mut operation = fusion_split("body", "bodies", datum_target(), true);
+    let body = json!({"kind":"body","value":"test:model:body#1"});
+    operation["value"]["mode"]["targets"]["picks"]["value"] = json!([{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},"resolved":[body]}]);
+    let (row, dependencies) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(row["value"]["targets"]["value"]["state"], "input");
+    assert_eq!(row["value"]["tool"]["value"]["plane"], plane);
+    assert_eq!(dependencies, [plane]);
+
+    plan.owners
+        .insert(plane.into(), Some("test:model:component#other".into()));
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("another component"));
+    plan.owners
+        .insert("split".into(), Some("test:model:component#other".into()));
+    assert!(project(&operation, "split", &plan, &sketches, &binder).is_ok());
+
+    plan.features.insert(
+        "split".into(),
+        Box::leak(Box::new(json!({"id":"split","unstated":"members"}))),
+    );
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("part of its split is not read"));
+}
+
 #[test]
 fn boolean_projection_keeps_both_produced_operands() {
     let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
@@ -349,6 +769,83 @@ fn split_face_normalization_preserves_sketch_tools() {
 }
 
 #[test]
+fn a_witnessed_combine_pick_needs_its_body_in_the_input() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.positions.insert("maker".into(), 0);
+    plan.positions.insert("consumer".into(), 1);
+    plan.result_topologies =
+        vec![json!({"output_of":"maker","members":[{"kind":"body","id":"test:model:body#a"}]})];
+    plan.input_topologies =
+        vec![json!({"id":"before","input_of":"consumer","bodies":["test:model:body#b"]})];
+    let pick = |target: Value, witness: bool| {
+        let mut one =
+            json!({"target":target,"resolved":[{"kind":"body","value":"test:model:body#a"}]});
+        if witness {
+            one["witness"] = json!({"point":{"x":0,"y":0,"z":0}});
+        }
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[one]}})
+    };
+    let native = json!({"kind":"native","value":{}});
+    let result = json!({"kind":"feature_result","value":"test:design:feature#1"});
+    // An earlier step made the body, but the Combine's own input does not hold it.
+    for target in [&native, &result] {
+        assert!(
+            combine_selection(Some(&pick(target.clone(), true)), "consumer", &plan)
+                .unwrap_err()
+                .contains("not in this step's input")
+        );
+        assert!(combine_selection(Some(&pick(target.clone(), false)), "consumer", &plan).is_ok());
+    }
+    // Once the input holds it, the witness changes nothing.
+    plan.input_topologies =
+        vec![json!({"id":"before","input_of":"consumer","bodies":["test:model:body#a"]})];
+    for target in [native, result] {
+        let (row, _) = combine_selection(Some(&pick(target, true)), "consumer", &plan).unwrap();
+        assert_eq!(
+            row,
+            json!({"kind":"historical","value":{"state":"before","bodies":["test:model:body#a"]}})
+        );
+    }
+}
+
+#[test]
+fn repeated_resolved_body_picks_form_one_operand() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![
+        json!({"input_of":"consumer","bodies":["test:geometry:body#a","test:geometry:body#b"]}),
+    ];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#a"}]},
+        {"target":{"kind":"feature_result","value":"test:design:feature#2"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#a"}]},
+        {"target":{"kind":"feature_result","value":"test:design:feature#3"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#b"}]}
+    ]}});
+    assert_eq!(
+        named(Some(&selection), "body").unwrap(),
+        ["test:geometry:body#a", "test:geometry:body#b"]
+    );
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["test:geometry:body#a", "test:geometry:body#b"]
+    );
+    let mut ambiguous = selection.clone();
+    ambiguous["picks"]["value"][1]["resolved"] = json!([
+        {"kind":"body","value":"test:geometry:body#a"},{"kind":"body","value":"test:geometry:body#b"}]);
+    assert!(named(Some(&ambiguous), "body").is_err());
+    assert!(input_bodies(&ambiguous, "consumer", &plan).is_err());
+    let mut absent = selection;
+    absent["picks"]["value"][1]["resolved"] =
+        json!([{"kind":"body","value":"test:geometry:body#absent"}]);
+    assert!(input_bodies(&absent, "consumer", &plan).is_err());
+}
+
+#[test]
 fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
@@ -395,10 +892,13 @@ fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
 
 /// Producers `p0`, `p1`, ... in timeline order before `consumer`, none with a single known
 /// body; `windows` states what each can have made.
-fn unknown_producers(windows: &[&[&str]], held: &[&str]) -> Plan {
-    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
-    let mut plan = Plan::new(&design).unwrap();
+fn unknown_producers(windows: &[&[&str]], held: &[&str]) -> Plan<'static> {
+    // The plan borrows the design; a test can leave this one allocated.
+    let design = Box::leak(Box::new(
+        json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}),
+    ));
+    let mut plan = Plan::new(design).unwrap();
     for (at, bodies) in windows.iter().enumerate() {
         let id = format!("p{at}");
         plan.positions.insert(id.clone(), at);
@@ -496,8 +996,10 @@ fn a_producer_that_made_no_body_is_named_in_plain_words() {
 fn a_body_selection_may_state_the_record_that_lists_its_named_bodies() {
     let mut selection = json!({"at":{"kind":"input"},"native":["record"],
         "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body"}}]}});
-    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+    let mut plan = Plan::new(Box::leak(Box::new(
+        json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}),
+    )))
     .unwrap();
     plan.input_topologies = vec![json!({"id":"input","input_of":"consumer","bodies":["body"]})];
     assert_eq!(
@@ -522,6 +1024,28 @@ fn a_body_selection_may_state_the_record_that_lists_its_named_bodies() {
     let unread = json!({"at":{"kind":"input"},"native":["record"],"picks":{"kind":"unread"}});
     let refused = input_bodies(&unread, "consumer", &plan).unwrap_err();
     assert!(refused.contains("only a source record"), "{refused}");
+}
+
+/// A pick of one synthetic body; `name` keeps two picks of one body distinct, as real ones are.
+fn picked(name: u8, body: u8) -> Value {
+    json!({"target":{"kind":"feature_result","value":format!("test:design:feature#{name}")},
+        "resolved":[{"kind":"body","value":format!("test:model:body#{body}")}]})
+}
+
+fn named_picks(picks: &[Value]) -> Value {
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+}
+
+fn input_plan() -> Plan<'static> {
+    // The plan borrows the design; a test can leave this one allocated.
+    let design = Box::leak(Box::new(
+        json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}),
+    ));
+    let mut plan = Plan::new(design).unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "bodies":["test:model:body#1","test:model:body#2"]})];
+    plan
 }
 
 #[test]
@@ -629,13 +1153,14 @@ fn inventor_unread_tool_stays_refused() {
 
 #[test]
 fn split_one_body_proof_refuses_two_body_timeline() {
-    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
     for (id, position) in [("seed", 0), ("second", 1), ("split", 2)] {
         plan.positions.insert(id.into(), position);
     }
     let seed = json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}});
-    plan.features.insert("seed".into(), seed.clone());
-    plan.features.insert("second".into(), seed);
+    plan.features.insert("seed".into(), &seed);
+    plan.features.insert("second".into(), &seed);
     assert!(!super::super::ops::single_body_proof("split", &plan).unwrap());
     plan.positions.remove("second");
     assert!(super::super::ops::single_body_proof("split", &plan).unwrap());
@@ -643,7 +1168,8 @@ fn split_one_body_proof_refuses_two_body_timeline() {
 
 #[test]
 fn split_producer_target_requires_one_earlier_stored_body() {
-    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
     plan.positions.insert("producer".into(), 0);
     plan.positions.insert("split".into(), 1);
     plan.result_topologies =
@@ -687,77 +1213,333 @@ fn split_projection_needs_one_body_for_an_unread_or_native_target() {
         plan.positions.insert(id.into(), position);
     }
     let seed = json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}});
-    plan.features.insert("seed".into(), seed.clone());
-    plan.features.insert(
-        datum.into(),
-        json!({"definition":{"operation":{"kind":"datum","value":{}}}}),
-    );
-    plan.features.insert(
-        "second".into(),
-        json!({"definition":{"operation":{"kind":"sketch","value":{}}}}),
-    );
+    plan.features.insert("seed".into(), &seed);
+    let datum_row = json!({"definition":{"operation":{"kind":"datum","value":{}}}});
+    let sketch_row = json!({"definition":{"operation":{"kind":"sketch","value":{}}}});
+    plan.features.insert(datum.into(), &datum_row);
+    plan.features.insert("second".into(), &sketch_row);
     let sketches = Sketches::new(&design);
     let binder = Binder::new(&design);
     let native = inventor_split(json!({"kind":"all","value":{}}), false);
     let mut unread = native.clone();
     unread["value"]["mode"]["targets"]["picks"] = json!({"kind":"unread"});
     for (op, refusal) in [(&native, "native split target"), (&unread, "unread")] {
-        plan.features.insert(
-            "second".into(),
-            json!({"definition":{"operation":{"kind":"sketch","value":{}}}}),
-        );
+        plan.features.insert("second".into(), &sketch_row);
         let (row, _) = project(op, "split", &plan, &sketches, &binder).unwrap();
         assert_eq!(row["value"]["targets"], json!({"kind":"only_body"}));
-        plan.features.insert("second".into(), seed.clone());
+        plan.features.insert("second".into(), &seed);
         let why = project(op, "split", &plan, &sketches, &binder).unwrap_err();
         assert!(why.contains(refusal), "{why}");
     }
     let mut unstated = seed.clone();
     unstated.as_object_mut().unwrap().remove("suppressed");
-    plan.features.insert("second".into(), unstated);
+    plan.features.insert("second".into(), &unstated);
     let why = project(&unread, "split", &plan, &sketches, &binder).unwrap_err();
     assert!(why.contains("whether it is suppressed"), "{why}");
 }
 
 #[test]
-fn repeated_resolved_body_picks_form_one_operand() {
+fn repeated_picks_of_one_body_count_once_in_a_combine() {
+    let plan = input_plan();
+    let alias = {
+        let mut pick = picked(4, 2);
+        pick["resolution"] = json!({"kind":"alias"});
+        pick
+    };
+    for picks in [
+        vec![picked(1, 2), picked(2, 1), picked(3, 2)],
+        vec![picked(1, 2), picked(2, 1), picked(1, 2)],
+        vec![picked(1, 2), picked(2, 1), alias.clone()],
+    ] {
+        let (row, _) = combine_selection(Some(&named_picks(&picks)), "consumer", &plan).unwrap();
+        assert_eq!(
+            row,
+            json!({"kind":"bodies","value":["test:model:body#2","test:model:body#1"]})
+        );
+        // Outside a set of bodies the repeat is still refused.
+        assert!(selection(Some(&named_picks(&picks))).is_err());
+    }
+    // A mark with no other pick to repeat is not proof of anything.
+    assert!(combine_selection(Some(&named_picks(&[alias])), "consumer", &plan).is_err());
+}
+
+#[test]
+fn repeated_picks_of_one_body_move_it_once() {
+    let plan = input_plan();
+    let twice = named_picks(&[picked(1, 2), picked(2, 1), picked(3, 2)]);
+    assert_eq!(
+        moved_bodies(Some(&twice), "consumer", &plan).unwrap(),
+        ["test:model:body#2", "test:model:body#1"]
+    );
+    // A pick with several resolutions is not collapsed; the mapper refuses the repeat.
+    let mut several = picked(3, 2);
+    several["resolved"] = json!([{"kind":"body","value":"test:model:body#2"},
+        {"kind":"body","value":"test:model:body#1"}]);
+    let kept = moved_bodies(
+        Some(&named_picks(&[picked(1, 2), several])),
+        "consumer",
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(kept.len(), 3);
+}
+
+#[test]
+fn repeated_picks_of_one_input_body_count_once() {
+    let plan = input_plan();
+    let twice = named_picks(&[picked(1, 2), picked(2, 1), picked(3, 2)]);
+    assert_eq!(
+        input_bodies(&twice, "consumer", &plan).unwrap(),
+        ["test:model:body#1", "test:model:body#2"]
+    );
+}
+
+#[test]
+fn a_repeat_does_not_hide_a_pick_that_is_refused_on_its_own() {
+    let plan = input_plan();
+    let mut other_body = picked(3, 2);
+    other_body["target"] = json!({"kind":"body","value":"test:model:body#1"});
+    for picks in [
+        [picked(1, 2), other_body.clone()],
+        [other_body.clone(), picked(1, 2)],
+    ] {
+        let selected = named_picks(&picks);
+        for error in [
+            input_bodies(&selected, "consumer", &plan).unwrap_err(),
+            moved_bodies(Some(&selected), "consumer", &plan).unwrap_err(),
+            combine_selection(Some(&selected), "consumer", &plan).unwrap_err(),
+        ] {
+            assert!(error.contains("ambiguous"), "{error}");
+        }
+    }
+    let mut several = picked(3, 2);
+    several["resolved"] = json!([{"kind":"body","value":"test:model:body#2"},
+        {"kind":"body","value":"test:model:body#1"}]);
+    let mut instance = picked(3, 2);
+    instance["context"] = json!({"occurrence":"instance"});
+    for bad in [several, instance] {
+        let selected = named_picks(&[picked(1, 2), bad]);
+        assert!(input_bodies(&selected, "consumer", &plan).is_err());
+        assert!(combine_selection(Some(&selected), "consumer", &plan).is_err());
+    }
+    let mut ambiguous = input_plan();
+    let state = ambiguous.input_topologies[0].clone();
+    ambiguous.input_topologies.push(state);
+    let twice = named_picks(&[picked(1, 2), picked(3, 2)]);
+    assert!(input_bodies(&twice, "consumer", &ambiguous)
+        .unwrap_err()
+        .contains("ambiguous"));
+}
+
+#[test]
+fn repeated_faces_and_edges_stay_refused() {
+    for expected in ["face", "edge"] {
+        let pick = |name: u8| {
+            json!({"target":{"kind":"feature_result","value":format!("test:design:feature#{name}")},
+                "resolved":[{"kind":expected,"value":format!("test:model:{expected}#1")}]})
+        };
+        assert_eq!(
+            named(Some(&named_picks(&[pick(1), pick(2)])), expected).unwrap_err(),
+            "its body selection repeats a body"
+        );
+    }
+}
+
+#[test]
+fn a_pinned_combine_operand_counts_one_body_once_and_a_seed_list_does_not() {
+    let mut plan = input_plan();
+    plan.positions.insert("test:design:feature#1".into(), 0);
+    plan.positions.insert("consumer".into(), 1);
+    let pick = json!({"target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:body#1"}]});
+    let mut selected = named_picks(&[pick.clone(), pick]);
+    selected["at"] = json!({"kind":"pinned","value":{"kind":"after",
+        "value":{"kind":"feature","value":"test:design:feature#1"}}});
+    let (row, _) = combine_selection(Some(&selected), "consumer", &plan).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"generated","value":{"bodies":[
+            {"feature":"test:design:feature#1","local_id":"test:model:body#1"}]}})
+    );
+    assert!(
+        crate::design_history::pattern::generated_seeds(&selected, "consumer", &plan, false)
+            .is_err()
+    );
+}
+
+#[test]
+fn face_edits_accept_a_source_record_beside_a_proven_input_face() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
     let mut plan = Plan::new(&design).unwrap();
-    plan.input_topologies = vec![
-        json!({"input_of":"consumer","bodies":["test:geometry:body#a","test:geometry:body#b"]}),
-    ];
-    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-        {"target":{"kind":"feature_result","value":"test:design:feature#1"},
-         "resolved":[{"kind":"body","value":"test:geometry:body#a"}]},
-        {"target":{"kind":"feature_result","value":"test:design:feature#2"},
-         "resolved":[{"kind":"body","value":"test:geometry:body#a"}]},
-        {"target":{"kind":"feature_result","value":"test:design:feature#3"},
-         "resolved":[{"kind":"body","value":"test:geometry:body#b"}]}
-    ]}});
+    let plane =
+        |z: i32| json!({"kind":"plane","origin":{"x":0,"y":0,"z":z},"normal":{"x":0,"y":0,"z":1}});
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "faces":["low","high"],"face_geometry":[
+            {"face":"low","surface":plane(0),"reversed":false},
+            {"face":"high","surface":plane(7),"reversed":false}]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let delete = |picks: Value| {
+        let operation = json!({"kind":"delete_faces","value":{
+            "faces":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
+            "heal":{"kind":"extend"},"native_options":{},"source_settings":{}}});
+        project(&operation, "consumer", &plan, &sketches, &binder).map(|(row, _)| row)
+    };
+    let record = json!({"codec":"synthetic","value":{"kind":"integers","value":[7]}});
+    let low = json!({"target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"face","value":"low"}]});
+    for high in [
+        json!({"target":{"kind":"native","value":{}},"native":record,
+            "resolved":[{"kind":"face","value":"high"}]}),
+        json!({"target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "native":record,"resolved":[{"kind":"face","value":"high"}]}),
+        json!({"target":{"kind":"native","value":{}},"native":record,
+            "witness":{"surface":plane(7)}}),
+    ] {
+        let row = delete(json!([low, high])).unwrap();
+        assert_eq!(row["kind"], "delete_face");
+        assert_eq!(
+            row["value"]["faces"]["value"]["faces"],
+            json!(["low", "high"])
+        );
+        assert_eq!(row["value"]["faces"]["value"]["state"], "input");
+    }
+    for unproven in [
+        json!({"target":{"kind":"native","value":{}},"native":record}),
+        json!({"target":{"kind":"native","value":{}},"native":record,
+            "resolved":[{"kind":"face","value":"later"}]}),
+        json!({"target":{"kind":"native","value":{}},"witness":{"surface":plane(3)}}),
+    ] {
+        let refused = delete(json!([low, unproven])).unwrap_err();
+        assert!(
+            refused.contains("neither a resolved input face"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn face_picks_bind_by_identity_beside_a_source_name_and_witness() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}], "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"consumer","faces":["test:brep:face#1"]})];
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+        "witness":{"point":{"x":1.0,"y":2.0,"z":3.0},"curves":[]},
+        "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
     assert_eq!(
-        named(Some(&selection), "body").unwrap(),
-        ["test:geometry:body#a", "test:geometry:body#b"]
+        historical(Some(&selection), "consumer", &plan).unwrap()["value"]["faces"],
+        json!(["test:brep:face#1"])
     );
+
+    // A part of the entity changes what is picked, so it is still refused.
+    let mut restricted = selection.clone();
+    restricted["picks"]["value"][0]["domain"] =
+        json!({"kind":"fragment","value":{"index":0,"count":2}});
+    assert!(historical(Some(&restricted), "consumer", &plan).is_err());
+
+    // Without a resolved identity the name alone picks nothing.
+    selection["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
     assert_eq!(
-        input_bodies(&selection, "consumer", &plan).unwrap(),
-        ["test:geometry:body#a", "test:geometry:body#b"]
+        historical(Some(&selection), "consumer", &plan).unwrap_err(),
+        "a native face reference is not supported yet"
     );
-    let mut ambiguous = selection.clone();
-    ambiguous["picks"]["value"][1]["resolved"] = json!([
-        {"kind":"body","value":"test:geometry:body#a"},{"kind":"body","value":"test:geometry:body#b"}]);
-    // A pick that names several bodies means all of them where the operand is a list.
+}
+
+#[test]
+fn native_picks_refuse_what_their_identity_does_not_settle() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}], "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let plane = json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":7.0},"normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}});
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "faces":["test:brep:face#1","test:brep:face#2"],"bodies":["test:model:body#1"],
+        "face_geometry":[{"face":"test:brep:face#1","surface":plane}]})];
+    let face = json!({"kind":"face","value":"test:brep:face#1"});
+    let selection = |resolved: Value, extra: Value| {
+        let mut pick = json!({"target":{"kind":"native","value":{}},"resolved":resolved});
+        pick.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}})
+    };
+    let context = json!({"context":{"kind":"definition","value":{"definition":"test:model:product-definition#1"}}});
+    let resolution = json!({"resolution":{"kind":"alias"}});
+    for extra in [context, resolution] {
+        assert!(historical(
+            Some(&selection(json!([face]), extra.clone())),
+            "consumer",
+            &plan
+        )
+        .is_err());
+        let body = json!([{"kind":"body","value":"test:model:body#1"}]);
+        assert!(input_bodies(&selection(body, extra), "consumer", &plan).is_err());
+    }
+    let outside = json!([{"kind":"face","value":"test:brep:face#9"}]);
     assert_eq!(
-        named(Some(&ambiguous), "body").unwrap(),
-        ["test:geometry:body#a", "test:geometry:body#b"]
+        historical(Some(&selection(outside, json!({}))), "consumer", &plan).unwrap_err(),
+        "some of its faces are not resolved in its input topology"
     );
-    let mut twice = selection.clone();
-    twice["picks"]["value"][1]["resolved"] = json!([
-        {"kind":"body","value":"test:geometry:body#a"},{"kind":"body","value":"test:geometry:body#a"}]);
-    assert!(named(Some(&twice), "body").is_err());
-    assert!(input_bodies(&ambiguous, "consumer", &plan).is_err());
-    let mut absent = selection;
-    absent["picks"]["value"][1]["resolved"] =
-        json!([{"kind":"body","value":"test:geometry:body#absent"}]);
-    assert!(input_bodies(&absent, "consumer", &plan).is_err());
+    let two = json!([face, {"kind":"face","value":"test:brep:face#2"}]);
+    assert!(historical(Some(&selection(two, json!({}))), "consumer", &plan).is_err());
+
+    // The same plane stated from another of its points, facing the other way, agrees.
+    let witness = |z: f64, normal: f64| {
+        json!({"witness":{"curves":[],"surface":{"kind":"plane",
+        "origin":{"x":4.0,"y":5.0,"z":z},"normal":{"x":0.0,"y":0.0,"z":normal},
+        "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}})
+    };
+    assert!(historical(
+        Some(&selection(json!([face]), witness(7.0, -1.0))),
+        "consumer",
+        &plan
+    )
+    .is_ok());
+    assert!(historical(
+        Some(&selection(json!([face]), witness(8.0, 1.0))),
+        "consumer",
+        &plan
+    )
+    .unwrap_err()
+    .contains("differs from that face"));
+    // A normal rounded in its tenth digit, stated from an origin 500 mm along the plane.
+    let rounded = json!({"witness":{"curves":[],"surface":{"kind":"plane",
+        "origin":{"x":500.0,"y":0.0,"z":7.0},"normal":{"x":1e-10,"y":0.0,"z":1.0},
+        "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}});
+    assert!(historical(Some(&selection(json!([face]), rounded)), "consumer", &plan).is_ok());
+    // A face whose surface the state does not state has nothing to differ from.
+    let other = json!([{"kind":"face","value":"test:brep:face#2"}]);
+    assert!(historical(
+        Some(&selection(other, witness(8.0, 1.0))),
+        "consumer",
+        &plan
+    )
+    .is_ok());
+}
+
+#[test]
+fn an_earlier_result_is_not_bound_by_a_witnessed_native_pick() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}], "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.positions.insert("maker".into(), 0);
+    plan.positions.insert("consumer".into(), 1);
+    plan.result_topologies =
+        vec![json!({"output_of":"maker","members":[{"kind":"body","id":"test:model:body#1"}]})];
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"witness":{"curves":[],"point":{"x":0.0,"y":0.0,"z":0.0}},
+        "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}});
+    assert!(combine_selection(Some(&selection), "consumer", &plan)
+        .unwrap_err()
+        .contains("native body reference"));
+    selection["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("witness");
+    let (row, _) = combine_selection(Some(&selection), "consumer", &plan).unwrap();
+    assert_eq!(row["kind"], "generated");
 }

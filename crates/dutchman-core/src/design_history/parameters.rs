@@ -29,6 +29,8 @@ pub struct Parameter {
     pub display_unit: Option<&'static str>,
     /// Explicit source capability to retain parameters without mapped sketches.
     pub retain_without_sketches: bool,
+    /// A length or angle written as a number with no unit, where the source states no value.
+    pub unit_missing: bool,
     pub entry: ParameterEntry,
 }
 
@@ -256,7 +258,10 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             Some("driven" | "unset") => (String::new(), Vec::new()),
             _ => return Err("this parameter definition is not supported yet".into()),
         };
+        let unit_missing =
+            value.is_none() && dimensioned(row) && states_only_numbers(definition, &expression);
         out.push(Parameter {
+            unit_missing,
             id: text(row, "id").ok_or("a parameter has no id")?.into(),
             owner: owner.map(|(_, id)| id.to_owned()),
             cell: cell.map(str::to_owned),
@@ -290,6 +295,37 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         });
     }
     Ok(out)
+}
+
+/// The value a parameter states. Onshape stores `0.0` beside an expression as a placeholder,
+/// whatever the expression evaluates to.
+pub(super) fn stated_value(row: &Value) -> Option<&Value> {
+    row.get("value").filter(|value| {
+        !(text(row, "id").is_some_and(|id| id.starts_with("onshape:"))
+            && row.get("definition").and_then(kind) == Some("expression")
+            && payload(value).as_f64() == Some(0.0))
+    })
+}
+
+/// Whether the parameter is a length or an angle.
+fn dimensioned(row: &Value) -> bool {
+    row.get("kind")
+        .cloned()
+        .and_then(|declared| serde_json::from_value::<ValueKind>(declared).ok())
+        .is_some_and(|declared| {
+            matches!(declared, ValueKind::Quantity(quantity)
+                if quantity == Quantity::LENGTH || quantity == Quantity::ANGLE)
+        })
+}
+
+/// Whether `expression` is source text that names neither a unit nor a parameter. The source
+/// reads its numbers in a document unit that the design does not state.
+fn states_only_numbers(definition: &Value, expression: &str) -> bool {
+    kind(payload(definition)) == Some("source")
+        && expression.contains(|c: char| c.is_ascii_digit())
+        && expression
+            .chars()
+            .all(|c| c.is_ascii_digit() || c.is_ascii_whitespace() || "+-*/().,".contains(c))
 }
 
 fn amount(row: &Value) -> Result<(Option<ParameterAmount>, Option<&'static str>), String> {
@@ -345,7 +381,7 @@ fn amount(row: &Value) -> Result<(Option<ParameterAmount>, Option<&'static str>)
         _ if unit.is_some() => return Err("a nonquantity parameter states a unit".into()),
         _ => None,
     };
-    let Some(value) = row.get("value") else {
+    let Some(value) = stated_value(row) else {
         return Ok((None, None));
     };
     let value = match (declared, kind(value)) {
@@ -784,6 +820,7 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
 /// bound, so the projected row can name them.
 pub(super) struct Binder<'a> {
     design: &'a Value,
+    evaluated: BTreeMap<String, resolve::Evaluation>,
     used: RefCell<BTreeSet<String>>,
 }
 
@@ -791,6 +828,7 @@ impl<'a> Binder<'a> {
     pub(super) fn new(design: &'a Value) -> Self {
         Self {
             design,
+            evaluated: resolve::resolve_expressions(design),
             used: RefCell::new(BTreeSet::new()),
         }
     }
@@ -799,6 +837,14 @@ impl<'a> Binder<'a> {
     pub(super) fn number(&self, dimension: &Value) -> Result<f64, String> {
         if self.design.is_null() {
             return super::json::number(dimension);
+        }
+        if let Some((evaluation, negated)) = self.evaluation(dimension) {
+            self.used.borrow_mut().insert(evaluation.name.clone());
+            return Ok(if negated {
+                -evaluation.value
+            } else {
+                evaluation.value
+            });
         }
         match bound(self.design, dimension)? {
             None => super::json::number(dimension),
@@ -809,6 +855,27 @@ impl<'a> Binder<'a> {
         }
     }
 
+    /// The evaluated number a dimension binds, and whether the dimension negates it.
+    fn evaluation(&self, dimension: &Value) -> Option<(&resolve::Evaluation, bool)> {
+        let negated = match kind(dimension) {
+            Some("parameter") => false,
+            Some("negated") => true,
+            _ => return None,
+        };
+        let evaluation = self.evaluated.get(payload(dimension).as_str()?)?;
+        Some((evaluation, negated))
+    }
+
+    /// Evaluated bindings used by this feature, before `take` clears them.
+    pub(super) fn evaluated(&self) -> Vec<String> {
+        let used = self.used.borrow();
+        let names: BTreeSet<&String> = self.evaluated.values().map(|found| &found.name).collect();
+        used.iter()
+            .filter(|name| names.contains(name))
+            .cloned()
+            .collect()
+    }
+
     /// The names of the parameters bound since the last call, in name order.
     pub(super) fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.used.borrow_mut())
@@ -816,6 +883,8 @@ impl<'a> Binder<'a> {
             .collect()
     }
 }
+
+mod resolve;
 
 #[cfg(test)]
 mod tests;

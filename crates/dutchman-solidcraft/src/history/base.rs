@@ -157,6 +157,105 @@ pub(super) fn ambiguous_fillet_edge(
 /// The refusal [`ambiguous_fillet_edge`] gives.
 pub(super) const FILLET_EDGE_AMBIGUOUS: &str = "its edges include one the decoder picked as the likeliest of several possible edges, so it may not be the rounded one; choosing among them is not supported yet";
 
+/// Losses that say the decoder assumed a face pick. They name an operand, not a feature.
+///
+/// The decoder's loss names are not public, so no test can compare these lists with them.
+/// `history.face-slot-identity-assumed` is left out: it is about extent and start picks,
+/// which are matched by their geometry and are not read here.
+/// `feature.replace-face-identity-assumed` is about a trailing word, not about which faces.
+const ASSUMED_FACE_PICKS: [&str; 5] = [
+    "/feature.face-recipe-prior-feature-assumed",
+    "/feature.face-recipe-design-reference-stale-assumed",
+    "/feature.surface-delete-face-first-operand-assumed",
+    "/feature.extrude-face-recipe-every-name-assumed",
+    "/feature.extrude-profile-face-order-assumed",
+];
+
+/// Why a step bound by the source's name for a pick is refused when the decoder assumed such a
+/// pick. No check is sure to compare the step with the source, so it cannot be kept on trust.
+pub(super) fn assumed_pick(
+    feature: &Value,
+    design: &Value,
+    losses: &[dutchman_core::Loss],
+) -> Option<String> {
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let operation = design
+        .get("features")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
+        .pointer("/definition/operation")?;
+    let step = operation.get("kind").and_then(Value::as_str);
+    // A body loss names its feature.
+    let body = step == Some("pattern")
+        && named_operands(operation, "body")
+        && [
+            "/feature.body-tail-slot-assumed",
+            "/feature.body-design-link-assumed",
+        ]
+        .iter()
+        .any(|suffix| named_loss(feature, losses, suffix));
+    // A face loss cannot be traced to a feature, so any one of them covers the design.
+    let lost = |suffix: &str| {
+        losses.iter().any(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.ends_with(suffix))
+        })
+    };
+    // The replaced and replacement faces can be exchanged. A split's face operand can be
+    // framed wrongly; its loss names the source's record of the split, not the feature.
+    let face = named_operands(operation, "face")
+        && (ASSUMED_FACE_PICKS.iter().any(|suffix| lost(suffix))
+            || (step == Some("replace_faces")
+                && named_loss(feature, losses, "/feature.replace-face-frame-assumed"))
+            || (step == Some("split") && lost("/feature.split-face-indexed-operand-assumed")));
+    (body || face).then(|| {
+        "the decoder assumed which face or body it picks, which is not supported yet".to_owned()
+    })
+}
+
+/// Whether an operand that binds by the source's name holds such a pick of `entity`: a
+/// profile, a section, the faces of a face edit, the parts of a split, or pattern seeds.
+/// Other operands, such as the targets of a Boolean, were bound by identity before. Extent
+/// limits and origins are matched by their geometry.
+fn named_operands(operation: &Value, entity: &str) -> bool {
+    const OPERANDS: [&str; 6] = [
+        "profile",
+        "section",
+        "sections",
+        "faces",
+        "replacement",
+        "seeds",
+    ];
+    let split = operation.get("kind").and_then(Value::as_str) == Some("split");
+    match operation {
+        Value::Object(fields) => fields.iter().any(|(key, field)| {
+            if OPERANDS.contains(&key.as_str()) || (split && key == "value") {
+                named_picks(field, entity)
+            } else {
+                !matches!(key.as_str(), "span" | "origin") && named_operands(field, entity)
+            }
+        }),
+        Value::Array(rows) => rows.iter().any(|row| named_operands(row, entity)),
+        _ => false,
+    }
+}
+
+/// Whether `value` holds a pick of `entity` that is bound beside the source's own name for it.
+fn named_picks(value: &Value, entity: &str) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let named = value.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                && fields.contains_key("native")
+                && value.pointer("/resolved/0/kind").and_then(Value::as_str) == Some(entity);
+            named || fields.values().any(|field| named_picks(field, entity))
+        }
+        Value::Array(rows) => rows.iter().any(|row| named_picks(row, entity)),
+        _ => false,
+    }
+}
+
 /// Whether a decoder loss whose code ends with `suffix` names this exact feature, as its
 /// subject or as a word of its detail.
 fn named_loss(feature: &Value, losses: &[dutchman_core::Loss], suffix: &str) -> bool {
@@ -367,10 +466,12 @@ enum Stored {
     Conflicting,
 }
 
-/// The body a base feature of one body made, as it stood when the base feature ended. None for
-/// several bodies, or when the source keeps none or more than one.
+/// The body a base feature of one body made, as it stood when the base feature ended: the
+/// stored state after the feature, or the input of the first later feature that changes the
+/// body. None for a base feature of several bodies, or when the source keeps none or more
+/// than one.
 fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
-    let [_] = ids else {
+    let [body] = ids else {
         return None;
     };
     match stored_bodies(feature, ids, ctx).pop() {
@@ -689,6 +790,7 @@ fn nested_model(
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
     })
@@ -978,6 +1080,57 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     Ok(mapped)
 }
 
+/// Replace an exactly resolved input inventory with the retained Adjust result.
+pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_58_0 {
+        return Err("Adjust pattern result imports need SolidCraft 0.58 or newer; keep the original geometry for this target".into());
+    }
+    require_history_version(ctx)?;
+    let feature_id = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("its feature identity is missing")?;
+    let states = ctx.states().ok_or("its stored states are missing")?;
+    let input = states
+        .input_topology(feature_id)
+        .ok_or("its stored input is missing")?;
+    let results = states
+        .result_bodies(feature_id)
+        .ok_or("its complete stored pattern result is missing")?;
+    let selection = json!({"kind":"historical", "value":{"state":input.get("id"), "bodies":input.get("bodies")}});
+    let names = super::modify::body_names(feature, &selection, ctx)?;
+    // Restate everything before changing the mapping context.
+    let mut imports = Vec::new();
+    for nest in &results {
+        imports.push(nest_step(
+            "adjusting pattern",
+            name(feature).unwrap_or("Pattern"),
+            nest,
+            ctx,
+        )?);
+    }
+    let remove_id = ctx.id();
+    ctx.extra.push(
+        json!({"id":remove_id,"name":format!("{} input", name(feature).unwrap_or("Pattern")),
+        "type":"remove","suppressed":false,"bodies":names}),
+    );
+    ctx.named_bodies.retain(|(_, name)| !names.contains(name));
+    ctx.generated_bodies
+        .retain(|(_, name)| !names.contains(name));
+    let mut mapped = Vec::new();
+    for (nest, text) in results.iter().zip(imports) {
+        let id = ctx.id();
+        let body = unique_name(nest, ctx);
+        ctx.named_bodies.push((nest.id.clone(), body.clone()));
+        mapped.push(json!({"id":id,"name":name(feature).unwrap_or("Pattern"),"type":"import",
+            "suppressed":false,"file":format!("Pattern{id}.step"),"step":"",STEP:text,"body_names":[body]}));
+    }
+    let last = mapped.pop().ok_or("its stored pattern result is empty")?;
+    ctx.extra.extend(mapped);
+    ctx.builds = true;
+    Ok(last)
+}
+
 /// Restates the bodies of each base feature in `history` as STEP, from `model`, the design
 /// the history was mapped from; why one cannot be, else.
 pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String> {
@@ -1070,6 +1223,7 @@ pub(crate) fn store(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
 
     #[test]
@@ -1114,8 +1268,121 @@ mod tests {
         assert!(error.contains("different points rows with one id"));
     }
 
+    #[test]
+    fn adjust_pattern_without_retained_geometry_does_not_guess_a_result() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        let result = adjusted_pattern(&json!({"id":"grid","name":"Grid"}), &mut ctx);
+        assert!(result.is_err());
+        assert!(ctx.extra.is_empty());
+        assert!(ctx.named_bodies.is_empty());
+    }
+
+    #[test]
+    fn adjust_pattern_import_replaces_the_input_before_continuing() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Seed", native_operation()),
+                design_feature(2, "Grid", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let records = wire["geometry"].clone();
+        wire["design"]["evaluations"] = json!([1,2].map(|n| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology("test:design:feature#2").unwrap();
+        let model = json!({"feature_input_topologies":[input]});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.named_bodies
+            .push(("synthetic:cube:body#0".into(), "Seed body".into()));
+        let mapped = adjusted_pattern(
+            &json!({"id":"test:design:feature#2","name":"Grid"}),
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(ctx.extra.len(), 1);
+        assert_eq!(ctx.extra[0]["type"], "remove");
+        assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
+        assert_eq!(mapped["type"], "import");
+        assert!(mapped["_step"].as_str().unwrap().contains("ISO-10303-21"));
+        assert_eq!(ctx.named_bodies.len(), 1);
+    }
+
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
+    }
+
+    #[test]
+    fn a_named_pick_the_decoder_assumed_is_refused() {
+        let pick = |entity: &str| {
+            json!({"picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [3]}},
+                "resolved": [{"kind": entity, "value": "synthetic:entity#1"}]}]}})
+        };
+        let design = json!({"features": [
+            {"id": "synthetic:feature#1", "definition": {"operation": {
+                "kind": "pattern", "value": {"seeds": {"kind": "bodies", "bodies": pick("body")}}}}},
+            {"id": "synthetic:feature#2", "definition": {"operation": {
+                "kind": "delete_faces", "value": {"faces": pick("face")}}}},
+            {"id": "synthetic:feature#3", "definition": {"operation": {
+                "kind": "extrude", "value": {"span": {"faces": pick("face")}}}}},
+            {"id": "synthetic:feature#4", "definition": {"operation": {
+                "kind": "extrude", "value": {"output": {"boolean": {
+                    "kind": "join", "value": {"targets": pick("face")}}}}}}},
+            {"id": "synthetic:feature#5", "definition": {"operation": {
+                "kind": "replace_faces", "value": {"replacement": pick("face")}}}},
+            {"id": "synthetic:feature#6", "definition": {"operation": {
+                "kind": "split", "value": {"mode": {"kind": "by_tools",
+                    "value": {"targets": pick("face")}}}}}},
+        ]});
+        let row = |n: u32| json!({"id": format!("synthetic:feature#{n}")});
+        let losses = |code: &str, detail: &str| {
+            let mut report = Report::default();
+            report.push_coded(Severity::Degraded, "source", code, detail);
+            report
+        };
+        let body = losses(
+            "f3d/feature.body-tail-slot-assumed",
+            "feature synthetic:feature#1: a body node is assumed to name the body.",
+        );
+        assert!(assumed_pick(&row(1), &design, body.losses()).is_some());
+        assert!(assumed_pick(&row(2), &design, body.losses()).is_none());
+        let face = losses(
+            "f3d/feature.extrude-face-recipe-every-name-assumed",
+            "Face operand synthetic:operand#9 selects preceding face 4.",
+        );
+        assert!(assumed_pick(&row(2), &design, face.losses()).is_some());
+        assert!(assumed_pick(&row(1), &design, face.losses()).is_none());
+        assert!(assumed_pick(&row(3), &design, face.losses()).is_none());
+        assert!(assumed_pick(&row(2), &design, Report::default().losses()).is_none());
+        assert!(assumed_pick(&row(2), &design, face.losses())
+            .is_some_and(|reason| reason.contains("assumed which face or body")));
+        // The targets of a Boolean bound by identity before, so a face loss leaves them.
+        assert!(assumed_pick(&row(4), &design, face.losses()).is_none());
+        let frame = losses(
+            "f3d/feature.replace-face-frame-assumed",
+            "feature synthetic:feature#5: the replaced faces are assumed.",
+        );
+        assert!(assumed_pick(&row(5), &design, frame.losses()).is_some());
+        assert!(assumed_pick(&row(2), &design, frame.losses()).is_none());
+        let split = losses(
+            "f3d/feature.split-face-indexed-operand-assumed",
+            "SplitFace scope synthetic:scope#1 assumes a face operand.",
+        );
+        assert!(assumed_pick(&row(6), &design, split.losses()).is_some());
+        assert!(assumed_pick(&row(2), &design, split.losses()).is_none());
     }
 
     #[test]

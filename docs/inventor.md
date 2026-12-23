@@ -28,7 +28,7 @@ need earlier mapped body names; feature-local body selections remain unsupported
 | Rectangular pattern with suppressed instances. | Not mapped yet: SolidCraft's rectangular pattern fills the whole grid. The report names the pattern and how many positions it skips, and the part keeps its exact geometry. |
 | Combine of bodies (cut, join, or intersect), with its target and tool bodies as native references. | Not mapped yet: reported as "its bodies are not resolved" until Dutchman can name the bodies earlier features made. |
 | Move, Move Body, and Rotate of whole bodies (`move_body`). | Not mapped yet, and reported. |
-| Split of a solid by a work plane or a surface (`split_body`). | A split of one body by a placed work plane maps to a SolidCraft split. The piece on the side the plane's normal points to keeps the body's name, and the other piece gets its own. When the source's two result bodies can be told apart by side, later features select the right piece; when they cannot, a later feature selecting one is refused. A split by a surface is reported as not supported yet. |
+| Split of a solid by a work plane or a surface (`split_body`). | A split of one body by a placed work plane maps to a SolidCraft split. The piece that keeps the body's name in the source keeps it, and the other piece gets its own; when the names don't tell the pieces apart, the piece on the side the plane's normal points to keeps it. When the source's two result bodies can be told apart by side, later features select the right piece; when they cannot, a later feature selecting one is refused. A split by a surface is reported as not supported yet. |
 | Work planes in the browser, including the origin planes. | Read as datum planes; sketches on them keep their placement. |
 | Stored bodies: a base feature, derived part, or composite the codec emits as stored geometry (`stored_geometry`) with the bodies it outputs, solids, and sheets. | Written as a SolidCraft Import of exactly those bodies at its place in the timeline; later features that map keep their history. One with no output bodies is reported, not guessed. Where the codec cannot name the bodies it keeps the feature native, which stays unmapped. |
 | Features the codec keeps in native form (`native`). | Not mapped; a part whose every feature is native has no history Dutchman can write, and is reported `flattened` with that reason. |
@@ -272,6 +272,29 @@ For loft volume differences, see the [synthetic loft settings audit](loft-volume
 It checks section order and two-section interpolation and provides exportable
 SolidCraft controls; it does not establish native end continuity or reproduce
 the reported Inventor volume discrepancy.
+
+**Lofts from a polygon to a circle.** Inventor matches a fraction of each polygon side to the
+same fraction of the circle's angle. SolidCraft has no setting for this and matches a true circle
+differently, so its loft between the same two sections has a slightly different volume: smaller
+for a square, for example.
+
+- The loft keeps the circle, and a note says its volume can differ slightly, while the check against
+  the original passes or cannot run.
+- When that check finds a different volume, so that the loft would come in as imported geometry,
+  Dutchman tries the circle section as a periodic spline, in its own sketch, through at least 32
+  equally spaced points with one at every corner's angle. It is kept only when the check then
+  passes. The circle sketch stays, but the loft no longer follows its diameter dimension; change
+  the spline sketch too.
+
+This applies to a solid loft with two sections and no rails, from a regular polygon to a circle
+centered on it in a parallel plane. Other polygons, such as a rectangle that is not a square,
+and circles off the center keep the circle without a note: which circle points Inventor matches
+their corners to is not established. Targets older than SolidCraft 0.60 keep the circle.
+
+The second try runs only when the whole history is rebuilt. A design with a later step that is
+not supported keeps the circle. A design's lofts of this kind are changed together. The second try
+has one time limit for all its work, as long as the limit for one evaluation. If it does not finish
+in that time, the circle stays and the report says so.
 
 When no placement survives, the error includes counts for the leading lookup, read, or
 transform reasons. Supply the project folder with `--search DIR` and check these reasons.

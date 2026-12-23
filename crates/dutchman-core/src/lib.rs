@@ -37,7 +37,7 @@ mod hidden;
 mod input_edges;
 
 #[doc(hidden)]
-pub use input_edges::resolved_blend_input;
+pub use input_edges::{resolved_blend_input, FeatureOrder};
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
@@ -57,6 +57,8 @@ pub mod parts;
 pub mod placement;
 mod plain_notes;
 pub mod preflight;
+mod preview;
+pub use preview::{Preview, PREVIEW_CORNER_MM};
 mod progress;
 pub mod progress_words;
 mod refusal;
@@ -82,8 +84,8 @@ pub mod repro;
 use std::path::Path;
 
 pub use assembly::{
-    frame_aligned, local_assembly, local_assembly_with_positions, Assembly, Joint, JointNote,
-    LeftOut, Motion, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
+    frame_aligned, local_assembly, local_assembly_with_positions, unclaimed_steps, Assembly, Joint,
+    JointNote, LeftOut, Motion, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
@@ -122,6 +124,9 @@ pub struct Model {
     /// Resolved configuration geometry retained before selecting the saved state.
     pub configuration_geometry:
         std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>>,
+    /// The measures of the part's display mesh, taken before the mesh was released; see
+    /// [`Model::display_preview`].
+    pub preview: Option<Preview>,
 }
 
 impl Model {
@@ -209,10 +214,10 @@ impl Model {
 }
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::{
-    AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
-    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry, Mode,
-    Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
-    HISTORY_CUT,
+    AppearanceLoss, Area, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput,
+    FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss,
+    MissingGeometry, Mode, Outcome, OutputMatch, PartHistory, PreviewArea, PreviewSize, Report,
+    RestImported, Severity, Size, SourceError, Stage, HISTORY_CUT,
 };
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
@@ -1772,3 +1777,6 @@ mod missing_links_tests {
 
 mod plurals;
 pub use plurals::counted_text;
+
+#[doc(hidden)]
+pub mod spline;

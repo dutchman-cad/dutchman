@@ -24,9 +24,11 @@
 
 use serde_json::{json, Value};
 
-use super::sketch::{cross, dot, synthesized, unit, v3, V3};
+use super::sketch::{cross, dot, number, synthesized, unit, v3, V3};
 use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
+
+pub(crate) mod carried;
 
 /// Most faces one profile may select, and edges all of them may have.
 const FACES: usize = 64;
@@ -124,6 +126,10 @@ pub(crate) struct Proof {
     pub(crate) inferred_target: bool,
     pub(crate) inferred_body: bool,
     pub(crate) inferred_point_side: bool,
+    /// The entry of a stepped hole that starts on a datum: only confirmed, never written.
+    pub(crate) datum_entry: bool,
+    /// Faces known only by their planes, to find on the replayed input ([`carried`]).
+    pub(crate) carried: Option<carried::Carried>,
 }
 
 /// Maps the faces `value` selects (a `historical_faces` profile) of `feature` to a sketch of
@@ -191,6 +197,8 @@ pub(super) fn map(
         inferred_target: false,
         inferred_body: false,
         inferred_point_side: false,
+        datum_entry: false,
+        carried: None,
     };
     let (sketch, mapped) = proof.sketch(false)?;
     let key = format!(
@@ -421,6 +429,8 @@ pub(super) fn transform_proof(
                 inferred_target: false,
                 inferred_body: false,
                 inferred_point_side: false,
+                datum_entry: false,
+                carried: None,
             },
         }
         .existing(),
@@ -917,6 +927,8 @@ fn entry_face(
             inferred_target: false,
             inferred_body: false,
             inferred_point_side: false,
+            datum_entry: false,
+            carried: None,
         },
     }))
 }
@@ -1308,6 +1320,215 @@ pub(super) fn is_cylinder_end(feature: &Value, value: &Value, ctx: &Context) -> 
     plane(&faces, &samples(face)).is_err() && cylinder_carrier(face, false).is_ok()
 }
 
+/// An axial cylinder cannot stop a sweep. Only a captured result and independent
+/// input plane (or stated length) can establish a replacement plane.
+pub(super) fn axial_cylinder_end(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+    direction: V3,
+) -> Result<Option<V3>, String> {
+    let faces = boundaries(feature, value, ctx)?;
+    let [face] = faces.as_slice() else {
+        return Ok(None);
+    };
+    let cylinder = cylinder_carrier(face, false)?;
+    // Preserve the original radial test, including tiny resolvable slopes.
+    if unit(sub(
+        direction,
+        scale(cylinder.axis, dot(direction, cylinder.axis)),
+    ))
+    .is_some()
+    {
+        return Ok(None);
+    }
+    let why = "an extrude along its terminal cylinder axis is not supported yet";
+    if !crate::VersionGate::CylindricalTerminalFace.supported(ctx.target_version) {
+        return Err(format!(
+            "{why}: this target needs SolidCraft 0.51.2 or newer"
+        ));
+    }
+    if !cylinder.curved.iter().any(|c| c.3) {
+        return Err(format!("{why}: a complete terminal cylinder is missing"));
+    }
+    let source = ctx
+        .source
+        .ok_or_else(|| format!("{why}: no body is stored immediately after the step"))?;
+    let op = super::operation(feature);
+    if number(op.pointer("/extent/side/termination/offset")).is_some_and(|v| v != 0.0) {
+        return Err(format!(
+            "{why}: a terminal offset cannot be independently resolved"
+        ));
+    }
+    if op.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+        || number(op.pointer("/extent/side/draft")).is_some_and(|v| v != 0.0)
+        || !matches!(
+            op.pointer("/start/kind").and_then(Value::as_str),
+            None | Some("profile_plane" | "offset_profile_plane")
+        )
+    {
+        return Err(format!(
+            "{why}: a straight, one-sided sweep from a resolved sketch start is missing"
+        ));
+    }
+    let (sketch_id, _) =
+        super::profile::profile(op.get("profile").map(super::profile::planar), ctx)?;
+    let sketch = ctx
+        .sketches
+        .get(&sketch_id)
+        .ok_or_else(|| format!("{why}: its sketch frame is missing"))?;
+    let offset =
+        if op.pointer("/start/kind").and_then(Value::as_str) == Some("offset_profile_plane") {
+            number(op.pointer("/start/offset"))
+                .ok_or_else(|| format!("{why}: its start offset is missing"))?
+        } else {
+            0.0
+        };
+    let start = add(sketch.origin, scale(sketch.normal, offset));
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    if source.ir.design.evaluations.len() > 100_000 {
+        return Err(format!(
+            "{why}: stored evaluation count exceeds the proof limit"
+        ));
+    }
+    let mut captures = source.ir.design.evaluations.iter().filter(|e| {
+        e.content.is_some() && matches!(&e.of,
+            Evaluated::State(Position::After(Member::Feature(id))) if Some(id.as_str()) == feature.get("id").and_then(Value::as_str))
+    });
+    let capture = captures
+        .next()
+        .ok_or_else(|| format!("{why}: no body is stored immediately after the step"))?;
+    if captures.next().is_some() || capture.native_ref.is_some() {
+        return Err(format!(
+            "{why}: the stored result is not a unique independent capture"
+        ));
+    }
+    // A stale result predates an edit, and a failed one was never computed.
+    if !matches!(
+        &capture.status,
+        cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+    ) {
+        return Err(format!(
+            "{why}: the body stored after the step is not current"
+        ));
+    }
+    let content = capture.content.as_ref().ok_or(why)?;
+    if !matches!(
+        &content.base,
+        cadmpeg_ir::design::evaluation::StateBase::Empty
+    ) || !content.delta.poses.is_empty()
+        || !content.delta.instance_bodies.is_empty()
+    {
+        return Err(format!(
+            "{why}: a complete independent result capture is missing"
+        ));
+    }
+    let records = ctx
+        .states()
+        .and_then(|s| s.records(capture.id.as_str()))
+        .ok_or_else(|| format!("{why}: stored result topology is missing"))?;
+    if records.bodies.len() != 1
+        || records.faces.len() > 10_000
+        || records.surfaces.len() > 10_000
+        || records.edges.len() > 10_000
+        || records.coedges.len() > 20_000
+        || records.loops.len() > 10_000
+        || records.points.len() > 20_000
+        || records.bodies.iter().any(|b| b.transform.is_some())
+    {
+        return Err(format!(
+            "{why}: a bounded, unplaced single result body is missing"
+        ));
+    }
+    let rows = serde_json::to_value(records.as_ref())
+        .map_err(|_| format!("{why}: stored result topology cannot be read"))?;
+    let state = ctx
+        .arena("feature_input_topologies")
+        .iter()
+        .find(|s| s.get("id") == value.get("state"))
+        .ok_or(why)?;
+    let old = state.get("faces").and_then(Value::as_array).ok_or(why)?;
+    let surfaces = rows.get("surfaces").and_then(Value::as_array).ok_or(why)?;
+    let mut caps = Vec::new();
+    for face in rows.get("faces").and_then(Value::as_array).ok_or(why)? {
+        let surface = surfaces
+            .iter()
+            .find(|s| s.get("id") == face.get("surface"))
+            .and_then(|s| s.pointer("/geometry/value"))
+            .ok_or(why)?;
+        if old.iter().any(|id| Some(id) == face.get("id")) {
+            let unchanged = state
+                .get("face_geometry")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|f| f.get("face") == face.get("id") && f.get("surface") == Some(surface));
+            if unchanged {
+                continue;
+            }
+        }
+        // A new slanted or curved face could be another end. Without its
+        // trim proof it cannot be classified as a longitudinal wall.
+        if surface.get("kind").and_then(Value::as_str) != Some("plane") {
+            return Err(format!(
+                "{why}: a new curved face has no cap classification proof"
+            ));
+        }
+        let normal = v3(surface.get("normal")).and_then(unit).ok_or(why)?;
+        if dot(normal, direction).abs() > ANGLE && norm(cross(normal, direction)) > ANGLE {
+            return Err(format!(
+                "{why}: a new slanted face prevents one transverse end"
+            ));
+        }
+        if let Some(height) = axial_plane_height(surface, start, direction) {
+            if height.abs() > NEAR {
+                caps.push(height);
+            }
+        }
+    }
+    let agreement = state
+        .get("face_geometry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| axial_plane_height(f.get("surface")?, start, direction))
+        .chain(number(op.pointer("/extent/side/termination/length")))
+        .collect::<Vec<_>>();
+    let height =
+        unique_axial_cap(&caps, &agreement).map_err(|reason| format!("{why}: {reason}"))?;
+    Ok(Some(add(start, scale(direction, height))))
+}
+
+fn axial_plane_height(surface: &Value, start: V3, direction: V3) -> Option<f64> {
+    if surface.get("kind").and_then(Value::as_str) != Some("plane") {
+        return None;
+    }
+    let normal = unit(v3(surface.get("normal"))?)?;
+    if norm(cross(normal, direction)) > ANGLE {
+        return None;
+    }
+    Some(dot(sub(v3(surface.get("origin"))?, start), direction))
+}
+
+fn unique_axial_cap(caps: &[f64], agreement: &[f64]) -> Result<f64, &'static str> {
+    let height = *caps.first().ok_or("no new transverse cap is stored")?;
+    if !height.is_finite()
+        || height <= NEAR
+        || caps
+            .iter()
+            .any(|h| !h.is_finite() || (h - height).abs() > NEAR)
+    {
+        return Err("the new caps do not prove one forward end plane");
+    }
+    if !agreement
+        .iter()
+        .any(|h| h.is_finite() && (h - height).abs() <= NEAR)
+    {
+        return Err("the cap plane agrees with no stated input plane or distance");
+    }
+    Ok(height)
+}
+
 /// A cylindrical terminal face, admitted only after its complete boundary and
 /// carrier are found uniquely in the replay before the extrusion.
 pub(super) fn cylinder_end(
@@ -1355,8 +1576,48 @@ pub(super) fn cylinder_end(
         inferred_target: false,
         inferred_body: false,
         inferred_point_side: false,
+        datum_entry: false,
+        carried: None,
     });
     Ok(point)
+}
+
+/// Reduce only an axial end whose own stored cap identifies one rim plane.
+/// The ordinary complete-boundary replay proof is retained: input-state ownership
+/// alone does not prove that a face existed before the feature (or its chronology).
+pub(super) fn axial_end_plane(
+    feature: &Value,
+    value: &Value,
+    ctx: &mut Context,
+    profile: Option<&Value>,
+    end: &super::cap::End,
+) -> Option<V3> {
+    let faces = boundaries(feature, value, ctx).ok()?;
+    let [face] = faces.as_slice() else {
+        return None;
+    };
+    let cylinder = cylinder_carrier(face, false).ok()?;
+    // Exactly two complete rims; partial bands and extra trims stay refused.
+    if cylinder.curved.len() != 2
+        || !cylinder.curved.iter().all(|c| c.3)
+        || norm(cross(cylinder.axis, end.normal)) > 1e-9
+    {
+        return None;
+    }
+    let heights: Vec<f64> = cylinder
+        .curved
+        .iter()
+        .map(|c| dot(sub(c.0, end.origin), end.normal))
+        .collect();
+    let [a, b] = heights.as_slice() else {
+        return None;
+    };
+    let height = super::cap::stored_axial_cap(feature, ctx, profile, end, [*a, *b])?;
+    let (center, _, start, _) = *cylinder.curved.first()?;
+    // This point only identifies the carrier for the prior-state replay; it is
+    // never emitted as a To Object end or used to infer the extrusion depth.
+    cylinder_end(feature, value, ctx, unit(sub(start, center))?).ok()?;
+    Some(add(end.origin, scale(end.normal, height)))
 }
 
 /// The one whole cylinder `value` selects: a point on its axis, the axis direction, its radius
@@ -2400,6 +2661,8 @@ mod tests {
                     inferred_target: false,
                     inferred_body: false,
                     inferred_point_side: false,
+                    datum_entry: false,
+                    carried: None,
                 },
             }
         };
@@ -2697,6 +2960,7 @@ mod tests {
         let positive = cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0]).unwrap();
         let negative = cylinder_end(&feature, &value, &mut ctx, [-1.0, 0.0, 0.0]).unwrap();
         assert!(positive[0] > 0.0 && negative[0] < 0.0);
+        assert!(cylinder_end(&feature, &value, &mut ctx, [0.6, 0.0, 0.8]).is_ok());
         assert!(ctx.terminal_faces[0].cylindrical_terminal);
         // A generator parallel to the cylinder either never meets it or lies on it:
         // neither case supplies a unique terminal depth. Keep the named loss.
@@ -2705,6 +2969,11 @@ mod tests {
             let reason = cylinder_end(&feature, &value, &mut ctx, direction).unwrap_err();
             assert!(reason.starts_with("an extrude along its terminal cylinder axis"));
             assert_eq!(ctx.terminal_faces.len(), count);
+            let missing = axial_cylinder_end(&feature, &value, &ctx, direction).unwrap_err();
+            assert!(
+                missing.contains("no body is stored immediately after"),
+                "{missing}"
+            );
             let mut report = dutchman_core::Report::default();
             super::super::refusal::report(&feature, &reason, &mut report);
             assert_eq!(
@@ -2722,6 +2991,154 @@ mod tests {
         assert!(cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0])
             .unwrap_err()
             .contains("0.51.2"));
+    }
+
+    #[test]
+    fn axial_end_uses_only_the_matching_own_result_cap_near_far_or_neither() {
+        // Public synthetic cube geometry; no native or member-file measurements.
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        let topology = wire.get("geometry").unwrap_or(&wire["model"]).clone();
+        let feature = json!({"id":"extrude"});
+        let selection = json!({"state":"input", "faces":["wall"]});
+        let profile = json!({"kind":"sketch", "value":"sketch"});
+        let end = super::super::cap::End {
+            origin: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            height: 0.0,
+            travel: 1.0,
+        };
+        for (rims, expected) in [
+            ([10.0, 20.0], Some(10.0)),
+            ([2.0, 10.0], Some(10.0)),
+            ([2.0, 3.0], None),
+        ] {
+            let rows: Vec<Value> = rims
+                .into_iter()
+                .enumerate()
+                .map(|(i, z)| {
+                    json!({
+                        "edge":format!("rim{i}"), "faces":["wall"],
+                        "start":{"x":5.0,"y":0.0,"z":z},
+                        "end":{"x":5.0,"y":0.0,"z":z},
+                        "interior":{"x":-5.0,"y":0.0,"z":z},
+                        "tangent":{"x":0.0,"y":1.0,"z":0.0}
+                    })
+                })
+                .collect();
+            let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+            let entities: Vec<Value> = (0..4)
+                .map(|i| {
+                    json!({
+                        "id":format!("line{i}"), "sketch":"sketch", "construction":false,
+                        "geometry":{"kind":"line", "start":{"u":corners[i][0],"v":corners[i][1]},
+                            "end":{"u":corners[(i+1)%4][0],"v":corners[(i+1)%4][1]}}
+                    })
+                })
+                .collect();
+            let mut model = json!({
+                "sketches":[{"id":"sketch", "profiles":[[
+                    {"entity":"line0","reversed":false}, {"entity":"line1","reversed":false},
+                    {"entity":"line2","reversed":false}, {"entity":"line3","reversed":false}]]}],
+                "sketch_entities":entities,
+                "feature_input_topologies":[{"id":"input","input_of":"extrude",
+                    "faces":["wall"],"edge_geometry":rows}],
+                "history_bodies":[{"produced_by":"extrude","topology":topology}]
+            });
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.63.0".parse().unwrap();
+            let result = axial_end_plane(&feature, &selection, &mut ctx, Some(&profile), &end);
+            assert_eq!(result.map(|p| p[2]), expected);
+            assert_eq!(ctx.terminal_faces.len(), usize::from(expected.is_some()));
+            if expected.is_none() {
+                assert!(
+                    cylinder_end(&feature, &selection, &mut ctx, [0.0, 0.0, 1.0])
+                        .unwrap_err()
+                        .contains("along its terminal cylinder axis")
+                );
+            }
+            let backwards = super::super::cap::End {
+                height: 30.0,
+                travel: -1.0,
+                ..end
+            };
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.69.0".parse().unwrap();
+            assert_eq!(
+                axial_end_plane(&feature, &selection, &mut ctx, Some(&profile), &backwards)
+                    .map(|p| p[2]),
+                expected
+            );
+            let wrong_way = super::super::cap::End {
+                travel: -1.0,
+                ..end
+            };
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.69.0".parse().unwrap();
+            assert!(
+                axial_end_plane(&feature, &selection, &mut ctx, Some(&profile), &wrong_way)
+                    .is_none()
+            );
+            assert!(ctx.terminal_faces.is_empty());
+            let mut old = Context::testing(&model);
+            old.target_version = "0.18.2".parse().unwrap();
+            assert!(
+                axial_end_plane(&feature, &selection, &mut old, Some(&profile), &end).is_none()
+            );
+            // Missing, duplicate, pre-existing and mismatched evidence cannot choose a rim.
+            for mutation in 0..6 {
+                let mut refused = model.clone();
+                match mutation {
+                    0 => refused["history_bodies"] = json!([]),
+                    1 => {
+                        let state = refused["history_bodies"][0].clone();
+                        refused["history_bodies"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(state);
+                    }
+                    2 => {
+                        let state = refused["feature_input_topologies"][0].clone();
+                        refused["feature_input_topologies"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(state);
+                    }
+                    3 => {
+                        let ids: Vec<Value> = refused["history_bodies"][0]["topology"]["faces"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|f| f["id"].clone())
+                            .collect();
+                        refused["feature_input_topologies"][0]["faces"] = json!(ids);
+                    }
+                    4 => {
+                        let faces = refused["history_bodies"][0]["topology"]["faces"]
+                            .as_array_mut()
+                            .unwrap();
+                        faces.extend(faces.clone());
+                    }
+                    _ => refused["sketch_entities"] = json!([]),
+                }
+                let mut ctx = Context::testing(&refused);
+                ctx.target_version = "0.69.0".parse().unwrap();
+                assert!(
+                    axial_end_plane(&feature, &selection, &mut ctx, Some(&profile), &end).is_none()
+                );
+                assert!(ctx.terminal_faces.is_empty());
+            }
+            // A result captured at a later feature cannot determine this end.
+            model["history_bodies"][0]["produced_by"] = json!("later");
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.63.0".parse().unwrap();
+            assert!(
+                axial_end_plane(&feature, &selection, &mut ctx, Some(&profile), &end).is_none()
+            );
+            assert!(ctx.terminal_faces.is_empty());
+        }
     }
 
     #[test]
@@ -2754,6 +3171,8 @@ mod tests {
             inferred_target: false,
             inferred_body: false,
             inferred_point_side: false,
+            datum_entry: false,
+            carried: None,
         };
         let rebuilt = edges
             .iter()
@@ -3028,6 +3447,8 @@ mod tests {
             inferred_target: false,
             inferred_body: false,
             inferred_point_side: false,
+            datum_entry: false,
+            carried: None,
         }
     }
 
@@ -3185,6 +3606,8 @@ mod tests {
             inferred_target: false,
             inferred_body: false,
             inferred_point_side: false,
+            datum_entry: false,
+            carried: None,
         };
         let mut row = dutchman_core::FeatureOutcome {
             source_id: Some("feature-a".to_owned()),
@@ -3465,6 +3888,8 @@ pub(super) fn inferred_hole_target(placements: &[Value]) -> Result<super::blend:
         inferred_target: true,
         inferred_body: false,
         inferred_point_side: false,
+        datum_entry: false,
+        carried: None,
     };
     Ok(EntryFace {
         point: proof.origin,
@@ -3787,6 +4212,18 @@ mod inferred_hole_tests {
     }
 
     #[test]
+    fn a_stepped_hole_needs_its_datum_on_the_entry_face() {
+        let on = proof(&[[2.0, 2.0, 0.0]]);
+        assert_eq!(
+            prove_datum_entry(&on, &replay()).unwrap(),
+            on.entry.unwrap().0
+        );
+        assert!(prove_datum_entry(&proof(&[[2.0, 2.0, 1.0]]), &replay())
+            .unwrap_err()
+            .contains("not proven to lie on the face it enters"));
+    }
+
+    #[test]
     fn unstated_hole_target_requires_one_face_for_every_position() {
         let p = proof(&[[2.0, 2.0, 0.0], [7.0, 7.0, 0.0]]);
         let mut r = replay();
@@ -3820,6 +4257,23 @@ mod inferred_hole_tests {
             .unwrap_err()
             .contains("several rebuilt faces"));
     }
+}
+
+/// Defer the entry of a stepped hole that starts on a datum: SolidCraft cuts the recess from
+/// the face the hole enters, so that face has to lie on the datum.
+pub(super) fn datum_hole_entry(placements: &[Value]) -> Result<super::blend::Pending, String> {
+    let mut pending = inferred_hole_target(placements)?;
+    if let Some(proof) = &mut pending.face {
+        proof.datum_entry = true;
+    }
+    Ok(pending)
+}
+
+/// The unchanged drilling direction, once one rebuilt face holds every position.
+pub(super) fn prove_datum_entry(proof: &Proof, replay: &Replay) -> Result<V3, String> {
+    const GAP: &str = "its counterbore or countersink starts on a datum that is not proven to lie on the face it enters; SolidCraft would cut it from that face";
+    infer_hole_target(proof, replay).map_err(|_| GAP)?;
+    Ok(proof.entry.ok_or(GAP)?.0)
 }
 
 pub(super) fn inferred_hole_body(
@@ -3954,4 +4408,47 @@ fn cylinder_drills_inward(
         return Ok(true);
     }
     Err(UNKNOWN.into())
+}
+
+#[cfg(test)]
+mod axial_cylinder_tests {
+    use super::*;
+
+    fn plane_at(z: f64) -> Value {
+        json!({"kind":"plane", "origin":{"x":0,"y":0,"z":z},
+            "normal":{"x":0,"y":0,"z":1}})
+    }
+
+    #[test]
+    fn cylinder_axial_cap_requires_independent_agreement() {
+        assert_eq!(unique_axial_cap(&[7.0, 7.0], &[7.0]), Ok(7.0));
+        assert!(unique_axial_cap(&[7.0], &[])
+            .unwrap_err()
+            .contains("no stated"));
+        assert!(unique_axial_cap(&[7.0], &[8.0]).is_err());
+    }
+
+    #[test]
+    fn cylinder_axial_cap_missing_or_two_heights_refuses() {
+        assert!(unique_axial_cap(&[], &[7.0])
+            .unwrap_err()
+            .contains("no new"));
+        assert!(unique_axial_cap(&[7.0, 9.0], &[7.0, 9.0])
+            .unwrap_err()
+            .contains("one forward"));
+    }
+
+    #[test]
+    fn cylinder_axial_cap_opposite_direction() {
+        let height = axial_plane_height(&plane_at(-7.0), [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
+        assert_eq!(unique_axial_cap(&[height], &[7.0]), Ok(7.0));
+        assert!(unique_axial_cap(&[-height], &[7.0]).is_err());
+    }
+
+    #[test]
+    fn cylinder_axial_cap_counts_from_offset_start() {
+        let height = axial_plane_height(&plane_at(9.0), [0.0, 0.0, 2.0], [0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(unique_axial_cap(&[height], &[7.0]), Ok(7.0));
+        assert!(unique_axial_cap(&[height], &[9.0]).is_err());
+    }
 }

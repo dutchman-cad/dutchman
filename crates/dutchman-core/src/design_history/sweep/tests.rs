@@ -299,4 +299,54 @@ fn a_sketch_curve_path_pick_may_carry_its_native_name_and_cache() {
     assert_eq!(row["value"]["curves"], json!(["test:model:entity#c"]));
     let why = with(json!({"context":{"kind":"occurrence","value":[]}})).unwrap_err();
     assert!(why.contains("occurrence or orientation"), "{why}");
+    assert_eq!(
+        with(json!({"witness":{"curves":[]}})).unwrap(),
+        with(json!({})).unwrap()
+    );
+    for field in ["domain", "resolution", "other"] {
+        let mut extra = json!({"native":{"kind":"name","value":"n"}});
+        extra[field] = json!({});
+        let why = with(extra).unwrap_err();
+        assert!(why.contains("occurrence or orientation"), "{field}: {why}");
+    }
+}
+
+#[test]
+fn a_path_across_sketches_keeps_each_curve_with_its_sketch() {
+    let rows = [
+        json!({"id":"s1","owner":"f1"}),
+        json!({"id":"s2","owner":"f2"}),
+    ];
+    let curves = [
+        json!({"id":"e1","sketch":"s1"}),
+        json!({"id":"e2","sketch":"s2"}),
+    ];
+    let sketches = index(&rows).unwrap();
+    let entities = index(&curves).unwrap();
+    let mut positions = BTreeMap::from([("f1", 0), ("f2", 1), ("sweep", 2)]);
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"sketch_entity","value":"e1"}},
+        {"target":{"kind":"sketch_entity","value":"e2"}}]}});
+    let read = |positions: &BTreeMap<&str, usize>, what: &str| {
+        Selections {
+            sketches: &sketches,
+            entities: &entities,
+            positions,
+            consumer: "sweep",
+            topologies: &[],
+        }
+        .read(&selection, what)
+    };
+    assert_eq!(
+        read(&positions, "path").unwrap(),
+        json!({"kind":"sketch_chain","value":[
+            {"sketch":"s1","curve":"e1"},{"sketch":"s2","curve":"e2"}]})
+    );
+    assert!(read(&positions, "guide rail")
+        .unwrap_err()
+        .contains("spans several sketches"));
+    positions.insert("f1", 3);
+    assert!(read(&positions, "path")
+        .unwrap_err()
+        .contains("not available at input"));
 }

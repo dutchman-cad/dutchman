@@ -336,7 +336,8 @@ fn first_solid_join_needs_no_earlier_body_and_a_readable_prefix() {
         let mut doc = doc.clone();
         doc["design"]["features"][0]["definition"]["operation"] =
             json!({"kind":operation,"value":{}});
-        Plan::new(&doc["design"]).unwrap()
+        let design: &Value = Box::leak(Box::new(doc["design"].take()));
+        Plan::new(design).unwrap()
     };
     for operation in ["extrude", "unread", "import"] {
         assert!(super::super::ops::scoped_op(&output, "coil", &after(operation)).is_err());

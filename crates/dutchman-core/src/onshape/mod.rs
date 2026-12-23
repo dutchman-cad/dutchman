@@ -598,6 +598,7 @@ fn read_studio(
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
     };
@@ -815,7 +816,7 @@ fn read_studio(
                 definition("stored_geometry", json!({}))
             })
         } else if has_derived
-            && feature.get("featureType").and_then(Value::as_str) == Some("boolean")
+            && feature.get("featureType").and_then(Value::as_str) == Some("booleanBodies")
         {
             derived::boolean(feature, ordinal, &inputs, &history)
         } else {

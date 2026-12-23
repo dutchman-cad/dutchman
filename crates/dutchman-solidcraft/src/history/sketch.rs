@@ -88,7 +88,7 @@ impl Mapped {
                 Some(curve)
             }
             Shape::Curve(_) => None,
-            Shape::Point(_) => None,
+            Shape::Point(_) | Shape::Collapsed(_) => None,
         }
     }
 }
@@ -711,6 +711,8 @@ pub(crate) enum Shape {
     Point(usize),
     /// A curve.
     Curve(Curve),
+    /// A construction curve of no length or sweep that was left out: both ends are this point.
+    Collapsed(usize),
 }
 
 /// A SolidCraft curve a source entity became.
@@ -953,6 +955,20 @@ impl Builder {
         self.curves.len()
     }
 
+    /// Leaves out the construction `kind` entity `id` whose ends are both `point`, and says so.
+    /// A constraint on one of its ends moves to `point`; any other constraint on it is dropped
+    /// with its own loss.
+    fn collapse(&mut self, id: &str, point: usize, kind: &str, report: &mut Report) {
+        self.shapes.insert(id.to_owned(), Shape::Collapsed(point));
+        report.push(
+            Severity::Degraded,
+            "sketch",
+            format!(
+                "construction {kind} \"{id}\" has zero length and is left out; constraints on its ends use the point where it sits"
+            ),
+        );
+    }
+
     /// Adds one CADIR sketch entity.
     pub(crate) fn entity(&mut self, entity: &Value, report: &mut Report) -> Result<(), String> {
         let construction = entity
@@ -992,7 +1008,14 @@ impl Builder {
                 let a = self.point(start, refs.first().copied());
                 let b = self.point(end, refs.get(1).copied());
                 if a == b {
-                    return Err(bad());
+                    let Some(id) = source.filter(|_| construction) else {
+                        return Err(
+                            "its line has zero length; give it a length or remove it before converting"
+                                .to_owned(),
+                        );
+                    };
+                    self.collapse(id, a, "line", report);
+                    return Ok(());
                 }
                 self.curve(
                     source,
@@ -1046,6 +1069,18 @@ impl Builder {
                 let start = number(geometry.get("start_angle")).ok_or_else(bad)?;
                 let end = number(geometry.get("end_angle")).ok_or_else(bad)?;
                 let sweep = (end - start).abs();
+                if construction && radius > 0.0 && sweep <= PARALLEL {
+                    if let Some(id) = source {
+                        let here = [
+                            center[0] + radius * start.cos(),
+                            center[1] + radius * start.sin(),
+                        ];
+                        let a = self.point(here, refs.first().copied());
+                        self.point(here, refs.get(1).copied());
+                        self.collapse(id, a, "arc", report);
+                        return Ok(());
+                    }
+                }
                 if radius <= 0.0 || sweep <= PARALLEL || sweep >= std::f64::consts::TAU {
                     return Err("a sketch arc has a nonpositive radius, zero sweep, or at least one full turn; this arc is not supported yet, use a circle for a full turn".to_owned());
                 }
@@ -1617,9 +1652,9 @@ const EVEN: f64 = 1e-9;
 
 /// Exact target geometry and the source's continuity at the inserted joints.
 #[derive(Debug)]
-struct Spline {
+pub(super) struct Spline {
     degree: u64,
-    pieces: Vec<Vec<P2>>,
+    pub(super) pieces: Vec<Vec<P2>>,
     smooth: Vec<bool>,
 }
 
@@ -1629,7 +1664,7 @@ fn spline(curve: Option<&Value>) -> Result<Spline, String> {
     spline_parts(curve, false)
 }
 
-fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
+pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
     let curve = curve.ok_or("its spline is malformed")?;
     let periodic = curve.get("periodic").and_then(Value::as_bool) == Some(true);
     let poles = curve.get("poles").ok_or("its spline is malformed")?;
@@ -1842,94 +1877,7 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
     Some((out, error + 2.0 * COINCIDENT))
 }
 
-/// Restrict the full CADIR knot vector to [U[p], U[pole_count]]. Repeating each
-/// boundary knot p+1 times makes the first and last poles points on the curve;
-/// discarding the outside knots and poles then leaves the same polynomial curve.
-fn clamp_periodic(
-    degree: usize,
-    mut knots: Vec<f64>,
-    mut points: Vec<P2>,
-) -> Option<(Vec<f64>, Vec<P2>)> {
-    if degree == 0
-        || degree > MAX_DEGREE as usize
-        || points.len() > MAX_POLES
-        || points.len() <= degree
-        || knots.len() != points.len() + degree + 1
-        || knots.iter().any(|k| !k.is_finite())
-        || knots.windows(2).any(|pair| pair.first() > pair.get(1))
-    {
-        return None;
-    }
-    let start = *knots.get(degree)?;
-    let end = *knots.get(points.len())?;
-    if start >= end || !(end - start).is_finite() {
-        return None;
-    }
-    for boundary in [start, end] {
-        let multiplicity = knots.iter().filter(|k| **k == boundary).count();
-        if multiplicity > degree + 1 {
-            return None;
-        }
-        for _ in multiplicity..=degree {
-            insert_spline_knot(degree, &mut knots, &mut points, boundary)?;
-        }
-    }
-    let first = knots.iter().position(|k| *k == start)?;
-    let last = knots.iter().rposition(|k| *k == end)?;
-    let count = (last + 1).checked_sub(first + degree + 1)?;
-    Some((
-        knots.get(first..=last)?.to_vec(),
-        points.get(first..first + count)?.to_vec(),
-    ))
-}
-
-/// One Boehm insertion: untouched poles on either side, affine blends between.
-fn insert_spline_knot(
-    degree: usize,
-    knots: &mut Vec<f64>,
-    points: &mut Vec<P2>,
-    value: f64,
-) -> Option<()> {
-    let span = knots.iter().rposition(|k| *k <= value)?;
-    let multiplicity = knots.iter().filter(|k| **k == value).count();
-    let left = span.checked_sub(degree)?;
-    let right = span.checked_sub(multiplicity)?;
-    if left > right || right >= points.len() {
-        return None;
-    }
-    let mut inserted = Vec::with_capacity(points.len() + 1);
-    for i in 0..=points.len() {
-        let point = if i <= left {
-            *points.get(i)?
-        } else if i > right {
-            *points.get(i - 1)?
-        } else {
-            let low = *knots.get(i)?;
-            let high = *knots.get(i + degree)?;
-            let width = high - low;
-            if !width.is_finite() || width <= 0.0 {
-                return None;
-            }
-            let alpha = (value - low) / width;
-            if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
-                return None;
-            }
-            let [ax, ay] = *points.get(i - 1)?;
-            let [bx, by] = *points.get(i)?;
-            [
-                (1.0 - alpha) * ax + alpha * bx,
-                (1.0 - alpha) * ay + alpha * by,
-            ]
-        };
-        if point.iter().any(|v| !v.is_finite()) {
-            return None;
-        }
-        inserted.push(point);
-    }
-    knots.insert(span + 1, value);
-    *points = inserted;
-    Some(())
-}
+use dutchman_core::spline::{clamp_periodic, insert_spline_knot};
 
 pub(crate) fn number(value: Option<&Value>) -> Option<f64> {
     let value = value?;
@@ -2550,7 +2498,7 @@ mod tests {
             point["weight"] = json!(2.0);
         }
         assert!(spline(Some(&curve)).is_ok());
-        assert!(clamp_periodic(3, vec![], vec![]).is_none());
+        assert!(clamp_periodic(3, vec![], Vec::<P2>::new()).is_none());
         assert!(clamp_periodic(3, vec![0.0; 11], points.clone()).is_none());
         let mut almost_uniform = nurbs(3, &knots, &points);
         almost_uniform["periodic"] = json!(true);

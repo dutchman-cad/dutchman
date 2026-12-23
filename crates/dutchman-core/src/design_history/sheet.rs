@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 
 use super::json::{kind, payload, text};
 use super::parameters::Binder;
+use super::pick::{states_only, NAME_AND_WITNESS};
 use super::sketch::Sketches;
 use super::Plan;
 
@@ -13,6 +14,8 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    let inherited = governing_sheet(sheet, feature, plan, binder)?;
+    let sheet = &inherited;
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !checked_construction(sheet) {
         return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
@@ -118,6 +121,110 @@ pub(super) fn checked_attachment_options(sheet: &Value) -> Result<Value, String>
     Ok(checked)
 }
 
+// A rule applies only within its own ordered scope. Multiple preceding applications
+// cannot be assigned to a body without an explicit rule reference.
+fn governing_sheet(
+    sheet: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
+    let mut sheet = sheet.clone();
+    let is_flange = sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange");
+    if !matches!(
+        sheet.pointer("/kind/kind").and_then(Value::as_str),
+        Some("wall" | "flange" | "bend" | "attached_bend")
+    ) || sheet
+        .pointer("/kind/value/rule")
+        .is_some_and(|v| !v.is_null())
+    {
+        return Ok(sheet);
+    }
+    let scope = plan
+        .order
+        .scopes
+        .iter()
+        .find(|scope| scope.members.iter().any(|id| id == feature));
+    let mut candidates = Vec::new();
+    if let Some(scope) = scope {
+        for id in scope.members.iter().take_while(|id| id.as_str() != feature) {
+            let Some(record) = plan.features.get(id) else {
+                continue;
+            };
+            if super::suppressed(record)? == Some(true) {
+                continue;
+            }
+            let Some(operation) = record.pointer("/definition/operation") else {
+                continue;
+            };
+            if kind(operation) == Some("sheet_metal")
+                && payload(operation)
+                    .pointer("/kind/kind")
+                    .and_then(Value::as_str)
+                    == Some("apply_rule")
+            {
+                candidates.push(payload(operation));
+            }
+        }
+    }
+    if candidates.len() > 1 {
+        return Err(
+            "its governing sheet-metal rule is ambiguous; state one rule for this body".into(),
+        );
+    }
+    if let Some(candidate) = candidates.first() {
+        let operands = applied_rule(candidate, plan, binder)?;
+        if let Some(data) = sheet
+            .pointer_mut("/kind/value")
+            .and_then(Value::as_object_mut)
+        {
+            if is_flange {
+                data.entry("bend")
+                    .or_insert_with(|| json!({"radius_side":"inside"}));
+            }
+            data.insert(
+                "rule".into(),
+                json!({
+                    "thickness": {"kind":"literal","value":operands.get("thickness")},
+                    "bend_radius": {"kind":"literal","value":operands.get("bend_radius")},
+                    "k_factor": {"kind":"literal","value":operands.get("neutral_factor")}
+                }),
+            );
+            if matches!(data.get("inside_radius"), None | Some(Value::Null))
+                && data.contains_key("plate")
+            {
+                data.insert(
+                    "inside_radius".into(),
+                    json!({"kind":"literal","value":operands.get("bend_radius")}),
+                );
+            }
+        }
+    }
+    Ok(sheet)
+}
+
+fn applied_rule(sheet: &Value, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
+    let data = sheet
+        .pointer("/kind/value")
+        .ok_or("its sheet-metal rule operands are missing")?;
+    super::ops::refuse_stated(
+        data,
+        &["rule"],
+        &[("bodies", "sheet-metal rule body selection")],
+    )?;
+    if data.get("rule").is_none_or(Value::is_null) {
+        return Err("its sheet-metal rule is missing".into());
+    }
+    let mut operands = json!({});
+    rule(data, &mut operands, plan, binder)?;
+    for name in ["thickness", "bend_radius", "neutral_factor"] {
+        if operands.get(name).is_none() {
+            return Err(format!("its sheet-metal rule {name} is missing"));
+        }
+    }
+    Ok(operands)
+}
+
 // Only constructions whose rebuilt geometry can be checked may defer option maps.
 fn checked_construction(sheet: &Value) -> bool {
     matches!(
@@ -137,7 +244,7 @@ fn unread_options(sheet: &Value, plan: &Plan) -> bool {
         || sheet.pointer("/kind/value/rule").is_some_and(|rule| {
             nonempty(rule)
                 || rule.as_str().is_some_and(|id| {
-                    super::json::rows(&plan.design, "sheet_metal_rules")
+                    super::json::rows(plan.design, "sheet_metal_rules")
                         .any(|rule| text(rule, "id") == Some(id) && nonempty(rule))
                 })
         })
@@ -154,7 +261,7 @@ fn unread_source_settings(sheet: &Value, plan: &Plan) -> usize {
     };
     let rule_count = sheet.pointer("/kind/value/rule").map_or(0, |rule| {
         if let Some(id) = rule.as_str() {
-            super::json::rows(&plan.design, "sheet_metal_rules")
+            super::json::rows(plan.design, "sheet_metal_rules")
                 .find(|rule| text(rule, "id") == Some(id))
                 .map_or(0, count)
         } else {
@@ -289,6 +396,10 @@ fn operation(
     let operation = sheet.get("kind").ok_or("a sheet-metal kind is missing")?;
     let data = payload(operation);
     match kind(operation) {
+        Some("apply_rule") => {
+            let operands = applied_rule(sheet, plan, binder)?;
+            Ok(json!({"kind":"sheet_metal_rule", "value":operands}))
+        }
         Some("hem") => {
             let reason = if data.get("side").is_none() {
                 "a hem with unresolved fold direction is not supported yet"
@@ -307,9 +418,12 @@ fn operation(
             super::ops::refuse_stated(data, &["profile", "thickness", "side", "rule"], &[])?;
             let mut rule_operands = json!({});
             rule(data, &mut rule_operands, plan, binder)?;
-            super::ops::profile(data.get("profile"), feature, plan, sketches)?;
-            let (profile, _) =
-                super::ops::swept_profile(data.get("profile"), feature, plan, sketches)?;
+            let profile = profile(
+                data.get("profile").ok_or("its profile is missing")?,
+                feature,
+                plan,
+                sketches,
+            )?;
             let mut row = json!({"profile":profile});
             if let Some(v) = data.get("thickness") {
                 if let Some(fields) = row.as_object_mut() {
@@ -378,9 +492,29 @@ fn operation(
             let mut entities = Vec::new();
             for pick in picks {
                 let target = pick.get("target").ok_or("its contour target is missing")?;
-                if kind(target) != Some("sketch_entity")
-                    || pick.as_object().is_none_or(|v| v.len() != 1)
+                if kind(target) == Some("sketch")
+                    && picks.len() == 1
+                    && pick.as_object().is_some_and(|v| v.len() == 1)
                 {
+                    let owner = payload(target)
+                        .as_str()
+                        .ok_or("its contour sketch identity is missing")?;
+                    let (_, curves, _) = sketches.build(owner)?;
+                    for curve in curves {
+                        if curve.get("construction").and_then(Value::as_bool) == Some(true) {
+                            continue;
+                        }
+                        let id = curve
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .ok_or("its contour curve identity is missing")?
+                            .to_owned();
+                        entities.push(id);
+                    }
+                    sketch = Some(owner);
+                    continue;
+                }
+                if kind(target) != Some("sketch_entity") || !states_only(pick, NAME_AND_WITNESS) {
                     return Err("its contour profile is not an ordered sketch-entity chain".into());
                 }
                 let id = payload(target)
@@ -393,9 +527,12 @@ fn operation(
                     return Err("its contour entities belong to different sketches".into());
                 }
                 sketch = Some(owner);
-                entities.push(id);
+                entities.push(id.to_owned());
             }
             let sketch = sketch.ok_or("its contour sketch is missing")?;
+            if !super::sketch::unsolved_entities(sketches, sketch).is_empty() {
+                return Err("its contour sketch has curves without solved geometry; this is not supported yet".into());
+            }
             let (record, _, _) = sketches.build(sketch)?;
             let direction = record
                 .pointer("/placement/frame/normal")
@@ -431,6 +568,9 @@ fn operation(
             let profile = profile(
                 data.get("profile")
                     .ok_or("its attached-plate profile is missing")?,
+                feature,
+                plan,
+                sketches,
             )?;
             let side = match text(data, "side") {
                 Some("along") => "forward",
@@ -452,6 +592,7 @@ fn operation(
                 data,
                 &[
                     "plate",
+                    "rule",
                     "attachment",
                     "inside_radius",
                     "relief",
@@ -461,6 +602,7 @@ fn operation(
                 ],
                 &[],
             )?;
+            rule(data, &mut json!({}), plan, binder)?;
             let plate =
                 text(data, "plate").ok_or("its attached bend plate reference is missing")?;
             let attachment = attachment(data, feature, plan, binder)?;
@@ -534,28 +676,42 @@ fn attachment(
         .ok_or_else(|| "its attachment edges are missing".into())
 }
 
-fn profile(value: &Value) -> Result<Value, String> {
-    let selection = value;
-    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
-        || selection.get("native").is_some()
-    {
-        return Err("its sheet profile has no complete input selection".into());
-    }
-    let picks = selection
+// Require named, local sketch operands before using the shared region proof.
+fn profile(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Result<Value, String> {
+    let picks = value
         .pointer("/picks/value")
         .and_then(Value::as_array)
-        .ok_or("its sheet profile picks are missing")?;
-    let [pick] = picks.as_slice() else {
-        return Err("its sheet profile is not one whole sketch".into());
-    };
-    let target = pick
-        .get("target")
-        .ok_or("its sheet profile target is missing")?;
-    if kind(target) != Some("sketch") || pick.as_object().is_none_or(|p| p.len() != 1) {
-        return Err("its sheet profile is not one whole sketch".into());
+        .filter(|picks| !picks.is_empty() && picks.len() <= 10_000)
+        .ok_or("its sheet profile needs a bounded set of named sketch picks")?;
+    if picks.iter().any(|pick| {
+        !matches!(
+            pick.pointer("/target/kind").and_then(Value::as_str),
+            Some("sketch" | "sketch_region" | "sketch_loop_region" | "sketch_entity")
+        )
+    }) {
+        let selected = super::sheet_boundary::prove(value, sketches)?;
+        let sketch = selected
+            .pointer("/value/sketch")
+            .and_then(Value::as_str)
+            .ok_or("its sheet boundary sketch is missing")?;
+        super::ops::carrier(sketch, feature, plan, sketches)?;
+        return Ok(selected);
     }
-    Ok(json!({"kind":"sketch", "value":payload(target)}))
+    // `profile` proves membership and availability, including owned stored-state
+    // copies only when they have a preceding history carrier.
+    let (sketch, _) = super::ops::profile(Some(value), feature, plan, sketches)?;
+    if !super::sketch::unsolved_entities(sketches, sketch).is_empty() {
+        return Err(
+            "its sheet sketch has curves without solved geometry; this is not supported yet".into(),
+        );
+    }
+    let (selected, _) = super::ops::swept_profile(Some(value), feature, plan, sketches, false)?;
+    Ok(selected)
 }
 
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
@@ -643,7 +799,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             }
             payload(identity)
         } else {
-            if kind(target) != Some("edge") || pick.as_object().is_none_or(|v| v.len() != 1) {
+            if kind(target) != Some("edge") || !states_only(pick, NAME_AND_WITNESS) {
                 return Err("its flange does not select whole named input edges".into());
             }
             payload(target)

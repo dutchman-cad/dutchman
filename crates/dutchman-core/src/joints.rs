@@ -144,6 +144,17 @@ fn feature_rows(
     // Export reads mixed part and assembly timelines. Only these steps can hold parts
     // together; the history projection reads the others and reports their gaps.
     if export && !matches!(operation_kind, "joint" | "place" | "rigid_group") {
+        // A suppressed joint that can't be read holds nothing, so nothing is missing. Its
+        // stored state is the real one here: a configuration that overrides it never gets
+        // this far.
+        if operation_kind == "unresolved"
+            && feature
+                .pointer("/suppressed/value")
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            return Ok(());
+        }
         out.extend(unread_feature(
             id,
             feature,
@@ -884,12 +895,24 @@ fn connector_impl(
     }
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
+    // The source's own keys for the occurrences below the last one the document holds: the
+    // assembly looks each of them up among the placements.
+    let mut keys = Vec::new();
     for step in path {
         if step.get("configuration").is_some() {
             return Err("joint path configuration is not supported yet".to_owned());
         }
         let occurrence = field(step, "occurrence")?;
         if text(occurrence, "kind")? != "occurrence" {
+            match native_key(occurrence) {
+                Some(key) if export && !ids.is_empty() => {
+                    keys.push(key);
+                    continue;
+                }
+                _ => return Err(format!("{LEFT_OUT}it joins a component of another design")),
+            }
+        }
+        if !keys.is_empty() {
             return Err(format!("{LEFT_OUT}it joins a component of another design"));
         }
         let id = text(occurrence, "value")?;
@@ -906,11 +929,24 @@ fn connector_impl(
     if !export && ids.len() > 1 {
         return Err("nested joint connector frame composition is not supported yet".to_owned());
     }
-    Ok(
-        json!({"frame":matrix,"operand":{"container":{"kind":"occurrence",
+    let mut connector = json!({"frame":matrix,"operand":{"container":{"kind":"occurrence",
         "occurrence":ids.first().ok_or("joint path is empty")?,
-        "occurrence_path":ids.iter().skip(1).collect::<Vec<_>>()},"subelements":[]}}),
-    )
+        "occurrence_path":ids.iter().skip(1).collect::<Vec<_>>()},"subelements":[]}});
+    if !keys.is_empty() {
+        if let Some(operand) = connector.get_mut("operand").and_then(Value::as_object_mut) {
+            operand.insert("native_keys".to_owned(), json!(keys));
+        }
+    }
+    Ok(connector)
+}
+
+/// The key a Fusion path step states for an occurrence the design doesn't hold.
+fn native_key(occurrence: &Value) -> Option<&str> {
+    let name = occurrence.get("value")?;
+    if name.get("codec")?.as_str()? != "f3d" || name.pointer("/value/kind")?.as_str()? != "text" {
+        return None;
+    }
+    name.pointer("/value/value")?.as_str()
 }
 
 #[cfg(test)]

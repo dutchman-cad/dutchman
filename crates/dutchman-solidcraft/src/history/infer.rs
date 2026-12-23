@@ -215,6 +215,23 @@ pub(super) fn map(
         ) else {
             continue;
         };
+        if inferred_profile && candidates.len() == 1 && trial.ctx.profile_exact {
+            let mapped = trial.admit(
+                ctx,
+                history,
+                report,
+                Measure {
+                    against: InferredAgainst::OriginalShape,
+                    deviation: None,
+                },
+                1,
+                1,
+            );
+            report.push_coded(Severity::Degraded, describe(feature),
+                "history/profile-region-inferred",
+                "Dutchman inferred the profile region; its straight boundary matches the stored end cap within tolerance");
+            return Some(Ok(mapped));
+        }
         tried += 1;
         let measure = match check.fit(&trial.prefix, stored.as_deref(), final_state, false) {
             Fit::Matches(measure) => measure,
@@ -272,8 +289,17 @@ pub(super) fn map(
         return None;
     }
     if !spatial {
-        if let Some(found) = measured(feature, ctx, report, history, params, final_state, check) {
+        let measured_result = measured(feature, ctx, report, history, params, final_state, check);
+        let measured_failure = match measured_result {
+            Some(Ok(mapped)) => return Some(Ok(mapped)),
+            Some(Err(why)) => Some(why),
+            None => None,
+        };
+        if let Some(found) = cap_confirmed(feature, ctx, report, history, params) {
             return Some(found);
+        }
+        if let Some(why) = measured_failure {
+            return Some(Err(why));
         }
     }
     if let Some(why) = difference.filter(|why| {
@@ -399,6 +425,7 @@ impl<'a> Trial<'a> {
         mapping_failure: &mut Option<String>,
     ) -> Option<Self> {
         let mut trial = ctx.clone();
+        trial.profile_exact = false;
         let mut notes = Report::default();
         let mut preceding = history.features.clone();
         let mut mapped = match map_feature(candidate, &mut trial, &mut notes, &mut preceding) {
@@ -612,6 +639,66 @@ fn measured(
         ),
     );
     Some(Ok(mapped))
+}
+
+/// Confirm the remaining straight-cap cases only after existing replay admissions.
+fn cap_confirmed(
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+) -> Option<Result<Mapped, String>> {
+    if super::operation_kind(feature) != Some("extrude")
+        || super::operation(feature).get("op").and_then(Value::as_str) != Some("new_body")
+    {
+        return None;
+    }
+    let discovery = Budget::new(1, "profile region discovery");
+    let features = match discover(&discovery, MEASURE_BUDGET, |_| {
+        regions(feature, ctx, history, params, &mut Unmeasured)
+    })? {
+        Ok(features) => features,
+        Err(why) => return Some(Err(why)),
+    };
+    let work = Budget::new(MAX_CANDIDATES, "profile cap confirmation");
+    // Inspect every discovered candidate before admitting a boundary match. A tie
+    // remains a refusal, even when each candidate has the same area.
+    let mut exact = Vec::new();
+    for candidate in &features {
+        if let Err(why) = work.charge() {
+            return Some(Err(why));
+        }
+        if let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut None) {
+            if trial.ctx.profile_exact {
+                exact.push(trial);
+            }
+        }
+    }
+    if exact.len() > 1 {
+        return Some(Err(
+            "its inferred profile is ambiguous: several candidate regions match the stored end cap"
+                .to_owned(),
+        ));
+    }
+    if let Some(trial) = exact.pop() {
+        let mapped = trial.admit(
+            ctx,
+            history,
+            report,
+            Measure {
+                against: InferredAgainst::OriginalShape,
+                deviation: None,
+            },
+            features.len(),
+            1,
+        );
+        report.push_coded(Severity::Degraded, describe(feature),
+            "history/profile-region-inferred",
+            "Dutchman inferred the profile region; its straight boundary matches the stored end cap within tolerance");
+        return Some(Ok(mapped));
+    }
+    None
 }
 
 /// Discovery costs one proof step; host speed cannot discard a completed answer.
@@ -841,7 +928,22 @@ fn body_scope(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
     {
         return None;
     }
-    let outputs = feature.get("outputs")?.as_array()?;
+    let mut outputs = feature.get("outputs")?.as_array()?.clone();
+    // A checkpoint can expose a newly added body while the name table also
+    // identifies modified existing bodies. Neither is the complete target set
+    // alone; only a complete source comparison can admit their union.
+    if ctx.target_version >= crate::SolidCraftVersion::V0_60_0 {
+        if let Some(named) = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.states().map(|states| states.named_outputs(id)))
+        {
+            outputs.extend(named.into_iter().map(Value::String));
+            outputs.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            outputs.dedup();
+        }
+    }
+
     if outputs.is_empty() {
         return None;
     }

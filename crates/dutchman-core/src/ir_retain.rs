@@ -7,6 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use cadmpeg_ir::document::{Design, Model, Topology};
 use cadmpeg_ir::schema::ArenaRecord;
 
+#[cfg(test)]
+#[path = "ir_retain/profile_tests.rs"]
+mod profile_tests;
+
 fn pick<T: ArenaRecord + Clone>(rows: &[T], keep: &dyn Fn(&str) -> bool) -> Vec<T> {
     rows.iter()
         .filter(|row| keep(row.record_identity()))
@@ -171,11 +175,13 @@ macro_rules! design_arenas {
         pub(crate) const DESIGN_ARENAS: &[&str] = &[$(concat!("design.", stringify!($field))),*];
         /// The design records of `source` whose identity `keep` accepts, and the names of the
         /// entities `keep` accepts. A design record shares the identity of the `model` record it
-        /// restates, so a slice that keeps a model row keeps its design record. Naming every
-        /// arena here keeps the selection explicit.
+        /// restates, so a slice that keeps a model row keeps its design record. Evaluation
+        /// caches instead follow their scope and position references. Naming every arena here
+        /// keeps the selection explicit.
         pub(crate) fn design(source: &Design, keep: &dyn Fn(&str) -> bool) -> Design {
             let mut selected = Design::default();
             $(selected.$field = pick(&source.$field, keep);)*
+            selected.evaluations = evaluation_scope_closure(source, &selected, keep);
             selected.names = source.names
                     .entries()
                     .iter()
@@ -207,6 +213,39 @@ design_arenas!(
     publications,
     evaluations,
 );
+
+/// Cache identities differ from the model identities a component slice keeps.
+/// Retain complete scope cohorts so evaluation bases and historical body versions survive.
+fn evaluation_scope_closure(
+    source: &Design,
+    selected: &Design,
+    keep: &dyn Fn(&str) -> bool,
+) -> Vec<cadmpeg_ir::design::evaluation::Evaluation> {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let mut scopes: std::collections::BTreeSet<_> = selected
+        .scopes
+        .iter()
+        .map(|scope| scope.definition.as_str())
+        .collect();
+    for evaluation in &source.evaluations {
+        let positioned = match &evaluation.of {
+            Evaluated::State(Position::After(Member::Feature(id))) | Evaluated::Tool(id) => {
+                keep(id.as_str())
+            }
+            Evaluated::State(Position::Start(id))
+            | Evaluated::State(Position::After(Member::Container(id))) => keep(id.as_str()),
+        };
+        if positioned || keep(evaluation.id.as_str()) {
+            scopes.insert(evaluation.scope.as_str());
+        }
+    }
+    source
+        .evaluations
+        .iter()
+        .filter(|evaluation| scopes.contains(evaluation.scope.as_str()))
+        .cloned()
+        .collect()
+}
 
 macro_rules! model_arenas {
     ($($field:ident),* $(,)?) => {

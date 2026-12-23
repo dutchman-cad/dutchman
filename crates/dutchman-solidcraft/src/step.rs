@@ -2,7 +2,11 @@
 
 mod bounds;
 mod split;
+mod surfaces;
 pub(crate) use split::split_sheet_edges;
+#[cfg(test)]
+pub(crate) use surfaces::Item;
+pub(crate) use surfaces::{items, restate_items, MARK};
 
 use cadmpeg_ir::codec::write::target::TargetRequest;
 use cadmpeg_ir::codec::write::EncodeInput;
@@ -1194,6 +1198,7 @@ mod tests {
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
             merge_bodies: false,
             openscad: None,
             assembly: None,
@@ -1232,6 +1237,7 @@ mod tests {
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
             merge_bodies: false,
             openscad: None,
             assembly: None,

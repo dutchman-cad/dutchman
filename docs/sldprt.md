@@ -141,7 +141,7 @@ SolidWorks set:
 | Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
 | Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
-| Sweeps | "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
+| Sweeps | A circular profile stated by its diameter is drawn in a sketch of its own at an end of the open path; "a circular section along a closed path is not mapped yet". Other sweeps stop at "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
 | Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
 | Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
 | Sheet metal | Sheet-Metal, Corner Relief, and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
@@ -417,6 +417,12 @@ input body, when body names do not match the targets, or when the region is too 
 for a measured input body. A region that is too small is rebuilt from the measured
 input boxes with the existing margin and size limits, then checked again. This can
 retain consecutive outside cuts; all other result and replay checks still apply.
+Outside cuts can retain selected whole regions, including their holes, while
+leaving other sketch loops unused. The
+cut selects the enclosing frame with the selected outer loops as holes, plus
+each selected region's hole interior, using `whole_boundaries`. Point selections
+need exactly one region per point with separated, resolved loops; ambiguous,
+touching, or crossed boundaries aren't supported yet.
 
 When one saved copy of an edge is wrong and the other copies agree, we drop the wrong copy
 and keep the exact solid, if the repaired model passes every check and still closes. A
@@ -440,3 +446,5 @@ don't change.
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+Sheet-metal rule applications validate thickness, inside bend radius and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal.

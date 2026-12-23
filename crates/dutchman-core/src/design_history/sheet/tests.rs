@@ -1,10 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::super::tests::{feature_id, sketch_id, square_sketch};
+
 use super::*;
 
 fn sheet(kind: &str, value: Value) -> Value {
     json!({"kind":{"kind":kind,"value":value},"native_options":{},"source_settings":{}})
 }
+
 fn design() -> Value {
     let (sketch, entities) = square_sketch(1, 1);
     json!({"scopes":[{"definition":"part","roots":["root"]}],
@@ -14,6 +16,7 @@ fn design() -> Value {
             {"id":feature_id(2),"definition":{"operation":{"kind":"sheet_metal","value":sheet("flat_pattern",json!({}))}}}],
         "sketches":[sketch],"sketch_entities":entities})
 }
+
 fn run(value: Value) -> Result<(Value, Vec<String>), String> {
     let d = design();
     project(
@@ -24,9 +27,11 @@ fn run(value: Value) -> Result<(Value, Vec<String>), String> {
         &Binder::new(&Value::Null),
     )
 }
+
 fn selection(target: Value) -> Value {
     json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":target}]}})
 }
+
 #[test]
 fn wall_preserves_thickness_side_and_dependency() {
     let (row, dependencies) = run(sheet(
@@ -40,6 +45,7 @@ fn wall_preserves_thickness_side_and_dependency() {
     assert_eq!(row["value"]["side"], "reverse");
     assert_eq!(dependencies, vec![feature_id(1)]);
 }
+
 #[test]
 fn symmetric_wall_reaches_the_writers_named_refusal() {
     let (row, _) = run(sheet(
@@ -52,6 +58,7 @@ fn symmetric_wall_reaches_the_writers_named_refusal() {
     .unwrap();
     assert_eq!(row["value"]["side"], "symmetric");
 }
+
 #[test]
 fn contour_preserves_entity_order_and_travel() {
     let mut profile =
@@ -76,6 +83,7 @@ fn contour_preserves_entity_order_and_travel() {
         json!({"x":0.0,"y":0.0,"z":1.0})
     );
 }
+
 #[test]
 fn flat_pattern_is_the_existing_noop() {
     assert_eq!(
@@ -83,6 +91,7 @@ fn flat_pattern_is_the_existing_noop() {
         "FlatPattern"
     );
 }
+
 #[test]
 fn unsupported_kinds_keep_the_existing_reasons() {
     for kind in ["unfold", "refold", "break_corner", "closed_corner", "hem"] {
@@ -90,6 +99,7 @@ fn unsupported_kinds_keep_the_existing_reasons() {
         assert!(reason.contains(kind));
     }
 }
+
 #[test]
 fn options_rules_and_fixed_flat_patterns_are_not_silently_dropped() {
     let mut value = sheet("flat_pattern", json!({}));
@@ -109,6 +119,7 @@ fn options_rules_and_fixed_flat_patterns_are_not_silently_dropped() {
     .unwrap_err()
     .contains("fixed"));
 }
+
 #[test]
 fn flange_uses_only_its_own_input_edges() {
     let d = design();
@@ -725,5 +736,344 @@ fn repeated_options_and_witnessed_native_picks_reach_the_attached_rows() {
     assert_eq!(
         project_value(&plan, &swapped).unwrap_err(),
         super::super::native_picks::DISAGREEMENT
+    );
+}
+
+#[test]
+fn apply_rule_validates_operands_without_building_geometry() {
+    let operands = json!({"thickness":{"kind":"literal","value":2.0},
+        "bend_radius":{"kind":"literal","value":3.0},
+        "k_factor":{"kind":"literal","value":0.4}});
+    let source = sheet("apply_rule", json!({"rule":operands}));
+    let (row, dependencies) = run(source.clone()).unwrap();
+    assert_eq!(row["kind"], "sheet_metal_rule");
+    assert!(dependencies.is_empty());
+    let mut selected = source.clone();
+    selected["kind"]["value"]["bodies"] = selection(json!({"kind":"body","value":"b"}));
+    assert!(run(selected).unwrap_err().contains("body selection"));
+    let mut incomplete = source;
+    incomplete["kind"]["value"]["rule"]["k_factor"] = Value::Null;
+    assert!(run(incomplete).unwrap_err().contains("neutral_factor"));
+}
+
+#[test]
+fn wall_inherits_only_one_preceding_rule_in_its_scope() {
+    let mut d = design();
+    let application = sheet(
+        "apply_rule",
+        json!({"rule":{
+        "thickness":{"kind":"literal","value":2.0},
+        "bend_radius":{"kind":"literal","value":3.0},
+        "k_factor":{"kind":"literal","value":0.4}}}),
+    );
+    d["features"][0]["definition"]["operation"] = json!({"kind":"sheet_metal","value":application});
+    let value = sheet("wall", json!({}));
+    let plan = Plan::new(&d).unwrap();
+    let resolved = governing_sheet(&value, &feature_id(2), &plan, &Binder::new(&d)).unwrap();
+    let mut operands = json!({});
+    rule(
+        &resolved["kind"]["value"],
+        &mut operands,
+        &plan,
+        &Binder::new(&d),
+    )
+    .unwrap();
+    assert_eq!(
+        operands,
+        json!({"thickness":2.0,"bend_radius":3.0,"neutral_factor":0.4})
+    );
+    // A later application cannot govern an earlier operation.
+    assert_eq!(
+        governing_sheet(&value, &feature_id(1), &plan, &Binder::new(&d)).unwrap(),
+        value
+    );
+}
+
+#[test]
+fn multiple_rule_applications_do_not_choose_a_default() {
+    let mut d = design();
+    let application = sheet(
+        "apply_rule",
+        json!({"rule":{
+        "thickness":{"kind":"literal","value":2.0},
+        "bend_radius":{"kind":"literal","value":3.0},
+        "k_factor":{"kind":"literal","value":0.4}}}),
+    );
+    d["features"][0]["definition"]["operation"] = json!({"kind":"sheet_metal","value":application});
+    let mut second = d["features"][0].clone();
+    second["id"] = json!(feature_id(3));
+    d["features"].as_array_mut().unwrap().push(second);
+    d["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":feature_id(1)},
+        {"kind":"feature","value":feature_id(3)},
+        {"kind":"feature","value":feature_id(2)}]);
+    assert!(governing_sheet(
+        &sheet("wall", json!({})),
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Binder::new(&d)
+    )
+    .unwrap_err()
+    .contains("ambiguous"));
+}
+
+#[test]
+fn wall_keeps_a_proven_region_boundary() {
+    let mut d = design();
+    let region = json!({"outer":(0..4).map(|k| json!({"entity":format!("test:design:sketch-entity#1{k}")})).collect::<Vec<_>>(),"holes":[]});
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch_region","value":{"sketch":sketch_id(1),"region":region}})),"thickness":{"kind":"literal","value":1.0}}),
+    );
+    d["features"][1]["definition"]["operation"]["value"] = operation.clone();
+    let (row, dependencies) = project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["profile"]["kind"], "sketch_profiles");
+    assert_eq!(row["value"]["profile"]["value"]["profiles"], json!([0]));
+    assert_eq!(dependencies, vec![feature_id(1)]);
+}
+
+#[test]
+fn wall_refuses_a_region_with_a_missing_carrier() {
+    let profile = selection(
+        json!({"kind":"sketch_region","value":{"sketch":sketch_id(1),"region":{"outer":[{"entity":"missing"}],"holes":[]}}}),
+    );
+    assert!(run(sheet("wall", json!({"profile":profile}))).is_err());
+}
+
+#[test]
+fn contour_accepts_a_whole_open_sketch() {
+    let mut d = design();
+    d["sketch_entities"].as_array_mut().unwrap().truncate(2);
+    let operation = sheet(
+        "contour_flange",
+        json!({
+        "profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "extent":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":8.0}}},
+        "thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":1.0},"side":{"kind":"left"}}},
+        "bend":{"radius":{"kind":"literal","value":2.0},"radius_side":"inside"}}),
+    );
+    let (row, deps) = project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(
+        row["value"]["construction"]["profile"]["value"]["entities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(deps, vec![feature_id(1)]);
+}
+
+#[test]
+fn a_stored_states_own_sketch_can_feed_a_later_sheet() {
+    let mut d = design();
+    d["features"][0]["definition"]["operation"] = json!({"kind":"stored","value":{}});
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)}))}),
+    );
+    d["features"][1]["definition"]["operation"]["value"] = operation.clone();
+    let plan = Plan::new(&d).unwrap();
+    let (_, deps) = project(
+        &operation,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(deps.len(), 1);
+    assert_ne!(deps[0], feature_id(2));
+}
+
+#[test]
+fn a_projected_curve_needs_its_own_solved_geometry() {
+    let mut d = design();
+    d["sketch_entities"][0]["definition"] = json!({"kind":"defined","value":{"form":{"kind":"projection"},"solved":{"kind":"line","value":{"start":{"u":0.0,"v":0.0},"end":{"u":10.0,"v":0.0}}}}});
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)}))}),
+    );
+    assert!(project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null)
+    )
+    .is_ok());
+}
+
+#[test]
+fn sheet_profile_refuses_a_forward_sketch_carrier() {
+    let mut d = design();
+    d["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)}))}),
+    );
+    assert!(project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .is_err());
+}
+
+#[test]
+fn sheet_profile_refuses_a_projected_curve_without_solved_geometry() {
+    let mut d = design();
+    d["sketch_entities"][0]["definition"] =
+        json!({"kind":"defined","value":{"form":{"kind":"projection"}}});
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)}))}),
+    );
+    assert!(project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .is_err());
+}
+
+#[test]
+fn sheet_geometric_profile_keeps_trimmed_boundary_and_history_dependency() {
+    let d = design();
+    let edges = d["sketch_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entity| entity["definition"]["value"].clone())
+        .collect::<Vec<_>>();
+    let boundary = json!({"kind":"sketch_profile","value":{"sketch":sketch_id(1),"loops":[edges]}});
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"native","value":{
+            "codec":"test","value":{"kind":"text","value":boundary.to_string()}}}))}),
+    );
+    let (row, dependencies) = project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["profile"]["kind"], "sketch_regions");
+    assert_eq!(
+        row["value"]["profile"]["value"]["regions"][0]["kind"],
+        "trimmed"
+    );
+    assert_eq!(dependencies, vec![feature_id(1)]);
+}
+
+/// `selection` with a label and a witness on its first pick, and `field` beside them.
+fn annotated(mut selection: Value, field: Option<&str>) -> Value {
+    let pick = &mut selection["picks"]["value"][0];
+    pick["native"] = json!({"codec":"f3d","value":{"kind":"text","value":"source name"}});
+    pick["witness"] = json!({"point":{"x":1.0,"y":2.0,"z":0.0},"curves":[]});
+    if let Some(field) = field {
+        pick[field] = json!({});
+    }
+    selection
+}
+
+#[test]
+fn labeled_sheet_profiles_keep_their_target_and_qualifiers_still_refuse() {
+    let wall = |profile: Value| {
+        run(sheet(
+            "wall",
+            json!({"profile":profile,"thickness":{"kind":"literal","value":1.25},"side":"against"}),
+        ))
+    };
+    let contour = |profile: Value| {
+        run(sheet(
+            "contour_flange",
+            json!({"profile":profile,
+            "extent":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":12.0}}},
+            "thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":2.0},"side":{"kind":"right"}}},
+            "bend":{"radius":{"kind":"literal","value":3.0},"radius_side":"inside"},"vertex_bends":[]}),
+        ))
+    };
+    let whole = selection(json!({"kind":"sketch","value":sketch_id(1)}));
+    let curve = selection(json!({"kind":"sketch_entity","value":"test:design:sketch-entity#11"}));
+    assert_eq!(
+        wall(annotated(whole.clone(), None)).unwrap(),
+        wall(whole.clone()).unwrap()
+    );
+    assert_eq!(
+        contour(annotated(curve.clone(), None)).unwrap(),
+        contour(curve.clone()).unwrap()
+    );
+    for field in ["context", "domain", "resolved", "resolution", "other"] {
+        assert_eq!(
+            profile(&annotated(whole.clone(), Some(field))).unwrap_err(),
+            "its sheet profile is not one whole sketch",
+            "{field}"
+        );
+        assert_eq!(
+            contour(annotated(curve.clone(), Some(field))).unwrap_err(),
+            "its contour profile is not an ordered sketch-entity chain",
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn labeled_flange_edges_keep_their_identity_and_qualifiers_still_refuse() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["e"]}));
+    let read = |edges: Value| {
+        project(
+            &sheet(
+                "flange",
+                json!({"edges":edges,"bend":{"radius_side":"inside"}}),
+            ),
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+    let edge = selection(json!({"kind":"edge","value":"e"}));
+    assert_eq!(
+        read(annotated(edge.clone(), None)).unwrap(),
+        read(edge.clone()).unwrap()
+    );
+    for field in ["context", "domain", "resolution", "other"] {
+        assert_eq!(
+            read(annotated(edge.clone(), Some(field))).unwrap_err(),
+            "its flange does not select whole named input edges",
+            "{field}"
+        );
+    }
+    // A label cannot stand in for membership in the feature's own input state.
+    let other = selection(json!({"kind":"edge","value":"later"}));
+    assert_eq!(
+        read(annotated(other, None)).unwrap_err(),
+        "its selected flange edge does not belong to its input body"
     );
 }

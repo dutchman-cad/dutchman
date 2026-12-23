@@ -163,6 +163,7 @@ pub(crate) fn map(
         }
     }
 
+    let mut fixed_first = false;
     let mut depth = None;
     let mut to = None;
     match extent.get("kind").and_then(Value::as_str) {
@@ -181,7 +182,8 @@ pub(crate) fn map(
                 return Err("a hole that ends offset from a face is not mapped yet".to_owned());
             }
             // A face with arcs or inner loops is proven by replay, like an entry face.
-            let mut face = entry_face(feature, extent.get("face"), ctx)?;
+            let earlier = earlier_end_face(feature, extent.get("face"), ctx);
+            let mut face = entry_face(feature, earlier.as_ref().or(extent.get("face")), ctx)?;
             if dot(sub(face.point, position), direction) <= 0.0
                 || dot(face.normal, direction).abs() < 1.0 - 1e-9
             {
@@ -212,7 +214,12 @@ pub(crate) fn map(
             return Err("a hole through the next material region is not mapped yet".to_owned())
         }
         Some("to_first") => {
-            return Err("a hole ending at the first encountered face is not mapped yet".to_owned())
+            if points.is_some() || hole.get("type").and_then(Value::as_str) != Some("simple") || pointed {
+                return Err("a hole ending at the first encountered face needs one flat bore with a proven stored cylindrical wall; not supported yet for this hole".to_owned());
+            }
+            depth = Some(stored_first_depth(ctx.geometry, position, direction, diameter / 2.0)
+                .ok_or("a hole ending at the first encountered face needs a unique stored cylindrical wall on its axis and radius starting at the entry face; not supported yet without that proof")?);
+            fixed_first = true;
         }
         Some("to_last") => {
             return Err("a hole ending at the last encountered face is not mapped yet".to_owned())
@@ -228,23 +235,35 @@ pub(crate) fn map(
         }
         Some(other) => return Err(format!("a hole that ends {other} is not mapped yet")),
     }
-    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
-        && depth.is_some()
-        && hole.get("type").and_then(Value::as_str) == Some("simple")
-        && ctx.target_version < crate::SolidCraftVersion::V0_60_0
+    // A selected entry face already proves where the hole starts; a datum does not.
+    let from_datum = definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
+        && definition.get("face").is_none_or(Value::is_null);
+    let wall = depth;
+    if from_datum
+        && matches!(
+            hole.get("type").and_then(Value::as_str),
+            Some("counterbore" | "countersink")
+        )
     {
-        return Err("a blind hole starting on a datum needs SolidCraft 0.60 or newer to preserve its end position".to_owned());
-    }
-    // SolidCraft projects sketch-point holes onto the body's entry face. An
-    // absolute end point preserves a datum-referenced flat blind depth across
-    // the air gap between that datum and the material.
-    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
-        && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version)
-        && hole.get("type").and_then(Value::as_str) == Some("simple")
-    {
-        if let Some(length) = depth.take() {
-            to = Some(add(position, direction, length));
+        // SolidCraft cuts the recess from the face the hole enters, and an end point does
+        // not move it. Replay has to find that face on the datum.
+        if definition.get("infer_target_face").and_then(Value::as_bool) != Some(true) {
+            let placements = definition
+                .get("placements")
+                .and_then(Value::as_array)
+                .ok_or("its position is not given")?;
+            ctx.blends
+                .push(super::face_profile::datum_hole_entry(placements)?);
         }
+    } else if let Some(length) = depth.filter(|_| from_datum) {
+        if !crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version) {
+            return Err("a blind hole starting on a datum needs SolidCraft 0.60 or newer to preserve its end position".to_owned());
+        }
+        // SolidCraft measures a depth from the body's entry face. An absolute end point
+        // keeps the bore's end, or its shoulder when it has a drill point, across the gap
+        // between the datum and the material.
+        to = Some(add(position, direction, length));
+        depth = None;
     }
     if definition.get("taper_angle").is_some_and(|t| !t.is_null()) {
         return Err("a tapered hole is not mapped yet".to_owned());
@@ -275,7 +294,7 @@ pub(crate) fn map(
             fields.insert("targets".to_owned(), json!(targets));
         }
     }
-    let thread_note = tapped.fields(form, depth, ctx, &mut out);
+    let thread_note = tapped.fields(form, wall, depth.is_none(), ctx, &mut out);
     if let Some(fields) = out.as_object_mut() {
         if let Some(points) = points {
             fields.insert("points".to_owned(), points);
@@ -283,6 +302,14 @@ pub(crate) fn map(
         if let Some(to) = to {
             fields.insert("to".to_owned(), json!(to));
         }
+    }
+    if fixed_first {
+        let mut note = "The hole uses the depth proven by its stored cylindrical wall; the link to the terminating face is not kept".to_owned();
+        if shape_changes_after(feature, ctx) {
+            // The stored wall is the finished one.
+            note.push_str(". This assumes that no later feature shortened that wall: if one did, the hole was deeper in the source");
+        }
+        report.push(Severity::Info, describe(feature), note);
     }
     if through_all && out.pointer("/points/flip").and_then(Value::as_bool) == Some(true) {
         report.push(
@@ -540,11 +567,13 @@ fn cosmetic_thread(specification: Option<&Value>, bore: f64) -> Result<Tapped, S
 
 impl Tapped {
     /// Writes the thread fields the target stores into `out` and returns the note on what of
-    /// the thread does not survive. `depth` is a blind hole's depth to the shoulder.
+    /// the thread does not survive. `depth` is a blind hole's depth to the shoulder, and
+    /// `gap` says that it may start above the material, where SolidCraft's thread starts.
     fn fields(
         self,
         form: &Value,
         depth: Option<f64>,
+        gap: bool,
         ctx: &Context,
         out: &mut Value,
     ) -> Option<String> {
@@ -584,7 +613,7 @@ impl Tapped {
                 );
                 match depth.filter(|_| plain) {
                     Some(wall) if length >= wall - 1e-9 => {}
-                    Some(_) if threads => {
+                    Some(_) if threads && !gap => {
                         fields.insert("thread_depth".to_owned(), json!(format!("{length} mm")));
                     }
                     _ => lost.push(format!("its {length} mm thread length")),
@@ -845,7 +874,11 @@ fn spatial_placements(
     let mut entries = Vec::new();
     let mut single = definition.clone();
     for item in placements {
-        if item.get("kind").and_then(Value::as_str) != Some("directed") {
+        // An axis takes its side from the entry face, as a single one does.
+        if !matches!(
+            item.get("kind").and_then(Value::as_str),
+            Some("directed" | "axis")
+        ) {
             return Err("multiple spatial hole placements are not mapped yet".to_owned());
         }
         *single
@@ -1577,6 +1610,32 @@ fn entry_face(
     earlier_face(feature, selection, ctx)
 }
 
+/// The end face of a hole as a face of the hole's own input state, when a later feature left
+/// no such face in the finished part. `None` keeps the selection as it is.
+fn earlier_end_face(feature: &Value, selection: Option<&Value>, ctx: &Context) -> Option<Value> {
+    let selection =
+        selection.filter(|s| s.get("kind").and_then(Value::as_str) == Some("resolved"))?;
+    let [id] = selection.pointer("/value/faces")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if ctx.row("faces", id.as_str()?).is_some() {
+        return None;
+    }
+    let feature = feature.get("id")?;
+    let mut states = ctx
+        .arena("feature_input_topologies")
+        .iter()
+        .filter(|state| state.get("input_of") == Some(feature));
+    let state = states.next()?;
+    if states.next().is_some() || !state.get("faces")?.as_array()?.contains(id) {
+        return None;
+    }
+    Some(
+        json!({"kind": "historical", "value": {"state": state.get("id")?, "faces": [id],
+        "native": "design input faces"}}),
+    )
+}
+
 /// The face a hole starts on: its entry face, or, when its input topology states the face's
 /// plane but carries no boundary for it (a split face), that oriented plane. The hole's own
 /// placement must still lie on the plane and drill into the material, and replay verifies the
@@ -2180,6 +2239,123 @@ fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<Plana
     Some(face)
 }
 
+/// Whether an active feature after `feature` can change the body.
+fn shape_changes_after(feature: &Value, ctx: &Context) -> bool {
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let Some(at) = ordinal(feature) else {
+        return true;
+    };
+    ctx.arena("features").iter().any(|row| {
+        ordinal(row).is_some_and(|n| n > at)
+            && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && !super::operation_kind(row).is_some_and(|kind| {
+                matches!(kind, "sketch" | "spatial_sketch") || kind.starts_with("datum")
+            })
+    })
+}
+
+/// A finished cylindrical bore proves a fixed distance, never a face association.
+/// Accept only two whole circular rims: partial and intersected walls need more proof.
+fn stored_first_depth(geometry: &Value, entry: V3, direction: V3, radius: f64) -> Option<f64> {
+    let rows = |arena: &str| {
+        geometry
+            .get(arena)?
+            .as_array()
+            .filter(|rows| rows.len() <= 10_000)
+    };
+    // By arena and id. `None` for an id two rows share.
+    let mut index: std::collections::HashMap<(&str, &str), Option<&Value>> = Default::default();
+    for arena in [
+        "regions", "shells", "surfaces", "loops", "coedges", "edges", "curves",
+    ] {
+        for row in rows(arena)? {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                index
+                    .entry((arena, id))
+                    .and_modify(|found| *found = None)
+                    .or_insert(Some(row));
+            }
+        }
+    }
+    let row =
+        |arena: &'static str, id: &Value| -> Option<&Value> { *index.get(&(arena, id.as_str()?))? };
+    let bodies = rows("bodies")?;
+    let [body] = bodies.as_slice() else {
+        return None;
+    };
+    let body_id = body.get("id")?.as_str()?;
+    if body.get("kind")?.as_str()? != "solid" {
+        return None;
+    }
+    let mut depths = Vec::new();
+    for face in rows("faces")? {
+        let candidate = || -> Option<f64> {
+            let shell = row("shells", face.get("shell")?)?;
+            let region = row("regions", shell.get("region")?)?;
+            if region.get("body")?.as_str()? != body_id
+                || face.get("sense")?.as_str()? != "reversed"
+            {
+                return None;
+            }
+            let surface = row("surfaces", face.get("surface")?)?.pointer("/geometry/value")?;
+            let axis = unit(v3(surface.get("axis"))?)?;
+            let origin = v3(surface.get("origin"))?;
+            let near = crate::tolerances::FACE_POSITION_MM;
+            if surface.get("kind")?.as_str()? != "cylinder"
+                || (number(surface.get("radius"))? - radius).abs() > near
+                || dot(axis, direction).abs() < 1.0 - 1e-9
+                || dot(
+                    cross(sub(entry, origin), axis),
+                    cross(sub(entry, origin), axis),
+                ) > near * near
+            {
+                return None;
+            }
+            let loops = face.pointer("/loops/loops")?.as_array()?;
+            if loops.len() != 2 {
+                return None;
+            }
+            let mut heights = Vec::new();
+            for lp in loops {
+                let lp = row("loops", lp)?;
+                let coedges = lp.pointer("/boundary/coedges")?.as_array()?;
+                let [coedge] = coedges.as_slice() else {
+                    return None;
+                };
+                let edge = row("edges", row("coedges", coedge)?.get("edge")?)?;
+                let curve =
+                    row("curves", edge.pointer("/carrier/curve")?)?.pointer("/geometry/value")?;
+                let range = edge.pointer("/carrier/param_range")?.as_array()?;
+                let span = number(range.get(1))? - number(range.first())?;
+                let center = v3(curve.get("center"))?;
+                let normal = unit(v3(curve.get("axis"))?)?;
+                if curve.get("kind")?.as_str()? != "circle"
+                    || (span.abs() - std::f64::consts::TAU).abs() > 1e-9
+                    || (number(curve.get("radius"))? - radius).abs() > near
+                    || dot(normal, direction).abs() < 1.0 - 1e-9
+                    || dot(sub(center, entry), sub(center, entry))
+                        - dot(sub(center, entry), direction).powi(2)
+                        > near * near
+                {
+                    return None;
+                }
+                heights.push(dot(sub(center, entry), direction));
+            }
+            heights.sort_by(f64::total_cmp);
+            let low = *heights.first()?;
+            let high = *heights.get(1)?;
+            (low.abs() <= near && high > near).then_some(high)
+        };
+        if let Some(depth) = candidate() {
+            depths.push(depth);
+        }
+    }
+    let [depth] = depths.as_slice() else {
+        return None;
+    };
+    Some(*depth)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -2557,6 +2733,76 @@ mod tests {
                 }
             );
         }
+    }
+
+    fn on_datum(extra: Value, target: &str) -> (Result<Value, String>, usize) {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = target.parse().unwrap();
+        ctx.planes.insert(
+            "plane".to_owned(),
+            super::super::datum::Frame {
+                origin: [0.0, 0.0, 13.0],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        let mut definition = hole(json!({
+            "start": {"kind": "datum", "feature": "plane", "part": null},
+            "placements": [{"kind": "directed", "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": -1.0}}],
+            "extent": {"kind": "blind", "length": 6.0},
+        }));
+        for (key, value) in extra.as_object().unwrap() {
+            definition[key] = value.clone();
+        }
+        let mapped = map(
+            &json!({"name": "Hole"}),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        );
+        (mapped, ctx.blends.len())
+    }
+
+    #[test]
+    fn a_pointed_hole_from_a_datum_ends_at_its_shoulder() {
+        let angle = std::f64::consts::FRAC_PI_2;
+        for (to_tip, end) in [(false, 7.0), (true, 9.5)] {
+            let bottom = json!({"bottom": {"kind": "angled", "included_angle": angle,
+                "depth_to_tip": to_tip}});
+            let (mapped, _) = on_datum(bottom.clone(), "0.60.0");
+            let mapped = mapped.unwrap();
+            assert_eq!(mapped["hole"]["type"], "drilled");
+            assert!(mapped.get("depth").is_none(), "{mapped}");
+            let z = mapped["to"][2].as_f64().unwrap();
+            assert!((z - end).abs() < 1e-9, "{mapped}");
+            assert!(on_datum(bottom, "0.59.0")
+                .0
+                .unwrap_err()
+                .contains("preserve its end position"));
+        }
+    }
+
+    #[test]
+    fn a_stepped_hole_from_a_datum_waits_for_proof_of_its_entry_face() {
+        for kind in [
+            json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0}),
+            json!({"kind": "countersink", "diameter": 8.0, "angle": std::f64::consts::FRAC_PI_2}),
+        ] {
+            let shape = json!({"construction": {"kind": "form", "value": {"kind": kind}},
+                "diameter": 5.0});
+            for extent in [
+                json!({"kind": "blind", "length": 6.0}),
+                json!({"kind": "through_all"}),
+            ] {
+                let (mapped, proofs) =
+                    on_datum(json!({"shape": shape, "extent": extent}), "0.60.0");
+                assert!(mapped.unwrap().get("to").is_none());
+                assert_eq!(proofs, 1);
+            }
+        }
+        assert_eq!(on_datum(json!({}), "0.60.0").1, 0);
     }
 
     #[test]
@@ -3037,5 +3283,87 @@ mod tests {
     fn other_holes_say_why_they_are_not_mapped() {
         let to_face = hole(json!({"extent": {"kind": "to_face"}}));
         assert_eq!(mapped(&to_face).unwrap_err(), "its face is not resolved");
+    }
+}
+
+#[cfg(test)]
+mod stored_first_tests {
+    use super::*;
+
+    fn geometry() -> Value {
+        let vector = |z| json!({"x":0.0,"y":0.0,"z":z});
+        json!({
+            "bodies":[{"id":"body","kind":"solid"}],
+            "regions":[{"id":"region","body":"body"}],
+            "shells":[{"id":"shell","region":"region"}],
+            "faces":[{"id":"wall","shell":"shell","sense":"reversed","surface":"surface","loops":{"loops":["near","far"]}}],
+            "surfaces":[{"id":"surface","geometry":{"value":{"kind":"cylinder","radius":2.0,"origin":vector(0.0),"axis":vector(1.0)}}}],
+            "loops":[{"id":"near","boundary":{"coedges":["cn"]}},{"id":"far","boundary":{"coedges":["cf"]}}],
+            "coedges":[{"id":"cn","edge":"en"},{"id":"cf","edge":"ef"}],
+            "edges":[{"id":"en","carrier":{"curve":"rn","param_range":[0.0,std::f64::consts::TAU]}},
+                {"id":"ef","carrier":{"curve":"rf","param_range":[0.0,std::f64::consts::TAU]}}],
+            "curves":[{"id":"rn","geometry":{"value":{"kind":"circle","radius":2.0,"center":vector(0.0),"axis":vector(1.0)}}},
+                {"id":"rf","geometry":{"value":{"kind":"circle","radius":2.0,"center":vector(7.0),"axis":vector(1.0)}}}]
+        })
+    }
+
+    #[test]
+    fn mapped_first_face_hole_reports_the_fixed_link() {
+        let geometry = geometry();
+        let mut ctx = Context::testing(&geometry);
+        let mut report = Report::default();
+        let definition = json!({
+            "placements":[{"kind":"directed","position":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}}],
+            "shape":{"diameter":4.0,"construction":{"kind":"form","value":{"kind":{"kind":"simple"}}}},
+            "extent":{"kind":"to_first"}
+        });
+        let out = map(&json!({"name":"Bore"}), &definition, &mut ctx, &mut report).unwrap();
+        assert_eq!(out["depth"], "7 mm");
+        assert!(report.losses().iter().any(|loss| loss
+            .detail
+            .contains("link to the terminating face is not kept")));
+    }
+
+    #[test]
+    fn proves_depth_from_two_complete_rims_on_the_bore_axis() {
+        assert_eq!(
+            stored_first_depth(&geometry(), [0.0; 3], [0.0, 0.0, 1.0], 2.0),
+            Some(7.0)
+        );
+    }
+
+    #[test]
+    fn the_depth_note_names_its_assumption_only_when_later_steps_can_change_the_wall() {
+        let later = |kind: &str| json!({"id":"later","ordinal":2,"definition":{"kind":"operation","value":{"kind":kind,"value":{}}}});
+        for (kind, assumed) in [("extrude", true), ("sketch", false), ("datum_plane", false)] {
+            let mut model = geometry();
+            model["features"] = json!([later(kind)]);
+            let mut ctx = Context::testing(&model);
+            let mut report = Report::default();
+            let definition = json!({
+                "placements":[{"kind":"directed","position":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}}],
+                "shape":{"diameter":4.0,"construction":{"kind":"form","value":{"kind":{"kind":"simple"}}}},
+                "extent":{"kind":"to_first"}
+            });
+            let feature = json!({"name":"Bore","ordinal":1});
+            map(&feature, &definition, &mut ctx, &mut report).unwrap();
+            let noted = report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("no later feature shortened that wall"));
+            assert_eq!(noted, assumed, "{kind}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_wall_starting_beyond_the_entry_or_with_another_radius() {
+        assert_eq!(
+            stored_first_depth(&geometry(), [0.0, 0.0, -1.0], [0.0, 0.0, 1.0], 2.0),
+            None
+        );
+        assert_eq!(
+            stored_first_depth(&geometry(), [0.0; 3], [0.0, 0.0, 1.0], 3.0),
+            None
+        );
     }
 }

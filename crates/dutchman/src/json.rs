@@ -978,6 +978,14 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                     "solids": part.solids,
                     "open_solids": part.open_solids,
                     "solids_without_volume": part.no_volume,
+                    "preview_size_mm": part.preview_size.map(|size| size.preview.mm()),
+                    "written_size_mm": part.preview_size.map(|size| size.written.mm()),
+                    "preview_area_mm2": part.preview_area.map(|area| area.preview.mm2()),
+                    "written_area_mm2": part.preview_area.map(|area| area.written.mm2()),
+                    "stated_area_mm2": part
+                        .preview_area
+                        .and_then(|area| area.stated)
+                        .map(|area| area.mm2()),
                     "bodies": part.bodies,
                     "bodies_missing": part.bodies_missing,
                     "checked": !part.unchecked,
@@ -2188,6 +2196,15 @@ mod tests {
             edges_unread: 1,
             open_solids: 1,
             no_volume: 1,
+            preview_size: Some(dutchman_core::PreviewSize {
+                preview: dutchman_core::Size::from_mm([1.0, 2.0, 4.0]),
+                written: dutchman_core::Size::from_mm([1.0, 2.0, 3.0]),
+            }),
+            preview_area: Some(dutchman_core::PreviewArea {
+                preview: dutchman_core::Area::from_mm2(28.0),
+                written: dutchman_core::Area::from_mm2(22.0),
+                stated: Some(dutchman_core::Area::from_mm2(28.0)),
+            }),
             solids: 2,
             bodies_missing: 1,
             bodies: 3,
@@ -3248,6 +3265,7 @@ mod compact_loss_tests {
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
             merge_bodies: false,
             openscad: None,
             assembly: None,

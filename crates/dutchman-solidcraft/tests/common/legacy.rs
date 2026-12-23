@@ -1594,6 +1594,8 @@ fn extrude(value: &Value) -> Option<Value> {
         }
         if value["inner_wire_taper"] == "same_as_outer" {
             draft["holes"] = json!({"kind":"with_outer"});
+        } else if value["inner_wire_taper"] == "unstated" {
+            draft.as_object_mut()?.remove("holes");
         }
         operation["value"]["draft"] = draft;
     }
