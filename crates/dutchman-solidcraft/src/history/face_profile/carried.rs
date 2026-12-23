@@ -150,8 +150,8 @@ fn push(
 }
 
 fn read(selection: &Value, ctx: &Context) -> Result<Vec<CarriedFace>, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("a face the source states only by its plane needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".to_owned());
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("a face the source states only by its plane needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable".to_owned());
     }
     selection
         .pointer("/value/faces")

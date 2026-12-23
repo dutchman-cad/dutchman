@@ -1305,6 +1305,7 @@ fn loft_sections_with_matching_round_holes_keep_inner_boundaries() {
         ("matching", "0.69.0"),
         ("mismatch", "0.69.0"),
         ("point", "0.69.0"),
+        ("matching", "0.68.0"),
         ("matching", "0.18.2"),
     ] {
         let mut wire = loft_wire_with_history(10.0, |definition| {
@@ -1340,7 +1341,7 @@ fn loft_sections_with_matching_round_holes_keep_inner_boundaries() {
                 .verification(Verification::Off)
                 .target_version(Some(target.parse().unwrap())),
         );
-        if target == "0.18.2" {
+        if target != "0.69.0" {
             assert!(
                 history_line(&report).contains("need SolidCraft"),
                 "{}",
@@ -1817,11 +1818,30 @@ fn an_inventor_loft_to_a_circle_takes_a_spline_only_when_the_circle_replay_diffe
     let volume = height / 3.0 * (side * side + mixed + std::f64::consts::PI * radius * radius);
     let model = square_to_circle_loft();
     let missing = PathBuf::from("/missing/solidcraft-cli");
+    // Before 0.69 a differing circle is not retried as a spline.
+    let older = SolidCraftWriter::new()
+        .verification(Verification::With(missing.clone()))
+        .replay(Verification::With(missing.clone()))
+        .target_version(Some("0.68.0".parse().unwrap()))
+        .evaluator(std::sync::Arc::new(PairingEvaluator {
+            volume,
+            circle_differs: true,
+            spline_differs: false,
+        }));
+    let (bytes, _) = written_with(&model, &older);
+    let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["sketch"]["curves"][0]["type"] == "spline"));
     for (circle_differs, spline_differs) in [(false, false), (true, false), (true, true)] {
         let writer = SolidCraftWriter::new()
             .verification(Verification::With(missing.clone()))
             .replay(Verification::With(missing.clone()))
-            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0))
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0))
             .evaluator(std::sync::Arc::new(PairingEvaluator {
                 volume,
                 circle_differs,
@@ -1861,7 +1881,7 @@ fn an_inventor_loft_to_a_circle_takes_a_spline_only_when_the_circle_replay_diffe
             // SolidCraft itself builds Inventor's volume from the spline section.
             let measured = solidcraft().filter(|cli| {
                 dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
-                    >= dutchman_solidcraft::SolidCraftVersion::V0_60_0
+                    >= dutchman_solidcraft::SolidCraftVersion::V0_69_0
             });
             if let Some(cli) = measured {
                 let built = volumes(&cli, &bytes);
@@ -2552,7 +2572,8 @@ fn a_ruled_loft_through_three_sections_is_a_loft_per_pair_and_mirrors_whole() {
         &json!({"seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}],
             "pattern": {"kind": "mirror", "plane_origin": {"x": 10.0, "y": 0.0, "z": 0.0},
                 "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}),
-    );
+    )
+    .into();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -2638,7 +2659,7 @@ fn unstated_loops(circles: &[(f64, f64, f64)], revolve: bool) -> Model {
     // No body of this step to measure the profile's area against.
     wire["model"]["features"][1]["outputs"] = json!([]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     }
 }
@@ -2724,7 +2745,7 @@ fn a_hole_the_stated_loops_leave_out_is_still_a_hole() {
     // The square and one of the two circles.
     wire["model"]["sketches"][0]["profiles"] = json!([[id(1), id(2), id(3), id(4)], [id(11)]]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let (document, _) = convert(
@@ -2745,7 +2766,7 @@ fn a_base_flange_keeps_the_hole_its_sketch_does_not_state() {
         .push(circle(11, [5.0, 5.0], 2.0));
     wire["model"]["sketches"][0]["profiles"] = json!([]);
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..base
     };
     let (document, _) = convert(
@@ -4689,12 +4710,12 @@ fn unequal_two_sided_revolves_turn_each_side_as_the_source_does() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][1]["definition"]["value"]["value"]["construction"]["value"]
             ["axis"]["direction"] = json!({"x": 0.0, "y": 0.0, "z": axis});
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new()
                 .verification(Verification::Off)
-                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
+                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0)),
         );
         assert!(
             history_line(&report).starts_with("2 of 2 features rebuilt"),
@@ -4719,7 +4740,7 @@ fn unequal_two_sided_revolves_turn_each_side_as_the_source_does() {
                 .target_version(Some("0.44.0".parse().unwrap())),
         );
         assert!(
-            history_line(&older).contains("before SolidCraft 0.60.0"),
+            history_line(&older).contains("before SolidCraft 0.69.0"),
             "{}",
             history_line(&older)
         );
@@ -8251,9 +8272,9 @@ fn a_hole_touching_its_square_keeps_the_refusal_before_solidcraft_054() {
         format!("{report:?}").contains("does not close unambiguously"),
         "{report:?}"
     );
-    // The fallback default target, 0.60, is past 0.54, so it rebuilds the pinched region
+    // The fallback default target, 0.69, is past 0.54, so it rebuilds the pinched region
     // instead of refusing it. Name it explicitly: an installed CLI can change the default.
-    let writer = pinched_region_writer("0.60.0".parse().unwrap());
+    let writer = pinched_region_writer("0.69.0".parse().unwrap());
     let (_, report) = convert(&tangent_hole_history(), &writer);
     assert!(
         !format!("{report:?}").contains("does not close unambiguously"),
@@ -11493,6 +11514,63 @@ fn placed_cylinders_and_cones_become_solidcraft_primitives() {
     );
 }
 
+/// A cylinder and a cone with the sweep `angle`, or with none stated, and the volume of each
+/// when it is whole.
+fn whole_primitives(angle: Option<f64>) -> [(Model, f64); 2] {
+    use std::f64::consts::PI;
+    [
+        (
+            json!({"kind": "cylinder", "radius": 2.5, "height": 26.0}),
+            PI * 2.5 * 2.5 * 26.0,
+        ),
+        (
+            json!({"kind": "cone", "radius1": 4.0, "radius2": 1.0, "height": 6.0}),
+            PI * 6.0 / 3.0 * (16.0 + 4.0 + 1.0),
+        ),
+    ]
+    .map(|(mut solid, volume)| {
+        if let Some(angle) = angle {
+            solid["angle"] = json!(angle);
+        }
+        (primitive_history(placed_primitive(solid)), volume)
+    })
+}
+
+#[test]
+fn a_primitive_without_a_sweep_angle_is_written_whole() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.24.1".parse().unwrap()));
+    let stated = whole_primitives(Some(std::f64::consts::TAU));
+    for ((absent, _), (full, _)) in whole_primitives(None).iter().zip(&stated) {
+        let (document, report) = convert(absent, &writer);
+        assert!(
+            history_line(&report).contains("1 of 1 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(document["features"], convert(full, &writer).0["features"]);
+    }
+}
+
+#[test]
+fn a_primitive_without_a_sweep_angle_replays_at_its_whole_volume() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let detected = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+    let cones = detected >= "0.24.1".parse().unwrap();
+    let [cylinder, cone] = whole_primitives(None);
+    for (model, expected) in std::iter::once(cylinder).chain(cones.then_some(cone)) {
+        let measured = volumes(&cli, &written(&model).0);
+        assert_eq!(measured.len(), 1, "{measured:?}");
+        assert!(
+            (measured[0] - expected).abs() < 1e-6 * expected,
+            "{measured:?}, expected {expected}"
+        );
+    }
+}
+
 /// A box (a block) of `size` along its frame's x, y and z from the frame origin, its minimum
 /// corner; `placement` gives the frame as three rows of a 3x4 transform.
 fn block(size: [f64; 3], placement: [[f64; 4]; 3]) -> Value {
@@ -14355,7 +14433,7 @@ fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
                 &input_edge_flange(back, position, std::f64::consts::FRAC_PI_2, 2.0),
                 &SolidCraftWriter::new()
                     .verification(Verification::Off)
-                    .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
+                    .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0)),
             );
             assert!(
                 history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -14386,14 +14464,14 @@ fn a_flange_outside_its_edge_keeps_the_geometry_for_an_older_solidcraft() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some("0.59.0".parse().unwrap()));
+        .target_version(Some("0.68.0".parse().unwrap()));
     let flange = |position| {
         let model = input_edge_flange(false, position, std::f64::consts::FRAC_PI_2, 2.0);
         convert(&model, &writer)
     };
     let (document, report) = flange("material_outside");
     assert!(
-        history_line(&report).contains("material outside the edge needs SolidCraft 0.60.0"),
+        history_line(&report).contains("material outside the edge needs SolidCraft 0.69.0"),
         "{}",
         history_line(&report)
     );
@@ -14766,7 +14844,7 @@ fn pad_wall(edges: &[usize], edit: impl FnOnce(&mut Value)) -> Model {
         .push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Wall", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_edge_flange", "value": {"edges": {"kind": "historical", "value": {
                     "state": state, "edges": picked, "native": "synthetic edge",
                 }}, "height": {"kind": "distance", "value": 20.0}, "angle": std::f64::consts::FRAC_PI_2, "height_datum": "outer_faces", "bend_position": "inside", "width": {"kind": "full_edge"}, "bend_radius": 0.5}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let sheet = wire["design"]["features"]
         .as_array_mut()
@@ -14781,7 +14859,7 @@ fn pad_wall(edges: &[usize], edit: impl FnOnce(&mut Value)) -> Model {
     });
     sheet["native_options"] = json!({"fcstd:kfactor": {"kind": "real", "value": literal(0.4)}});
     edit(sheet);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     model
 }
 
@@ -14817,7 +14895,7 @@ fn a_wall_on_a_plain_pad_makes_the_pad_a_base_sheet() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
     let (document, report) = convert(&pad_wall(&[FRONT_EDGE], |_| {}), &writer);
     assert!(
         history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -14859,11 +14937,25 @@ fn a_wall_on_a_plain_pad_makes_the_pad_a_base_sheet() {
 }
 
 #[test]
+fn a_wall_leaves_its_pad_a_solid_before_solidcraft_069() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.68.0".parse().unwrap()));
+    let (document, _) = convert(&pad_wall(&[FRONT_EDGE], |_| {}), &writer);
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "sheet_base"));
+}
+
+#[test]
 fn a_wall_keeps_its_height_datum_and_bend_position() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
     for (stated, written, degrees) in [
         ("at_edge", "outside", 90.0_f64),
         ("at_edge", "outside", 45.0),
@@ -14888,7 +14980,7 @@ fn a_wall_between_gaps_cuts_its_stated_relief() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
     for edge in [FRONT_EDGE, BACK_EDGE] {
         let (document, report) = convert(
             &pad_wall(&[edge], |sheet| wall_gaps(sheet, 3.0, 2.0)),
@@ -14909,7 +15001,7 @@ fn walls_mitered_at_a_corner_set_the_sheets_gap() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
     let (document, report) = convert(
         &pad_wall(&[FRONT_EDGE, RIGHT_EDGE], |sheet| wall_miter(sheet, 0.5)),
         &writer,
@@ -14932,7 +15024,7 @@ fn walls_solidcraft_cannot_hold_keep_the_pad_and_say_why() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
     let cases: Vec<(Model, &str)> = vec![
         (
             pad_wall(&[FRONT_EDGE], |sheet| {
@@ -14992,7 +15084,7 @@ fn solidcraft_builds_walls_on_a_pad_with_the_expected_volume() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
     if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
-        < "0.60.0".parse().unwrap()
+        < "0.69.0".parse().unwrap()
     {
         return;
     }
@@ -15066,7 +15158,7 @@ fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
     ] {
         let outside = position == "material_outside";
         // Older releases keep the original geometry for this position.
-        if outside && version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        if outside && version < dutchman_solidcraft::SolidCraftVersion::V0_69_0 {
             continue;
         }
         let mut model = input_edge_flange(back, position, degrees.to_radians(), radius);
@@ -17281,7 +17373,7 @@ fn displaced_draft_requires_a_source_checkpoint() {
 
 /// A target that writes the end planes proven from stored states.
 fn proven_end_writer() -> SolidCraftWriter {
-    trim_extent_writer().target_version(Some("0.60.0".parse().unwrap()))
+    trim_extent_writer().target_version(Some("0.69.0".parse().unwrap()))
 }
 
 fn trim_extent_writer() -> SolidCraftWriter {
@@ -17887,6 +17979,28 @@ fn an_extrude_along_its_terminal_cylinder_ends_at_the_stored_plane() {
     let extent = axial_cylinder_extent(0.0);
     assert_eq!(extent["distance"], "16 mm", "{extent}");
     assert!(extent.get("start_offset").is_none(), "{extent}");
+}
+
+#[test]
+fn an_extrude_along_its_terminal_cylinder_names_the_release_below_0_69() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = convert(
+        &axial_cylinder_join(0.0, Some(("current", &[16.0][..]))),
+        &trim_extent_writer().target_version(Some("0.68.0".parse().unwrap())),
+    );
+    let row = &report.outcome().unwrap().features[2];
+    assert_eq!(
+        row.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    assert!(
+        row.reason
+            .as_deref()
+            .is_some_and(|why| why.contains("needs SolidCraft 0.69 or newer")),
+        "{:?}",
+        row.reason
+    );
 }
 
 #[test]
@@ -22022,7 +22136,7 @@ fn closed_blends_distinguish_missing_historical_carriers_from_non_circular_curve
         }
     }
     let model = Model {
-        ir: serde_json::from_value(typed).unwrap().into(),
+        ir: dutchman_core::ir_wire::from_value(typed).unwrap().into(),
         ..base
     };
     let writer = SolidCraftWriter::new()
@@ -25063,7 +25177,7 @@ impl CountingCli {
             }
         }
         let script = r#"#!/bin/sh
-if [ "$1" = --version ]; then echo 'solidcraft-cli 0.60.0'; exit 0; fi
+if [ "$1" = --version ]; then echo 'solidcraft-cli 0.69.0'; exit 0; fi
 folder='@FOLDER@'
 kind=$1
 run=1
@@ -26047,9 +26161,11 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
     let model =
         dutchman_core::read(dutchman_core::Format::FreeCadDocument, &input, &mut report).unwrap();
     let writer = SolidCraftWriter::new();
+    let older = SolidCraftWriter::new().target_version(Some("0.68.0".parse().unwrap()));
+    assert!(history_line(&convert(&model, &older).1).contains("preserve imported body names"));
     let (document, report) = convert(&model, &writer);
     let target = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
-    if target < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+    if target < dutchman_solidcraft::SolidCraftVersion::V0_69_0 {
         let (bytes, report) = written_with(&model, &writer.target_version(Some(target)));
         assert_eq!(report.outcome().unwrap().mode, Mode::Import);
         assert!(history_line(&report).contains("preserve imported body names"));
@@ -26819,9 +26935,9 @@ fn face_extrudes_start_on_their_own_proven_profile_face() {
         0,
     );
     for (offset, target, mapped) in [
-        (0.0, "0.60.0", true),
-        (1.0, "0.59.0", false),
-        (0.0, "0.59.0", false),
+        (0.0, "0.52.0", true),
+        (1.0, "0.68.0", false),
+        (0.0, "0.51.2", false),
     ] {
         let model = face_extrude(true, |definition| {
             definition["start"] = json!({"kind":"from_face", "offset":offset,
@@ -30949,7 +31065,7 @@ fn a_cut_of_some_bodies_names_the_release_for_older_targets() {
             .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0)),
     );
     assert!(
-        history_line(&report).contains("needs SolidCraft 0.60 or newer"),
+        history_line(&report).contains("needs SolidCraft 0.69 or newer"),
         "{}",
         history_line(&report)
     );
@@ -31159,7 +31275,7 @@ fn solidcraft_cuts_to_the_next_face_on_both_sides_over_two_sketches() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
     if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
-        < "0.60.0".parse().unwrap()
+        < "0.69.0".parse().unwrap()
     {
         return;
     }
@@ -31207,7 +31323,7 @@ fn cuts_to_the_next_face_that_miss_or_share_a_wall_are_refused() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
     if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
-        < "0.60.0".parse().unwrap()
+        < "0.69.0".parse().unwrap()
     {
         return;
     }
@@ -33058,15 +33174,15 @@ fn scoped_extrudes_keep_the_previous_mapping_without_source_proof() {
     }
 }
 
-// These recipes explicitly request scoped selections written for 0.60. The
+// These recipes explicitly request scoped selections written for 0.69. The
 // byte-preservation tests above cover older targets; replay needs a matching CLI.
 fn scoped_bodies_cli() -> Option<PathBuf> {
     let cli = solidcraft()?;
     let version = dutchman_solidcraft::solidcraft_version(&Verification::With(cli.clone()))?;
     let version: dutchman_solidcraft::SolidCraftVersion =
         version.split_whitespace().last()?.parse().ok()?;
-    if version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
-        eprintln!("skipped: scoped body replay needs SolidCraft 0.60 or newer");
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_69_0 {
+        eprintln!("skipped: scoped body replay needs SolidCraft 0.69 or newer");
         return None;
     }
     Some(cli)
@@ -33119,7 +33235,7 @@ fn a_boolean_with_stored_targets_combines_with_only_the_bodies_it_names() {
     for operation in ["join", "cut", "intersect"] {
         let model = stored_target_extrude(operation, cube.clone());
         // Without a source check the inferred scope stays off; the stored targets name it.
-        let (feature, report) = scoped_feature(&model, "0.60.0");
+        let (feature, report) = scoped_feature(&model, "0.69.0");
         assert_eq!(
             feature["targets"],
             json!(["unit cube"]),
@@ -33127,16 +33243,16 @@ fn a_boolean_with_stored_targets_combines_with_only_the_bodies_it_names() {
         );
         // The other cube is in the input but not a target, and is left whole.
         assert_eq!(
-            scoped_feature(&model, "0.68.0").0["targets"],
+            scoped_feature(&model, "0.69.0").0["targets"],
             json!(["unit cube"])
         );
 
         // Older targets cannot name bodies: the final geometry is kept, with the reason.
-        let (feature, report) = scoped_feature(&model, "0.59.0");
+        let (feature, report) = scoped_feature(&model, "0.68.0");
         assert!(feature.is_null(), "{operation}: {feature}");
         assert!(
             format!("{report:?}").contains(
-                "an extrude that combines with only some bodies needs SolidCraft 0.60 or newer"
+                "an extrude that combines with only some bodies needs SolidCraft 0.69 or newer"
             ),
             "{report:?}"
         );
@@ -33177,7 +33293,7 @@ fn stored_targets_replay_on_only_the_named_body() {
         *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let writer = SolidCraftWriter::new()
             .verification(Verification::Off)
-            .target_version(Some("0.68.0".parse().unwrap()));
+            .target_version(Some("0.69.0".parse().unwrap()));
         let (bytes, report) = written_with(&model, &writer);
         let document: Value = serde_json::from_reader(
             ZipArchive::new(Cursor::new(&bytes))
@@ -33215,7 +33331,7 @@ fn stored_targets_that_name_no_body_are_never_applied_to_every_body() {
         json!({"kind": "unread"}),
     ] {
         let model = stored_target_extrude("cut", picks.clone());
-        let (feature, report) = scoped_feature(&model, "0.60.0");
+        let (feature, report) = scoped_feature(&model, "0.69.0");
         assert!(feature.is_null(), "{picks}: {feature} {report:?}");
     }
 }
@@ -33264,7 +33380,7 @@ fn projected_and_stored_targets_share_one_history() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::Off)
-            .target_version(Some("0.68.0".parse().unwrap())),
+            .target_version(Some("0.69.0".parse().unwrap())),
     );
     let targets = |name: &str| {
         document["features"]
@@ -33294,7 +33410,7 @@ fn stored_target_bodies_that_do_not_resolve_keep_the_final_geometry_with_the_rea
         ),
     ] {
         let model = stored_target_extrude("cut", json!({"kind": "named", "value": picks}));
-        let (feature, report) = scoped_feature(&model, "0.60.0");
+        let (feature, report) = scoped_feature(&model, "0.69.0");
         assert!(feature.is_null(), "{feature}");
         let reason = format!("its target bodies are not resolved: {why}");
         assert!(format!("{report:?}").contains(&reason), "{report:?}");
@@ -33345,7 +33461,7 @@ fn scoped_extrude_cuts_can_select_several_bodies_and_leave_another_whole() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::With(cli))
-            .target_version(Some("0.60.0".parse().unwrap())),
+            .target_version(Some("0.69.0".parse().unwrap())),
     );
     let scoped = document["features"]
         .as_array()
@@ -33459,7 +33575,7 @@ fn body_mirror_outputs_name_consumed_generated_boolean_tools() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::With(cli))
-            .target_version(Some("0.60.0".parse().unwrap())),
+            .target_version(Some("0.69.0".parse().unwrap())),
     );
     let features = document["features"].as_array().unwrap();
     let mirror = features
@@ -36734,7 +36850,7 @@ fn a_next_face_cut_without_input_geometry_is_kept_only_on_proof() {
     );
     let Some(cli) = solidcraft() else { return };
     if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
-        < "0.60.0".parse().unwrap()
+        < "0.69.0".parse().unwrap()
     {
         return;
     }
@@ -39190,7 +39306,7 @@ fn hole_features(model: &Model) -> Vec<Value> {
     // taken from whichever SolidCraft the test run finds.
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some("0.60.0".parse().unwrap()));
+        .target_version(Some("0.69.0".parse().unwrap()));
     let (document, _) = convert(model, &writer);
     document["features"]
         .as_array()
@@ -39494,7 +39610,7 @@ fn a_hole_to_both_sides_is_two_holes_and_its_pattern_repeats_both() {
             .target_version(Some(version.parse().unwrap()))
     };
     let model = two_sided_cube(5.0, Some(3.0), |_| {});
-    let (document, report) = convert(&model, &writer("0.60.0"));
+    let (document, report) = convert(&model, &writer("0.69.0"));
     assert!(
         history_line(&report).starts_with("5 of 5 features rebuilt"),
         "{report:?}"
@@ -39517,7 +39633,7 @@ fn a_hole_to_both_sides_is_two_holes_and_its_pattern_repeats_both() {
         .iter()
         .all(|f| f["type"] != "hole"));
     assert!(
-        history_line(&report).contains("needs SolidCraft 0.60 or newer"),
+        history_line(&report).contains("needs SolidCraft 0.69 or newer"),
         "{report:?}"
     );
 }
@@ -39529,7 +39645,7 @@ fn solidcraft_drills_a_hole_to_both_sides_through_the_part() {
     let version =
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
     if !dutchman_solidcraft::VersionGate::HoleBothSides.supported(version) {
-        eprintln!("skipped: a hole to both sides needs SolidCraft 0.60 or newer");
+        eprintln!("skipped: a hole to both sides needs SolidCraft 0.69 or newer");
         return;
     }
     // The replay settles the sides also without a comparison with the source.
@@ -40034,7 +40150,7 @@ fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::Off)
-            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0)),
     );
     assert!(
         history_line(&report).starts_with("4 of 4 features rebuilt"),
@@ -40049,6 +40165,19 @@ fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
         .unwrap();
     assert_eq!(hole["to"], json!([5.0, 5.0, 6.0]));
     assert!(hole.get("depth").is_none(), "{hole}");
+    let (_, older) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.68.0".parse().unwrap())),
+    );
+    assert!(
+        history_line(&older).contains(
+            "a blind hole with a drill point starting on a datum needs SolidCraft 0.69 or newer"
+        ),
+        "{}",
+        history_line(&older)
+    );
     let Some(cli) = datum_hole_cli() else { return };
     let got = volumes(&cli, &written(&model).0);
     let expected = 6000.0 - std::f64::consts::PI * 4.0 * (4.0 + 2.0 / 3.0);
@@ -40766,7 +40895,7 @@ fn assert_no_internal_history_keys(value: &Value) {
 
 fn outside_replay_writer(cli: &Path) -> SolidCraftWriter {
     SolidCraftWriter::new()
-        .target_version(Some("0.60.0".parse().unwrap()))
+        .target_version(Some("0.69.0".parse().unwrap()))
         .verification(Verification::With(cli.to_path_buf()))
         .replay(Verification::With(cli.to_path_buf()))
 }
@@ -41694,7 +41823,7 @@ fn historical_boolean_targets_replay_only_the_named_body() {
         *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let writer = SolidCraftWriter::new()
             .verification(Verification::Off)
-            .target_version(Some("0.68.0".parse().unwrap()));
+            .target_version(Some("0.69.0".parse().unwrap()));
         let (document, report) = convert(&model, &writer);
         let feature = document["features"]
             .as_array()
@@ -42660,7 +42789,7 @@ fn a_hole_with_unread_targets_drills_the_body_its_stored_states_change() {
         ("synthetic:cube:", "unit cube"),
         ("synthetic:other:", "Other cube"),
     ] {
-        for target in ["0.43.0", "0.60.0"] {
+        for target in ["0.68.0", "0.69.0"] {
             let (document, report) = convert(
                 &scoped_hole_model(drilled),
                 &SolidCraftWriter::new()
@@ -42672,7 +42801,7 @@ fn a_hole_with_unread_targets_drills_the_body_its_stored_states_change() {
                 .unwrap()
                 .iter()
                 .find(|row| row["type"] == "hole");
-            if target == "0.60.0" {
+            if target == "0.69.0" {
                 assert_eq!(hole.unwrap()["targets"], json!([name]), "{report:?}");
             } else {
                 assert!(hole.is_none(), "{report:?}");
@@ -42693,7 +42822,7 @@ fn solidcraft_drills_only_one_of_two_scoped_hole_bodies() {
         &scoped_hole_model("synthetic:cube:"),
         &SolidCraftWriter::new()
             .verification(Verification::Off)
-            .target_version(Some("0.60.0".parse().unwrap())),
+            .target_version(Some("0.69.0".parse().unwrap())),
     );
     let mut measured = volumes(&cli, &bytes);
     measured.sort_by(f64::total_cmp);
@@ -43884,6 +44013,21 @@ fn shells_infer_only_a_unique_measured_direction() {
 #[test]
 fn shells_stop_when_direction_cannot_be_checked() {
     let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &unstated_shell(),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.68.0".parse().unwrap())),
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "shell"));
+    assert!(
+        history_line(&report).contains("needs SolidCraft 0.69 or newer"),
+        "{report:?}"
+    );
     for writer in [
         SolidCraftWriter::new().verification(Verification::Off),
         SolidCraftWriter::new().evaluator(std::sync::Arc::new(ShellDirectionEvaluator {
@@ -44465,7 +44609,7 @@ fn object_offset_face_start_with_offset_refuses_an_object_end() {
     });
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some("0.60.0".parse().unwrap()));
+        .target_version(Some("0.69.0".parse().unwrap()));
     let (_, report) = convert(&model, &writer);
     assert!(report
         .losses()
@@ -44642,11 +44786,11 @@ fn object_offset_normal_planes_and_curved_refusals() {
                 .find(|f| f["name"] == "Face extent")
                 .unwrap();
             assert!(row["extent"].get("distance").is_some(), "{row}");
-            let older = proven_end_writer().target_version(Some("0.59.0".parse().unwrap()));
+            let older = proven_end_writer().target_version(Some("0.68.0".parse().unwrap()));
             let (_, report) = convert(&model, &older);
             assert!(
                 history_line(&report)
-                    .contains("a normal-offset plane extent requires SolidCraft 0.60 or newer"),
+                    .contains("a normal-offset plane extent requires SolidCraft 0.69 or newer"),
                 "{}",
                 history_line(&report)
             );
@@ -44864,7 +45008,7 @@ fn a_primitive_or_coil_changes_only_the_body_it_names() {
         let model = targeted_solid(definition);
         let writer = SolidCraftWriter::new()
             .verification(Verification::Off)
-            .target_version(Some("0.60.0".parse().unwrap()));
+            .target_version(Some("0.69.0".parse().unwrap()));
         let (document, report) = convert(&model, &writer);
         let written = document["features"]
             .as_array()
@@ -45558,7 +45702,7 @@ fn creo_shell(diagonals_are_construction: bool, top: f64) -> Model {
         "attributes": {}});
     let wire = wire.to_string().replace("se:design:", "creo:model:");
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire).unwrap().into(),
         source_file: Some("cube.prt".to_owned()),
         ..model
     }
@@ -45683,9 +45827,9 @@ fn solidcraft_cuts_a_mirrored_part_copy_on_the_side_of_its_hand() {
     let Some(cli) = solidcraft() else { return };
     let verification = Verification::With(cli.clone());
     if dutchman_solidcraft::SolidCraftVersion::detected(&verification)
-        < dutchman_solidcraft::SolidCraftVersion::V0_60_0
+        < dutchman_solidcraft::SolidCraftVersion::V0_69_0
     {
-        eprintln!("skipped: a mirrored part copy needs SolidCraft 0.60 or newer");
+        eprintln!("skipped: a mirrored part copy needs SolidCraft 0.69 or newer");
         return;
     }
     let writer = SolidCraftWriter::new().verification(verification);
@@ -46326,6 +46470,23 @@ fn a_contour_flange_attached_to_edges_is_an_edge_flange_for_each_bend() {
 }
 
 #[test]
+fn an_attached_contour_flange_names_the_release_for_older_targets() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &attached_contour(&[FRONT], "left", &UP),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.68.0".parse().unwrap())),
+    );
+    assert!(attached_flanges(&document).is_empty());
+    assert!(
+        history_line(&report).contains("choose SolidCraft 0.69.0 or newer"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
 fn an_attached_contour_flange_away_from_its_edge_keeps_the_original() {
     let _integration_test = crate::parallel_test();
     for (edges, corners, reason) in [
@@ -46481,7 +46642,7 @@ fn design_sheet_plate() -> Value {
 
 /// The plate with an Inventor sheet-metal Cut, which cadmpeg states as an extrude that keeps
 /// the Cut's own two controls as options. `depth` is `None` for a through-all cut.
-fn inventor_sheet_cut(depth: Option<f64>, later: bool) -> Model {
+fn inventor_sheet_cut(depth: Option<f64>, later: bool, across: bool, normal: bool) -> Model {
     let cut = |sketch: u32, end: Value| {
         design_extrude(
             sketch,
@@ -46494,8 +46655,8 @@ fn inventor_sheet_cut(depth: Option<f64>, later: bool) -> Model {
         depth.map_or_else(|| json!({"kind": "through_all"}), design_amount),
     );
     sheet_cut["value"]["native_options"] = json!({
-        "inventor:cut_across_bends": {"kind": "bool", "value": {"kind": "literal", "value": false}},
-        "inventor:cut_normal_to_flat": {"kind": "bool", "value": {"kind": "literal", "value": false}}});
+        "inventor:cut_across_bends": {"kind": "bool", "value": {"kind": "literal", "value": across}},
+        "inventor:cut_normal_to_flat": {"kind": "bool", "value": {"kind": "literal", "value": normal}}});
     let mut features = vec![
         design_feature(1, "Plate", design_sheet_plate()),
         design_feature(2, "Cut", sheet_cut),
@@ -46531,7 +46692,7 @@ fn inventor_sheet_cuts_stay_editable_and_allow_later_features() {
     let _integration_test = crate::parallel_test();
     for depth in [None, Some(0.75)] {
         for later in [false, true] {
-            let model = inventor_sheet_cut(depth, later);
+            let model = inventor_sheet_cut(depth, later, false, false);
             let (document, report) = projected(model.clone());
             let cuts: Vec<_> = document["features"]
                 .as_array()
@@ -46550,6 +46711,42 @@ fn inventor_sheet_cuts_stay_editable_and_allow_later_features() {
                 let expected = 200.0 - 4.0 * depth.unwrap_or(2.0) - if later { 4.0 } else { 0.0 };
                 assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
             }
+        }
+    }
+}
+
+/// Each option that is on is one loss on the Cut, and the written design stays the same.
+#[test]
+fn inventor_sheet_cut_options_are_reported_and_change_no_geometry() {
+    let _integration_test = crate::parallel_test();
+    const ACROSS: &str = "design-history/sheet-cut-across-bend";
+    const NORMAL: &str = "design-history/sheet-cut-normal";
+    for depth in [None, Some(0.75)] {
+        let (plain, _) = projected(inventor_sheet_cut(depth, false, false, false));
+        for (across, normal, expected) in [
+            (false, false, vec![]),
+            (true, false, vec![ACROSS]),
+            (false, true, vec![NORMAL]),
+            (true, true, vec![ACROSS, NORMAL]),
+        ] {
+            let (document, report) = projected(inventor_sheet_cut(depth, false, across, normal));
+            let losses: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| {
+                    loss.code
+                        .as_deref()
+                        .is_some_and(|code| code.starts_with("design-history/sheet-cut-"))
+                })
+                .collect();
+            let codes: Vec<_> = losses.iter().filter_map(|l| l.code.as_deref()).collect();
+            assert_eq!(codes, expected, "{report:?}");
+            for loss in losses {
+                assert_eq!(loss.subject, "Cut");
+                assert_eq!(loss.severity, Severity::Degraded);
+            }
+            assert_eq!(document["features"], plain["features"]);
+            assert_eq!(document["bodies"], plain["bodies"]);
         }
     }
 }

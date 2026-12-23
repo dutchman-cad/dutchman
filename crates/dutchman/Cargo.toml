@@ -83,5 +83,8 @@ log = "0.4"
 serde_json.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))'.dependencies]
+tikv-jemallocator = "0.8"
+
 [lints]
 workspace = true

@@ -127,7 +127,7 @@ pub(super) fn sections(
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
     if !crate::VersionGate::ThinLoft.supported(ctx.target_version) {
         return Err(
-            "thin-wall lofts need SolidCraft 0.60 or newer; kept the final geometry".to_owned(),
+            "thin-wall lofts need SolidCraft 0.69 or newer; kept the final geometry".to_owned(),
         );
     }
     let wall = Wall::read(wall)?;

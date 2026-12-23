@@ -195,9 +195,9 @@ fn a_mirrored_copy_is_imported_mirrored_and_the_first_body_removed() {
 
 #[test]
 fn a_mirrored_copy_for_an_older_solidcraft_is_not_used() {
-    let writer = writer(1000.0).target_version(Some("0.59.0".parse().unwrap()));
+    let writer = writer(1000.0).target_version(Some("0.68.0".parse().unwrap()));
     let why = refused(&part(mirrored(15.0), vec![]), &writer);
-    assert!(why.contains("needs SolidCraft 0.60 or newer"), "{why}");
+    assert!(why.contains("needs SolidCraft 0.69 or newer"), "{why}");
 }
 
 #[test]

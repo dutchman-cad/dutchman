@@ -29,7 +29,7 @@ type Cut = (V3, V3);
 pub(super) fn map(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     if !VersionGate::PartSplit.supported(ctx.target_version) {
         return Err(
-            "splitting a part needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned(),
+            "splitting a part needs SolidCraft 0.69.0 or newer; choose a newer target to keep this feature editable".to_owned(),
         );
     }
     let targets = body_names(

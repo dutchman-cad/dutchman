@@ -477,11 +477,11 @@ fn an_extrude_takes_the_whole_face_with_its_holes() {
 fn older_targets_keep_the_original_geometry_with_a_reason() {
     let model = json!({});
     let mut ctx = Context::testing(&model);
-    ctx.target_version = "0.59.0".parse().unwrap();
+    ctx.target_version = "0.68.0".parse().unwrap();
     let definition = json!({"faces": picks(&[top()]), "heal": true});
     let reason = delete_face::map(&json!({}), &definition, &mut ctx).unwrap_err();
     assert!(
-        reason.contains("needs SolidCraft 0.60 or newer"),
+        reason.contains("needs SolidCraft 0.69 or newer"),
         "{reason}"
     );
     assert!(ctx.blends.is_empty());

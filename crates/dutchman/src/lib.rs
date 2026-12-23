@@ -8,6 +8,12 @@
 /// candidate, a nightly's own version): see [`dutchman_launcher::BUILD_VERSION`].
 pub use dutchman_launcher::BUILD_VERSION;
 
+/// glibc keeps freed memory in one pool per thread. An assembly converted on many threads then
+/// holds several times the memory it uses; jemalloc gives that memory back.
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 pub mod addins;
 pub mod anon;
 pub mod batch;
