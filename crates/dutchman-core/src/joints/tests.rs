@@ -929,6 +929,25 @@ fn a_rest_position_never_leaves_a_joint_out_and_is_reported() {
     assert_eq!(notes, "null");
 }
 
+#[test]
+fn a_joint_with_no_facing_stated_says_that_one_is_assumed() {
+    let row = |alignment: Option<&str>| {
+        let mut source = joint(json!({"kind":"rigid"}));
+        match alignment {
+            Some(kind) => source["alignment"] = json!({"kind":kind}),
+            None => {
+                source.as_object_mut().unwrap().remove("alignment");
+            }
+        }
+        let view = ReadView::from_test_document(document(vec![feature("joint", source)]));
+        read_for_export(&view, "assembly").rows[0].clone()
+    };
+    assert_eq!(row(None)["facing_assumed"], true);
+    for stated in ["aligned", "opposed", "nearest"] {
+        assert!(row(Some(stated)).get("facing_assumed").is_none());
+    }
+}
+
 /// A rigid group holding the block `anchor` to a part that it names only by keys, in a linked
 /// design that `copies` occurrences place.
 fn linked_group(listing: &str, copies: usize) -> Value {
