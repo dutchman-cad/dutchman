@@ -164,20 +164,6 @@ pub(super) struct PinnedState {
     pub(super) faces: PinnedFaces,
 }
 
-/// A body a stored state holds after a step, with what places it beside a plane. Everything is
-/// placed by the body's own transform.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StoredPiece {
-    /// The body's id in the state.
-    pub id: String,
-    /// The body's name, when the state gives it one.
-    pub name: Option<String>,
-    /// The positions of its vertices.
-    pub vertices: Vec<[f64; 3]>,
-    /// The planes of its flat faces: a point on each and its normal.
-    pub flat_faces: Vec<([f64; 3], [f64; 3])>,
-}
-
 /// Where a feature stands: its scope, the position before it and the position after it.
 struct Place<'a> {
     scope: &'a DesignScope,
