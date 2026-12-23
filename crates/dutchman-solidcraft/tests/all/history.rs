@@ -5767,6 +5767,11 @@ fn holed_plate(
         profile.push(json!({"entity": id, "reversed": false}));
     }
     m["sketches"][0]["profiles"] = json!([profile]);
+    // The hole's stored input state is replaced by one without faces. The state projected from
+    // the plain cube still has its square top, and a face of a stored input state waits for
+    // SolidCraft's replay. These tests are about the cap proof of a finished curved face.
+    m["feature_input_topologies"] = json!([{"id": "synthetic:plate-hole-input",
+        "input_of": "f3d:model:feature#4", "bodies": [], "faces": [], "edges": []}]);
     outline_face(&mut wire["geometry"], "top", 10.0, plate);
     outline_face(&mut wire["geometry"], "bottom", 0.0, plate);
     edit(&mut wire);
@@ -17543,8 +17548,9 @@ fn unsettled_draft_extrude(draft: f64) -> (Model, Vec<Value>) {
 fn a_draft_in_the_source_terms_is_kept_when_the_stored_result_proves_it() {
     for draft in [-0.2_f64.atan(), 0.2_f64.atan()] {
         let (model, edges) = unsettled_draft_extrude(draft);
-        let writer =
-            trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+        let writer = trim_extent_writer()
+            .replay(Verification::Auto)
+            .evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
         let (document, report) = convert(&model, &writer);
         let extrude = document["features"]
             .as_array()
@@ -17573,8 +17579,9 @@ fn a_draft_in_the_source_terms_is_refused_when_the_rebuilt_result_differs() {
                 *edge = other;
             }
         }
-        let writer =
-            trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+        let writer = trim_extent_writer()
+            .replay(Verification::Auto)
+            .evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
         let (_, report) = convert(&model, &writer);
         assert!(
             history_line(&report).contains("stored result edge samples"),
@@ -17589,7 +17596,9 @@ fn a_draft_in_the_source_terms_is_refused_when_the_rebuilt_result_differs() {
             edge[key][2] = json!(edge[key][2].as_f64().unwrap() + 0.001);
         }
     }
-    let writer = trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+    let writer = trim_extent_writer()
+        .replay(Verification::Auto)
+        .evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
     let (_, report) = convert(&model, &writer);
     assert!(
         history_line(&report).contains("stored result edge samples"),
@@ -45175,8 +45184,9 @@ fn an_inferred_partial_profile_requires_a_unique_center_match() {
                 "{profiles}"
             );
         } else {
+            // The design states no body centers, so nothing is stored to compare with.
             let why = extrude.reason.as_deref().unwrap();
-            assert!(why.contains("2 candidates remain"), "{why}");
+            assert!(why.contains("could not be confirmed"), "{why}");
         }
     }
 }
@@ -46110,7 +46120,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for AfterFaceEvaluator {
                 Some("model.faces") => Ok(json!({"faces": cube_face_rows()})),
                 Some("timeline.suppress") => Ok(json!({"suppressed": false})),
                 Some("inspect.compare") => Ok(json!({
-                    "a": {"faces": 6},
+                    "a": {"faces": 6, "bbox": {"min": [0,0,0], "max": [10,10,10]}},
                     "b": {"faces": 6, "bbox": {"min": [0,0,0], "max": [10,10,10]}},
                     "deviation": {"max_mm": 0.0}
                 })),
@@ -47519,9 +47529,10 @@ fn combine_resolves_exact_bodies_in_its_multi_body_input_state() {
                 .unwrap()
                 .iter()
                 .find(|f| f["type"] == "combine");
+            // A body named twice is one body; its repeat counts once.
             assert_eq!(
                 mapped.is_some(),
-                failure == "none",
+                matches!(failure, "none" | "duplicate"),
                 "{operand} {failure}: {report:?}"
             );
             if let Some(mapped) = mapped {
