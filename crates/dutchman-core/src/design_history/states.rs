@@ -35,6 +35,61 @@ const OMITTED_BODIES: &str = "dutchman:omitted-state-bodies";
 
 pub mod measures;
 mod qualified;
+pub mod solid;
+
+/// Why the state right after a feature gives no one body that is the feature's result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultGap {
+    /// No state is stored there.
+    Missing,
+    /// Several states are stored there.
+    Ambiguous,
+    /// The state, or one it builds on, is out of date.
+    NotCurrent,
+    /// The state does not resolve to records.
+    Unread,
+    /// A state around the feature leaves bodies out.
+    LeavesOut,
+    /// The state holds no body with faces.
+    NoBody,
+    /// The state holds this many bodies.
+    Several(usize),
+    /// The state repeats the final shape's own faces.
+    FinalShape,
+    /// The state equals the one before the feature.
+    Unchanged,
+    /// The feature's own tool is another body.
+    OtherBody,
+}
+
+impl ResultGap {
+    /// What is wrong with the state, for a report.
+    pub fn reason(self) -> String {
+        match self {
+            Self::Missing => "the file stores no body state right after it".to_owned(),
+            Self::Ambiguous => "the file stores several body states right after it".to_owned(),
+            Self::NotCurrent => "the body state stored right after it is out of date".to_owned(),
+            Self::Unread => "the body state stored right after it could not be read".to_owned(),
+            Self::LeavesOut => {
+                "a body state stored around it is incomplete: it leaves bodies out".to_owned()
+            }
+            Self::NoBody => "the body state stored right after it holds no body".to_owned(),
+            Self::Several(count) => format!(
+                "the body state stored right after it holds {count} bodies, and which of them it changed is not known"
+            ),
+            Self::FinalShape => {
+                "the body state stored right after it repeats the finished shape".to_owned()
+            }
+            Self::Unchanged => {
+                "the body state stored right after it is the same as the one before it".to_owned()
+            }
+            Self::OtherBody => {
+                "the body state stored right after it holds another body than its own result"
+                    .to_owned()
+            }
+        }
+    }
+}
 
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1231,51 +1286,115 @@ impl<'a> StateIndex<'a> {
     /// before the feature. A body with the faces of a final body is refused too: a source can
     /// bind its final geometry to an earlier state, which says nothing about this step's shape.
     pub fn sole_result(&self, feature: &str) -> Option<StateBody> {
+        self.stored_result(feature).ok()
+    }
+
+    /// [`Self::sole_result`], with the reason when there is none.
+    pub fn stored_result(&self, feature: &str) -> Result<StateBody, ResultGap> {
         if self.outputs.bodyless.contains(feature) {
-            return None;
+            return Err(ResultGap::NoBody);
         }
-        let place = self.outputs.places.get(feature)?;
+        let place = self.outputs.places.get(feature).ok_or(ResultGap::Missing)?;
         // A state that leaves bodies out holds no "one body", and cannot say the step changed it.
         if self.omits_around(place) {
-            return None;
+            return Err(ResultGap::LeavesOut);
         }
-        let (kind, id) = position_key(&place.after);
-        let mut stored = self
-            .evaluations
-            .states
-            .get(&(place.scope.definition.as_str(), kind, id))?
-            .iter()
-            .filter(|evaluation| evaluation.configuration == place.scope.active_configuration);
-        let evaluation = stored.next()?;
-        if stored.next().is_some() || !self.current(evaluation) {
-            return None;
-        }
-        let state = self.resolve(evaluation)?;
-        let [body] = state.state.records().bodies.as_slice() else {
-            return None;
+        let (evaluation, state) = self.state_after(place)?;
+        let body = match state.state.records().bodies.as_slice() {
+            [body] => body,
+            [] => return Err(ResultGap::NoBody),
+            several => return Err(ResultGap::Several(several.len())),
         };
         let id = body.id.as_str();
         let held = state.faces(id);
-        if held.is_empty()
-            || self
-                .ir
-                .geometry
-                .bodies
-                .iter()
-                .any(|body| faces(&self.ir.geometry, body.id.as_str()) == held)
-        {
-            return None;
+        if held.is_empty() {
+            return Err(ResultGap::NoBody);
+        }
+        if self.is_final_shape(&held) {
+            return Err(ResultGap::FinalShape);
         }
         if bodies(self, place.scope, &place.before)
             .is_some_and(|(_, _, before)| before.state.records() == state.state.records())
         {
-            return None;
+            return Err(ResultGap::Unchanged);
         }
         // Another body captured from this step's own tool leaves its result ambiguous.
         if self.made_by_tool(feature).iter().any(|made| made.id != id) {
+            return Err(ResultGap::OtherBody);
+        }
+        Ok(self.state_body(evaluation, body))
+    }
+
+    /// The one body `feature` added, when the states right before and after it are both stored
+    /// and every body of the first stands unchanged in the second. `None` in every other case.
+    pub fn sole_addition(&self, feature: &str) -> Option<StateBody> {
+        if self.outputs.bodyless.contains(feature) {
             return None;
         }
-        Some(StateBody {
+        let place = self.outputs.places.get(feature)?;
+        if self.omits_around(place) {
+            return None;
+        }
+        let (evaluation, after) = self.state_after(place).ok()?;
+        let earlier = self.evaluations.only(place.scope, &place.before)?;
+        if !self.current(earlier) {
+            return None;
+        }
+        let before = body_records(self.resolve(earlier)?.state.records())?;
+        let held = body_records(after.state.records())?;
+        if before.is_empty()
+            || before
+                .iter()
+                .any(|(body, records)| held.get(body) != Some(records))
+        {
+            return None;
+        }
+        let mut added = after
+            .state
+            .records()
+            .bodies
+            .iter()
+            .filter(|body| !before.contains_key(body.id.as_str()));
+        let body = added.next()?;
+        let faces = after.faces(body.id.as_str());
+        if added.next().is_some() || faces.is_empty() || self.is_final_shape(&faces) {
+            return None;
+        }
+        Some(self.state_body(evaluation, body))
+    }
+
+    /// The only state stored right after the feature at `place`, when it is current.
+    fn state_after(
+        &self,
+        place: &Place<'_>,
+    ) -> Result<(&'a Evaluation, Rc<StoredState>), ResultGap> {
+        let mut stored = self.evaluations.states_at(place.scope, &place.after);
+        let evaluation = stored.next().ok_or(ResultGap::Missing)?;
+        if stored.next().is_some() {
+            return Err(ResultGap::Ambiguous);
+        }
+        if evaluation.content.is_none() {
+            return Err(ResultGap::Missing);
+        }
+        if !self.current(evaluation) {
+            return Err(ResultGap::NotCurrent);
+        }
+        let state = self.resolve(evaluation).ok_or(ResultGap::Unread)?;
+        Ok((evaluation, state))
+    }
+
+    /// Whether a final body has exactly the faces `held`.
+    fn is_final_shape(&self, held: &BTreeSet<String>) -> bool {
+        self.ir
+            .geometry
+            .bodies
+            .iter()
+            .any(|body| faces(&self.ir.geometry, body.id.as_str()) == *held)
+    }
+
+    fn state_body(&self, evaluation: &Evaluation, body: &cadmpeg_ir::topology::Body) -> StateBody {
+        let id = body.id.as_str();
+        StateBody {
             id: id.to_owned(),
             name: body.name.clone(),
             evaluation: evaluation.id.as_str().to_owned(),
@@ -1286,7 +1405,7 @@ impl<'a> StateIndex<'a> {
                 .iter()
                 .any(|body| body.id.as_str() == id)
                 .then(|| id.to_owned()),
-        })
+        }
     }
 
     /// Whether `evaluation` and every state it builds on are current.

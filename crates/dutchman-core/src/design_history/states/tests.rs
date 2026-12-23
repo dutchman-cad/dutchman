@@ -2087,6 +2087,95 @@ fn a_sole_result_is_the_one_body_a_step_made_or_changed() {
 }
 
 #[test]
+fn a_missing_result_says_what_is_wrong_with_the_state() {
+    use super::ResultGap;
+    let gap = |ir: &CadIr, feature: u32| {
+        super::StateIndex::new(ir)
+            .stored_result(&feature_id(feature))
+            .unwrap_err()
+    };
+    let stale = |earlier: &Value| {
+        let mut stale = state(1, 1, earlier);
+        stale["status"] = json!("stale");
+        stale
+    };
+    for (ir, feature, expected) in [
+        (
+            history(|earlier, _| vec![state(1, 1, earlier)]),
+            2,
+            ResultGap::Missing,
+        ),
+        (
+            history(|earlier, _| vec![state(1, 1, earlier), state(2, 1, earlier)]),
+            1,
+            ResultGap::Ambiguous,
+        ),
+        (
+            history(|earlier, _| vec![stale(earlier)]),
+            1,
+            ResultGap::NotCurrent,
+        ),
+        (
+            history(|_, nothing| vec![state(1, 1, nothing)]),
+            1,
+            ResultGap::NoBody,
+        ),
+        (
+            history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, earlier)]),
+            2,
+            ResultGap::Unchanged,
+        ),
+    ] {
+        assert_eq!(gap(&ir, feature), expected);
+    }
+}
+
+#[test]
+fn a_sole_addition_leaves_every_earlier_body_as_it_was() {
+    // Both cubes in one state, the second under ids of its own.
+    let both = |earlier: &Value| {
+        let second: Value = serde_json::from_str(
+            &earlier
+                .to_string()
+                .replace("synthetic:earlier:", "synthetic:second:"),
+        )
+        .unwrap();
+        let mut both = earlier.clone();
+        for (arena, rows) in second.as_object().unwrap() {
+            both[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().iter().cloned());
+        }
+        both
+    };
+    let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &both(earlier))]);
+    let states = super::StateIndex::new(&ir);
+    assert_eq!(
+        states.stored_result(&feature_id(2)),
+        Err(super::ResultGap::Several(2))
+    );
+    let added = states.sole_addition(&feature_id(2)).unwrap();
+    assert_eq!(added.id, "synthetic:second:body#0");
+    // The first body lost a face too, so the step did more than add one.
+    let ir = history(|earlier, _| {
+        let mut after = both(earlier);
+        after["faces"].as_array_mut().unwrap().remove(0);
+        vec![state(1, 1, earlier), state(2, 2, &after)]
+    });
+    assert_eq!(
+        super::StateIndex::new(&ir).sole_addition(&feature_id(2)),
+        None
+    );
+    // Without the state before it, nothing says which body is new.
+    let ir = history(|earlier, _| vec![state(2, 2, &both(earlier))]);
+    assert_eq!(
+        super::StateIndex::new(&ir).sole_addition(&feature_id(2)),
+        None
+    );
+}
+
+#[test]
 fn a_sole_result_is_refused_without_one_current_state_of_its_own_step() {
     let absent = |ir: &CadIr, feature: u32| {
         assert_eq!(
