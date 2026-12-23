@@ -468,6 +468,10 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         _ => "unresolved",
     };
     object.insert("op".into(), json!(op));
+    let guides = value
+        .get("guides")
+        .and_then(Value::as_array)
+        .ok_or("loft guides are missing")?;
     let mut rails = Vec::new();
     for guide in guides {
         let plain = without_plain(guide, |key, stated| match key {
