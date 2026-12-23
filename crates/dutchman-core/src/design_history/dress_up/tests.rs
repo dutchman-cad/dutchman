@@ -666,6 +666,14 @@ fn an_explicit_rule_of_named_seeds_selects_exactly_its_resolved_faces() {
 }
 
 #[test]
+fn the_source_record_of_a_whole_selection_does_not_hide_its_proven_picks() {
+    let mut rule = explicit_rule(None, json!([]));
+    rule["native"] = json!({"codec":"test","value":{"kind":"integers","value":[9]}});
+    let ids = selection_ids(&rule, "face", &state(), "f").unwrap();
+    assert_eq!(ids["value"]["faces"], json!(["face"]));
+}
+
+#[test]
 fn a_rule_that_grows_or_excludes_picks_is_still_not_resolved() {
     for rule in [
         explicit_rule(Some(json!({"kind":"tangent"})), json!([])),
