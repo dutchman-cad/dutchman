@@ -238,6 +238,53 @@ fn thin_region_profile_is_resolved_as_a_solid_extrusion_resolves_it() {
 }
 
 #[test]
+fn a_thin_extrusion_settles_its_targets_as_a_solid_extrusion_does() {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, feature_id, new_body, square_sketch,
+    };
+    let mut operation = extrude(1, Some(blind(5.0)), new_body());
+    operation["value"]["output"] = json!({
+        "body":{"kind":"thin","thickness":{"kind":"symmetric",
+            "value":{"kind":"literal","value":1.0}}},
+        "boolean":{"kind":"apply","op":{"kind":"join"},"targets":{"kind":"selected",
+            "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},
+                "native":{"codec":"test","value":{"kind":"integers","value":[1]}},
+                "resolved":[{"kind":"body","value":"test:geometry:body#1"}]}]}}}});
+    // A curve pick keeps the source's record of it.
+    operation["value"]["profile"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"sketch_entity","value":"test:design:sketch-entity#10"},
+        "native":{"codec":"test","value":{"kind":"integers","value":[2]}}}]}});
+    let ir = design_only(
+        vec![feature(1, "Thin", operation.clone())],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let sketches = super::super::sketch::Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let project = |bodies: &[&str]| {
+        let mut plan = super::super::Plan::new(&design).unwrap();
+        plan.input_topologies
+            .push(json!({"id":"input","input_of":feature_id(1),"bodies":bodies}));
+        super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder)
+            .map(|(row, _)| row)
+    };
+    // Proven to be every body before the step.
+    let row = project(&["test:geometry:body#1"]).unwrap();
+    assert_eq!(row["value"]["every_input_body"], true);
+    assert!(row["value"].get("targets").is_none());
+    // Proven to be only one of them.
+    let row = project(&["test:geometry:body#1", "test:geometry:body#2"]).unwrap();
+    assert_eq!(
+        row["value"]["targets"]["value"]["bodies"],
+        json!(["test:geometry:body#1"])
+    );
+    // Not a body of the input.
+    assert!(project(&["test:geometry:body#2", "test:geometry:body#3"]).is_err());
+}
+
+#[test]
 fn independently_stated_pull_is_not_an_implicit_neutral_normal() {
     let mut op = operands("draft");
     op["pull"] =
