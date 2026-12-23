@@ -3,7 +3,8 @@
 //! CADIR gives the faces as faces of the feature's own input topology, known by the geometry of
 //! the edges around them ([`super::face_profile`]). SolidCraft picks a face by a point on it,
 //! on the body as it rebuilds it before the feature, so each face is written as a point inside
-//! it. A selection cadmpeg leaves native or unresolved is refused for that reason.
+//! it. A face the source states only by its plane is found on that body
+//! ([`face_profile::carried`]). A selection cadmpeg leaves native or unresolved is refused for that reason.
 
 use serde_json::{json, Map, Value};
 
@@ -17,6 +18,14 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             selection.get("value").unwrap_or(&Value::Null),
             ctx,
         )?,
+        Some("carrier_face") => {
+            face_profile::carried::queue(
+                selection,
+                ctx,
+                face_profile::carried::Fill::Faces { body: false },
+            )?;
+            Vec::new()
+        }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("face", found))
         }

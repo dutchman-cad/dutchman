@@ -1,0 +1,298 @@
+//! Bodies that open empty, or that only can't be measured.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::*;
+use crate::SolidCraftWriter;
+use dutchman_core::{Model, Writer};
+
+/// How the stand-in shows a body.
+#[derive(Clone, Copy, Debug, Default)]
+enum Shape {
+    /// With all its faces and a box.
+    #[default]
+    Shows,
+    /// Stated to have no faces.
+    Empty,
+    /// Not measured; its face list holds every face.
+    Unmeasured,
+}
+
+/// Stands in for SolidCraft: how it shows the bodies of solids and of surface models.
+#[derive(Debug, Default)]
+struct Stub {
+    solids: Shape,
+    surfaces: Shape,
+}
+
+fn design_of(bytes: &[u8]) -> (Value, Vec<step::Item>) {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let doc: Value = serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    let mut items = Vec::new();
+    for feature in rows(&doc, "features") {
+        let Some(path) = feature["step_blob"].as_str() else {
+            continue;
+        };
+        let mut text = String::new();
+        archive
+            .by_name(path)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        items.extend(step::items(&text).unwrap());
+    }
+    (doc, items)
+}
+
+impl SolidCraftEvaluator for Stub {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let bodies: Vec<Value> = design_of(design)
+            .1
+            .iter()
+            .map(|item| {
+                let shape = if item.solid {
+                    self.solids
+                } else {
+                    self.surfaces
+                };
+                match shape {
+                    Shape::Shows => json!({"name": item.name, "faces": item.faces,
+                        "closed": false, "volume_mm3": null,
+                        "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}}),
+                    Shape::Empty => json!({"name": item.name, "faces": 0,
+                        "error": "nonpositive mass or volume"}),
+                    Shape::Unmeasured => {
+                        json!({"name": item.name, "error": "nonpositive mass or volume"})
+                    }
+                }
+            })
+            .collect();
+        Ok(json!({"bodies": bodies, "timeline": []}))
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        _: Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        if commands.first().map(|command| &command["command"]) != Some(&json!("model.faces")) {
+            return Err("No commands expected".to_owned());
+        }
+        let name = &commands[0]["params"]["body"];
+        let item = design_of(design)
+            .1
+            .into_iter()
+            .find(|item| *name == json!(item.name))
+            .ok_or("no such body")?;
+        Ok(vec![
+            json!({"body": name, "faces": vec![Value::Null; item.faces]}),
+        ])
+    }
+}
+
+/// A design importing the faces of a cube as a solid, or as a surface model.
+fn imported_cube(solid: bool) -> Vec<u8> {
+    let mut text = step::restate(&crate::testing::cube(), &mut Report::default()).unwrap();
+    if !solid {
+        let ids = step::items(&text)
+            .unwrap()
+            .iter()
+            .map(|item| item.id)
+            .collect();
+        text = step::restate_items(&text, &ids, &BTreeSet::new(), false).unwrap();
+    }
+    let container = Container::new(text.as_bytes()).unwrap();
+    let blob = container.step_blob().to_owned();
+    container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "Cube", "units": "mm", "next_id": 2,
+            "params": [], "features": [{"id": 1, "type": "import", "name": "Cube",
+            "file": "cube.step", "step": "", "step_blob": blob, "suppressed": false}]}),
+        )
+        .unwrap()
+}
+
+fn unmeasured_design_is_kept_and_named(solid: bool) {
+    let design = imported_cube(solid);
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(Stub {
+        solids: Shape::Unmeasured,
+        surfaces: Shape::Unmeasured,
+    }));
+    let mut report = Report::default();
+    let written = writer
+        .check_opening(design.clone(), &mut report, None)
+        .unwrap();
+    assert_eq!(written, design);
+    assert_eq!(coded(&report, "geometry/body-not-measured").len(), 1);
+    assert!(coded(&report, "geometry/empty-body-surfaces").is_empty());
+    assert!(coded(&report, "geometry/empty-body-left-out").is_empty());
+}
+
+#[test]
+fn a_solid_that_cannot_be_measured_stays_as_written_and_is_named() {
+    unmeasured_design_is_kept_and_named(true);
+}
+
+#[test]
+fn a_surface_model_that_gains_nothing_stays_as_written_and_is_named() {
+    unmeasured_design_is_kept_and_named(false);
+}
+
+fn convert(surfaces: Shape) -> (Vec<u8>, Report) {
+    let model = Model {
+        preview: None,
+        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        fidelity: None,
+        name: "Synthetic cube".to_owned(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
+    let writer = SolidCraftWriter::new()
+        .import_only(true)
+        .evaluator(std::sync::Arc::new(Stub {
+            solids: Shape::Empty,
+            surfaces,
+        }));
+    let mut bytes = Vec::new();
+    let mut report = Report::default();
+    writer.write(&model, &mut bytes, &mut report).unwrap();
+    (bytes, report)
+}
+
+fn coded<'a>(report: &'a Report, code: &str) -> Vec<&'a str> {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(code))
+        .map(|loss| loss.detail.as_str())
+        .collect()
+}
+
+#[test]
+fn a_solid_that_opens_empty_is_written_as_surfaces_and_stays_partial() {
+    let (bytes, report) = convert(Shape::Shows);
+    let (_, items) = design_of(&bytes);
+    assert_eq!(items.len(), 1);
+    assert!(!items[0].solid, "the empty solid is still written");
+    assert_eq!(items[0].faces, 6);
+    let said = coded(&report, "geometry/empty-body-surfaces");
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("6 of its 6 faces") && said[0].contains("not a solid"));
+    assert!(report
+        .incomplete_message()
+        .unwrap()
+        .contains("open surface"));
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("empty shells")));
+}
+
+#[test]
+fn a_body_that_shows_nothing_as_surfaces_either_is_left_out_and_named() {
+    let (bytes, report) = convert(Shape::Empty);
+    let (doc, items) = design_of(&bytes);
+    assert!(items.is_empty());
+    assert_eq!(rows(&doc, "features").count(), 0);
+    assert_eq!(coded(&report, "geometry/empty-body-left-out").len(), 1);
+    assert!(report.incomplete_message().unwrap().contains("missing"));
+}
+
+/// A cylinder's faces as one surface model with one cap's closed edge reversed: SolidCraft
+/// can't measure the body, and lists it with no face count and no bounding box.
+const REVERSED_CAP: &str = r"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('cylinder.step','',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=DIRECTION('',(0.,0.,1.));
+#2=DIRECTION('',(1.,0.,0.));
+#3=DIRECTION('',(0.,0.,-1.));
+#4=CARTESIAN_POINT('',(0.,0.,0.));
+#5=CARTESIAN_POINT('',(0.,0.,10.));
+#6=CARTESIAN_POINT('',(5.,0.,0.));
+#7=CARTESIAN_POINT('',(5.,0.,10.));
+#8=VERTEX_POINT('',#6);
+#9=VERTEX_POINT('',#7);
+#10=AXIS2_PLACEMENT_3D('',#4,#1,#2);
+#11=AXIS2_PLACEMENT_3D('',#5,#1,#2);
+#12=CIRCLE('',#10,5.);
+#13=CIRCLE('',#11,5.);
+#14=EDGE_CURVE('',#8,#8,#12,.T.);
+#15=EDGE_CURVE('',#9,#9,#13,.T.);
+#16=VECTOR('',#1,1.);
+#17=LINE('',#6,#16);
+#18=EDGE_CURVE('',#8,#9,#17,.T.);
+#19=CYLINDRICAL_SURFACE('',#10,5.);
+#20=AXIS2_PLACEMENT_3D('',#4,#3,#2);
+#21=PLANE('',#20);
+#22=PLANE('',#11);
+#23=ORIENTED_EDGE('',*,*,#14,.T.);
+#24=ORIENTED_EDGE('',*,*,#18,.T.);
+#25=ORIENTED_EDGE('',*,*,#15,.F.);
+#26=ORIENTED_EDGE('',*,*,#18,.F.);
+#27=EDGE_LOOP('',(#23,#24,#25,#26));
+#28=FACE_OUTER_BOUND('',#27,.T.);
+#29=ADVANCED_FACE('',(#28),#19,.T.);
+#30=ORIENTED_EDGE('',*,*,#14,.T.);
+#31=EDGE_LOOP('',(#30));
+#32=FACE_OUTER_BOUND('',#31,.T.);
+#33=ADVANCED_FACE('',(#32),#21,.T.);
+#34=ORIENTED_EDGE('',*,*,#15,.T.);
+#35=EDGE_LOOP('',(#34));
+#36=FACE_OUTER_BOUND('',#35,.T.);
+#37=ADVANCED_FACE('',(#36),#22,.T.);
+#38=OPEN_SHELL('',(#29,#33,#37));
+#39=SHELL_BASED_SURFACE_MODEL('Body',(#38));
+#40=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#41=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#42=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#43=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#40,#41,#42))REPRESENTATION_CONTEXT('',''));
+#44=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#39),#43);
+#45=APPLICATION_CONTEXT('automotive_design');
+#46=PRODUCT_CONTEXT('',#45,'mechanical');
+#47=PRODUCT('Body','Body','',(#46));
+#48=PRODUCT_DEFINITION_FORMATION('','',#47);
+#49=PRODUCT_DEFINITION_CONTEXT('part definition',#45,'design');
+#50=PRODUCT_DEFINITION('design','',#48,#49);
+#51=PRODUCT_DEFINITION_SHAPE('','',#50);
+#52=SHAPE_DEFINITION_REPRESENTATION(#51,#44);
+ENDSEC;
+END-ISO-10303-21;
+";
+
+/// The same against SolidCraft itself.
+#[test]
+fn solidcraft_shows_every_face_of_the_rewritten_body() {
+    let Some(cli) = std::env::var_os(crate::CLI_ENV) else {
+        return;
+    };
+    let cli = std::path::PathBuf::from(cli);
+    let limit = Duration::from_secs(120);
+    let container = Container::new(REVERSED_CAP.as_bytes()).unwrap();
+    let blob = container.step_blob().to_owned();
+    let design = container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "Cylinder", "units": "mm",
+            "next_id": 2, "params": [], "features": [{"id": 1, "type": "import",
+            "name": "Cylinder", "file": "cylinder.step", "step": "", "step_blob": blob,
+            "suppressed": false}]}),
+        )
+        .unwrap();
+    let before = measure(&cli, limit, &design, "before").unwrap();
+    // A release that opens it has nothing to rewrite.
+    if !any_suspect(&before) {
+        return;
+    }
+    let filled = fill(&cli, limit, &design).unwrap();
+    let after = measure(&cli, limit, &filled.bytes.unwrap(), "after").unwrap();
+    assert!(!any_suspect(&after), "{after}");
+    assert_eq!(after["bodies"][0]["faces"], 3, "{after}");
+}

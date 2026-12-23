@@ -103,6 +103,8 @@ pub(crate) fn map(
 
     let mut builder = Builder::default();
     let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
+    // Curves and points written that no longer follow the model geometry they came from.
+    let (mut frozen_curves, mut frozen_points) = (0_usize, 0_usize);
     for entity in ctx
         .arena("spatial_sketch_entities")
         .iter()
@@ -120,6 +122,15 @@ pub(crate) fn map(
             }
         }
         if builder.wires.len() > before
+            && entity.get("frozen").and_then(Value::as_bool) == Some(true)
+        {
+            if geometry.get("kind").and_then(Value::as_str) == Some("point") {
+                frozen_points += 1;
+            } else {
+                frozen_curves += 1;
+            }
+        }
+        if builder.wires.len() > before
             && entity.get("construction").and_then(Value::as_bool) == Some(true)
         {
             builder.construction += 1;
@@ -134,6 +145,27 @@ pub(crate) fn map(
                 if *count == 1 { "curve" } else { "curves" }
             ),
         );
+    }
+    let frozen = frozen_curves + frozen_points;
+    if frozen > 0 {
+        let what = match (frozen_curves, frozen_points) {
+            (1, 0) => "curve",
+            (_, 0) => "curves",
+            (0, 1) => "point",
+            (0, _) => "points",
+            _ => "curves and points",
+        };
+        let after = if frozen == 1 {
+            "it; it does"
+        } else {
+            "them; they do"
+        };
+        let note = format!(
+            "{frozen} 3D sketch {what} made from model geometry kept where the source last \
+             solved {after} not follow model changes"
+        );
+        report.push(Severity::Info, subject.clone(), note.clone());
+        ctx.frozen_notes.insert(id, (subject.clone(), note));
     }
     if builder.splines > 0 {
         report.push(
@@ -223,6 +255,39 @@ pub(crate) fn map(
     Ok(out)
 }
 
+/// The two ends of an open curve, each with the direction the curve runs there when it states
+/// it exactly (a line or an arc), or `None` for a closed one.
+pub(super) fn ends(geometry: &Value) -> Result<Option<[super::circular_section::End; 2]>, String> {
+    use super::circular_section::End;
+    let mut builder = Builder::default();
+    entity_geometry("path", geometry, &mut builder)?;
+    let [wire] = builder.wires.as_slice() else {
+        return Ok(None);
+    };
+    let points = wire
+        .get("pts")
+        .and_then(Value::as_array)
+        .ok_or("a path curve without points")?;
+    let at = |point: Option<&Value>| {
+        point.and_then(|point| serde_json::from_value::<V3>(point.clone()).ok())
+    };
+    let (Some(start), Some(end)) = (at(points.first()), at(points.last())) else {
+        return Err("its path has a curve without ends".to_owned());
+    };
+    let sub = |[a0, a1, a2]: V3, [b0, b1, b2]: V3| [a0 - b0, a1 - b1, a2 - b2];
+    let along = |p: V3| match geometry.get("kind").and_then(Value::as_str) {
+        Some("line") => Some(sub(end, start)),
+        Some("arc") => Circle::read(geometry)
+            .ok()
+            .map(|circle| cross(circle.normal, sub(p, circle.center))),
+        _ => None,
+    };
+    Ok(Some([start, end].map(|p| End {
+        at: p,
+        along: along(p),
+    })))
+}
+
 /// The wires one entity's `geometry` becomes, or why none.
 fn entity_geometry(entity: &str, geometry: &Value, builder: &mut Builder) -> Result<(), String> {
     let kind = geometry
@@ -278,6 +343,12 @@ fn entity_geometry(entity: &str, geometry: &Value, builder: &mut Builder) -> Res
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
             return Err(format!("source geometry \"{native}\" has no neutral form"));
+        }
+        "not_carried" => {
+            let why = geometry.get("why").and_then(Value::as_str);
+            return Err(why
+                .unwrap_or("its geometry is not supported yet")
+                .to_owned());
         }
         other => {
             return Err(format!(

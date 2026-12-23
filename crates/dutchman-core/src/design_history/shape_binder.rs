@@ -16,7 +16,7 @@ const TRACE_SUPPORT: &str = "fcstd:TraceSupport";
 pub(super) fn project(
     stored: &Value,
     feature: &str,
-    features: &BTreeMap<String, Value>,
+    features: &BTreeMap<String, &Value>,
 ) -> Option<(Value, Vec<String>)> {
     // The link's fields sit beside the origin's kind.
     let origin = stored.get("origin")?;
@@ -95,12 +95,13 @@ mod tests {
     const BINDER: &str = "fcstd:design:feature#Binder";
     const PLANE: &str = "fcstd:design:feature#Plane";
 
-    fn features(element: &str) -> BTreeMap<String, Value> {
-        BTreeMap::from([(
-            PLANE.to_owned(),
-            json!({"definition":{"operation":{"kind":"datum","value":{
-                "element":{"kind":element}}}}}),
-        )])
+    fn source(element: &str) -> Value {
+        json!({"definition":{"operation":{"kind":"datum","value":{
+            "element":{"kind":element}}}}})
+    }
+
+    fn features(source: &Value) -> BTreeMap<String, &Value> {
+        BTreeMap::from([(PLANE.to_owned(), source)])
     }
 
     fn stored(options: Value, associative: Option<bool>) -> Value {
@@ -115,8 +116,12 @@ mod tests {
 
     #[test]
     fn a_shape_binder_of_a_datum_plane_is_a_helper_that_depends_on_the_plane() {
-        let (row, dependencies) =
-            project(&stored(json!({}), None), BINDER, &features("plane")).unwrap_or_default();
+        let (row, dependencies) = project(
+            &stored(json!({}), None),
+            BINDER,
+            &features(&source("plane")),
+        )
+        .unwrap_or_default();
         assert_eq!(row["kind"], "binder");
         assert_eq!(row["value"]["construction"]["kind"], "shape");
         assert_eq!(row["value"]["construction"]["trace_support"], false);
@@ -129,7 +134,8 @@ mod tests {
         let options = json!({"fcstd:Relative":{"kind":"bool",
             "value":{"kind":"literal","value":true}}});
         for stored in [stored(options, None), stored(json!({}), Some(true))] {
-            let (row, _) = project(&stored, BINDER, &features("plane")).unwrap_or_default();
+            let (row, _) =
+                project(&stored, BINDER, &features(&source("plane"))).unwrap_or_default();
             assert_eq!(row["value"]["construction"]["kind"], "sub_shape");
         }
     }
@@ -137,8 +143,8 @@ mod tests {
     #[test]
     fn other_linked_copies_are_left_as_stored_geometry() {
         let stored = stored(json!({}), None);
-        assert!(project(&stored, BINDER, &features("frame")).is_none());
+        assert!(project(&stored, BINDER, &features(&source("frame"))).is_none());
         assert!(project(&stored, BINDER, &BTreeMap::new()).is_none());
-        assert!(project(&stored, "f3d:design:feature#1", &features("plane")).is_none());
+        assert!(project(&stored, "f3d:design:feature#1", &features(&source("plane"))).is_none());
     }
 }

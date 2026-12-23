@@ -199,6 +199,7 @@ impl SolidCraftWriter {
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
             merge_bodies: false,
             openscad: None,
         };
@@ -261,7 +262,7 @@ impl SolidCraftWriter {
                     {
                         Verdict::AfterBlocker
                     }
-                    FeatureStatus::Blocked => Verdict::NotSupported,
+                    FeatureStatus::Blocked | FeatureStatus::Frozen => Verdict::NotSupported,
                 };
                 FeatureVerdict { outcome, verdict }
             })

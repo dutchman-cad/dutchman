@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use super::super::tests::{
     blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
 };
+
 use crate::Report;
 
 fn lit(value: Value) -> Value {
@@ -571,9 +572,9 @@ fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
     assert!(check(targets(&[body]), vec![state(json!([body, other]))])
         .unwrap_err()
         .contains("some input bodies"));
-    assert!(check(targets(&[body, body]), vec![state(json!([body]))])
-        .unwrap_err()
-        .contains("repeats"));
+    // Two picks of one body are one target.
+    let (repeated, _) = check(targets(&[body, body]), vec![state(json!([body]))]).unwrap();
+    assert_eq!(repeated, projected);
     assert!(
         check(targets(&[body, other]), vec![state(json!([body, body]))])
             .unwrap_err()
@@ -604,10 +605,9 @@ fn unread_through_hole_targets_keep_resolved_parameter_bound_positions_for_repla
 
 #[test]
 fn unread_hole_body_target_requires_one_stored_input_body() {
-    let mut plan =
-        super::super::Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
-        .unwrap();
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = super::super::Plan::new(&design).unwrap();
     let target = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
     plan.input_topologies
         .push(json!({"input_of":"hole","bodies":["body"]}));
@@ -619,7 +619,7 @@ fn unread_hole_body_target_requires_one_stored_input_body() {
     plan.input_topologies[0]["bodies"] = json!(["first", "second"]);
     assert!(super::unread_target_body(Some(&target), "hole", &plan)
         .unwrap_err()
-        .contains("exactly one body"));
+        .contains("state is missing"));
 }
 
 #[test]
@@ -633,6 +633,7 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
         None,
     );
     let design = serde_json::to_value(&ir.design).unwrap();
+    let other = feature(3, "Other body", extrude(1, Some(blind(8.0)), new_body()));
     let mut plan = super::Plan::new(&design).unwrap();
     assert!(plan.input_topologies.is_empty());
     let mut operation = hole(bore(4.0), |v| {
@@ -668,10 +669,7 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
         .contains("unique earlier"));
     operation["value"]["targets"]["picks"]["value"][0]["target"]["value"]["within"]["value"] =
         json!(feature_id(1));
-    plan.features.insert(
-        feature_id(3),
-        feature(3, "Other body", extrude(1, Some(blind(8.0)), new_body())),
-    );
+    plan.features.insert(feature_id(3), &other);
     plan.positions.insert(feature_id(3), 0);
     plan.owners.insert(
         feature_id(3),
@@ -680,6 +678,106 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
     assert!(project(&plan, &operation)
         .unwrap_err()
         .contains("ambiguous"));
+}
+
+#[test]
+fn native_annotation_keeps_a_typed_start_face_in_its_input_state() {
+    let mut plan = super::Plan::new(Box::leak(Box::new(json!({
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{
+            "id":"root","kind":"timeline","members":[]}}]
+    }))))
+    .unwrap();
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"face","value":"synthetic:face"},
+        "native":{"codec":"f3d","value":{"kind":"text","value":"synthetic"}}
+    }]}});
+    plan.input_topologies = vec![json!({"id":"synthetic:input","input_of":"hole",
+        "faces":["synthetic:face"]})];
+    assert_eq!(
+        super::start_face(&selection, "hole", &plan).unwrap(),
+        json!({"kind":"historical","value":{"state":"synthetic:input",
+            "faces":["synthetic:face"],"native":"design input faces"}})
+    );
+    plan.input_topologies[0]["faces"] = json!(["synthetic:other"]);
+    assert!(super::start_face(&selection, "hole", &plan)
+        .unwrap_err()
+        .contains("not in its historical input topology"));
+    plan.input_topologies.clear();
+    assert!(super::start_face(&selection, "hole", &plan).is_err());
+}
+
+#[test]
+fn native_start_annotation_does_not_resolve_a_target_or_trim() {
+    let mut plan = super::Plan::new(Box::leak(Box::new(json!({
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{
+            "id":"root","kind":"timeline","members":[]}}]
+    }))))
+    .unwrap();
+    plan.input_topologies = vec![json!({"id":"synthetic:input","input_of":"hole",
+        "faces":["synthetic:face"]})];
+    for target in ["native", "feature_result", "datum"] {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":target,"value":"synthetic:face"},"native":"synthetic"
+        }]}});
+        assert!(super::start_face(&selection, "hole", &plan).is_err());
+    }
+    for field in ["context", "domain", "witness", "unknown"] {
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"face","value":"synthetic:face"},"native":"synthetic"
+        }]}});
+        selection["picks"]["value"][0][field] = json!({});
+        assert!(super::start_face(&selection, "hole", &plan).is_err());
+    }
+}
+
+#[test]
+fn labeled_and_witnessed_points_keep_the_positions_and_qualifiers_still_refuse() {
+    let annotate = |target: Value| {
+        json!({"target": target, "native": {"codec": "f3d", "value": {"kind": "integers", "value": [42]}},
+            "witness": {"point": xyz([5.0, 5.0, 10.0]), "curves": []}})
+    };
+    let selected =
+        |pick: Value| json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}});
+    for target in [
+        json!({"kind": "sketch", "value": sketch_id(2)}),
+        json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#21"}),
+    ] {
+        let row = |pick: Value| {
+            hole_row(hole(bore(4.0), |hole| {
+                hole["positions"]["value"]["points"] = selected(pick);
+            }))
+        };
+        let plain = row(json!({"target": target}));
+        assert_eq!(plain["kind"], "hole");
+        assert_eq!(row(annotate(target)), plain);
+    }
+
+    let (sketch, entities) = hole_sketch();
+    let design = json!({"sketches": [sketch], "sketch_entities": entities});
+    let sketches = super::Sketches::new(&design);
+    let plan = super::Plan::new(Box::leak(Box::new(json!({"scopes": [{"definition": "part", "roots": ["root"]}],
+        "containers": [{"kind": "ordered", "value": {"id": "root", "kind": "timeline", "members": []}}]}))))
+    .unwrap();
+    for field in ["context", "domain", "resolution", "other"] {
+        let mut pick =
+            annotate(json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#21"}));
+        pick[field] = json!({});
+        let positions = json!({"points": selected(pick), "centers": ["points"]});
+        assert_eq!(
+            super::points(
+                &positions,
+                &feature_id(2),
+                &plan,
+                &sketches,
+                &mut serde_json::Map::new()
+            )
+            .unwrap_err(),
+            format!("a point pick states its {field}, which is not projected yet"),
+            "{field}"
+        );
+    }
 }
 
 #[test]
@@ -730,4 +828,285 @@ fn a_hole_in_a_body_named_by_its_feature_maps_like_the_resolved_body() {
             .any(|row| row.pointer("/definition/value/kind") == Some(&json!("hole"))),
         "{by_feature}"
     );
+}
+
+#[test]
+fn a_proven_multibody_hole_writes_only_its_target() {
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature(2, "Hole", hole(bore(4.0), |_| {})),
+        ],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
+    plan.input_topologies
+        .push(json!({"input_of":feature_id(2),"bodies":["first","second"]}));
+    plan.hole_targets.insert(feature_id(2), Ok("second".into()));
+    let operation = hole(bore(4.0), |v| {
+        v["targets"] = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+    });
+    let row = super::project(
+        &operation["value"],
+        &feature_id(2),
+        &plan,
+        &super::Sketches::new(&design),
+        &super::Binder::new(&design),
+    )
+    .unwrap()
+    .0;
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind":"bodies","value":["second"]})
+    );
+    assert!(row["value"].get("infer_target_body").is_none());
+}
+
+fn entity_points(pick: Value) -> impl FnOnce(&mut Value) {
+    move |hole| {
+        hole["positions"]["value"] = json!({"points": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [pick]}}});
+    }
+}
+
+#[test]
+fn a_point_pick_with_resolved_and_witness_projects_from_its_target() {
+    let entity = json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#22"});
+    let pick = json!({"target": entity,
+        "resolved": [{"kind": "vertex", "value": "test:design:vertex#5"}],
+        "witness": {"point": {"x": 1.0, "y": 2.0, "z": 0.0}, "curves": []},
+        "native": {"codec": "fusion", "value": {"kind": "text", "value": "pt"}}});
+    let row = hole_row(hole(bore(4.0), entity_points(pick)));
+    assert_eq!(
+        row["value"]["profile"],
+        json!({"kind": "sketch_entities", "value": {"sketch": sketch_id(2),
+            "entities": ["test:design:sketch-entity#22"]}})
+    );
+}
+
+#[test]
+fn a_point_pick_with_another_field_names_it() {
+    let pick = json!({
+        "target": {"kind": "sketch_entity", "value": "test:design:sketch-entity#22"},
+        "domain": {"kind": "containing", "value": {"x": 0.0, "y": 0.0, "z": 0.0}}});
+    let why = refusal(hole(bore(4.0), entity_points(pick)));
+    assert!(why.contains("states its domain"), "{why}");
+}
+
+/// The start faces of a hole, each with the surface normal and sense its input state holds.
+type StartFace = ([f64; 3], bool);
+
+/// The row or refusal of a placed hole that states no direction, starting on `faces` of a
+/// stored input state, or of no state when `stored` is false.
+fn unaimed(
+    faces: &[StartFace],
+    stored: bool,
+    change: impl FnOnce(&mut Value, &mut Value),
+) -> Result<Value, String> {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = super::super::Plan::new(&design).unwrap();
+    let ids: Vec<String> = (0..faces.len())
+        .map(|n| format!("test:model:face#{n}"))
+        .collect();
+    let mut state = json!({"id": "input", "input_of": "hole", "faces": ids,
+        "solid_bodies": ["body"],
+        "face_owners": ids.iter().map(|id| json!({"face": id, "body": "body"})).collect::<Vec<_>>(),
+        "face_geometry": ids.iter().zip(faces).map(|(id, (normal, reversed))| json!({
+            "face": id, "reversed": reversed,
+            "surface": {"kind": "plane", "normal": xyz(*normal)}})).collect::<Vec<_>>()});
+    let picks: Vec<Value> = ids
+        .iter()
+        .map(
+            |id| json!({"target": {"kind": "native"}, "resolved": [{"kind": "face", "value": id}]}),
+        )
+        .collect();
+    let mut operation = hole(bore(4.0), |v| {
+        v.as_object_mut().unwrap().remove("direction");
+        v["positions"] = json!({"kind": "placed", "value": [
+            {"inputs": [], "after": [], "resolved_in": {}, "resolved": xyz([5.0, 5.0, 10.0])}]});
+        v["start"] = json!({"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": picks}});
+    });
+    change(&mut operation["value"], &mut state);
+    if stored {
+        plan.input_topologies = vec![state];
+    }
+    super::project(
+        &operation["value"],
+        "hole",
+        &plan,
+        &super::Sketches::new(&design),
+        &super::Binder::new(&design),
+    )
+    .map(|(row, _)| row["value"]["placements"][0].clone())
+}
+
+fn directed(direction: [f64; 3]) -> Value {
+    json!({"kind": "directed", "position": xyz([5.0, 5.0, 10.0]), "direction": xyz(direction)})
+}
+
+const UP: [f64; 3] = [0.0, 0.0, 1.0];
+
+const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
+
+#[test]
+fn an_unstated_direction_runs_into_the_planar_start_face() {
+    let row = |faces: &[StartFace]| unaimed(faces, true, |_, _| {}).unwrap();
+    assert_eq!(row(&[(UP, false)]), directed(DOWN));
+    assert_eq!(row(&[([1.0, 0.0, 0.0], false)]), directed([-1.0, 0.0, 0.0]));
+    // A reversed face looks against its surface normal.
+    assert_eq!(row(&[(DOWN, true)]), directed(DOWN));
+    assert_eq!(row(&[(UP, false), (DOWN, true)]), directed(DOWN));
+}
+
+#[test]
+fn a_start_face_that_does_not_give_one_side_is_refused() {
+    let why = |faces: &[StartFace], stored, change: fn(&mut Value, &mut Value)| {
+        let why = unaimed(faces, stored, change).unwrap_err();
+        assert!(
+            why.starts_with("its drilling direction is not stated"),
+            "{why}"
+        );
+        why
+    };
+    let top = [(UP, false)];
+    let differ = why(&[(UP, false), (UP, true)], true, |_, _| {});
+    assert!(differ.contains("different ways"), "{differ}");
+    let unstored = why(&top, false, |_, _| {});
+    assert!(unstored.contains("input"), "{unstored}");
+    let curved = why(&top, true, |_, state| {
+        state["face_geometry"][0]["surface"]["kind"] = json!("cylinder");
+    });
+    assert!(curved.contains("curved"), "{curved}");
+    let sheet = why(&top, true, |_, state| state["solid_bodies"] = json!([]));
+    assert!(sheet.contains("solid body"), "{sheet}");
+    let senseless = why(&top, true, |_, state| {
+        state["face_geometry"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("reversed");
+    });
+    assert!(senseless.contains("outward side"), "{senseless}");
+    let startless = why(&top, true, |hole, _| {
+        hole.as_object_mut().unwrap().remove("start");
+    });
+    assert_eq!(startless, "its drilling direction is not stated");
+}
+
+#[test]
+fn a_stated_axis_or_direction_comes_before_the_start_face_normal() {
+    let axis = unaimed(&[(UP, false)], true, |hole, _| {
+        hole["native_options"]["f3d:hole_axis"] =
+            json!({"kind": "vector", "value": xyz([0.0, 0.0, 2.0])});
+    })
+    .unwrap();
+    assert_eq!(
+        axis,
+        json!({"kind": "axis", "origin": xyz([5.0, 5.0, 10.0]), "axis": xyz(UP)})
+    );
+    let stated = unaimed(&[(UP, false)], true, |hole, _| {
+        hole["direction"] = drilling_down()
+    });
+    assert_eq!(stated.unwrap(), directed(DOWN));
+    let against = unaimed(&[(DOWN, false)], true, |hole, _| {
+        hole["direction"] = drilling_down();
+    });
+    assert_eq!(against.unwrap(), directed(DOWN));
+}
+
+/// The projected hole and its report, for a hole whose target body the source leaves unread.
+/// `change` edits the design's features: the block, then the hole.
+fn unread_target(change: impl FnOnce(&mut Vec<Value>)) -> (Value, Report) {
+    let active = |mut row: Value| {
+        row["suppressed"] = lit(json!(false));
+        row
+    };
+    let mut features = vec![
+        active(feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )),
+        active(feature(
+            2,
+            "Hole",
+            hole(bore(4.0), |hole| {
+                hole["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
+                    "picks": {"kind": "unread"}});
+            }),
+        )),
+    ];
+    change(&mut features);
+    let ir = design_only(features, vec![square_sketch(1, 1), hole_sketch()], None);
+    let mut report = Report::default();
+    super::super::project(&ir, &mut report);
+    let row = crate::ir_wire::to_value(&ir).unwrap()["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Hole")
+        .unwrap()["definition"]["value"]
+        .clone();
+    (row, report)
+}
+
+fn inferred(report: &Report) -> bool {
+    report.losses().iter().any(|loss| {
+        loss.subject == "Hole" && loss.code.as_deref() == Some(super::super::CODE_INFERRED_TARGET)
+    })
+}
+
+#[test]
+fn an_unread_target_is_the_only_body_before_the_hole() {
+    let (row, report) = unread_target(|_| {});
+    assert_eq!(row["kind"], "hole");
+    assert_eq!(row["value"]["infer_target_body"], true);
+    assert!(inferred(&report));
+}
+
+#[test]
+fn an_unread_target_stays_unread_with_two_bodies() {
+    let (row, report) = unread_target(|features| {
+        let mut other = features[0].clone();
+        other["id"] = json!(feature_id(3));
+        other["name"] = json!("Other");
+        features.insert(1, other);
+    });
+    assert_eq!(row["kind"], "native");
+    assert!(!inferred(&report));
+}
+
+#[test]
+fn an_unread_target_stays_unread_when_an_earlier_step_may_be_inactive() {
+    for state in [None, Some(json!(true))] {
+        let (row, report) = unread_target(|features| {
+            let block = features[0].as_object_mut().unwrap();
+            match state {
+                Some(state) => block.insert("suppressed".into(), lit(state)),
+                None => block.remove("suppressed"),
+            };
+        });
+        assert_eq!(row["kind"], "native");
+        assert!(!inferred(&report));
+    }
+}
+
+#[test]
+fn an_unread_target_stops_when_another_component_builds_a_body() {
+    let (row, report) = unread_target(|features| {
+        let mut other = features[0].clone();
+        other["id"] = json!(feature_id(3));
+        other["name"] = json!("Other");
+        other["component"] = json!("test:design:product-definition#3");
+        features.insert(1, other);
+    });
+    assert_eq!(row["kind"], "native");
+    assert!(!inferred(&report));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.subject == "Hole" && loss.detail.contains("a body of another component")));
 }
