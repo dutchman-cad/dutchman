@@ -144,7 +144,6 @@ pub(super) fn map(
             ctx.target_version.minor()
         ));
     }
-    eprintln!("DIAG split recorded: {}", recorded.is_some());
     let recorded = recorded.ok_or_else(refusal)?;
     let mut candidate = feature.clone();
     let options = candidate
@@ -160,9 +159,8 @@ pub(super) fn map(
     };
     let mut found = None;
     for keep in readings {
-        let mut trial = Trial::map(&candidate, None, ctx, history, params, &mut None)
-            .ok_or_else(refusal)
-            .inspect_err(|_| eprintln!("DIAG split trial not mapped"))?;
+        let mut trial =
+            Trial::map(&candidate, None, ctx, history, params, &mut None).ok_or_else(refusal)?;
         keep_side(&mut trial, feature, *keep).ok_or_else(refusal)?;
         match check.recorded_fit(&trial.prefix, recorded) {
             Fit::Matches(_) if found.is_none() => found = Some(trial),

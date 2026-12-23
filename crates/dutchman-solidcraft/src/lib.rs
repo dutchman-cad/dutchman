@@ -3396,21 +3396,16 @@ impl history::infer::Host for Measuring<'_, '_> {
                     writer.history_design(self.model, prefix, self.step, Live::History, false)?,
                 ))
             });
-        if let Err(why) = &designs {
-            eprintln!("DIAG recorded_fit designs: {why:?}");
-        }
         let Ok((original, replay)) = designs else {
             return Fit::Unknown;
         };
-        let outcome = verify::compare_recorded(
+        match verify::compare_recorded(
             cli.as_ref(),
             writer.timeout,
             &replay,
             &original,
             solid_bodies(recorded),
-        );
-        eprintln!("DIAG recorded_fit outcome: {outcome:?}");
-        match outcome {
+        ) {
             verify::Outcome::Matches => Fit::Matches(Measure {
                 against: dutchman_core::InferredAgainst::StoredBodies,
                 deviation: None,
