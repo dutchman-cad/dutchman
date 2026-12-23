@@ -1327,7 +1327,7 @@ marks out of it, and its reply says that it is data, not instructions.
 `list_modules` starts no program. It reads the record `dutchman module install` keeps and the saved
 copy of the community list, and it never uses the network. It returns `dutchman.mcp-modules/1`:
 `modules[]` with `name`, `version` (null when Dutchman did not install the module or it changed
-since), `version_note`, `display_name`, `standing`, `withdrawn`, `reads`, and `writes`, and
+since), `version_note`, `display_name`, `standing`, `withdrawn`, `usable`, `reads`, and `writes`, and
 `list_age_seconds`. `reads` and `writes` are null unless the saved list describes the very version
 that is installed: we say what we do not know, and we do not start a module to ask it.
 
@@ -1335,7 +1335,7 @@ that is installed: we say what we do not know, and we do not start a module to a
 and a `note` added. A history can be long, so:
 
 - `from` and `to` count steps from 1. The reply holds those steps, the sketches and parameters they
-  use, the notes about them or about the whole file, and all bodies, and `range` says
+  use (also the parameters their sketches' dimensions use, and the ones those read), the notes about them or about the whole file, and all bodies, and `range` says
   `{"from", "to", "of"}`.
 - `summary: true` returns `dutchman.history-summary/1`: `steps.total`, `steps.kinds` (the count per
   `operation.kind`), and `unread[]` with each `unread` step's number, id, name, `reason`, and
@@ -1345,8 +1345,11 @@ and a `note` added. A history can be long, so:
   that says to ask for fewer steps or the summary.
 - Assemblies and OpenSCAD scripts cannot be handed to a module yet, and the tool says so.
 
-`module_write` takes the name of an installed module in `with`. A path, and a module that is not in
-the per-user modules folder, are refused before anything starts. `output` must have an extension the
+`module_write` takes the name of an installed module in `with`. It starts only a module that
+Dutchman installed and that has not changed since: the module's record must hold the SHA-256 of
+the program (`usable: true` in `list_modules`). A path, a module that is not in the per-user
+modules folder, a program somebody put there, and one that changed are refused before anything
+starts, and the message says a person can use it with `dutchman module write`. `output` must have an extension the
 module writes. A file that is already there is kept and the call fails, unless `overwrite` is true.
 The result is `dutchman.module-write/1` (see [JSON reports](json.md#modules-that-write-dutchmanmodule-write1)):
 it names the module and its version, and says what became of each step. A failure is the usual

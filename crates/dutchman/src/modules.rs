@@ -204,7 +204,8 @@ fn write_program(
     )
 }
 
-/// The program of a module that is installed: a regular file in the per-user modules folder.
+/// The program of a module that Dutchman installed and that has not changed since: a regular file
+/// in the per-user modules folder whose SHA-256 is the recorded one.
 /// Unlike `--with`, this takes only a name, so no program elsewhere can be started by it.
 pub fn installed_program(name: &str) -> Result<PathBuf, String> {
     if !module_host::valid_name(name) {
@@ -219,7 +220,7 @@ pub fn installed_program(name: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn installed_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
-    module_host::programs_in(folder)
+    let program = module_host::programs_in(folder)
         .into_iter()
         .find(|(found, _)| found == name)
         .map(|(_, path)| path)
@@ -227,7 +228,13 @@ pub(crate) fn installed_in(folder: &Path, name: &str) -> Result<PathBuf, String>
             format!(
                 "no module named `{name}` is installed. Call list_modules for the names; a person installs one with `dutchman module install`."
             )
-        })
+        })?;
+    if !module_list::ours(folder).contains(name) {
+        return Err(format!(
+            "the `{name}` module was not installed by Dutchman, or it has changed since, so it is not started from here. A person can use it with `dutchman module write --with {name}`."
+        ));
+    }
+    Ok(program)
 }
 
 /// What `module write --json` prints, for an installed module writing to `out`. Refuses an
