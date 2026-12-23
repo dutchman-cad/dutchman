@@ -1,7 +1,7 @@
 //! Deadline-limited checking of an immutable, already constructed archive.
 use std::time::Duration;
 
-use dutchman_core::{Check, Report, Severity, StepKind};
+use dutchman_core::{Check, FailedStep, Report, Severity, StepKind};
 use serde_json::{json, Value};
 
 use crate::{SolidCraftWriter, Verification};
@@ -10,6 +10,8 @@ use crate::{SolidCraftWriter, Verification};
 // later launch reaches a limit. This is the existing rollback batch bound.
 const BATCH: usize = crate::verify::checkpoints::LIMIT;
 const MAX_FEATURES: usize = 100_000;
+/// The most failed steps that get a loss of their own; the count names them all.
+const NAMED_LOSSES: usize = 100;
 
 impl SolidCraftWriter {
     pub(crate) fn verify_written(
@@ -75,12 +77,29 @@ impl SolidCraftWriter {
             )
         });
         let mut step = "saved design".to_owned();
+        let mut failed: Vec<FailedStep> = Vec::new();
         let result = (|| -> Result<(), String> {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
             }
             let cli = available.map_err(|why| limit_reason(why.to_string(), started.elapsed()))?;
-            if builds && cli.supports_measured_rollbacks() {
+            let rolls = builds && cli.supports_measured_rollbacks();
+            // The whole design first: only this shows whether every step rebuilds, so the time
+            // must not be spent on the single steps before it.
+            step = "saved design opening".to_owned();
+            if let Some(why) = verifier.memory_refusal() {
+                return Err(format!("memory limit: {why}"));
+            }
+            let result = cli
+                .measure(
+                    bytes,
+                    remaining(allowance, started)?,
+                    "saved design opening",
+                )
+                .map_err(|why| limit_reason(why, started.elapsed()))?;
+            failed = failed_steps(&result);
+            accepted(&result)?;
+            if rolls {
                 for chunk in features.chunks_mut(BATCH) {
                     step = format!(
                         "checkpoint batch starting at {}",
@@ -114,6 +133,11 @@ impl SolidCraftWriter {
                     }
                     for (feature, pair) in chunk.iter_mut().zip(results.as_chunks::<2>().0) {
                         for value in pair {
+                            for one in failed_steps(value) {
+                                if !failed.contains(&one) {
+                                    failed.push(one);
+                                }
+                            }
                             accepted(value)?;
                         }
                         if let Some(fields) = feature.as_object_mut() {
@@ -121,29 +145,18 @@ impl SolidCraftWriter {
                         }
                     }
                 }
+            } else {
+                // Hosts without measured rollbacks can confirm the complete replay only.
+                for feature in &mut features {
+                    if let Some(fields) = feature.as_object_mut() {
+                        fields.insert("status".to_owned(), json!("checked"));
+                    }
+                }
             }
             if total_features > MAX_FEATURES {
                 return Err(format!(
                     "feature work limit reached after {MAX_FEATURES} source features"
                 ));
-            }
-            step = "saved design opening".to_owned();
-            if let Some(why) = verifier.memory_refusal() {
-                return Err(format!("memory limit: {why}"));
-            }
-            let result = cli
-                .measure(
-                    bytes,
-                    remaining(allowance, started)?,
-                    "saved design opening",
-                )
-                .map_err(|why| limit_reason(why, started.elapsed()))?;
-            accepted(&result)?;
-            // Hosts without measured rollbacks can confirm the complete replay only.
-            for feature in &mut features {
-                if let Some(fields) = feature.as_object_mut() {
-                    fields.insert("status".to_owned(), json!("checked"));
-                }
             }
             Ok(())
         })();
@@ -163,6 +176,20 @@ impl SolidCraftWriter {
                     _ => Check::Unverified(why.clone()),
                 };
             }
+        }
+        for one in failed.iter().take(NAMED_LOSSES) {
+            report.push_coded(
+                Severity::Degraded,
+                &one.name,
+                "verification/step-failed",
+                &format!(
+                    "this step doesn't rebuild in the finished design: {}",
+                    one.reason
+                ),
+            );
+        }
+        if !failed.is_empty() {
+            report.record_failed_steps(failed);
         }
         let checked = features
             .iter()
@@ -198,6 +225,29 @@ fn limit_reason(why: String, elapsed: Duration) -> String {
     } else {
         why
     }
+}
+
+/// The active steps of an evaluation that SolidCraft says it can't rebuild.
+fn failed_steps(value: &Value) -> Vec<FailedStep> {
+    value
+        .get("timeline")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            !["rolled_back", "suppressed"]
+                .iter()
+                .any(|key| row.get(*key).and_then(Value::as_bool) == Some(true))
+        })
+        .filter_map(|row| {
+            let reason = row.get("error").and_then(Value::as_str)?.trim();
+            let name = row.get("name").and_then(Value::as_str);
+            (!reason.is_empty()).then(|| FailedStep {
+                name: name.unwrap_or("unnamed").to_owned(),
+                reason: reason.to_owned(),
+            })
+        })
+        .collect()
 }
 
 fn accepted(value: &Value) -> Result<(), String> {

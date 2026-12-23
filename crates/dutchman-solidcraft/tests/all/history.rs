@@ -26108,11 +26108,11 @@ fn a_partial_history_with_an_extrude_keeps_every_check() {
     // Comparing the kept steps with states the source stores is a run of its own, made or not
     // by what the fixture stores. It is the only rollback with the import suppressed.
     runs.retain(|run| !run.rolls || run.features.contains(&("import".to_owned(), false)));
-    // The kept steps, the import, the written design, the picture, then the finished file step
-    // by step and as a whole.
+    // The kept steps, the import, the written design, the picture, then the finished file as a
+    // whole and step by step.
     assert_eq!(
         run_kinds(&runs),
-        ["run", "run", "run", "render", "roll", "run"]
+        ["run", "run", "run", "render", "run", "roll"]
     );
     let live = |run: usize, kind: &str| {
         let mut features = runs[run].features.iter();

@@ -312,6 +312,8 @@ pub struct Report {
     missing_geometry: Vec<MissingGeometry>,
     /// Bodies whose edges lie off their faces; see [`Report::record_edge_gaps`].
     pub(crate) edge_gaps: Vec<crate::EdgeGap>,
+    /// Steps SolidCraft can't rebuild; see [`Report::record_failed_steps`].
+    pub(crate) failed_steps: Vec<crate::FailedStep>,
     /// The check the writer gave, before anything missing made it partial.
     written_check: Option<Check>,
     joints: std::collections::BTreeMap<String, u64>,
@@ -1528,6 +1530,7 @@ impl Report {
         self.missing_geometry
             .extend(other.missing_geometry.iter().cloned());
         self.edge_gaps.extend(other.edge_gaps.iter().cloned());
+        self.failed_steps.extend(other.failed_steps.iter().cloned());
         self.released_meshes
             .extend(other.released_meshes.iter().cloned());
         self.refused_commands
@@ -1602,6 +1605,12 @@ impl Report {
             self.missing_geometry
                 .retain(|known| known.unprefixed.is_some() || !known.same_part(&appended));
             self.missing_geometry.push(appended);
+        }
+        for step in &other.failed_steps {
+            self.failed_steps.push(crate::FailedStep {
+                name: format!("{prefix}: {}", step.name),
+                ..step.clone()
+            });
         }
         for gap in &other.edge_gaps {
             let name = if gap.name == prefix || gap.name.is_empty() {
@@ -1714,7 +1723,8 @@ impl Report {
         }
     }
 
-    /// Why the written design lacks parts or geometry of the source, when it does. The result
+    /// Why the written design lacks parts or geometry of the source, or holds a step that
+    /// doesn't rebuild, when it does. The result
     /// is then partial, whatever the history's check says.
     pub fn incomplete_message(&self) -> Option<String> {
         let unplaced = self
@@ -1723,12 +1733,13 @@ impl Report {
             .and_then(Completeness::unplaced_message);
         let geometry = self.missing_geometry_message();
         let edges = self.edge_gap_message();
-        if unplaced.is_none() && geometry.is_none() && edges.is_none() {
+        let steps = self.failed_step_message();
+        if unplaced.is_none() && geometry.is_none() && edges.is_none() && steps.is_none() {
             return None;
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, geometry, edges]
+        let said: Vec<String> = [links, unplaced, geometry, edges, steps]
             .into_iter()
             .flatten()
             .collect();
