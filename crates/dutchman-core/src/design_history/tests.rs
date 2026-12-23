@@ -4523,6 +4523,42 @@ fn a_joint_that_cannot_be_read_does_not_stop_the_history() {
 }
 
 #[test]
+fn a_reference_step_without_readable_geometry_stops_only_the_steps_that_need_it() {
+    let unread = json!({"kind":"unresolved",
+        "value":{"family":"datum","native_options":{},"source_settings":{}}});
+    for needed in [false, true] {
+        let (mut sketch, entities) = square_sketch(1, 2);
+        if needed {
+            sketch["plane"]["inputs"] = json!([{"role":{"subject":"whole","relation":{"kind":"coincident"}},"reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"datum","value":{"feature":feature_id(1)}}}]}}}}]);
+            sketch["plane"].as_object_mut().unwrap().remove("resolved");
+        }
+        let ir = design_only(
+            vec![
+                feature(1, "Frame", unread.clone()),
+                feature(2, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            ],
+            vec![(sketch, entities)],
+            None,
+        );
+        let mut report = Report::default();
+        let (projected, counts) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(counts.unprojected, usize::from(needed), "{report:?}");
+        assert_eq!(
+            projected["features"][0]["definition"]["value"]["kind"],
+            "tree_node"
+        );
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(&feature_id(1))),
+            needed,
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
 fn refused_operations_name_only_the_typed_kind_or_family() {
     for (operation, expected) in [
         (

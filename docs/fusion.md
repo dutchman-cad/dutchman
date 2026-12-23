@@ -68,7 +68,8 @@ component occurrence frames and inserted-component placements resolve, and const
 mirrors read their selected work plane. Known simple and clearance hole forms no longer
 report an assumed diameter; tapped holes still report how their stored bore is interpreted.
 A Fusion coordinate system or joint origin that cadmpeg keeps as a native construction
-reference builds no geometry, so history continues past it when unused. Consumers that
+reference builds no geometry, so history continues past it when unused. The same holds for
+any plane, axis, point, or frame step whose position can't be read. Consumers that
 already carry resolved placements need no separate datum; unresolved consumers remain
 reported with a reason.
 
