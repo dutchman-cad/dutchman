@@ -143,6 +143,64 @@ and checks the dimension's 30 mm value and the template's title field before sav
 Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
 --command=FreeCADCmd org.freecad.FreeCAD techdraw.py`.
 
+### FreeCAD PartDesign steps
+
+`freecad-partdesign/` holds 37 small documents made for this project by running FreeCAD 26.3
+(revision 49480) as an external program on `partdesign_steps.py`, which uses only FreeCAD's
+public Python scripting API. The script and the documents are dedicated CC0-1.0. Each document
+is a 40 × 30 × 10 mm plate with one PartDesign step, which its file name says, and a round
+pocket named `Hole` after it, so a test can see that the step after stays editable. No
+third-party CAD file was used.
+
+`steps.json` lists them. `rebuilt` gives the step's name and the finished Body's volume, as
+FreeCAD measured it when it saved the document. FreeCAD's volume of a whole ellipsoid is
+about 0.0014 % off the exact one, so the tests allow 0.01 %. `refused` gives a part of the
+reason the report must state.
+
+Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
+--env=QT_QPA_PLATFORM=offscreen --command=FreeCADCmd org.freecad.FreeCAD partdesign_steps.py`.
+FreeCAD writes new ids and dates each time, so the SHA-256 of a new document differs.
+
+| File | SHA-256 |
+|---|---|
+| `additive_box.FCStd` | `c57914513f22a0dd80841fb28701bbe98a28daa444d0b5d0848b40add849a41e` |
+| `additive_cone_part.FCStd` | `67a607206135cc3a4c4bcc709ec47fad04fd6a87e5030fbcdd66f076c6649889` |
+| `additive_cylinder_part.FCStd` | `40f297c08631b770757b98c0aa40edb2df5764db66866886e492ae8e4eb79f9c` |
+| `additive_cylinder_skewed.FCStd` | `c58716e7a42e5f9d5c9502c87a144338b508d87d335b98e8e6975373f8c258c6` |
+| `additive_ellipsoid.FCStd` | `ad569d665314e8cc6bea51557c002d49aefa0e02f27627d7a303f9712d5d1e81` |
+| `additive_ellipsoid_part.FCStd` | `c569a805edc682787d0d7ee5b6abf9207db46dd55dbe364b7e1e46c0033c0e7f` |
+| `additive_ellipsoid_round.FCStd` | `02359df5855f1673b625e6b6fb878c78a48c6464f4adc337713f8e8ca11e03c4` |
+| `additive_prism.FCStd` | `84cc9fec6e96ac194d4be0b08e2220dc7dd9a995fc3fbc026e7f1a6df20f809a` |
+| `additive_sphere.FCStd` | `accea92bfe228dc44e84b0b3f6464726b3cea445f3c5d3adee9782b95b3e0dac` |
+| `additive_sphere_part.FCStd` | `9f55bcd931b1cfafe5c8b3c2bfa53b7d37a7a691aaa8b5353687424b44204ac0` |
+| `additive_torus.FCStd` | `5c047cb4330813c47a9fbe2eae373cf83bc8c11d7b6c13e55507ac9f5b3f8f0b` |
+| `additive_torus_open.FCStd` | `33ca944f3d9b97a1aa67dd42b5ad0143d6f392c210a5d61eea5f3f26f77c04ee` |
+| `additive_torus_part.FCStd` | `93241f1c7f30dc734935aa5ddcf376aad8084aad1bc1b566afb6079240e8e0f2` |
+| `additive_wedge.FCStd` | `a5eefcd229a955c5a5fd5c3d9a5c65f32f6275f5fbbf1e0dcbaa00c133db9d60` |
+| `boolean_common.FCStd` | `743954284ad64c0adf0c7a38c1dc0a22d1f3304325fbdbcc0a048a0551eabbaf` |
+| `boolean_cut.FCStd` | `5dee05579e163aa167daafb4dd34d5e6a67f46c882224b94da957609c912f07c` |
+| `boolean_fuse.FCStd` | `99fdb15a202e1d06dae48f8c6b4bb8e1997b6e060a2f9ad9de6d8f4e8aac4264` |
+| `draft_datum.FCStd` | `d1018e2a452e9bd90c361fbad958f7e8d9b0f23ac82d7470a6f9205c1696e75f` |
+| `draft_face.FCStd` | `3560e74dd6fb6f3cec437f642674717c26f0e4729652439268f29d6dfd094adf` |
+| `draft_from_ledge.FCStd` | `1282e2a1ec47f4642eb1cf9b983ee31b28ca63e54a741fd549dfcbbc0d8399a1` |
+| `draft_from_side.FCStd` | `b8218ee2944b2385eadd4dc831e908a50f71ddae32e57d313e90ff19033d59ed` |
+| `draft_from_top.FCStd` | `664e35d57f8acd393f21f65fc8eba430fc7db02b38858a0d48a69d526fbcb4e1` |
+| `draft_two_faces_reversed.FCStd` | `5b113d5ab046477973b9f7c1b687099ce1f9a70d5d594405726e40767e21f75e` |
+| `groove_through_all.FCStd` | `aacdb11a1206c27b5ea29fafd24624c8f4105fb44b386f1622b438faf277d516` |
+| `pad_custom_slanted.FCStd` | `8c6eb81a925b8d6406b8b9ab1d3c4a939ce307b94ac04e9d3b78717439400f2d` |
+| `pad_up_to_face.FCStd` | `5c26c27174cd64755735a75be803126dae3703b4f74278020dd7602bca46e953` |
+| `pad_up_to_face_offset.FCStd` | `ae5f62b9a6d16f439d3c3f9422d7bc14880bc2f29e1c7003fc4d725440c0f259` |
+| `pad_up_to_first.FCStd` | `1fb3919e1a4943f4839b8e745a5866f9156a75121f2067f83fb22d7e5a82c6dc` |
+| `pad_up_to_last.FCStd` | `e5605de9e35eae95d6af3daaef5d66345581b23b84f535f62c12156cca4ee54d` |
+| `pocket_up_to_face.FCStd` | `84014cda36e52de387fcc20fd992505142da76ec5c955f0bd125922fd5c18af1` |
+| `pocket_up_to_first.FCStd` | `46c6efb86d027f90f5481050f25e3b37a0ded0b86db93f764c78794b5675fcd2` |
+| `subtractive_box.FCStd` | `37169ddf3cc88aacfa0f409f19b3b573750ee871f7b29d6607635b239610a774` |
+| `subtractive_loft_ruled.FCStd` | `3ba98af663008983b0aef1f3b57b97edd5ebabd90faf25d83d11eb1a943eb3f4` |
+| `subtractive_prism.FCStd` | `dabdf31937fe53187d0222ddade3de802185f2dab6a46db2b945195b69bf2b71` |
+| `subtractive_sphere_part.FCStd` | `0e42770d6ef61df0d0aa05c1fd1bae280bcaaf20c2e0905b5c2b5df1dcb01d41` |
+| `subtractive_torus_part.FCStd` | `3cf81273dd93d46105141596d5620a16a9b5b1d296778f27f20d21dae64dd57b` |
+| `subtractive_wedge.FCStd` | `a5bf498ab87b20b9556f5c7c1ad4ba0794e52f359b4aa1c4dc4ed89c0b6cf7b9` |
+
 ### Neutral TechDraw content fixtures
 
 `techdraw.FCStd`, `techdraw-pages.FCStd`,
