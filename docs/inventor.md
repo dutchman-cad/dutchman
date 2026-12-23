@@ -423,9 +423,13 @@ Flat spirals that state pitch and turns map to an editable equation-curve sweep 
 SolidCraft 0.69 and newer. Pitch and turns retain their feature parameter bindings. The
 section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
 Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
-axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
-0.01 mm. The point count is fixed when the file is written, so a large later increase of
-turns or pitch loosens the curve. The sweep keeps its section normal to the path rather than
+axis, and one that needs more than 40 splines to stay within 0.01 mm. A SolidCraft spline takes
+at most 500 points, so a long spiral becomes a chain of splines in one sketch, driven by the same
+pitch and turns. SolidCraft's equation splines take no end tangents, so the joints of a chain are
+only nearly tangent: enough points are written to keep the step in the walls there within
+0.01 mm, and the sweep is used only when SolidCraft's replay matches the original. The point
+count is fixed when the file is written, so a large later increase of turns or pitch loosens the
+curve. The sweep keeps its section normal to the path rather than
 radial. Geometry verification uses the existing tolerances; without source geometry, the
 estimated wall thickness error must fit the existing length tolerance.
 

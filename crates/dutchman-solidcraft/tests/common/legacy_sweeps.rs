@@ -238,6 +238,11 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let mut section = pick(c.get("profile")?)?;
             section["kind"] = json!("profile");
             let mut out = json!({"section":section,"helix":{"placement":resolved(frame),"shape":{"kind":"helix","value":{"law":law}},"hand":lit(json!(if c.get("left_handed")?.as_bool()? {"left"} else {"right"}))},"output":result(v.get("op")?,true)?});
+            if c.pointer("/travel/kind").and_then(Value::as_str) == Some("radial") {
+                // A spiral law states its values beside its tag.
+                out["helix"]["shape"] = json!({"kind":"spiral","value":{"law":{"kind":"pitch_turns",
+                    "pitch":lit(c.get("pitch")?.clone()),"turns":lit(c.get("turns")?.clone())}}});
+            }
             if let Some(a) = c.get("cone_angle").filter(|a| a.as_f64() != Some(0.0)) {
                 out["helix"]["shape"]["value"]["taper"] =
                     json!({"kind":"angle","value":lit(a.clone())});
