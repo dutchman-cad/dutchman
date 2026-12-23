@@ -5248,10 +5248,16 @@ fn a_stored_input_state_that_is_not_proven_empty_keeps_the_join() {
         json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":lit(json!(1.0))}}),
     );
     op["value"]["output"] = output(unread_join());
+    stored_inputs_keep_the_join(op);
+    stored_inputs_keep_the_join(extrude(1, Some(blind(5.0)), unread_join()));
+}
+
+/// The first join `op` makes its body only when the stored input state is proven empty.
+fn stored_inputs_keep_the_join(op: Value) {
     let ir = design_only(
         vec![
             feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
-            feature(2, "Revolve", op),
+            feature(2, "First", op),
         ],
         vec![square_sketch(1, 1)],
         None,
@@ -5313,7 +5319,7 @@ fn a_stored_input_state_that_is_not_proven_empty_keeps_the_join() {
                     .losses()
                     .iter()
                     .any(|loss| loss.code.as_deref() == Some(CODE_FEATURE)
-                        && loss.subject == "Revolve"),
+                        && loss.subject == "First"),
                 "{case}"
             );
         }
@@ -5346,6 +5352,53 @@ fn first_body_eligibility_is_kept_per_component_across_interleaved_features() {
             super::ops::first_body_output(&output(unread_join()), &feature_id(n), &plan);
         assert_eq!(normalized["boolean"]["kind"] == "new_body", first, "{n}");
     }
+}
+
+#[test]
+fn a_first_body_needs_a_stated_place_before_every_other_producer() {
+    let member = |n: u32| json!({"kind":"feature","value":feature_id(n)});
+    let ordered = |id: &str, members: &[u32]| {
+        json!({"kind":"ordered","value":{"id":id,"kind":"timeline",
+            "members":members.iter().map(|n| member(*n)).collect::<Vec<_>>()}})
+    };
+    let group = |members: &[u32]| {
+        json!({"kind":"unordered","value":{"id":"main","kind":"group",
+            "members":members.iter().map(|n| member(*n)).collect::<Vec<_>>()}})
+    };
+    // Feature 1 is a sketch, 2 the revolve and 3 an extrude, in `component` when it is given.
+    let first = |containers: Vec<Value>, component: Option<&str>| {
+        let roots: Vec<Value> = containers
+            .iter()
+            .map(|c| c["value"]["id"].clone())
+            .collect();
+        let mut features: Vec<Value> = [(1, "sketch"), (2, "revolve"), (3, "extrude")]
+            .iter()
+            .map(|(n, kind)| {
+                json!({"id":feature_id(*n),
+                    "definition":{"operation":{"kind":kind,"value":{}}}})
+            })
+            .collect();
+        if let Some(component) = component {
+            features[2]["component"] = json!(component);
+        }
+        let design = json!({"scopes":[{"definition":"part","roots":roots}],
+            "containers":containers,"features":features});
+        let plan = super::Plan::new(&design).unwrap();
+        let written = super::ops::first_body_output(&output(unread_join()), &feature_id(2), &plan);
+        written["boolean"]["kind"] == "new_body"
+    };
+    assert!(first(vec![ordered("main", &[1, 2, 3])], None));
+    // A group states no order, so the extrude listed after the revolve may come before it.
+    assert!(first(vec![group(&[1, 2])], None));
+    assert!(!first(vec![group(&[1, 2, 3])], None));
+    // Nor does the order of two roots.
+    assert!(!first(
+        vec![ordered("main", &[1, 2]), ordered("side", &[3])],
+        None
+    ));
+    // Naming the scope's own definition is the same component as naming none.
+    assert!(first(vec![ordered("main", &[1, 3, 2])], Some("other")));
+    assert!(!first(vec![ordered("main", &[1, 3, 2])], Some("part")));
 }
 
 #[test]

@@ -1722,10 +1722,14 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
 }
 
 /// `output` as a revolve, loft or sweep reads it: a join with unread targets and no body before
-/// it makes the first body, by the same proof as for an extrude. Every other output is returned
-/// as stated, so it keeps its reader's refusal.
+/// it makes the first body, by the same proof as for an extrude. It also needs a stated place in
+/// the history: see [`super::unproven_first_bodies`]. Every other output is returned as stated,
+/// so it keeps its reader's refusal.
 pub(super) fn first_body_output(output: &Value, feature: &str, plan: &Plan) -> Value {
-    if reads_join_proof(output) && extrude_op(output, feature, plan) == Ok("new_body") {
+    if reads_join_proof(output)
+        && !plan.unproven_first.contains(feature)
+        && extrude_op(output, feature, plan) == Ok("new_body")
+    {
         json!({"body":{"kind":"solid"},"boolean":{"kind":"new_body"}})
     } else {
         output.clone()

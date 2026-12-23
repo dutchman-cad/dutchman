@@ -657,6 +657,12 @@ fn project_planned<'a>(
         &plan.features,
         &plan.constructions,
     );
+    plan.unproven_first = unproven_first_bodies(
+        &plan.order,
+        &plan.features,
+        &plan.unplaced,
+        &plan.constructions,
+    );
     for (id, reason) in refusals {
         plan.order.refusals.entry(id).or_insert(reason);
     }
@@ -871,6 +877,11 @@ struct Plan<'a> {
     stored_inputs: BTreeSet<String>,
     /// Features with an earlier possible body producer in their component.
     after_possible_body: BTreeSet<String>,
+    /// Features whose place among the others is listed and not stated: see [`unplaced`].
+    unplaced: BTreeSet<String>,
+    /// Features the history does not place before every possible body producer of their
+    /// component: see [`unproven_first_bodies`].
+    unproven_first: BTreeSet<String>,
     /// Positions in `input_topologies` by the feature that reads the state, built at the first
     /// lookup, after every state is collected.
     input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
@@ -1286,6 +1297,8 @@ impl<'a> Plan<'a> {
         // No step is known to make construction geometry only yet.
         let after_possible_body =
             after_possible_body(&order.members, &owners, &features, &BTreeSet::new());
+        let unplaced = unplaced(design, &order, &features);
+        let unproven_first = unproven_first_bodies(&order, &features, &unplaced, &BTreeSet::new());
         Ok(Self {
             imported: BTreeMap::new(),
             design,
@@ -1294,6 +1307,8 @@ impl<'a> Plan<'a> {
             input_topologies: Vec::new(),
             stored_inputs: BTreeSet::new(),
             after_possible_body,
+            unplaced,
+            unproven_first,
             input_index: OnceCell::new(),
             input_topology_limit_exceeded: false,
             parts: crate::state_parts::Parts::default(),
@@ -2325,6 +2340,81 @@ fn after_possible_body(
         }
     }
     after
+}
+
+/// The members of an unordered group and of a second root. They stand at a listed place and not
+/// at a stated one, so each may run before any other feature. `order` holds only the refusals of
+/// the timeline here.
+fn unplaced(
+    design: &Value,
+    order: &timeline::Order,
+    features: &BTreeMap<String, &Value>,
+) -> BTreeSet<String> {
+    let unordered: BTreeSet<&str> = json::rows(design, "containers")
+        .filter(|container| kind(container) != Some("ordered"))
+        .flat_map(|container| json::rows(payload(container), "members"))
+        .filter_map(json::member)
+        .filter(|(what, _)| *what == "feature")
+        .map(|(_, id)| id)
+        .collect();
+    order
+        .members
+        .iter()
+        .filter(|id| unordered.contains(id.as_str()) || order.refusals.contains_key(*id))
+        .filter(|id| {
+            !features
+                .get(*id)
+                .is_some_and(|feature| timeline::independent_group_feature(feature))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The features that are not provably the first of their component to make a body.
+///
+/// A possible producer without a stated place may run before any other feature. A feature that
+/// states no component belongs to the definition of its scope, also when another feature names
+/// that definition.
+fn unproven_first_bodies(
+    order: &timeline::Order,
+    features: &BTreeMap<String, &Value>,
+    unplaced: &BTreeSet<String>,
+    constructions: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut rows = Vec::new();
+    // By component: the possible producers, and those among them without a stated place.
+    let mut producers: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for scope in &order.scopes {
+        for id in &scope.members {
+            let feature = features.get(id);
+            let owner = feature
+                .and_then(|feature| text(feature, "component"))
+                .unwrap_or(scope.definition.as_str());
+            let operation = feature.and_then(|feature| feature.pointer("/definition/operation"));
+            let produces = !constructions.contains(id) && !operation.is_some_and(builds_no_body);
+            let loose = unplaced.contains(id);
+            if produces {
+                let (all, unplaced) = producers.entry(owner).or_default();
+                *all = all.saturating_add(1);
+                *unplaced = unplaced.saturating_add(usize::from(loose));
+            }
+            rows.push((id, owner, produces, loose));
+        }
+    }
+    let mut producing = BTreeSet::new();
+    let mut unproven = BTreeSet::new();
+    for (id, owner, produces, loose) in rows {
+        let (all, unplaced) = producers.get(owner).copied().unwrap_or_default();
+        let others = all > usize::from(produces);
+        let others_unplaced = unplaced > usize::from(produces && loose);
+        if producing.contains(owner) || others_unplaced || (loose && others) {
+            unproven.insert(id.clone());
+        }
+        if produces {
+            producing.insert(owner);
+        }
+    }
+    unproven
 }
 
 /// The sketch a feature of the `sketch` operation names.

@@ -450,7 +450,9 @@ their producer identity and the writer's existing proof.
 A join with no body before it has nothing to join, so it makes the first body. This holds for
 extrudes, revolves, lofts, and sweeps. Where the design does not state which bodies a join
 takes, we read it this way only when no earlier feature can have made a body and the design
-states that the result is a solid.
+states that the result is a solid. A stored input state that is too large to sample, unreadable,
+or ambiguous counts as holding a body. A revolve, loft, or sweep also needs a stated place: when
+another feature that can make a body is in an unordered group or a second root, it stays refused.
 
 ## Sketches a loft owns
 

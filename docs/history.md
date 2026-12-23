@@ -1680,7 +1680,10 @@ verification continue to apply.
 
 A first solid sweep, loft, or revolve recorded as a join with unread input targets
 creates a new body only when the shared extrusion timeline proof rules out every
-earlier possible body producer and every stored input body. Earlier shape,
+earlier possible body producer and every stored input body. A stored input that is too large to
+sample, unreadable, or ambiguous counts as holding a body, for extrusions too. A sweep, loft,
+or revolve also needs a stated place in the history: another possible producer in an unordered
+group or in a second root keeps the refusal. Earlier shape,
 unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
 their existing handling. Section and path support and replay verification still apply.
 
