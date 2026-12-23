@@ -144,7 +144,7 @@ fn project_operation(
             kind,
             payload(operation),
             feature,
-            &plan.input_topologies,
+            &plan.whole_inputs(feature),
             plan.unevaluated.contains(feature),
             binder,
         ),
@@ -200,7 +200,7 @@ fn project_operation(
             family,
             payload(operation),
             feature,
-            &plan.input_topologies,
+            &plan.whole_inputs(feature),
             plan.unevaluated.contains(feature),
             sole_earlier_extrude(feature, plan),
             binder,
@@ -5003,7 +5003,9 @@ mod timeline_body_tests {
             let at = design.positions.len();
             design.positions.insert("later".to_owned(), at);
             design.owners.insert("later".to_owned(), None);
-            design.features.insert("later".to_owned(), Box::leak(Box::new(later)));
+            design
+                .features
+                .insert("later".to_owned(), Box::leak(Box::new(later)));
             sole_body_without_state("hole", &design)
         };
         // Two pieces before the hole can be one body again, or one of them can be gone.

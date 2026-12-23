@@ -542,9 +542,8 @@ pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, S
                 .and_then(|reference| payload(reference).as_str())
             {
                 plane = plan
-                    .input_topologies
+                    .whole_inputs(id)
                     .iter()
-                    .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(id))
                     .flat_map(|state| {
                         state
                             .get("face_geometry")

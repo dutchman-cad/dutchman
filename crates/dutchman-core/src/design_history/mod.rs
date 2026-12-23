@@ -67,6 +67,7 @@ pub(crate) mod timeline;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::CadIr;
@@ -433,6 +434,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .take(10_001)
         .count()
         > 10_000;
+    // The rows hold each distinct sampled entry once.
+    let mut parts = crate::state_parts::Parts::default();
     if !plan.input_topology_limit_exceeded {
         // The faces and edges a pick can only name in the state just before its feature.
         plan.input_topologies = plan
@@ -489,6 +492,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                             return None;
                         }
                     }
+                    parts.share(&mut topology);
                     Some(topology)
                 }
             })
@@ -522,7 +526,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                     else {
                         continue;
                     };
-                    if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
+                    if let Some(mut topology) = outputs_index.pinned_input_topology(id, at) {
+                        parts.share(&mut topology);
                         if !plan.input_topologies.contains(&topology) {
                             plan.input_topologies.push(topology);
                         }
@@ -545,7 +550,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             let mut pins = Vec::new();
             pinned_selections(payload(operation), 0, &mut pins);
             for at in pins {
-                if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
+                if let Some(mut topology) = outputs_index.pinned_input_topology(id, at) {
+                    parts.share(&mut topology);
                     if !plan.input_topologies.contains(&topology) {
                         plan.input_topologies.push(topology);
                     }
@@ -607,6 +613,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                     "members".into(),
                     json!(bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()),
                 );
+                parts.share(&mut topology);
                 return Some(topology);
             }
             if bodies.is_empty() {
@@ -616,6 +623,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
         })
         .collect();
+    plan.parts = parts;
     // Attached sketches may pick a linked plane rather than carry a second copy of its solved
     // frame. Give the sketch reader the same proven plane.
     let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
@@ -821,6 +829,8 @@ struct Plan<'a> {
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     input_topology_limit_exceeded: bool,
+    /// The entries the topology rows share.
+    parts: crate::state_parts::Parts,
     input_topologies_by_feature: BTreeMap<String, Vec<usize>>,
     /// The face carriers of states extrude picks are pinned to, by consumer and by the earlier
     /// feature whose end state is pinned. An absent entry is a pin that is not an earlier one.
@@ -1013,6 +1023,7 @@ impl<'a> Plan<'a> {
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             input_topology_limit_exceeded: false,
+            parts: crate::state_parts::Parts::default(),
             input_topologies_by_feature: BTreeMap::new(),
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
@@ -1084,6 +1095,20 @@ impl<'a> Plan<'a> {
     }
 
     /// The feature the consumer's single stored input state follows, when it states one.
+    /// A topology row with every list in place.
+    fn whole<'v>(&self, row: &'v Value) -> Cow<'v, Value> {
+        self.parts.whole(row)
+    }
+
+    /// The input rows of `feature`, whole, for the readers that search a list of rows.
+    fn whole_inputs(&self, feature: &str) -> Vec<Value> {
+        self.input_topologies
+            .iter()
+            .filter(|row| text(row, "input_of") == Some(feature))
+            .map(|row| self.whole(row).into_owned())
+            .collect()
+    }
+
     fn input_after(&self, id: &str) -> Option<&str> {
         let mut states = self
             .input_topologies
@@ -2102,7 +2127,7 @@ impl Rows {
             fields.remove("shell_result");
         }
         let constraints = sketch::constraints(plan.design, &self.sketches);
-        let rows: serde_json::Map<String, Value> = [
+        let mut rows: serde_json::Map<String, Value> = [
             ("sketch_constraints", Value::from(constraints)),
             (
                 "feature_input_topologies",
@@ -2128,6 +2153,10 @@ impl Rows {
         .into_iter()
         .map(|(name, rows)| (name.to_owned(), rows))
         .collect();
+        let entries = plan.parts.into_entries();
+        if !entries.is_empty() {
+            rows.insert(crate::state_parts::ARENA.to_owned(), Value::from(entries));
+        }
         if self.rolled_back > 0 {
             report.push_coded(
                 Severity::Degraded,

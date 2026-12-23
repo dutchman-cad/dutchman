@@ -13,6 +13,13 @@ use dutchman_core::{Model, Report, Writer};
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 
+/// The projected document with every topology row whole, for a test that edits the rows.
+fn unshared_value(ir: &cadmpeg_ir::CadIr) -> Result<Value, serde_json::Error> {
+    let mut document = dutchman_core::ir_wire::to_value(ir)?;
+    dutchman_core::state_parts::unshare(&mut document);
+    Ok(document)
+}
+
 fn xyz(p: [f64; 3]) -> Value {
     json!({"x": p[0], "y": p[1], "z": p[2]})
 }
@@ -592,7 +599,7 @@ fn topological_sketch_wires_resolve_only_to_their_own_exact_curves() {
             .target_version(Some("0.44.1".parse().unwrap()))
             .verification(Verification::Off);
         let source = model(&wire);
-        let projected = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let projected = unshared_value(&source.ir).unwrap();
         let rows = projected["model"]["features"].as_array().unwrap();
         let rail = rows
             .iter()

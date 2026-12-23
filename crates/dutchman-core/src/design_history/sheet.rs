@@ -745,6 +745,8 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     if states.next().is_some() {
         return Err("its flange input state is ambiguous".into());
     }
+    let state = plan.whole(state);
+    let state: &Value = &state;
     let members = state
         .get("edges")
         .and_then(Value::as_array)

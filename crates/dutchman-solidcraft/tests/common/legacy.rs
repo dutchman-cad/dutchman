@@ -70,6 +70,7 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 
 /// [`dutchman_core::ir_wire::from_value`] for a document whose history is stated as model rows.
 pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
+    dutchman_core::state_parts::unshare(&mut wire);
     restore_closed_profiles(&mut wire);
     resolve_native_consumed_bodies(&mut wire);
     states::qualify(&mut wire);

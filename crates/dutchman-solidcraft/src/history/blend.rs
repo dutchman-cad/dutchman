@@ -1162,6 +1162,7 @@ fn recover_sample(
         {
             continue;
         }
+        let earlier = ctx.whole(earlier);
         let geometry = earlier.get("edge_geometry")?.as_array()?;
         let members = earlier.get("edges")?.as_array()?;
         if geometry.len() > 10_000 || members.len() > 10_000 {
@@ -1196,11 +1197,11 @@ fn recover_sample(
                         .is_some_and(|g| g.len() == 2 && f.iter().all(|id| g.contains(id)))
                 });
             if identity {
-                exact.push(sample);
+                exact.push(sample.clone());
             } else if ends || faces {
                 // Count candidates before testing completeness: an unsupported second
                 // carrier is still an ambiguity, never permission to choose the first.
-                candidates.push(sample);
+                candidates.push(sample.clone());
             }
         }
     }
@@ -1211,7 +1212,7 @@ fn recover_sample(
     if partial.is_some_and(|partial| !sample_agrees(partial, sample)) {
         return None;
     }
-    let mut sample = (**sample).clone();
+    let mut sample = sample.clone();
     sample.as_object_mut()?.insert("edge".into(), edge.clone());
     Some(sample)
 }
@@ -1237,7 +1238,7 @@ pub(super) fn historical(
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
-    stored_inputs(feature, selection, state, ctx)
+    stored_inputs(feature, selection, &ctx.whole(state), ctx)
 }
 
 fn stored_inputs(

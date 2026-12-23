@@ -1764,3 +1764,46 @@ fn unchanged_writer_refuses_duplicate_and_cross_scope_ancestry() {
         None
     );
 }
+
+#[test]
+fn steps_on_an_unchanged_body_share_the_entries_of_their_input_rows() {
+    const STEPS: u32 = 8;
+    let design = design_only(
+        (1..=STEPS)
+            .map(|step| feature(step, "Cut", extrude(step, Some(blind(2.0)), cut())))
+            .collect(),
+        (1..=STEPS).map(|step| square_sketch(step, step)).collect(),
+        None,
+    );
+    let body = elsewhere(&design);
+    let mut wire = crate::ir_wire::to_value(&design).unwrap();
+    wire["design"]["evaluations"] = (1..=STEPS).map(|step| state(step, step, &body)).collect();
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (model, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let rows = model["feature_input_topologies"].as_array().unwrap();
+    assert!(rows.len() >= 6, "{rows:?}");
+    let mut held = None;
+    for row in rows {
+        let feature = row["input_of"].as_str().unwrap();
+        let sampled = input_topology(&ir, feature).unwrap();
+        // A reader sees the row as it was sampled.
+        assert_eq!(*crate::state_parts::whole(&model, row), sampled);
+        let entries: usize = [
+            "edge_geometry",
+            "entity_names",
+            "face_geometry",
+            "face_owners",
+        ]
+        .iter()
+        .map(|key| sampled[*key].as_array().unwrap().len())
+        .sum();
+        assert_eq!(*held.get_or_insert(entries), entries);
+    }
+    // One state's entries, however many steps read it.
+    assert!(held.is_some_and(|entries| entries > 0));
+    assert_eq!(
+        model[crate::state_parts::ARENA].as_array().map(Vec::len),
+        held
+    );
+}

@@ -339,6 +339,8 @@ pub(super) fn historical(
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
+    let state = plan.whole(state);
+    let state: &Value = &state;
     // The source record of a pick is provenance. Its resolved face or its unique surface
     // witness, both at the input state, identify the operand.
     let recorded = |pick: &Value| {
@@ -465,14 +467,15 @@ pub(super) fn require_planar(selection: &Value, feature: &str, plan: &Plan) -> R
     let state = plan
         .input_topologies
         .iter()
-        .find(|state| text(state, "input_of") == Some(feature));
+        .find(|state| text(state, "input_of") == Some(feature))
+        .map(|state| plan.whole(state));
     let curved = selection
         .pointer("/value/faces")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter_map(|face| input_surface(state?, face))
+        .filter_map(|face| input_surface(state.as_deref()?, face))
         .any(|surface| {
             matches!(
                 kind(surface),
@@ -603,6 +606,8 @@ pub(super) fn input_bodies(
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
+    let state = plan.whole(state);
+    let state: &Value = &state;
     if !value
         .get("at")
         .is_some_and(|at| super::json::at_input(at, super::json::state_input_after(state)))
