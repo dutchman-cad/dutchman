@@ -218,6 +218,57 @@ fn selected_section_regions_survive_projection_and_keep_timeline_checks() {
 }
 
 #[test]
+fn a_ring_section_lofts_its_outer_boundary_only_with_proof() {
+    let mut doc = document();
+    let circle = |n: u32, radius: f64| {
+        crate::design_history::tests::typed_region_carrier(
+            "test:design:sketch#1",
+            &format!("test:design:sketch-entity#{n}"),
+            "circle",
+            json!({"center":{"u":0.,"v":0.},"radius":radius}),
+        )
+    };
+    doc["design"]["sketch_entities"] = json!([circle(1, 5.), circle(2, 3.)]);
+    let section = "/design/features/2/definition/operation/value/sections/0/form";
+    *doc.pointer_mut(section).unwrap() = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[{"entity":"test:design:sketch-entity#1"}],"holes":[[{"entity":"test:design:sketch-entity#2"}]]}}}}]}});
+    let operation = doc["design"]["features"][2]["definition"]["operation"].clone();
+    assert!(has_ring_section(&operation));
+    // Without proof the hole stays, as the pick states it.
+    let kept = operand(&doc).unwrap();
+    let kept = &kept["sections"][0]["value"];
+    assert_eq!(kept["kind"], "sketch_regions");
+    assert_eq!(
+        kept["value"]["regions"][0]["holes"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    // A join is not filled: its stored result shows other faces too.
+    let mut joined = operation["value"].clone();
+    assert!(makes_new_body(&joined));
+    joined["output"]["boolean"] = json!({"kind":"apply","op":{"kind":"join"}});
+    assert!(!makes_new_body(&joined));
+    // A closed loft has no end faces that could show a filled ring.
+    let mut closed = operation.clone();
+    closed["value"]["shape"]["closed"] = json!({"kind":"literal","value":true});
+    assert!(!has_ring_section(&closed));
+
+    let filled = without_holes(&operation["value"]);
+    doc["design"]["features"][2]["definition"]["operation"]["value"] = filled;
+    let row = operand(&doc).unwrap();
+    let selected = &row["sections"][0]["value"];
+    assert_eq!(selected["kind"], "sketch_profiles");
+    let picked = selected["value"]["profiles"].as_array().unwrap();
+    assert_eq!(picked.len(), 1);
+    // The one loop it takes is the outer circle.
+    let loops = Sketches::new(&doc["design"]).boundaries("test:design:sketch#1");
+    let taken = usize::try_from(picked[0].as_u64().unwrap()).unwrap();
+    assert!(loops[taken]
+        .to_string()
+        .contains("test:design:sketch-entity#1"));
+}
+
+#[test]
 fn named_native_regions_reuse_the_extrude_profile_proof() {
     use super::super::tests::{feature_id, sketch_id, square_sketch};
     let (sketch, entities) = square_sketch(1, 1);

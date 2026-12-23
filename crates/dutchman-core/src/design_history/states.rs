@@ -23,8 +23,9 @@ use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
-use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
+use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, Surface};
 use cadmpeg_ir::schema::EntitySchema;
+use cadmpeg_ir::topology::{BodyKind, FaceLoops};
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -1625,6 +1626,74 @@ impl<'a> StateIndex<'a> {
             return Err(format!("its {side} state is not current"));
         }
         self.resolve(evaluation).ok_or_else(missing)
+    }
+
+    /// Whether the stored state after `feature` shows that it made one solid with no hole in any
+    /// flat face. A loft through ring-shaped sections that keeps the hole has an inner loop on
+    /// both flat ends, so such a solid proves that the loft filled its rings. A state that is
+    /// missing, not current or not completely read proves nothing.
+    pub(super) fn made_without_holes(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        // A stale state anywhere in the component can be the base of either side.
+        if self.evaluations.any_stale(place.scope)
+            || !self
+                .evaluations
+                .only(place.scope, &place.after)
+                .is_some_and(|evaluation| self.complete(evaluation))
+        {
+            return false;
+        }
+        let Some(made) = self.new_bodies(feature) else {
+            return false;
+        };
+        let ([body], Some((_, _, state))) =
+            (made.as_slice(), bodies(self, place.scope, &place.after))
+        else {
+            return false;
+        };
+        let records = state.state.records();
+        if !records
+            .bodies
+            .iter()
+            .any(|row| row.id.as_str() == body && row.kind == BodyKind::Solid)
+        {
+            return false;
+        }
+        let surfaces: BTreeMap<&str, &Surface> = records
+            .surfaces
+            .iter()
+            .map(|surface| (surface.id.as_str(), surface))
+            .collect();
+        let held = state.faces(body);
+        let mut flat = 0usize;
+        for face in records
+            .faces
+            .iter()
+            .filter(|face| held.contains(face.id.as_str()))
+        {
+            let Some(surface) = surfaces
+                .get(face.surface.as_str())
+                .and_then(|surface| surface.geometry.solved())
+            else {
+                return false;
+            };
+            if !matches!(surface, SolvedSurfaceGeometry::Plane(_)) {
+                continue;
+            }
+            // A boundary stated only in part can lack the hole's own loop.
+            let loops = match &face.loops {
+                FaceLoops::Unspecified { loops } => loops.len(),
+                FaceLoops::Classified { inner, .. } => inner.len().saturating_add(1),
+                _ => return false,
+            };
+            if loops != 1 {
+                return false;
+            }
+            flat = flat.saturating_add(1);
+        }
+        flat >= 2
     }
 
     /// Exact equality of two uniquely stored, current states, including topology,
