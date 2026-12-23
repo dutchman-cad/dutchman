@@ -3365,14 +3365,17 @@ impl SolidCraftWriter {
             choices: Default::default(),
             clock: Default::default(),
         };
+        // Counted over every round of judging patterns, so that they share one limit.
+        let mut measured: usize = 0;
         loop {
             let Some((mut built, mut rejected, mut refutable)) =
                 self.build_history_once(&mut host, None, losses, part, evaluator)?
             else {
                 return Err(Error::Encode("the history was not built".to_owned()));
             };
-            for _ in 0..MAX_MEASURED_SKETCHES {
+            while measured < MAX_MEASURED_SKETCHES {
                 let Some(step) = rejected.take() else { break };
+                measured = measured.saturating_add(1);
                 if history::infer::Host::sketch_time(&mut host).is_zero() {
                     break;
                 }
@@ -3655,7 +3658,8 @@ impl SolidCraftWriter {
 }
 
 /// The steps of one design whose profiles are measured because the source names only their
-/// sketch, at most: each one builds and checks the whole history again.
+/// sketch, at most, over all rounds together: each one builds and checks the whole history
+/// again.
 const MAX_MEASURED_SKETCHES: usize = 16;
 
 /// The most rebuilds of one design to judge its patterns of unknown compute option. A round
