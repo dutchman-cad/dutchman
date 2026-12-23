@@ -1604,6 +1604,8 @@ pub(crate) struct Context<'a> {
     builds: bool,
     /// The sheet thicknesses (mm) its sheet-metal features use, each with its rule's name.
     sheet_rules: Vec<sheet::SheetRule>,
+    /// The dimensions of the edge flanges written so far, by SolidCraft feature id.
+    sheet_flanges: BTreeMap<u64, sheet::FlangeSize>,
     /// Blends, sweep paths and face profiles waiting for SolidCraft's replay to prove them.
     blends: Vec<blend::Pending>,
     /// Terminal proofs acquire real feature/outcome indices only after mapping succeeds.
@@ -1704,6 +1706,7 @@ impl<'a> Context<'a> {
             planes: BTreeMap::new(),
             builds: false,
             sheet_rules: Vec::new(),
+            sheet_flanges: BTreeMap::new(),
             blends: Vec::new(),
             terminal_faces: Vec::new(),
             extra: Vec::new(),

@@ -685,6 +685,7 @@ fn operation(
             Ok(json!({"kind":"sheet_metal_bend","value":row}))
         }
         Some("unchanged_corner") => unchanged_corner(data, feature, plan),
+        Some("break_corner") => break_corner(data, feature, plan, binder),
         Some("flange") => {
             Err("its edge flange needs complete historical input edge geometry".into())
         }
@@ -943,6 +944,10 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             return Err("a flange spanning only part of its edge is not supported yet".into());
         }
         row.insert("width".into(), json!({"kind":"full_edge"}));
+    } else if feature.starts_with("onshape:") {
+        // cadmpeg types only an Onshape flange its source states is not partial, and states no
+        // width for it.
+        row.insert("width".into(), json!({"kind":"full_edge"}));
     }
     if let Some(datum) = text(data, "height_datum") {
         row.insert(
@@ -994,6 +999,206 @@ fn unchanged_corner(data: &Value, feature: &str, plan: &Plan) -> Result<Value, S
     }
     let bend = text(data, "bend").ok_or("its unchanged corner names no bend")?;
     Ok(json!({"kind":"sheet_metal_corner","value":{"bend":bend,"effect":"unchanged"}}))
+}
+
+/// How far, in millimeters, a corner's length may be from the thickness of its sheet.
+const CORNER_LENGTH: f64 = 1e-6;
+
+/// A corner break is a round or an equal-leg chamfer of the edge across the sheet's thickness,
+/// so it is projected as that blend and proven on the rebuilt body like any other. Both ends of
+/// such an edge lie on the sheet's faces, which it is square to, so no tangent chain leaves it.
+fn break_corner(
+    data: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
+    super::ops::refuse_stated(data, &["corners", "size", "shape"], &[])?;
+    let shape = data.get("shape").and_then(kind);
+    if !matches!(shape, Some("round" | "chamfer")) {
+        return Err("its corner break is neither a round nor a chamfer with equal legs, which is not supported yet".into());
+    }
+    let corners = data
+        .get("corners")
+        .ok_or("its corner break names no corner")?;
+    let edges = corner_edges(corners, feature, plan, binder)?;
+    let size = binder.number(
+        data.get("size")
+            .filter(|v| !v.is_null())
+            .ok_or("its corner break states no size")?,
+    )?;
+    if !size.is_finite() || size <= 0.0 {
+        return Err("its corner break size is not a positive length".into());
+    }
+    Ok(if shape == Some("round") {
+        json!({"kind":"fillet","value":{"groups":[
+            {"edges":edges,"radius":{"kind":"constant","radius":size}}]}})
+    } else {
+        json!({"kind":"chamfer","value":{"flip_direction":false,"groups":[
+            {"edges":edges,"spec":{"kind":"distance","distance":size}}]}})
+    })
+}
+
+/// The input edges a corner break picks, each proven to run across a sheet's thickness.
+fn corner_edges(
+    corners: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
+    if corners.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || corners.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || corners.get("native").is_some_and(|v| !v.is_null())
+    {
+        return Err("its corners need a complete named input selection".into());
+    }
+    let picks = corners
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|v| !v.is_empty() && v.len() <= 256)
+        .ok_or("its corner break names no corner, or more than 256")?;
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| text(s, "input_of") == Some(feature) && s.get("selection_at").is_none());
+    let state = states
+        .next()
+        .ok_or("its corner break has no stored model before it to find its corners in")?;
+    if states.next().is_some() {
+        return Err("the stored model before its corner break is ambiguous".into());
+    }
+    let members = state
+        .get("edges")
+        .and_then(Value::as_array)
+        .filter(|v| !v.is_empty())
+        .ok_or("the stored model before its corner break has no edges")?;
+    let samples = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .ok_or("the stored model before its corner break has no edge geometry")?;
+    let thicknesses = sheet_thicknesses(feature, plan, binder);
+    if thicknesses.is_empty() {
+        return Err("no sheet with a known thickness comes before its corner break".into());
+    }
+    let mut edges = Vec::new();
+    for pick in picks {
+        let edge = corner_edge(pick, state, members)?;
+        let mut found = samples.iter().filter(|s| text(s, "edge") == Some(edge));
+        let (Some(sample), None) = (found.next(), found.next()) else {
+            return Err("its corner has no single stored edge geometry".into());
+        };
+        let point = |key: &str| sample.get(key).and_then(super::json::vector);
+        let length = point("start").zip(point("end")).map(|(a, b)| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f64>()
+                .sqrt()
+        });
+        if text(sample, "curve_kind") != Some("line")
+            || length.is_none_or(|length| {
+                !thicknesses
+                    .iter()
+                    .any(|t| (t - length).abs() <= CORNER_LENGTH)
+            })
+        {
+            return Err("its corner pick is an edge that doesn't run straight across the sheet's thickness, so it names no single corner, which is not supported yet".into());
+        }
+        if !edges.contains(&edge) {
+            edges.push(edge);
+        }
+    }
+    let id = state
+        .get("id")
+        .ok_or("the stored model before its corner break has no id")?;
+    Ok(json!({"kind":"historical","value":{
+        "state":id,"edges":edges,"native":"design input edges"}}))
+}
+
+/// The one input edge a corner pick names. Onshape names a corner by its stored id alone, which
+/// the input state repeats beside the edge it belongs to.
+fn corner_edge<'a>(
+    pick: &Value,
+    state: &'a Value,
+    members: &'a [Value],
+) -> Result<&'a str, String> {
+    if ["context", "domain"]
+        .iter()
+        .any(|key| pick.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return Err("its corner pick is not a whole edge, which is not supported yet".into());
+    }
+    let native = pick.get("native").filter(|v| !v.is_null());
+    let (Some("native"), Some(native), None) = (
+        pick.get("target").and_then(kind),
+        native,
+        pick.get("resolved").filter(|v| !v.is_null()),
+    ) else {
+        return super::ops::resolve_blend_edge(pick, state, members);
+    };
+    let mut named: Vec<&Value> = Vec::new();
+    for row in super::json::rows(state, "entity_names") {
+        if let (Some(found), Some(entity)) = (row.get("native"), row.get("entity")) {
+            if found == native && !named.contains(&entity) {
+                named.push(entity);
+            }
+        }
+    }
+    match named.as_slice() {
+        [entity] if kind(entity) == Some("edge") => {
+            let id = payload(entity).as_str();
+            members
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|member| Some(*member) == id)
+                .ok_or_else(|| "its corner is not an edge of the model before it".into())
+        }
+        [entity] => Err(format!(
+            "its corner pick is a {}, not the edge across the sheet's thickness, which is not supported yet",
+            kind(entity).unwrap_or("nameless entity")
+        )),
+        [] if pick.get("witness").is_some_and(|v| !v.is_null()) => {
+            super::ops::witnessed_edge(pick, state, members)
+        }
+        [] => Err("its corner pick names nothing in the model before it".into()),
+        _ => Err("its corner pick names more than one entity of the model before it, so it names no single corner".into()),
+    }
+}
+
+/// The thicknesses of the sheets made before `feature`, where the design states them.
+fn sheet_thicknesses(feature: &str, plan: &Plan, binder: &Binder<'_>) -> Vec<f64> {
+    let Some(at) = plan.positions.get(feature) else {
+        return Vec::new();
+    };
+    plan.features
+        .iter()
+        .filter(|(id, _)| plan.positions.get(*id).is_some_and(|before| before < at))
+        .filter_map(|(_, row)| {
+            let operation = row.pointer("/definition/operation")?;
+            if kind(operation) != Some("sheet_metal") {
+                return None;
+            }
+            let sheet = payload(operation).get("kind")?;
+            let data = payload(sheet);
+            let stated = match kind(sheet)? {
+                "wall" => data.get("thickness"),
+                "contour_flange" => data.pointer("/thickness/value/value"),
+                _ => return None,
+            }
+            .filter(|v| !v.is_null());
+            let ruled = || {
+                let rule = data.get("rule")?;
+                match rule.as_str() {
+                    None => rule.get("thickness"),
+                    Some(id) => super::json::rows(&plan.design, "sheet_metal_rules")
+                        .find(|row| text(row, "id") == Some(id))?
+                        .get("thickness"),
+                }
+            };
+            binder.peek(stated.or_else(ruled)?).ok()
+        })
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .collect()
 }
 
 #[cfg(test)]

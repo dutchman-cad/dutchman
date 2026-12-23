@@ -294,7 +294,14 @@ An Onshape sheet-metal rule that states only the shape of its bend relief keeps 
 report names the shape as not read. A relief width or depth stops the step. An Onshape edge pick
 that names no input edge is matched by its ends, midpoint, and direction, and must match exactly
 one. A flange whose source states no height datum, or that turns away from the side of its picked
-edge, stays a named unsupported step.
+edge, stays a named unsupported step. An Onshape flange that states no width spans its whole edge:
+its reader types no partial one.
+
+A corner break is projected as a fillet, or as a chamfer with equal legs, of the edge across the
+sheet's thickness. Each corner must name one input edge, by its stored name or its geometry, and
+that edge must be straight and as long as the thickness of a sheet made before it. A pick that names
+a face, a vertex, an edge along the sheet, nothing, or more than one entity stops the step with that
+reason.
 
 Flange selection first checks whether every selected edge belongs to the historical
 input body, then checks whether that input carries edge geometry. A foreign edge
