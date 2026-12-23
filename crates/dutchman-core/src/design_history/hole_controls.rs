@@ -57,6 +57,8 @@ pub(super) fn refusal(feature: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
     use super::*;
     use serde_json::json;
 

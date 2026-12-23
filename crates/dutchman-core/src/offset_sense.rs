@@ -96,6 +96,8 @@ fn triple(value: &Value) -> Option<[f64; 3]> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
     use super::*;
 
     /// A plane `distance` along `+z` from the face at z = 5 whose outward normal is `-z`.
