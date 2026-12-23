@@ -1825,9 +1825,7 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
     } else {
         "an edge flange on a base sheet that is not one plain rectangle is not supported yet"
     };
-    if !attached && base.pointer("/profiles/type").and_then(Value::as_str) != Some("all") {
-        return Err(reason.to_owned());
-    }
+    let profiles = base.get("profiles").ok_or(reason)?;
     let sketch = ctx
         .sketches
         .values()
@@ -1842,8 +1840,13 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         .and_then(Value::as_array)
         .ok_or(reason)?;
     let ring = if attached {
-        profile_ring(sketch, curves, base.get("profiles").ok_or(reason)?).ok_or(reason)?
+        profile_ring(sketch, curves, profiles).ok_or(reason)?
     } else {
+        // A source can list the boundary it picked. That is the whole sheet only when the
+        // boundary takes every solid curve of the sketch.
+        if profiles.get("type").and_then(Value::as_str) != Some("all") {
+            profile_ring(sketch, curves, profiles).ok_or(reason)?;
+        }
         rectangular_ring(sketch, curves, reason)?
     };
     let rule = base.get("rule").and_then(Value::as_str).ok_or(reason)?;
@@ -3621,6 +3624,59 @@ mod stacked_tests {
             built[2]["edges"],
             json!([[20.0, 0.0, 2.0], [40.0, 15.0, 2.0]])
         );
+    }
+
+    #[test]
+    fn a_flange_reads_a_base_whose_boundary_is_listed() {
+        let model = inputs(&[&[FRONT]]);
+        let run = |profiles: Value, extra: bool| {
+            let mut ctx = Context::testing(&model);
+            let mut features = sheet(&mut ctx);
+            features[1]["profiles"] = profiles;
+            if extra {
+                features[0]["sketch"]["curves"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id": "l4"}));
+            }
+            let definition = json!({"edges": picks(0, 1),
+                "height": {"kind": "distance", "value": 20.0},
+                "height_datum": "outer_faces", "width": {"kind": "full_edge"},
+                "angle": 90_f64.to_radians(), "bend_radius": 3.0,
+                "bend_position": "inside"});
+            edge_flange(
+                &json!({"id": "step0"}),
+                &definition,
+                &mut ctx,
+                &mut features,
+                &mut Report::default(),
+            )
+        };
+        let ring = json!(["l2", "l3", "l0", "l1"]);
+        let curves = json!({"type": "curves", "loops": [ring]});
+        for listed in [
+            curves.clone(),
+            json!({"type": "whole_boundaries", "profiles": [{"outer": ring, "holes": []}]}),
+        ] {
+            let built = run(listed, false).unwrap();
+            assert_eq!(built["edges"], json!([[20.0, 0.0, 2.0]]));
+        }
+        // A boundary that leaves a solid curve out, or names one twice, isn't the whole sheet.
+        for (listed, extra) in [
+            (curves, true),
+            (
+                json!({"type": "curves", "loops": [["l0", "l1", "l2"]]}),
+                false,
+            ),
+            (
+                json!({"type": "curves", "loops": [["l0", "l1", "l2", "l2"]]}),
+                false,
+            ),
+            (json!({"type": "curves", "loops": [ring, ring]}), false),
+        ] {
+            let why = run(listed, extra).unwrap_err();
+            assert!(why.contains("not one plain rectangle"), "{why}");
+        }
     }
 
     #[test]
