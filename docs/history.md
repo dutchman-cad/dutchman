@@ -879,7 +879,8 @@ measures a flange height from where the outer faces meet, so a height measured f
 faces is written as the equal outer height, without a link to its parameter. A stated K-factor
 must be the base sheet's. A flange that stops a stated distance short of the ends of one edge of
 the base sheet maps too, on SolidCraft 0.69.0 or newer; the reliefs beside those ends are the ones
-SolidCraft cuts by the sheet's rule. After it, a flange on a side that shares a corner with its side
+SolidCraft cuts by the sheet's rule. An Onshape flange like that is not supported yet: Onshape
+also trims the rest of the edge back to the bend. After such a flange, a flange on a side that shares a corner with its side
 keeps the geometry. Other partial widths and tangent bend placement (except the FreeCAD walls
 below), object-ended heights, adjacent bend placement,
 flanges flipped to the other side of the sheet, and flanges after a cut or another shape change keep the
@@ -888,7 +889,13 @@ On a base that is not one plain rectangle, the whole outline must stay on the sh
 the flange's edge, so an edge that ends at an inward corner keeps the geometry. A bend that cuts
 the sheet back (material inside or outside, not one that starts at the edge) also needs a square
 corner with a straight edge at both ends, and a sheet at least that deep behind the whole edge.
-Two flanges on neighbouring edges need a square corner between them. Outlines with holes, other
+Two flanges on neighbouring edges need a square corner between them. For an Onshape flange step
+on such edges, the sheet's minimal clearance becomes the gap of its SolidCraft rule (times the
+square root of 2, because SolidCraft measures across the corner's diagonal), and a round or
+rectangular corner relief keeps its size. This needs SolidCraft 0.69.0 or newer, right-angle walls
+with one face on the sheet's edges, the automatic miter, and sizes stated without variables. A
+round relief too small to reach the corner of the sheet is left out, as Onshape does. Any other
+corner keeps the flange as geometry and says why. Outlines with holes, other
 curves, or two edges end to end in one straight line aren't supported yet.
 A flange's height, angle, and radius can be read from a file whose edge for it was not. Dutchman
 then builds the flange along each edge of the base sheet's two faces. It tries every bend

@@ -4,6 +4,7 @@
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
+use super::corner_join::{with_relief, CornerRelief};
 use super::profile::profile;
 use super::sketch::{cross, dot, number, v3, Shape, P2, V3};
 use super::{name, Context};
@@ -1114,14 +1115,18 @@ pub(super) fn edge_flange(
 ) -> Result<Value, String> {
     let rules = ctx.sheet_rules.len();
     let Some((index, sheet)) = pad_sheet(definition, ctx, preceding) else {
-        return wall(feature, definition, ctx, preceding, false, report);
+        let (flange, corner) = wall(feature, definition, ctx, preceding, false, report)?;
+        if let Some(corner) = corner {
+            set_corner(&corner, ctx, preceding)?;
+        }
+        return Ok(flange);
     };
     let mut converted = preceding.to_vec();
     if let Some(slot) = converted.get_mut(index) {
         *slot = sheet.clone();
     }
     match wall(feature, definition, ctx, &converted, true, report) {
-        Ok(flange) => {
+        Ok((flange, _)) => {
             // The pad becomes a sheet only now that the wall on it is proven.
             if let Some(slot) = preceding.get_mut(index) {
                 *slot = sheet;
@@ -1224,6 +1229,7 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
             .filter(|gap| *gap > 0.0)
             .map(|gap| gap * std::f64::consts::SQRT_2),
         tear_corner: false,
+        corner_relief: None,
         name: String::new(),
     };
     rule.name = rule.full_name();
@@ -1250,7 +1256,8 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
 }
 
 /// The edge flange of `definition` on the base sheet in `preceding`; `pad` when that sheet was a
-/// pad, whose rule is then this wall's own.
+/// pad, whose rule is then this wall's own. With it come the corner settings the base sheet's rule
+/// needs, where walls of this flange meet and the source states how.
 fn wall(
     feature: &Value,
     definition: &Value,
@@ -1258,7 +1265,7 @@ fn wall(
     preceding: &[Value],
     pad: bool,
     report: &mut Report,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<CornerCut>), String> {
     let selection = definition
         .get("edges")
         .ok_or("its edge selection is missing")?;
@@ -1398,6 +1405,11 @@ fn wall(
     if pad || miter {
         check_corners(&picks, miter && pad, angle, position)?;
     }
+    let corner = if !pad && corners(&picks) {
+        stated_corner(definition, &picks, angle, position, ctx.target_version)?
+    } else {
+        None
+    };
     if stored.is_some() {
         ctx.topological_replay_required = true;
     }
@@ -1443,7 +1455,7 @@ fn wall(
             );
         }
     }
-    if miter && corners(&picks) {
+    if corner.is_some() || (miter && corners(&picks)) {
         report.push(
             Severity::Info,
             super::describe(feature),
@@ -1469,7 +1481,143 @@ fn wall(
             fields.insert("name".to_owned(), json!(format!("Flange{id}")));
         }
     }
-    Ok(out)
+    Ok((out, corner))
+}
+
+/// How the walls of one flange meet at a corner, as the sheet rule states it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CornerCut {
+    /// The rule's gap in mm, across the corner's diagonal.
+    gap: f64,
+    relief: Option<(CornerRelief, f64)>,
+}
+
+/// The corner settings a source states for walls that meet, or `None` where it states nothing
+/// about them. Refuses a corner whose shape was not measured in both programs: only right-angle
+/// walls on two sides of an outward square corner were, each a gap back from the other's
+/// inner face.
+fn stated_corner(
+    definition: &Value,
+    picks: &[Pick],
+    angle: f64,
+    position: &str,
+    target: crate::SolidCraftVersion,
+) -> Result<Option<CornerCut>, String> {
+    if let Some(reason) = definition.get("corner_refusal").and_then(Value::as_str) {
+        return Err(reason.to_owned());
+    }
+    let Some(corner) = definition.get("corner") else {
+        return Ok(None);
+    };
+    if !crate::VersionGate::MiteredFlangeCorner.supported(target) {
+        return Err("walls mitered at a corner need SolidCraft 0.69.0 or newer; choose a newer target to keep this feature editable".to_owned());
+    }
+    if (angle - std::f64::consts::FRAC_PI_2).abs() > 1e-9
+        || !matches!(position, "inside" | "material_outside")
+    {
+        return Err("walls mitered at a corner are not supported yet unless they stand at 90 degrees with one of their faces on the sheet's edges".to_owned());
+    }
+    if !square_corners(picks) {
+        return Err("walls mitered at a corner that is not an outward square corner of the base sheet are not supported yet".to_owned());
+    }
+    let gap = number(corner.get("gap"))
+        .filter(|gap| *gap > 0.0)
+        .ok_or("the gap between its walls at their corner is not given")?;
+    let relief = match corner.get("relief").filter(|relief| !relief.is_null()) {
+        None => None,
+        Some(relief) => {
+            let shape = match relief.get("shape").and_then(Value::as_str) {
+                Some("round") => CornerRelief::Round,
+                Some("rectangular") => CornerRelief::Rectangular,
+                _ => return Err("its corner relief shape is not supported yet".to_owned()),
+            };
+            let size = number(relief.get("size"))
+                .filter(|size| *size > 0.0)
+                .ok_or("its corner relief size is not given")?;
+            Some((shape, size))
+        }
+    };
+    Ok(Some(CornerCut {
+        gap: gap * std::f64::consts::SQRT_2,
+        relief,
+    }))
+}
+
+/// Whether every two picked edges that share an end are sides of one face of the base sheet that
+/// meet there at a right angle, with the sheet between them.
+fn square_corners(picks: &[Pick]) -> bool {
+    picks.iter().enumerate().all(|(index, pick)| {
+        picks.iter().skip(index + 1).all(|other| {
+            let ends = |(a, b): (V3, V3)| [(a, b), (b, a)];
+            ends(pick.ends).into_iter().all(|(at, far)| {
+                ends(other.ends).into_iter().all(|(there, beyond)| {
+                    if !near(at, there) {
+                        return true;
+                    }
+                    let (one, two) = (difference(far, at), difference(beyond, there));
+                    let square =
+                        dot(one, two).abs() <= 1e-9 * (dot(one, one) * dot(two, two)).sqrt();
+                    pick.face == other.face
+                        && pick.face != 2
+                        && square
+                        && dot(pick.outward, two) < 0.0
+                        && dot(other.outward, one) < 0.0
+                })
+            })
+        })
+    })
+}
+
+/// Writes `corner` into the rule of the base sheet in `preceding`. A rule that another feature
+/// uses too stays as it is, and the sheet gets one of its own.
+fn set_corner(
+    corner: &CornerCut,
+    ctx: &mut Context,
+    preceding: &mut [Value],
+) -> Result<(), String> {
+    let missing = "its base sheet's rule is not known";
+    let uses =
+        |feature: &Value, rule: &str| feature.get("rule").and_then(Value::as_str) == Some(rule);
+    let base = preceding
+        .iter()
+        .position(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))
+        .ok_or(missing)?;
+    let old = preceding
+        .get(base)
+        .and_then(|sheet| sheet.get("rule"))
+        .and_then(Value::as_str)
+        .ok_or(missing)?
+        .to_owned();
+    let slot = ctx
+        .sheet_rules
+        .iter()
+        .position(|known| known.name == old)
+        .ok_or(missing)?;
+    let mut rule = ctx.sheet_rules.get(slot).ok_or(missing)?.clone();
+    let same = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    match rule.gap {
+        Some(gap) if same(gap, corner.gap) && rule.corner_relief == corner.relief => return Ok(()),
+        Some(_) => {
+            return Err("its corner gap or relief differs from the one its sheet already has; this is not supported yet".to_owned())
+        }
+        None => {}
+    }
+    rule.gap = Some(corner.gap);
+    rule.corner_relief = corner.relief;
+    rule.name = rule.full_name();
+    let name = rule.name.clone();
+    let shared = preceding.iter().filter(|f| uses(f, &old)).count() > 1;
+    if !ctx.sheet_rules.iter().any(|known| known.name == name) {
+        if shared {
+            ctx.sheet_rules.push(rule);
+        } else if let Some(own) = ctx.sheet_rules.get_mut(slot) {
+            *own = rule;
+        }
+    }
+    if let Some(sheet) = preceding.get_mut(base).and_then(Value::as_object_mut) {
+        sheet.insert("rule".to_owned(), json!(name));
+    }
+    Ok(())
 }
 
 /// Whether two picked edges end at one point, where their walls meet.
@@ -2924,6 +3072,9 @@ pub(super) struct SheetRule {
     /// Set only for a corner whose stored relief form is proved to be a tear. An untouched
     /// Inventor corner stores the style default, which is not a decoded tear, so it stays a notch.
     pub(super) tear_corner: bool,
+    /// A corner relief of a stated shape and size (diameter or width) in mm, around the point
+    /// where the center lines of the two bends cross in the flat sheet.
+    pub(super) corner_relief: Option<(CornerRelief, f64)>,
     pub(super) name: String,
 }
 
@@ -2946,6 +3097,12 @@ impl SheetRule {
             if let Some(depth) = self.relief_depth {
                 fields.insert("relief_depth".to_owned(), json!(format!("{depth} mm")));
             }
+            if let Some((_, size)) = self.corner_relief {
+                fields.insert("corner_relief".to_owned(), json!(format!("{size} mm")));
+            }
+        }
+        if let Some((shape, _)) = self.corner_relief {
+            value = with_relief(value, shape);
         }
         value
     }
@@ -2965,6 +3122,9 @@ impl SheetRule {
         }
         if let Some(gap) = self.gap {
             name.push_str(&format!(" gap {} mm", super::helpers::clean(gap)));
+        }
+        if let Some((shape, size)) = self.corner_relief {
+            name.push_str(&format!(" {} corner {size} mm", shape.schema_name()));
         }
         if let Some(expression) = &self.thickness_expression {
             name.push_str(&format!(" ({expression})"));
@@ -3998,6 +4158,156 @@ mod stacked_tests {
             built[2]["edges"],
             json!([[20.0, 0.0, 2.0], [40.0, 15.0, 2.0]])
         );
+    }
+
+    const RIGHT: Edge = ([40.0, 0.0, 2.0], [40.0, 30.0, 2.0]);
+
+    /// Flanges of one step on `edges` whose source states `extra` about their corners.
+    fn cornered(
+        edges: &[Edge],
+        extra: (&str, Value),
+        degrees: f64,
+        position: &str,
+        target: &str,
+        shared: bool,
+    ) -> Result<(Vec<Value>, Vec<Value>), String> {
+        let model = inputs(&[edges]);
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = target.parse().unwrap();
+        let mut features = sheet(&mut ctx);
+        if shared {
+            let rule = features[1]["rule"].clone();
+            features.push(json!({"id": 9, "type": "sketch", "rule": rule}));
+        }
+        let mut definition = json!({"edges": picks(0, edges.len()),
+            "height": {"kind": "distance", "value": 20.0}, "height_datum": "outer_faces",
+            "width": {"kind": "full_edge"}, "angle": degrees.to_radians(),
+            "bend_radius": 3.0, "bend_position": position});
+        definition[extra.0] = extra.1;
+        let feature = json!({"id": "step0"});
+        let mut report = Report::default();
+        let flange = edge_flange(&feature, &definition, &mut ctx, &mut features, &mut report)?;
+        features.push(flange);
+        let rules = ctx.sheet_rules.iter().map(SheetRule::value).collect();
+        Ok((features, rules))
+    }
+
+    fn cut(relief: Value) -> (&'static str, Value) {
+        ("corner", json!({"gap": 0.6, "relief": relief}))
+    }
+
+    #[test]
+    fn a_stated_corner_sets_the_gap_and_relief_of_the_sheets_rule() {
+        for (relief, shape, size) in [
+            (Value::Null, "notch", "Thickness * 4.0"),
+            (json!({"shape": "round", "size": 9.0}), "round", "9 mm"),
+            (
+                json!({"shape": "rectangular", "size": 7.5}),
+                "rectangular",
+                "7.5 mm",
+            ),
+        ] {
+            for position in ["inside", "material_outside"] {
+                let (features, rules) = cornered(
+                    &[FRONT, RIGHT],
+                    cut(relief.clone()),
+                    90.0,
+                    position,
+                    "0.69.0",
+                    false,
+                )
+                .unwrap();
+                let [rule] = rules.as_slice() else {
+                    panic!("{rules:?}")
+                };
+                assert_eq!(features[1]["rule"], rule["name"]);
+                let gap = rule["gap"].as_str().unwrap().strip_suffix(" mm").unwrap();
+                assert!((gap.parse::<f64>().unwrap() - 0.6 * 2.0_f64.sqrt()).abs() < 1e-12);
+                assert_eq!(rule["corner_relief_shape"], shape);
+                assert_eq!(rule["corner_relief"], size);
+                assert_eq!(rule["relief_width"], "Thickness");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_another_feature_uses_keeps_its_gap() {
+        let (features, rules) = cornered(
+            &[FRONT, RIGHT],
+            cut(Value::Null),
+            90.0,
+            "inside",
+            "0.69.0",
+            true,
+        )
+        .unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["gap"], "Thickness");
+        assert_eq!(features[2]["rule"], rules[0]["name"]);
+        assert_eq!(features[1]["rule"], rules[1]["name"]);
+        assert_ne!(rules[1]["gap"], "Thickness");
+    }
+
+    #[test]
+    fn a_corner_changes_nothing_for_walls_that_do_not_meet() {
+        let back = along(30.0, 2.0);
+        for extra in [cut(Value::Null), ("corner_refusal", json!("unread"))] {
+            let (features, rules) =
+                cornered(&[FRONT, back], extra, 90.0, "inside", "0.69.0", false).unwrap();
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0]["gap"], "Thickness");
+            assert_eq!(features[1]["rule"], rules[0]["name"]);
+        }
+    }
+
+    #[test]
+    fn an_unproven_corner_says_why() {
+        for (extra, degrees, position, target, reason) in [
+            (
+                ("corner_refusal", json!("unread")),
+                90.0,
+                "inside",
+                "0.69.0",
+                "unread",
+            ),
+            (cut(Value::Null), 80.0, "inside", "0.69.0", "90 degrees"),
+            (cut(Value::Null), 90.0, "at_edge", "0.69.0", "90 degrees"),
+            (
+                cut(Value::Null),
+                90.0,
+                "inside",
+                "0.68.0",
+                "SolidCraft 0.69.0",
+            ),
+        ] {
+            let why =
+                cornered(&[FRONT, RIGHT], extra, degrees, position, target, false).unwrap_err();
+            assert!(why.contains(reason), "{reason}: {why}");
+        }
+    }
+
+    #[test]
+    fn only_an_outward_square_corner_of_one_face_is_square() {
+        let pick = |ends: Edge, outward: V3, face: i32| Pick {
+            point: middle(ends),
+            ends,
+            rise: [0.0, 0.0, 1.0],
+            outer: [0.0; 3],
+            outward,
+            face,
+        };
+        let front = || pick(FRONT, [0.0, -1.0, 0.0], 1);
+        assert!(square_corners(&[front(), pick(RIGHT, [1.0, 0.0, 0.0], 1)]));
+        // An inward corner, a slanted side, and an edge of a wall's end.
+        let inward = ([40.0, 0.0, 2.0], [40.0, -30.0, 2.0]);
+        assert!(!square_corners(&[
+            front(),
+            pick(inward, [1.0, 0.0, 0.0], 1)
+        ]));
+        let slanted = ([40.0, 0.0, 2.0], [50.0, 30.0, 2.0]);
+        let across = [30.0 / 1000.0_f64.sqrt(), -10.0 / 1000.0_f64.sqrt(), 0.0];
+        assert!(!square_corners(&[front(), pick(slanted, across, 1)]));
+        assert!(!square_corners(&[front(), pick(RIGHT, [1.0, 0.0, 0.0], 2)]));
     }
 
     #[test]

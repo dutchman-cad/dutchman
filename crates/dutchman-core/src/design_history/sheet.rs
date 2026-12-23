@@ -8,6 +8,7 @@ use super::sketch::Sketches;
 use super::Plan;
 
 mod chain;
+mod onshape_corner;
 
 const RADIUS_ASSUMED: &str = "the bend radius of its sheet-metal rule is taken as the inside radius; the file doesn't say which radius it is";
 const RULE_RELIEF_DROPPED: &str =
@@ -15,6 +16,9 @@ const RULE_RELIEF_DROPPED: &str =
 const RELIEF_DROPPED: &str =
     "its bend relief isn't kept; a flange over a whole edge has no notch at its ends";
 const PARTIAL_RELIEF: &str = "the reliefs beside the ends where its flange stops short are the ones SolidCraft cuts by its sheet rule; the source's reliefs there are not read";
+/// Onshape cuts the sheet back to the bend line along the whole edge, not only under the flange,
+/// and sizes the reliefs by scales whose length basis isn't established.
+const ONSHAPE_PARTIAL: &str = "a flange over only part of its edge is not supported yet for Onshape: Onshape also trims the rest of that edge back to the bend and cuts its own bend reliefs, which a SolidCraft flange doesn't do";
 const FACTOR_DROPPED: &str = "its neutral factor isn't kept, because it is not a number from 0 to 1; the flat pattern uses SolidCraft's default";
 const ATTACHED_FACTOR_DROPPED: &str =
     "its own neutral factor isn't kept; its bends unfold by the rule of the sheet it is attached to";
@@ -1187,6 +1191,9 @@ fn sheet_edges(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, S
     historical_edges(picks, feature, plan)
 }
 
+/// The setback (mm) up to which an Onshape flange between two bounds covers its whole edge.
+const ONSHAPE_WHOLE_EDGE: f64 = 1e-6;
+
 /// A width set back from the two ends of one edge. CADIR measures `first` from the first end
 /// point of the edge's witness and `second` from the other. A `selection` has to state that
 /// witness; without one, the edge itself orders its ends.
@@ -1296,6 +1303,18 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     if let Some(width) = data.get("width") {
         let width = match kind(width) {
             Some("full") => json!({"kind":"full_edge"}),
+            Some("from_ends") if feature.starts_with("onshape:") => {
+                let ends = from_ends(width, None, binder)?;
+                let short = |end: &str| {
+                    ends.get(end)
+                        .and_then(Value::as_f64)
+                        .is_none_or(|setback| setback > ONSHAPE_WHOLE_EDGE)
+                };
+                if short("start") || short("end") {
+                    return Err(ONSHAPE_PARTIAL.into());
+                }
+                json!({"kind":"full_edge"})
+            }
             Some("from_ends") => {
                 partial = !feature.starts_with("fcstd:");
                 from_ends(width, partial.then_some(selection), binder)?
@@ -1358,6 +1377,21 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let mut row = Value::Object(row);
     assumed.extend(rule(data, feature, &mut row, plan, binder)?);
     freecad_wall_options(sheet, &mut row, binder)?;
+    let several = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| picks.len() > 1);
+    if several && feature.starts_with("onshape:") {
+        // Only the writer knows whether the edges meet, so a corner that can't be read is a
+        // refusal only there.
+        let (key, value) = match onshape_corner::read(sheet, &row, plan) {
+            Ok(corner) => ("corner", corner),
+            Err(reason) => ("corner_refusal", json!(reason)),
+        };
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert(key.into(), value);
+        }
+    }
     if partial {
         assumed.retain(|why| *why != RULE_RELIEF_DROPPED);
         assumed.push(PARTIAL_RELIEF);
