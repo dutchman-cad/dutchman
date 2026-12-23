@@ -109,7 +109,12 @@ Shells map a resolved thickness and inward or outward direction with faces from 
 own historical input topology and one earlier named target body. Native selections,
 final-body faces, unsupported offset modes, and unresolved historical boundaries remain
 specific blockers. The selected input faces must exist before shelling removes them.
-When a one-sided shell leaves its direction unstated, Dutchman tries both directions in SolidCraft. It reports the direction as inferred only when exactly one matches the stored body or, for the last body-changing step, the original shape; unavailable or ambiguous checks keep the shell blocked.
+When a one-sided shell leaves its direction unstated, Dutchman tries both directions in
+SolidCraft. Each is compared by volume, area, box and surface with the original shape for the
+last body-changing step, and otherwise with the state the file stores right after the shell.
+Body centers never decide. The direction is reported as inferred only when exactly one matches.
+When both or neither match, one can't be measured, or there is nothing to compare with, the
+shell stays blocked and the reason says which.
 
 A through-all extrusion cut needs an earlier named body. Features replay in neutral
 ordinal order even when stored in a different order. When no earlier producer supplies a

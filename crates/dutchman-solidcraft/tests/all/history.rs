@@ -44065,9 +44065,14 @@ fn shells_infer_only_a_unique_measured_direction() {
             assert_eq!((inferred.candidates, inferred.matches), (2, 1));
         } else {
             assert!(written.is_none(), "{report:?}");
+            let why = if matching.is_empty() {
+                "neither direction matches the original shape"
+            } else {
+                "both directions match the original shape"
+            };
             assert_eq!(
                 shell.reason.as_deref(),
-                Some("its shell direction is not resolved")
+                Some(format!("its shell direction is not resolved: {why}").as_str())
             );
             assert!(shell.inferred.is_none());
         }
@@ -44150,6 +44155,90 @@ fn a_shell_direction_whose_surface_differs_is_not_a_match() {
             .find(|f| f["type"] == "shell")
             .map(|f| f["direction"].as_str().unwrap());
         assert_eq!(written, kept, "{report:?}");
+    }
+}
+
+/// `unstated_shell` as an earlier step: an extrude follows it, and, with `stored`, the file
+/// stores the bodies right after the shell.
+fn unstated_shell_before_an_extrude(stored: bool) -> Model {
+    let model = unstated_shell();
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let mut later = features[1].clone();
+    later["id"] = json!("f3d:model:feature#4");
+    later["ordinal"] = json!(3);
+    later["name"] = json!("Later extrude");
+    later["dependencies"] = json!(["sldprt:design:feature#3"]);
+    later["outputs"] = json!([]);
+    features.push(later);
+    let edited = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut wire = unshared_value(&edited).unwrap();
+    if stored {
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let records = wire["geometry"].clone();
+        let mut evaluations = wire["design"]["evaluations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        evaluations.push(json!({"id": "test:shell:evaluation#after", "scope": scope,
+            "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": "sldprt:design:feature#3"}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}}));
+        wire["design"]["evaluations"] = json!(evaluations);
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    }
+}
+
+/// A symmetrical part keeps its center in both directions, so before a later step only the
+/// volume, area, box and surface of the state stored after the shell decide.
+#[test]
+fn an_earlier_unstated_shell_is_decided_by_the_stored_state_or_refused() {
+    let _integration_test = crate::parallel_test();
+    for (stored, matching, expected) in [
+        (
+            false,
+            vec!["inside"],
+            Err("stores no state right after this one"),
+        ),
+        (true, vec!["inside"], Ok("inside")),
+        (true, vec!["outside"], Ok("outside")),
+        (
+            true,
+            vec!["inside", "outside"],
+            Err("both directions match the original shape"),
+        ),
+        (
+            true,
+            vec![],
+            Err("neither direction matches the original shape"),
+        ),
+    ] {
+        let (document, report) = convert(
+            &unstated_shell_before_an_extrude(stored),
+            &SolidCraftWriter::new()
+                .target_version(Some("0.69.0".parse().unwrap()))
+                .evaluator(std::sync::Arc::new(ShellDirectionEvaluator {
+                    matching,
+                    unavailable: false,
+                    off_surface: None,
+                    directions: Default::default(),
+                })),
+        );
+        let written = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "shell")
+            .map(|f| f["direction"].as_str().unwrap());
+        assert_eq!(written, expected.ok(), "{report:?}");
+        if let Err(why) = expected {
+            assert!(history_line(&report).contains(why), "{report:?}");
+        }
     }
 }
 

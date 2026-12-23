@@ -81,6 +81,14 @@ impl history::infer::Host for AcceptEvery {
         true
     }
 
+    fn recorded_fit(
+        &mut self,
+        prefix: &history::History,
+        _: &dutchman_core::Model,
+    ) -> history::infer::Fit {
+        self.fit(prefix, None, false, false)
+    }
+
     fn fit(
         &mut self,
         prefix: &history::History,
