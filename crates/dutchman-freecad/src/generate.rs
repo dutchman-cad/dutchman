@@ -2,6 +2,8 @@
 use dutchman_core::Error;
 use serde_json::Value;
 
+use crate::repeats;
+
 pub(crate) fn quoted(text: &str) -> Result<String, Error> {
     serde_json::to_string(text).map_err(|error| Error::Encode(error.to_string()))
 }
@@ -132,6 +134,10 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
             return Err(format!(
                 "feature {name:?}: intersect operations are not supported yet in FreeCAD output"
             ));
+        }
+        if let Some(call) = repeats::emit(row, bodies) {
+            code.push_str(&call?);
+            continue;
         }
         if row.get("orientation").is_some() || row.get("scale").is_some() {
             return Err(format!(

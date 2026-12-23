@@ -7,7 +7,9 @@ use dutchman_solidcraft::saved::{evaluated_rows, Finished, SavedParameter};
 use dutchman_solidcraft::MappedHistory;
 use serde_json::{json, Value};
 
-use crate::{bodies, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW};
+use crate::{
+    bodies, generate, holes, loops, primitives, repeats, revolve, run, FreeCadWriter, SHOW,
+};
 
 const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
 const RUN_ALONE: &str = concat!(
@@ -35,6 +37,7 @@ impl FreeCadWriter {
             crate::readable(&finished.step)?;
         }
         let mut multi = false;
+        let mut repeated = String::new();
         let generated = if self.import_only {
             Err("geometry only was requested".to_owned())
         } else {
@@ -53,7 +56,9 @@ impl FreeCadWriter {
                             row.get("operation").and_then(Value::as_str) == Some("new_body")
                         })
                         .count()
-                        > 1;
+                        > 1
+                        || repeats::makes_bodies(&rows);
+                    repeated = repeats::prelude(&rows, finished)?;
                     if multi {
                         generate::history_bodies(&rows)
                     } else {
@@ -74,6 +79,7 @@ impl FreeCadWriter {
 
         let mut script = generate::PRELUDE.to_owned();
         script.push_str(run::INIT);
+        script.push_str(&repeated);
         script.push_str("parameter_values = ");
         script.push_str(&generate::data(&json!(mapping.parameter_values))?);
         script.push('\n');
@@ -260,6 +266,7 @@ fn prepared(
             ready.push(row);
         }
     }
+    repeats::bind(&mut ready, rows, parameters);
     Ok(ready)
 }
 
@@ -317,7 +324,7 @@ fn kind_of(row: &Value) -> &str {
 }
 
 /// Keys that cannot change the shape, or that the reader has already dealt with.
-const NEUTRAL: &[&str] = &[
+pub(crate) const NEUTRAL: &[&str] = &[
     "id",
     "name",
     "type",
@@ -400,7 +407,7 @@ fn used(kind: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Refuses, by name, a setting of `value` that is not among `keys` and is not its default.
-fn only(value: &Value, keys: &[&str], neutral: &[&str]) -> Result<(), String> {
+pub(crate) fn only(value: &Value, keys: &[&str], neutral: &[&str]) -> Result<(), String> {
     let Some(fields) = value.as_object() else {
         return Ok(());
     };
@@ -431,6 +438,9 @@ fn adapt(
     sketches: &HashMap<u64, Value>,
     bounds: Option<Bounds>,
 ) -> Result<(), String> {
+    if repeats::prepare(row, names, sketches)? {
+        return Ok(());
+    }
     let kind = kind_of(row).to_owned();
     // The generator names any other kind it does not write.
     let Some(keys) = used(&kind) else {
@@ -473,29 +483,6 @@ fn adapt(
                 only(hole, &["type", "tip_angle"], &[])?;
             }
             drill(row, sketches, bounds)?;
-        }
-        "pattern" => {
-            let layout = row.get("pattern").ok_or("it has no layout")?;
-            match layout.get("type").and_then(Value::as_str) {
-                Some("rectangular") => only(layout, &["type", "dir1", "count1", "spacing1"], &[])?,
-                Some("circular") => {
-                    only(layout, &["type", "origin", "axis", "count", "angle"], &[])?;
-                }
-                _ => return Err("this kind of pattern is not supported yet".to_owned()),
-            }
-            let seeds = row
-                .get_mut("features")
-                .and_then(Value::as_array_mut)
-                .filter(|seeds| !seeds.is_empty())
-                .ok_or("patterns of anything but features are not supported yet")?;
-            for seed in seeds {
-                if let Some(id) = seed.as_u64() {
-                    let name = names
-                        .get(&id)
-                        .ok_or("it repeats a feature that was left out")?;
-                    *seed = Value::from(name.as_str());
-                }
-            }
         }
         _ => {}
     }
@@ -553,7 +540,7 @@ fn millimeters(value: &Value) -> Option<f64> {
 /// Writes the profile choice the way the macro takes it. SolidCraft's "every profile" fills a
 /// loop inside another, and its drawn material keeps it as a hole, which is what FreeCAD makes
 /// of a whole sketch. Neither is taken where the loops cannot be told apart.
-fn profiles(row: &mut Value, sketches: &HashMap<u64, Value>) -> Result<(), String> {
+pub(crate) fn profiles(row: &mut Value, sketches: &HashMap<u64, Value>) -> Result<(), String> {
     let chosen = row.pointer("/profiles/type").and_then(Value::as_str);
     let drawn = match chosen {
         Some("drawn_material") => true,
@@ -958,13 +945,9 @@ mod tests {
             json!({"id": 1, "name": "P", "type": "pattern", "features": [1], "pattern": layout})
         };
         for (key, value) in [
-            ("skip", json!([[1]])),
             ("skip_members", json!([[1]])),
-            ("reversed", json!(true)),
-            ("reversed2", json!(true)),
-            ("alignment", json!("symmetric")),
-            ("distance1", json!("extent")),
-            ("extent1", json!("9 mm")),
+            ("reference1", json!({"offset": "1"})),
+            ("copy_at_end1", json!(true)),
             ("from_the_future", json!(1)),
         ] {
             assert!(refused(pattern(key, value)).contains(key), "{key}");
