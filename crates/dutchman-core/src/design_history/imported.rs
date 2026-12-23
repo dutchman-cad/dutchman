@@ -256,11 +256,11 @@ fn unchanged_final(
             ));
         }
         // A sketch owned by a later operation may carry the actual face/edge pick.
-        for sketch in super::json::rows(&plan.design, "sketches")
+        for sketch in super::json::rows(plan.design, "sketches")
             .filter(|s| s.get("owner").and_then(Value::as_str) == Some(next.as_str()))
         {
             let mut refs = BTreeSet::new();
-            for entity in super::json::rows(&plan.design, "sketch_entities")
+            for entity in super::json::rows(plan.design, "sketch_entities")
                 .filter(|e| e.get("sketch") == sketch.get("id"))
             {
                 if !strings(entity, 0, &mut refs) {
