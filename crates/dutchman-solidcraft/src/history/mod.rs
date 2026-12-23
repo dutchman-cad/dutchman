@@ -27,6 +27,7 @@ pub(crate) mod faces;
 mod helix;
 mod helpers;
 mod hole;
+mod hole_sides;
 pub(crate) mod infer;
 mod loft;
 mod modify;
@@ -127,6 +128,9 @@ pub(crate) struct History {
     /// Cuts to the next face written as through all, by feature id, with the source feature as
     /// the report names it. Each stays only when the source's bodies prove it ([`next_end`]).
     pub(crate) next_ends: BTreeMap<u64, String>,
+    /// Holes to both sides of their sketch plane: the id of the hole on the other side, with
+    /// the id of the hole on the stated side ([`hole_sides`]).
+    pub(crate) hole_sides: BTreeMap<u64, u64>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
     /// Ids of sketch features whose source sketch the source states visible.
@@ -2537,14 +2541,14 @@ fn map_into(
                     if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
                         ctx.feature_ids.insert(id.to_owned(), output);
                     }
-                    // A split extrude is two features; a later pattern repeats both.
-                    if mapped.get("type").and_then(Value::as_str) == Some("extrude") {
+                    // A split extrude or a hole to both sides is two features; a later
+                    // pattern repeats both.
+                    let family = mapped.get("type").and_then(Value::as_str);
+                    if matches!(family, Some("extrude" | "hole")) {
                         let mut halves: Vec<String> = extras
                             .iter()
                             .filter_map(|index| history.features.get(*index))
-                            .filter(|extra| {
-                                extra.get("type").and_then(Value::as_str) == Some("extrude")
-                            })
+                            .filter(|extra| extra.get("type").and_then(Value::as_str) == family)
                             .filter_map(|extra| extra.get("name")?.as_str().map(str::to_owned))
                             .collect();
                         if !halves.is_empty() {
@@ -2589,6 +2593,9 @@ fn map_into(
                     );
                 }
                 history.features.push(mapped);
+                if operation(feature).get("both_sides").is_some() {
+                    hole_sides::note(&mut history, before);
+                }
                 if operation(feature).get("additional_sweeps").is_some() {
                     let written = history.features.get(before..).unwrap_or_default();
                     several_sketches::note(feature, written, &mut ctx);
@@ -3196,14 +3203,19 @@ fn replay_for(
 /// features each blend follows), and names its body. A blend that cannot be proven blocks
 /// the history with the reason; without a replay (`replay` returning `Err`) none can be.
 ///
-/// Then proves each cut to the next face that was written as through all ([`next_end`]).
+/// Then proves each cut to the next face that was written as through all ([`next_end`]). The
+/// sides of a hole that drills both ways are settled first, since later proofs replay it.
 pub(crate) fn prove_blends(
     mapping: &mut Mapping,
-    replay: impl FnMut(&History, &[u64], bool) -> Replayed,
+    mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
     mut result: impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
 ) {
-    prove_inputs(mapping, replay, measure, &mut result);
+    let mut stop = hole_sides::settle(mapping, &mut replay);
+    prove_inputs(mapping, &mut replay, measure, &mut result);
+    // An earlier step may have had no edges to replay with until its proof.
+    stop = stop.or_else(|| hole_sides::settle(mapping, &mut replay));
+    hole_sides::stop_at(mapping, stop);
     next_end::prove(mapping, &mut result);
 }
 
@@ -3511,7 +3523,10 @@ fn prove_inputs(
                 } else {
                     "its target face is not stated in the file; Dutchman used the one face at the hole positions"
                 };
-                mapping.notes.push(Severity::Info, &pending.subject, note);
+                // The hole on the other side of the sketch takes the same body.
+                if pending.extra.is_none() {
+                    mapping.notes.push(Severity::Info, &pending.subject, note);
+                }
             }
             Ok(Proven::Hole(direction)) => {
                 let target = history
@@ -5047,6 +5062,9 @@ fn map_feature(
         Some("move_face") => move_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("hole") if definition.get("both_sides").is_some() => {
+            hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)
+        }
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding),
         Some("sheet_metal_base_flange") => {
@@ -5258,6 +5276,9 @@ pub(crate) fn variant(feature: &Value) -> Option<String> {
                 .unwrap_or("other");
             parts.push(form.replace('_', " "));
             parts.push(end(text("/extent/kind")).to_owned());
+            if op.get("both_sides").is_some() {
+                parts.push("to both sides".to_owned());
+            }
         }
         "fillet" | "chamfer" => {
             let groups = op

@@ -1094,6 +1094,17 @@ face, and has two complete circular rims. The report says that the link to the f
 kept, and the replay must match the stored result. When later steps can change the body, the
 report also says that the depth assumes none of them shortened that wall. The sketch that holds a hole's places
 stays before the hole when the history stops at a later step.
+
+A hole that drills to both sides of its sketch plane becomes two holes at the same points, one
+for each side, for SolidCraft 0.60 and newer. The side that the source states keeps the
+counterbore, countersink, or thread; the other side is a plain bore. A pattern or a mirror of
+the hole repeats both. SolidCraft picks the side of a hole at sketch points itself, so
+Dutchman replays the two holes and turns one when it drilled the wrong side. A counterbore or
+countersink that still does not start at the sketch plane stops the history with a reason. Both
+sides can run through all, or to the next face when the stored cylindrical walls prove where
+each side ends; a side without a wall gets no hole. A fixed depth to both sides, an end at a
+chosen face, and older targets keep the original geometry, with a reason.
+
 Planar solid cuts with a stated left or right open profile material side use tangent
 extensions and helper boundary lines to close one chain of lines, arcs, and splines, or
 the overlap of two noncrossing chains. The stated side belongs to the first listed curve

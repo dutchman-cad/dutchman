@@ -252,14 +252,17 @@ pub(crate) fn map(
         }
     }
     if fixed_first {
-        let mut note = "The hole uses the depth proven by its stored cylindrical wall; the link to the terminating face is not kept".to_owned();
-        if shape_changes_after(feature, ctx) {
-            // The stored wall is the finished one.
-            note.push_str(". This assumes that no later feature shortened that wall: if one did, the hole was deeper in the source");
-        }
-        report.push(Severity::Info, describe(feature), note);
+        report.push(
+            Severity::Info,
+            describe(feature),
+            first_face_note(feature, ctx),
+        );
     }
-    if through_all && out.pointer("/points/flip").and_then(Value::as_bool) == Some(true) {
+    // The other side of a hole to both sides can still have material.
+    if through_all
+        && definition.get("both_sides").is_none()
+        && out.pointer("/points/flip").and_then(Value::as_bool) == Some(true)
+    {
         report.push(
             Severity::Info,
             describe(feature),
@@ -270,6 +273,16 @@ pub(crate) fn map(
         report.push(Severity::Degraded, describe(feature), note);
     }
     Ok(out)
+}
+
+/// What the report says of a depth that a stored cylindrical wall proves.
+pub(super) fn first_face_note(feature: &Value, ctx: &Context) -> String {
+    let mut note = "The hole uses the depth proven by its stored cylindrical wall; the link to the terminating face is not kept".to_owned();
+    if shape_changes_after(feature, ctx) {
+        // The stored wall is the finished one.
+        note.push_str(". This assumes that no later feature shortened that wall: if one did, the hole was deeper in the source");
+    }
+    note
 }
 
 /// A datum supplies the start plane only when no entry face was selected.
@@ -2432,8 +2445,64 @@ fn shape_changes_after(feature: &Value, ctx: &Context) -> bool {
 }
 
 /// A finished cylindrical bore proves a fixed distance, never a face association.
-/// Accept only two whole circular rims: partial and intersected walls need more proof.
 fn stored_first_depth(geometry: &Value, entry: V3, direction: V3, radius: f64) -> Option<f64> {
+    let near = crate::tolerances::FACE_POSITION_MM;
+    let walls = stored_walls(geometry, entry, direction, radius)?;
+    let mut depths = walls
+        .whole
+        .iter()
+        .filter(|(low, high)| low.abs() <= near && *high > near)
+        .map(|(_, high)| *high);
+    let depth = depths.next()?;
+    depths.next().is_none().then_some(depth)
+}
+
+/// The depths a hole from `entry` to the next face reaches along `direction` and against it,
+/// `None` for a side without a bore. The stored walls must leave no doubt: every wall of this
+/// bore is complete, and no wall lies apart from the entry on a side where none starts there.
+pub(super) fn stored_first_depths(
+    geometry: &Value,
+    entry: V3,
+    direction: V3,
+    radius: f64,
+) -> Option<(Option<f64>, Option<f64>)> {
+    let near = crate::tolerances::FACE_POSITION_MM;
+    let walls = stored_walls(geometry, entry, direction, radius)?;
+    if walls.partial {
+        return None;
+    }
+    // One side: the heights of each wall, measured away from the entry.
+    let side = |heights: &[(f64, f64)]| -> Option<Option<f64>> {
+        let mut starting = heights
+            .iter()
+            .filter(|(low, high)| *low <= near && *high > near);
+        match (starting.next(), starting.next()) {
+            (Some((_, high)), None) => Some(Some(*high)),
+            (None, _) if heights.iter().all(|(_, high)| *high <= near) => Some(None),
+            _ => None,
+        }
+    };
+    let along = side(&walls.whole)?;
+    let mirrored: Vec<_> = walls
+        .whole
+        .iter()
+        .map(|(low, high)| (-high, -low))
+        .collect();
+    let against = side(&mirrored)?;
+    (along.is_some() || against.is_some()).then_some((along, against))
+}
+
+/// The walls of a bore in the one stored solid.
+struct Walls {
+    /// Where each wall between two whole circular rims starts and ends along the direction.
+    whole: Vec<(f64, f64)>,
+    /// Whether the bore also has a wall without two such rims.
+    partial: bool,
+}
+
+/// The walls of the bore of `radius` about `direction` through `entry`. Only two whole circular
+/// rims give a length: partial and intersected walls need more proof.
+fn stored_walls(geometry: &Value, entry: V3, direction: V3, radius: f64) -> Option<Walls> {
     let rows = |arena: &str| {
         geometry
             .get(arena)?
@@ -2464,9 +2533,13 @@ fn stored_first_depth(geometry: &Value, entry: V3, direction: V3, radius: f64) -
     if body.get("kind")?.as_str()? != "solid" {
         return None;
     }
-    let mut depths = Vec::new();
+    let near = crate::tolerances::FACE_POSITION_MM;
+    let mut walls = Walls {
+        whole: Vec::new(),
+        partial: false,
+    };
     for face in rows("faces")? {
-        let candidate = || -> Option<f64> {
+        let on_bore = || -> Option<()> {
             let shell = row("shells", face.get("shell")?)?;
             let region = row("regions", shell.get("region")?)?;
             if region.get("body")?.as_str()? != body_id
@@ -2477,7 +2550,6 @@ fn stored_first_depth(geometry: &Value, entry: V3, direction: V3, radius: f64) -
             let surface = row("surfaces", face.get("surface")?)?.pointer("/geometry/value")?;
             let axis = unit(v3(surface.get("axis"))?)?;
             let origin = v3(surface.get("origin"))?;
-            let near = crate::tolerances::FACE_POSITION_MM;
             if surface.get("kind")?.as_str()? != "cylinder"
                 || (number(surface.get("radius"))? - radius).abs() > near
                 || dot(axis, direction).abs() < 1.0 - 1e-9
@@ -2488,6 +2560,12 @@ fn stored_first_depth(geometry: &Value, entry: V3, direction: V3, radius: f64) -
             {
                 return None;
             }
+            Some(())
+        };
+        if on_bore().is_none() {
+            continue;
+        }
+        let rims = || -> Option<(f64, f64)> {
             let loops = face.pointer("/loops/loops")?.as_array()?;
             if loops.len() != 2 {
                 return None;
@@ -2521,16 +2599,14 @@ fn stored_first_depth(geometry: &Value, entry: V3, direction: V3, radius: f64) -
             heights.sort_by(f64::total_cmp);
             let low = *heights.first()?;
             let high = *heights.get(1)?;
-            (low.abs() <= near && high > near).then_some(high)
+            (high - low > near).then_some((low, high))
         };
-        if let Some(depth) = candidate() {
-            depths.push(depth);
+        match rims() {
+            Some(wall) => walls.whole.push(wall),
+            None => walls.partial = true,
         }
     }
-    let [depth] = depths.as_slice() else {
-        return None;
-    };
-    Some(*depth)
+    Some(walls)
 }
 
 #[cfg(test)]
