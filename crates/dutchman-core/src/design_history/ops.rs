@@ -946,6 +946,7 @@ pub(super) fn swept_profile(
 
 /// Restates an extrude's taper on the sides of its projected extent.
 fn extrude_draft(
+    feature: &str,
     draft: &Value,
     span: Option<&Value>,
     row: &mut Map<String, Value>,
@@ -955,8 +956,12 @@ fn extrude_draft(
         "this taper's neutral plane, inner loops, or span is not supported yet";
     let _: cadmpeg_ir::design::ops::swept::ExtrudeDraft = serde_json::from_value(draft.clone())
         .map_err(|error| format!("its taper is not completely readable: {error}"))?;
-    if draft.get("neutral").and_then(Value::as_str) != Some("origin") {
-        return Err(UNSUPPORTED.into());
+    match draft.get("neutral").and_then(Value::as_str) {
+        Some("origin") => {}
+        // A FreeCAD taper starts at the drawn profile: the format has no other neutral
+        // plane, and the reader leaves it unstated.
+        None if feature.starts_with("fcstd:") => {}
+        _ => return Err(UNSUPPORTED.into()),
     }
     match draft.pointer("/holes/kind").and_then(Value::as_str) {
         Some("with_region") => {}
@@ -1213,7 +1218,8 @@ fn extrude(
     }
     if let Some(span) = operation.get("span") {
         let (extent, against) = extent::extrude_selected(span, binder, |selection| {
-            extent::faces(Some(selection), feature, plan)
+            extent::datum_plane(selection, plan)
+                .unwrap_or_else(|| extent::faces(Some(selection), feature, plan))
         })?;
         row.insert("extent".to_owned(), extent);
         if against {
@@ -1226,7 +1232,7 @@ fn extrude(
         }
     }
     if let Some(draft) = operation.get("draft") {
-        extrude_draft(draft, operation.get("span"), &mut row, binder)?;
+        extrude_draft(feature, draft, operation.get("span"), &mut row, binder)?;
     }
     match reversed {
         Some(true) => {
