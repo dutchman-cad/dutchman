@@ -827,8 +827,8 @@ fn repeated_resolved_body_picks_form_one_operand() {
          "resolved":[{"kind":"body","value":"test:geometry:body#b"}]}
     ]}});
     assert_eq!(
-        named(Some(&selection), "body").unwrap(),
-        ["test:geometry:body#a", "test:geometry:body#b"]
+        named(Some(&selection), "body").unwrap_err(),
+        "its body selection repeats a body"
     );
     assert_eq!(
         input_bodies(&selection, "consumer", &plan).unwrap(),

@@ -1157,7 +1157,10 @@ fn named_with_resolved_native(
         } else {
             vec![target]
         };
-        // Several picks can name one body; one pick that states it twice is malformed.
+        if set_of_bodies && identities.len() != 1 {
+            return Err("its selection must resolve to one identity per pick".into());
+        }
+        // One pick that states a body twice is malformed.
         let mut within = BTreeSet::new();
         for identity in identities {
             if kind(identity) != Some(expected) {
@@ -1168,11 +1171,6 @@ fn named_with_resolved_native(
                 .filter(|id| !id.is_empty())
                 .ok_or("its body identity is missing")?;
             if !within.insert(id) {
-                return Err("its body selection repeats a body".into());
-            }
-            if seen.insert(id) {
-                out.push(id.to_owned());
-            } else if expected != "body" {
                 return Err("its body selection repeats a body".into());
             }
             if set_of_bodies {
