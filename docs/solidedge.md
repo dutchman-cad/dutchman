@@ -193,9 +193,6 @@ note and the same check:
 
 - A rule's bend radius without a side is the inside radius.
 - A bend relief is left out where the bend runs over a whole edge.
-- A contour flange without a thickness takes it from the document's one sheet-metal rule. Its
-  thickness side code 1 is the right side of the profile and 2 the left side, seen along the drawn
-  direction of the profile's lines.
 - A contour flange attached to edges unfolds by the rule of its sheet, not by a neutral factor of
   its own. Any other contour flange keeps its neutral factor.
 

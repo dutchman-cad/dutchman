@@ -35279,17 +35279,17 @@ fn stated_profile(sketch: u32) -> Value {
 
 const XY: ([f64; 3], [f64; 3], [f64; 3]) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
 
-/// A contour flange as Solid Edge states a base one: no thickness, only a code for its side.
-fn coded_contour(side: i64, width: f64, curves: Vec<Value>) -> (Value, StatedSketch) {
+/// A contour flange with a 1 mm sheet on `side` of the first listed curve of its sketch.
+fn stated_contour(side: &str, width: f64, curves: Vec<Value>) -> (Value, StatedSketch) {
     let mut operation = stated_sheet(
         "contour_flange",
         json!({"profile": stated_profile(1), "extent": symmetric_width(width),
+            "thickness": {"kind": "one_side", "value": {
+                "value": stated_length(1.0), "side": {"kind": side}}},
             "bend": {"radius": stated_length(2.0), "radius_side": "inside"},
             "vertex_bends": []}),
     );
     operation["value"]["native_options"] = json!({
-        "solidedge:thickness_side":
-            {"kind": "integer", "value": {"kind": "literal", "value": side}},
         "solidedge:neutral_factor": {"kind": "real", "value": stated_length(0.33)}});
     let (origin, x, normal) = XY;
     (
@@ -35331,42 +35331,43 @@ fn assert_live_volume(cli: &Path, model: &Model, expected: f64) {
 const BEND_AREA: f64 = std::f64::consts::FRAC_PI_4 * (9.0 - 4.0);
 
 #[test]
-fn a_contour_flange_without_a_thickness_takes_it_from_the_document_rule() {
+fn a_contour_flange_is_written_on_its_stated_side() {
     let _integration_test = crate::parallel_test();
-    let (feature, sketch) = coded_contour(
-        2,
-        12.0,
-        stated_lines(&[[0.0, 0.0], [10.0, 0.0], [10.0, 20.0]]),
-    );
-    let (_, document, report) = live_design(&stated_design(vec![feature], &[sketch]));
-    let flange = document["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|feature| feature["type"] == "sheet_contour")
-        .unwrap_or_else(|| panic!("{report:?}"));
-    assert_eq!(flange["flip"], true);
-    assert_eq!(flange["symmetric"], true);
-    assert_eq!(flange["distance"], "6 mm");
-    let rule = &document["sheet"]["rules"][0];
-    assert_eq!(rule["thickness"], "1 mm");
-    assert_eq!(rule["bend_radius"], "2 mm");
-    assert_eq!(rule["k_factor"], "0.33");
-    for assumption in ["only in the sheet-metal rule", "side code 2"] {
-        assert!(
-            report.losses().iter().any(|loss| loss.code.as_deref()
-                == Some("design-history/sheet-metal-assumed")
-                && loss.detail.contains(assumption)),
-            "{assumption}: {report:?}"
+    for (side, flip) in [("left", true), ("right", false)] {
+        let (feature, sketch) = stated_contour(
+            side,
+            12.0,
+            stated_lines(&[[0.0, 0.0], [10.0, 0.0], [10.0, 20.0]]),
         );
+        let (_, document, report) = live_design(&stated_design(vec![feature], &[sketch]));
+        let flange = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["type"] == "sheet_contour")
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(flange["flip"] == true, flip, "{side}");
+        assert_eq!(flange["symmetric"], true);
+        assert_eq!(flange["distance"], "6 mm");
+        let rule = &document["sheet"]["rules"][0];
+        assert_eq!(rule["thickness"], "1 mm");
+        assert_eq!(rule["bend_radius"], "2 mm");
+        assert_eq!(rule["k_factor"], "0.33");
     }
 }
 
 #[test]
-fn solidcraft_builds_a_contour_flange_on_the_side_its_code_gives() {
+fn solidcraft_builds_a_contour_flange_on_its_stated_side() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
     let corner = || stated_lines(&[[0.0, 0.0], [10.0, 0.0], [10.0, 20.0]]);
+    // The same corner with its first listed line drawn towards the free end.
+    let backwards = || {
+        vec![
+            stated_line([10.0, 0.0], [0.0, 0.0]),
+            stated_line([10.0, 0.0], [10.0, 20.0]),
+        ]
+    };
     // A line of 10 mm, then a quarter arc of 5 mm that turns left. The arc is listed first.
     let curved = || {
         vec![
@@ -35376,16 +35377,19 @@ fn solidcraft_builds_a_contour_flange_on_the_side_its_code_gives() {
         ]
     };
     let quarter = std::f64::consts::FRAC_PI_4;
+    // Inside the corner the lines are the outer faces, so each flat loses the 3 mm outer
+    // radius. Outside it each flat loses the 2 mm inner radius.
+    let inside = 7.0 + 17.0 + BEND_AREA;
+    let outside = 8.0 + 18.0 + BEND_AREA;
     for (side, curves, section) in [
-        // Left of the lines is inside the corner: the lines are the outer faces, so each flat
-        // loses the 3 mm outer radius.
-        (2, corner(), 7.0 + 17.0 + BEND_AREA),
-        // Right of them is outside: each flat loses the 2 mm inner radius.
-        (1, corner(), 8.0 + 18.0 + BEND_AREA),
-        (2, curved(), 10.0 + quarter * (25.0 - 16.0)),
-        (1, curved(), 10.0 + quarter * (36.0 - 25.0)),
+        ("left", corner(), inside),
+        ("right", corner(), outside),
+        ("left", backwards(), outside),
+        ("right", backwards(), inside),
+        ("left", curved(), 10.0 + quarter * (25.0 - 16.0)),
+        ("right", curved(), 10.0 + quarter * (36.0 - 25.0)),
     ] {
-        let (feature, sketch) = coded_contour(side, 12.0, curves);
+        let (feature, sketch) = stated_contour(side, 12.0, curves);
         assert_live_volume(
             &cli,
             &stated_design(vec![feature], &[sketch]),
@@ -35396,7 +35400,7 @@ fn solidcraft_builds_a_contour_flange_on_the_side_its_code_gives() {
 
 /// A plate of 10 x 1 x 12 mm as a contour flange, and a slot of 2 mm cut through its width.
 fn cut_contour() -> Model {
-    let (feature, sketch) = coded_contour(2, 12.0, stated_lines(&[[0.0, 0.0], [10.0, 0.0]]));
+    let (feature, sketch) = stated_contour("left", 12.0, stated_lines(&[[0.0, 0.0], [10.0, 0.0]]));
     let (origin, x, normal) = XY;
     let slot = stated_lines(&[
         [2.0, -1.0],

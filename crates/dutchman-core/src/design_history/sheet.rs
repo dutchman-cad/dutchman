@@ -16,9 +16,6 @@ const RELIEF_DROPPED: &str =
 const FACTOR_DROPPED: &str = "its neutral factor isn't kept, because it is not a number from 0 to 1; the flat pattern uses SolidCraft's default";
 const ATTACHED_FACTOR_DROPPED: &str =
     "its own neutral factor isn't kept; its bends unfold by the rule of the sheet it is attached to";
-const RULE_THICKNESS: &str = "the file gives its thickness only in the sheet-metal rule of the document, so that thickness is used";
-const RIGHT_OF_LINES: &str = "its thickness side code 1 is read as the right side of its profile, seen along the drawn direction of the profile's lines";
-const LEFT_OF_LINES: &str = "its thickness side code 2 is read as the left side of its profile, seen along the drawn direction of the profile's lines";
 const TWO_SIDED_WIDTH: &str = "its width runs to both sides of the profile, so it is written as one sweep from a copy of the profile at the far side; a later change of the profile sketch doesn't change the copy";
 
 pub(super) fn project(
@@ -460,25 +457,13 @@ fn contour_flange(
     let attached = data.get("edges").filter(|v| !v.is_null());
     let mut assumed = Vec::new();
     let mut read = Vec::new();
-    let (thickness, side, along_lines) = match data.get("thickness").filter(|v| !v.is_null()) {
-        Some(thickness) => {
-            let (thickness, side) = one_sided(thickness, binder)?;
-            (thickness, side, false)
-        }
-        // How a side code lies to a profile that starts at an edge is not the same.
-        None if attached.is_some() => return Err("its contour thickness is missing".into()),
-        None => {
-            let (thickness, side, key) = coded_thickness(sheet, data, plan, binder)?;
-            assumed.push(RULE_THICKNESS);
-            assumed.push(if side == "left" {
-                LEFT_OF_LINES
-            } else {
-                RIGHT_OF_LINES
-            });
-            read.push(key);
-            (thickness, side, true)
-        }
-    };
+    // A side code of the source says nothing until its reader states the side it means.
+    let (thickness, side) = one_sided(
+        data.get("thickness")
+            .filter(|v| !v.is_null())
+            .ok_or("its contour thickness is missing: the file doesn't state which side of its profile the sheet is on")?,
+        binder,
+    )?;
     let bend = data.get("bend").ok_or("its contour bend is missing")?;
     if attached.is_some() && bend.get("relief").is_some_and(super::ops::stated) {
         super::ops::refuse_stated(bend, &["radius", "radius_side", "relief"], &[])?;
@@ -494,7 +479,6 @@ fn contour_flange(
         data.get("profile")
             .ok_or("its contour profile is missing")?,
         sketches,
-        along_lines,
     )?;
     let mut construction = json!({
         "profile":{"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}},
@@ -590,6 +574,7 @@ fn one_sided(thickness: &Value, binder: &Binder<'_>) -> Result<(f64, &'static st
     let side = match thickness.get("side").and_then(kind) {
         Some("left") => "left",
         Some("right") => "right",
+        None => return Err("its contour thickness side is not stated".into()),
         _ => return Err("its contour thickness side is not supported yet".into()),
     };
     let value = binder.number(
@@ -598,43 +583,6 @@ fn one_sided(thickness: &Value, binder: &Binder<'_>) -> Result<(f64, &'static st
             .ok_or("its contour thickness is missing")?,
     )?;
     Ok((value, side))
-}
-
-/// The thickness and side of a contour flange whose source keeps the side as a native code and
-/// the thickness only in the one sheet-metal rule of the document, with the key of the code.
-fn coded_thickness<'a>(
-    sheet: &'a Value,
-    data: &Value,
-    plan: &Plan,
-    binder: &Binder<'_>,
-) -> Result<(f64, &'static str, &'a str), String> {
-    let missing = "its contour thickness is missing";
-    let (key, code) = native_option(sheet, "thickness_side").ok_or(missing)?;
-    if key != "solidedge:thickness_side" {
-        return Err(missing.into());
-    }
-    let side = match binder.number(code) {
-        Ok(1.0) => "right",
-        Ok(2.0) => "left",
-        _ => return Err("its contour thickness side code is not supported yet".into()),
-    };
-    let named = text(data, "rule");
-    let mut rules = super::json::rows(&plan.design, "sheet_metal_rules")
-        .filter(|rule| named.is_none_or(|id| text(rule, "id") == Some(id)));
-    let (Some(rule), None) = (rules.next(), rules.next()) else {
-        return Err(missing.into());
-    };
-    if named.is_none() && super::json::rows(&plan.design, "scopes").count() > 1 {
-        return Err(
-            "its contour thickness is missing, and the document holds several parts whose sheet-metal rule could give it"
-                .into(),
-        );
-    }
-    let thickness = binder.number(rule.get("thickness").ok_or(missing)?)?;
-    if thickness <= 0.0 {
-        return Err("its sheet-metal rule thickness is outside the supported range".into());
-    }
-    Ok((thickness, side, key))
 }
 
 /// The key and value of the native option whose name ends in `name`.
@@ -648,12 +596,10 @@ fn native_option<'a>(sheet: &'a Value, name: &str) -> Option<(&'a str, &'a Value
 }
 
 /// The sketch and the ordered curves of a contour profile: the curves the source lists, or
-/// every curve of the one whole sketch it names. With `along_lines` the chain runs the way its
-/// lines were drawn.
+/// every curve of the one whole sketch it names.
 fn contour_profile(
     selection: &Value,
     sketches: &Sketches<'_>,
-    along_lines: bool,
 ) -> Result<(String, Vec<String>), String> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
         || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
@@ -674,11 +620,8 @@ fn contour_profile(
                 .and_then(Value::as_str)
                 .ok_or("its contour sketch is missing")?;
             let (_, rows, _) = sketches.build(sketch)?;
-            return Ok((sketch.to_owned(), chain::ordered(&rows, along_lines)?));
+            return Ok((sketch.to_owned(), chain::ordered(&rows)?));
         }
-    }
-    if along_lines {
-        return Err("its contour thickness side is given for a whole sketch, but its profile is a list of curves; this is not supported yet".into());
     }
     let mut sketch = None;
     let mut entities = Vec::new();

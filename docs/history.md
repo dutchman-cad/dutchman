@@ -671,15 +671,15 @@ outer face, and rolled, teardrop, and unresolved hem forms are not supported yet
 corner that cadmpeg proves leaves its body unchanged (a single flange's corner, with nothing to
 relieve) needs no SolidCraft feature and is counted as not needed. Contour flanges map when
 cadmpeg supplies one open chain of sketch lines and arcs (listed in order, or as one whole
-sketch), blind distances along the sketch normal, and material on the left or right. Thickness,
+sketch), blind distances along the sketch normal, and material on the left or right. For a whole
+sketch that side is relative to the first curve the sketch lists. Thickness,
 inside bend radius, and any supplied K-factor become a separate sheet rule. A symmetric
 width is one sweep to both sides of the profile, on SolidCraft 0.60.0 or newer. A width that differs
 to each side is one sweep from a copy of the profile at the far side; editing the original profile
 sketch doesn't change the copy, and such a flange stays editable only when it rebuilds the
-original shape. When a Solid Edge flange gives no thickness, Dutchman uses the thickness of the
-document's one sheet-metal rule and the flange's own thickness side code, read along the way the
-profile's lines were drawn; a profile without a line, or a document with several rules, keeps the
-geometry. A through-all cut can follow a contour flange when that flange made the only body so far.
+original shape. When the file states no thickness side, or no side of the profile for it, the
+flange keeps the geometry and reports why; a source side code alone is not read.
+A through-all cut can follow a contour flange when that flange made the only body so far.
 
 A contour flange attached to edges of a base sheet becomes one SolidCraft edge flange for each bend
 of its profile, on SolidCraft 0.60.0 or newer: the first on the picked edges, each next one on the end of
@@ -1155,7 +1155,8 @@ for each side, for SolidCraft 0.60 and newer. The side that the source states ke
 counterbore, countersink, or thread; the other side is a plain bore. A pattern or a mirror of
 the hole repeats both. SolidCraft picks the side of a hole at sketch points itself, so
 Dutchman replays the two holes and turns one when it drilled the wrong side. A counterbore or
-countersink that still does not start at the sketch plane stops the history with a reason. Both
+countersink that still does not start at the sketch plane stops the history with a reason, and
+so does a counterbore, countersink, or thread when no replay shows the side it drills. Both
 sides can run through all, or to the next face when the stored cylindrical walls prove where
 each side ends; a side without a wall gets no hole. A fixed depth to both sides, an end at a
 chosen face, and older targets keep the original geometry, with a reason.
