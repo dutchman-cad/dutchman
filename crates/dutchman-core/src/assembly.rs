@@ -4912,6 +4912,13 @@ fn slice(
         HistoryOwner::Root => Some(IDENTITY),
         HistoryOwner::Unknown => None,
     };
+    // Where this part's component sits in the component `owner` that holds it, for a part with
+    // more than one place in the world: a design inserted twice holds its components the same way
+    // each time.
+    let inside = |owner: &str| match frame_of {
+        HistoryOwner::Definition(id) if here_world.is_none() => pose_inside(occurrences, id, owner),
+        _ => None,
+    };
     let mut body_owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for part in wire
         .get("product_definitions")
@@ -4940,6 +4947,7 @@ fn slice(
                     && bodiless.contains(owner.as_str())
                     && here_world
                         .zip(world(&owner))
+                        .or_else(|| Some((inside(&owner)?, IDENTITY)))
                         .is_some_and(|(here, there)| poses::close(&here, &there))
             })
     };
@@ -5231,7 +5239,8 @@ fn slice(
             let there = there.as_deref();
             // The part's own component: one frame, wherever and however often it is placed.
             let same = matches!((frame_of, there), (HistoryOwner::Definition(here), Some(there)) if here == there);
-            let there = if same {
+            let within = there.filter(|_| !same).and_then(&inside);
+            let there = if same || within.is_some() {
                 None
             } else {
                 match there.map_or(Some(IDENTITY), world) {
@@ -5258,7 +5267,7 @@ fn slice(
                 continue;
             }
             let movement = match (here, there) {
-                (_, None) => Some(IDENTITY),
+                (_, None) => Some(within.map_or(IDENTITY, |within| inverse(&within))),
                 (Some(here), Some(there)) => Some(compose(&inverse(&here), &there)),
                 (None, Some(there)) => sketch_instance::choose(
                     slices,
@@ -5366,12 +5375,16 @@ fn slice(
             let by = if here_id == there {
                 Ok(IDENTITY)
             } else {
+                let (to, from) = match there.and_then(&inside) {
+                    Some(within) => (Some(within), Some(IDENTITY)),
+                    None => (here, there.and_then(world)),
+                };
                 lookup.movement(
                     &histories,
                     occurrences,
                     (step, datum),
-                    (here_id, here),
-                    (there, there.and_then(world)),
+                    (here_id, to),
+                    (there, from),
                 )
             };
             // One already here, at the same place, is right as it is.
@@ -5714,6 +5727,41 @@ fn single_world(occurrences: &[Value], definition: Option<&str>) -> Option<Place
         row = above;
     }
     None
+}
+
+/// Where component `definition` sits in the component `holder` around it, when every place of
+/// `definition` is inside a `holder` and all of them agree. `None` otherwise, and for a placement
+/// that is not rigid.
+fn pose_inside(occurrences: &[Value], definition: &str, holder: &str) -> Option<Placement3x4> {
+    let mut found: Option<Placement3x4> = None;
+    for placed in occurrences
+        .iter()
+        .filter(|row| scope(row) == Some("local") && definition_key(row) == Some(definition))
+    {
+        let mut row = placed;
+        let mut pose = transform(row).ok()?;
+        let mut depth = 0;
+        loop {
+            let parent = row.pointer("/parent/occurrence").and_then(Value::as_str)?;
+            row = occurrences
+                .iter()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(parent))?;
+            if definition_key(row) == Some(holder) {
+                break;
+            }
+            pose = compose(&transform(row).ok()?, &pose);
+            depth += 1;
+            if depth > MAX_DEPTH {
+                return None;
+            }
+        }
+        match &found {
+            Some(known) if !poses::close(known, &pose) => return None,
+            Some(_) => {}
+            None => found = Some(pose),
+        }
+    }
+    found
 }
 
 /// The file name in a stored path, whichever separators the saving machine used.
@@ -7785,6 +7833,18 @@ mod tests {
     /// One root timeline, a bodyless owner, colocated children and a turned outer
     /// placement. Historical body ids differ from the final body's id.
     fn root_timeline_part(moved: bool, mixed: bool, stored: bool, scope_owner: bool) -> Model {
+        root_timeline_part_placed(moved, mixed, stored, scope_owner, None)
+    }
+
+    /// [`root_timeline_part`], with the whole design placed a second time when `second` is given:
+    /// that many millimetres apart is the part's component inside the second one.
+    fn root_timeline_part_placed(
+        moved: bool,
+        mixed: bool,
+        stored: bool,
+        scope_owner: bool,
+        second: Option<f64>,
+    ) -> Model {
         use crate::design_history::tests as design;
         let mut model = component_histories(
             design::scopes(
@@ -7944,6 +8004,25 @@ mod tests {
             let child_world = single_world(occurrences, Some("f3d:model:component#block")).unwrap();
             assert!(poses::close(&root_world, &child_world));
         }
+        if let Some(apart) = second {
+            let mut copies = occurrences.clone();
+            for row in &mut copies {
+                row["id"] = json!(format!("{}-again", row["id"].as_str().unwrap()));
+                if row["parent"]["occurrence"].is_string() {
+                    row["parent"]["occurrence"] = json!("synthetic:fixture:occurrence#root-again");
+                } else {
+                    row["transform"][0][3] = json!(90.0);
+                }
+                if definition_key(row) == Some("f3d:model:component#block") {
+                    row["transform"][0][3] = json!(apart);
+                }
+            }
+            occurrences.extend(copies);
+            assert_eq!(
+                single_world(occurrences, Some("f3d:model:component#block")),
+                None
+            );
+        }
         if stored {
             let step = document["model"]["features"]
                 .as_array_mut()
@@ -8053,6 +8132,30 @@ mod tests {
         );
         assert_eq!(refusal(&part, &design::feature_id(2)), None);
         assert!(feature_ids(&part).contains(&design::feature_id(2)));
+    }
+
+    #[test]
+    fn a_design_inserted_twice_keeps_the_steps_of_its_parts() {
+        use crate::design_history::tests as design;
+        let once = root_timeline_part(false, false, true, false);
+        let twice = root_timeline_part_placed(false, false, true, false, Some(0.0));
+        assert_eq!(feature_ids(&twice), feature_ids(&once));
+        for number in [1, 2] {
+            let plane = |part: &Model| {
+                part.ir
+                    .design
+                    .sketches
+                    .iter()
+                    .find(|sketch| sketch.id.as_str() == design::sketch_id(number))
+                    .map(|sketch| serde_json::to_value(&sketch.plane).unwrap())
+            };
+            assert!(plane(&twice).is_some());
+            assert_eq!(plane(&twice), plane(&once));
+        }
+        // The two insertions hold the component in different places, so neither says where its
+        // steps are.
+        let apart = root_timeline_part_placed(false, false, true, false, Some(8.0));
+        assert!(!feature_ids(&apart).contains(&design::feature_id(1)));
     }
 
     /// Why the slice `part` holds `step` as a refused step, when it does.
