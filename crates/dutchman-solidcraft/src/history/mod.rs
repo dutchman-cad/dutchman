@@ -129,6 +129,8 @@ pub(crate) struct History {
     pub(crate) stored_states:
         BTreeMap<usize, dutchman_core::design_history::states::measures::StoredStep>,
     pub(crate) params: Vec<Value>,
+    /// The name each source parameter of `params` had when they were mapped, by its identity.
+    pub(crate) param_names: BTreeMap<String, String>,
     pub(crate) features: Vec<Value>,
     /// The looks of the bodies the history makes, by body name.
     pub(crate) looks: BTreeMap<String, Value>,
@@ -1288,6 +1290,25 @@ impl History {
         prefix: &str,
         taken: &mut std::collections::BTreeSet<String>,
     ) {
+        self.relocate_sharing(offset, component, prefix, taken, BTreeMap::new());
+    }
+
+    /// [`Self::relocate`], where each parameter named by a key of `shared` is one already written
+    /// under that key's value: it is dropped here, and what names it follows the one written.
+    pub(crate) fn relocate_sharing(
+        &mut self,
+        offset: u64,
+        component: u64,
+        prefix: &str,
+        taken: &mut std::collections::BTreeSet<String>,
+        shared: BTreeMap<String, String>,
+    ) {
+        self.params.retain(|param| {
+            param
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| !shared.contains_key(name))
+        });
         self.sketch_sources = std::mem::take(&mut self.sketch_sources)
             .into_iter()
             .filter_map(|(id, source)| Some((id.checked_add(offset)?, source)))
@@ -1296,7 +1317,7 @@ impl History {
             .into_iter()
             .filter_map(|(id, frame)| Some((id.checked_add(offset)?, frame)))
             .collect();
-        let mut renamed = BTreeMap::new();
+        let mut renamed = shared;
         // Driven dimensions publish names of their own beside the parameters'.
         let measured = pattern::measured_names(&self.features);
         let names = self
@@ -3030,6 +3051,7 @@ fn map_into(
     let base_source = captured_base_source(model, wire);
     let (params, param_names) = params::map(model, report);
     references.params = params.clone();
+    references.param_names = param_names.clone();
     let mut ctx =
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
     // Base imports use their explicit tool output; face-selection proofs continue
@@ -4085,6 +4107,7 @@ fn map_into(
     }
     history.stop = blocked.or_else(|| cut.then(|| CUT_STOP.to_owned()));
     history.params = params;
+    history.param_names = ctx.params.clone();
     params::unsigned_dimensions(&mut history, &ctx);
     let mut appearance_report = Report::default();
     history.face_looks = faces::looks(&mut ctx, &mut appearance_report);
@@ -4193,6 +4216,7 @@ pub(crate) fn sketches_where(
         }
     }
     kept.params = params.clone();
+    kept.param_names = param_names.clone();
     params::unsigned_dimensions(&mut kept, &ctx);
     let used = kept
         .features

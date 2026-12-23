@@ -242,6 +242,7 @@ pub(crate) fn write(
         slice_sketches: BTreeMap::new(),
         definition_components: BTreeMap::new(),
         written_sketches: BTreeSet::new(),
+        written_params: BTreeMap::new(),
         unused_sketches: Vec::new(),
         hidden_bodies: Vec::new(),
     };
@@ -261,6 +262,9 @@ pub(crate) fn write(
     let mut hidden = builder.sketches(model);
     hidden.append(&mut builder.reference_sketches);
     hidden.append(&mut builder.unused_sketches);
+    if !builder.writer.import_only {
+        note_unwritten_parameters(model, &builder.written_params, builder.report);
+    }
     if builder.features.len() > start {
         let own = builder
             .own_group
@@ -1355,6 +1359,8 @@ struct Builder<'r> {
     definition_components: BTreeMap<String, u64>,
     /// The CADIR ids of the sketches some part wrote under its own component.
     written_sketches: BTreeSet<String>,
+    /// The parameters the parts' histories wrote so far, to write each once.
+    written_params: WrittenParams,
     /// Sketches of written histories that no feature is built on or the source hides: they
     /// start hidden.
     unused_sketches: Vec<Value>,
@@ -1885,7 +1891,7 @@ impl Builder<'_> {
                     None => history::sketches(part, self.report).0,
                 };
                 self.remember_sketch_outputs(&references);
-                references.relocate(self.next_id - 1, component, &prefix(name), &mut self.taken);
+                self.relocate(&mut references, part, self.next_id - 1, component, name);
                 self.next_id = references.next_id;
                 self.reference_sketches.extend(
                     references
@@ -1946,12 +1952,7 @@ impl Builder<'_> {
                         crate::output_links::retain(rows, &references.features, self.next_id - 1);
                     }
                     self.remember_sketch_outputs(&references);
-                    references.relocate(
-                        self.next_id - 1,
-                        component,
-                        &prefix(name),
-                        &mut self.taken,
-                    );
+                    self.relocate(&mut references, part, self.next_id - 1, component, name);
                     self.next_id = references.next_id;
                     self.reference_sketches.extend(
                         references
@@ -2115,7 +2116,7 @@ impl Builder<'_> {
             crate::output_links::history(rows, &history, self.next_id - 1);
         }
         self.remember_sketch_outputs(&history);
-        history.relocate(self.next_id - 1, component, &prefix(name), &mut self.taken);
+        self.relocate(&mut history, part, self.next_id - 1, component, name);
         if rest {
             // The bodies it made are removed before the import, which takes their names.
             history.looks.clear();
@@ -2180,6 +2181,25 @@ impl Builder<'_> {
             (false, true) => Replay::IsOriginal,
             (false, false) => Replay::BesideOriginal,
         })
+    }
+
+    /// Moves `history`, mapped from `part`, into component `component`.
+    fn relocate(
+        &mut self,
+        history: &mut history::History,
+        part: &Model,
+        offset: u64,
+        component: u64,
+        name: &str,
+    ) {
+        relocate_once(
+            history,
+            part.source_file.as_deref().unwrap_or_default(),
+            (offset, component, &prefix(name)),
+            &mut self.taken,
+            &mut self.written_params,
+            &mut self.params,
+        );
     }
 
     fn remember_sketch_outputs(&mut self, history: &history::History) {
@@ -2275,7 +2295,7 @@ impl Builder<'_> {
             }
             let offset = self.next_id.saturating_sub(1);
             self.remember_sketch_outputs(&kept);
-            kept.relocate(offset, component, &prefix(&model.name), &mut self.taken);
+            self.relocate(&mut kept, model, offset, component, &model.name);
             self.next_id = kept.next_id;
             hidden.extend(
                 kept.features
@@ -2743,6 +2763,110 @@ fn a_design_wide_left_out_history_is_every_embedded_components_stop_not_an_absen
 }
 
 /// A component name as a parameter-name prefix: letters, digits and underscores.
+/// The Fusion parameters written so far, by source file and identity, with the name each has.
+type WrittenParams = BTreeMap<(String, String), String>;
+
+/// [`history::History::relocate`] to `(offset, component, prefix)`, writing each Fusion parameter
+/// of `file` once. The slices of one design each hold the parameters they name, so a parameter
+/// that several components use is in several of them: the later ones use the one in `params`.
+fn relocate_once(
+    history: &mut history::History,
+    file: &str,
+    (offset, component, prefix): (u64, u64, &str),
+    taken: &mut BTreeSet<String>,
+    written: &mut WrittenParams,
+    params: &mut [Value],
+) {
+    fn name(param: &Value) -> Option<&str> {
+        param.get("name").and_then(Value::as_str)
+    }
+    let mut shared = BTreeMap::new();
+    let mut fresh = BTreeMap::new();
+    for (id, local) in &history.param_names {
+        if !id.starts_with("f3d:") {
+            continue;
+        }
+        let Some(param) = history
+            .params
+            .iter()
+            .find(|p| name(p) == Some(local.as_str()))
+        else {
+            continue;
+        };
+        let key = (file.to_owned(), id.clone());
+        let Some(first) = written.get(&key) else {
+            fresh.insert(local.clone(), key);
+            continue;
+        };
+        // The part whose feature owns it can come after one that only names it.
+        if param.get("model") == Some(&Value::Bool(true)) {
+            if let Some(Value::Object(fields)) =
+                params.iter_mut().find(|p| name(p) == Some(first.as_str()))
+            {
+                fields.insert("model".to_owned(), Value::Bool(true));
+            }
+        }
+        shared.insert(local.clone(), first.clone());
+    }
+    let locals: Vec<String> = history
+        .params
+        .iter()
+        .filter_map(name)
+        .filter(|local| !shared.contains_key(*local))
+        .map(str::to_owned)
+        .collect();
+    history.relocate_sharing(offset, component, prefix, taken, shared);
+    for (local, param) in locals.iter().zip(&history.params) {
+        if let (Some(key), Some(new)) = (fresh.remove(local), name(param)) {
+            written.insert(key, new.to_owned());
+        }
+    }
+}
+
+/// Names each Fusion parameter of the design that no component's history wrote, unless a note
+/// has named it already.
+fn note_unwritten_parameters(model: &Model, written: &WrittenParams, report: &mut Report) {
+    const NAMED: usize = 20;
+    let written: BTreeSet<&str> = written.keys().map(|(_, id)| id.as_str()).collect();
+    let lost: Vec<&str> = model
+        .ir
+        .design
+        .parameters
+        .iter()
+        .filter(|parameter| {
+            let id = parameter.id.as_str();
+            id.starts_with("f3d:") && !written.contains(id)
+        })
+        .map(|parameter| {
+            parameter
+                .name
+                .as_ref()
+                .map_or_else(|| parameter.id.as_str(), |name| name.as_str())
+        })
+        .filter(|name| {
+            let subject = format!("parameter {name}");
+            !report
+                .losses()
+                .iter()
+                .any(|loss| loss.severity == Severity::Dropped && loss.subject == subject)
+        })
+        .collect();
+    if lost.is_empty() {
+        return;
+    }
+    let more = if lost.len() > NAMED { ", ..." } else { "" };
+    let named: Vec<&str> = lost.iter().take(NAMED).copied().collect();
+    report.push(
+        Severity::Dropped,
+        "parameters",
+        format!(
+            "{} left out, because no component's written history keeps them: {}{more}",
+            lost.len(),
+            named.join(", ")
+        ),
+    );
+}
+
 fn prefix(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -2873,6 +2997,72 @@ mod prepare_tests {
         assert_eq!(joined_part(&assembly, &[0, 0]), "\"Arm\"");
         assert_eq!(joined_part(&assembly, &[]), "the top assembly");
         assert_eq!(joined_part(&assembly, &[3]), "a part with no name");
+    }
+
+    #[test]
+    fn a_parameter_two_components_use_is_written_once() {
+        let part = |own: &str, owns_width: bool| history::History {
+            params: vec![
+                json!({"name": "width", "expr": "10 mm", "unit": "mm", "model": owns_width}),
+                json!({"name": own, "expr": "width * 2", "unit": "mm", "model": true}),
+            ],
+            param_names: BTreeMap::from(
+                ["width", own].map(|name| (format!("f3d:model:parameter#{name}"), name.to_owned())),
+            ),
+            features: vec![json!({"id": 1, "type": "extrude", "extent": {"distance": "width"}})],
+            next_id: 2,
+            ..Default::default()
+        };
+        // A component before these two took the name.
+        let mut taken = BTreeSet::from(["width".to_owned()]);
+        let mut written = WrittenParams::new();
+        let mut params = Vec::new();
+        let mut features = Vec::new();
+        for (component, (own, owns_width)) in [("d1", false), ("d2", true)].into_iter().enumerate()
+        {
+            let mut history = part(own, owns_width);
+            relocate_once(
+                &mut history,
+                "made-up.f3d",
+                (component as u64, component as u64 + 2, "Part"),
+                &mut taken,
+                &mut written,
+                &mut params,
+            );
+            params.append(&mut history.params);
+            features.append(&mut history.features);
+        }
+        let names: Vec<&str> = params.iter().filter_map(|p| p["name"].as_str()).collect();
+        assert_eq!(names, ["Part_width", "d1", "d2"]);
+        assert_eq!(params[0]["model"], true);
+        assert_eq!(params[2]["expr"], "Part_width * 2");
+        assert_eq!(features[1]["extent"]["distance"], "Part_width");
+    }
+
+    #[test]
+    fn a_parameter_no_component_writes_is_named() {
+        use crate::testing::{cube, design_parameter, designed, Amount};
+        let row = |key: u32, name: &str| {
+            let mut row = design_parameter(key, Some(name), "1 mm", Amount::Length(1.0), None);
+            row["id"] = json!(format!("f3d:model:parameter#{key}"));
+            row
+        };
+        let model = designed(cube(), vec![], vec![row(1, "kept"), row(2, "lost")], vec![]);
+        let written = WrittenParams::from([(
+            (String::new(), "f3d:model:parameter#1".to_owned()),
+            "kept".to_owned(),
+        )]);
+        let mut report = Report::default();
+        note_unwritten_parameters(&model, &written, &mut report);
+        let details: Vec<&str> = report
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.as_str())
+            .collect();
+        assert_eq!(
+            details,
+            ["1 left out, because no component's written history keeps them: lost"]
+        );
     }
 
     #[test]
