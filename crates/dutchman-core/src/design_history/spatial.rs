@@ -47,10 +47,17 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
         .iter()
         .map(|e| entity_row(e, id, &ids, unused(e)))
         .collect::<Result<Vec<_>, _>>()?;
-    let constraints = super::json::rows(design, "spatial_sketch_constraints")
+    let mut constraints = Vec::new();
+    let mut uncarried = 0_usize;
+    for constraint in super::json::rows(design, "spatial_sketch_constraints")
         .filter(|r| text(r, "sketch") == Some(id))
-        .map(|r| constraint_row(r, id, &ids))
-        .collect::<Result<Vec<_>, _>>()?;
+    {
+        if id.starts_with("sldprt:") && is_solidworks_relation(constraint) {
+            uncarried += 1;
+        } else {
+            constraints.push(constraint_row(constraint, id, &ids)?);
+        }
+    }
     let notes: Vec<_> = entities.iter().filter(|e| unused(e)).filter(|e| e.get("construction").and_then(Value::as_bool).is_none()).filter_map(|e| text(e, "id")).map(|id| format!("spatial entity {id} has no stated construction state; carried as construction because no feature picks it")).collect();
     let mut row = json!({"id":id,"profiles":[],"construction_notes":notes});
     if entities
@@ -64,8 +71,32 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
     if let (Some(name), Some(o)) = (text(sketch, "name"), row.as_object_mut()) {
         o.insert("name".into(), json!(name));
     }
+    if let (1.., Some(fields)) = (uncarried, row.as_object_mut()) {
+        fields.insert("relation_note".into(), json!(format!(
+            "{uncarried} {} of this 3D sketch not carried: SolidWorks 3D sketch relations and dimensions are not supported yet; its lines and points stay where SolidWorks last solved them",
+            if uncarried == 1 { "relation or dimension" } else { "relations and dimensions" }
+        )));
+    }
     Ok((row, rows, constraints))
 }
+
+/// Whether `row` has one of the two forms the reader gives every relation of a SolidWorks 3D
+/// sketch: a native relation, or a point-to-line distance along `aligned`. Both leave the solved
+/// curves complete, so only the relation is lost. Any other form keeps its own refusal.
+fn is_solidworks_relation(row: &Value) -> bool {
+    let Some(relation) = row.get("relation") else {
+        return false;
+    };
+    match kind(relation) {
+        Some("native") => true,
+        Some("distance") => {
+            payload(relation).get("along").and_then(kind) == Some("aligned")
+                && payload(relation).get("doubled").is_none()
+        }
+        _ => false,
+    }
+}
+
 // A conservative reference inventory: strings outside picks may count an entity
 // as selected, but can never incorrectly establish that it is unused.
 fn collect_references<'a>(
