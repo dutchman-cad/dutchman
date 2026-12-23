@@ -294,6 +294,23 @@ A design can hold several modeling timelines, such as two bodies built side by s
 first one editable and imports the shapes of the others beside it, on SolidCraft 0.69 and newer. A step
 that uses another timeline's result stops the history there, with the reason in the report.
 
+### With a SolidCraft older than 0.69
+
+A design written for SolidCraft 0.69 needs 0.69 or newer to open. What you get with an older one
+depends on the target:
+
+- When Dutchman finds your SolidCraft on the computer that converts, it writes for that release
+  unless you choose another target. The file opens in it.
+- When the converting computer has no SolidCraft, or the file is for somebody else, name their
+  release with `--solidcraft-version x.y.z`. Without it the target is 0.69.
+
+For a target older than 0.69, a feature that needs 0.69 is not rebuilt. The steps before the first
+step that can't be rebuilt stay editable. From that step on the part comes in as its final shape,
+and the report gives the step's reason, which names the release it needs; the steps after it say
+they follow it. A step the file stores a body for can instead be kept as a
+[frozen shape](history.md#a-step-kept-as-a-frozen-shape), and later steps go on. A design with
+several independent bodies of work keeps none of them editable below 0.69.
+
 ## Your first conversion
 
 You need a native CAD file: your own, or one of the small test files below. To see converted
@@ -2031,7 +2048,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.70. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.70 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.70. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](#with-a-solidcraft-older-than-069). In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.70 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
