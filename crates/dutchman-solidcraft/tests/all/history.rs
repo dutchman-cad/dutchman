@@ -21627,15 +21627,13 @@ fn a_spreadsheet_left_out_of_loose_bodies_is_reported() {
     let _integration_test = crate::parallel_test();
     let input =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spreadsheet_loose_bodies.FCStd");
-    let model = dutchman_core::read(
-        dutchman_core::Format::FreeCadDocument,
-        &input,
-        &mut Report::default(),
-    )
-    .unwrap();
-    let (doc, report) = convert(
+    let mut read = Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::FreeCadDocument, &input, &mut read).unwrap();
+    let (doc, report) = convert_reporting(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
+        read,
     );
     assert_eq!(doc["params"], json!([]));
     let losses = report.losses();
@@ -21648,6 +21646,13 @@ fn a_spreadsheet_left_out_of_loose_bodies_is_reported() {
         note.detail.contains("sizes keep their saved values"),
         "{}",
         note.detail
+    );
+    // No parameter is written, so the expressions stay named.
+    assert!(
+        losses
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("freecad/expression-binding")),
+        "{losses:?}"
     );
 }
 

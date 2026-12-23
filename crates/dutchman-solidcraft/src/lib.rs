@@ -3465,7 +3465,8 @@ impl SolidCraftWriter {
             missing::unchecked(model, report);
         }
         state_tolerances(report, &outcome);
-        if outcome.mode != Mode::Import {
+        // Loose bodies can have a history and no readable parameters.
+        if outcome.mode != Mode::Import && !source_params::of(model).is_empty() {
             report.parameters_written();
         }
         report.set_outcome(outcome);
