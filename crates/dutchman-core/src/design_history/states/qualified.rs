@@ -179,6 +179,12 @@ fn reading(code: &str) -> Option<Reading> {
                         "",
                         TooFew,
                     ),
+                    // Newer than 0.7.11: a stopped history whose bodies aren't known.
+                    form(
+                        "the states after its timeline items omit the states of ",
+                        "",
+                        TooFew,
+                    ),
                     form(
                         "the states after its timeline items join no body to ",
                         "",

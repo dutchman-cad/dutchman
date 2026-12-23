@@ -112,6 +112,7 @@ fn omitted_bodies_leave_only_the_count_unusable() {
     for text in [
         format!("the states after its timeline items omit the bodies test:model:body#9 of the head of {STREAM}: the owner of their body-map pairs is not known."),
         format!("the states after its timeline items join no body to the body-map pairs 4:2 of {STREAM}: their keys select no body of its head."),
+        format!("the states after its timeline items omit the states of {STREAM}, whose head names no body: its stored states contradict each other."),
     ] {
         let found = of("f3d/history.state-body-omitted", &text).unwrap();
         // The omitted body is in no state, so it need not be one the document holds.
