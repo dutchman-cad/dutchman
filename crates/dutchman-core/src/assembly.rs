@@ -4370,16 +4370,28 @@ fn slice(
                     .and_then(Value::as_array)
                     .is_some_and(|bodies| !bodies.is_empty())
         });
-    let owned = |row: &Value| match owner {
-        HistoryOwner::Definition(_) => {
-            let owner = product_definition(row, &root_definitions);
-            owner == definition || (folded_root && owner.is_none())
-        }
-        HistoryOwner::Root => {
-            let owner = product_definition(row, &root_definitions);
-            owner == definition && !(owner.is_none() && root_slice_exists)
-        }
-        HistoryOwner::Unknown => false,
+    // An Alibre assembly merges each component file's design under a key of its own, and the
+    // records need not state a component: every record of the file is its part's history,
+    // however many times the part is placed.
+    let file = match owner {
+        HistoryOwner::Definition(id) if history && !bodies.is_empty() => alibre_file_records(id),
+        _ => None,
+    };
+    let of_file = |id: &str| file.as_deref().is_some_and(|prefix| id.starts_with(prefix));
+    let in_file = |row: &Value| row.get("id").and_then(Value::as_str).is_some_and(of_file);
+    let owned = |row: &Value| {
+        in_file(row)
+            || match owner {
+                HistoryOwner::Definition(_) => {
+                    let owner = product_definition(row, &root_definitions);
+                    owner == definition || (folded_root && owner.is_none())
+                }
+                HistoryOwner::Root => {
+                    let owner = product_definition(row, &root_definitions);
+                    owner == definition && !(owner.is_none() && root_slice_exists)
+                }
+                HistoryOwner::Unknown => false,
+            }
     };
     let here_world = match frame_of {
         HistoryOwner::Definition(id) if root_definitions.contains(id) => Some(IDENTITY),
@@ -4394,6 +4406,9 @@ fn slice(
     };
     // Explicit ownership takes precedence over output links from older files.
     let foreign = |row: &Value| {
+        if in_file(row) {
+            return false;
+        }
         if let Some(owner) = product_definition(row, &root_definitions) {
             return Some(owner) != definition;
         }
@@ -4660,6 +4675,7 @@ fn slice(
         &carried,
         &carried_features,
         definition,
+        file.as_deref(),
     )?;
     Ok(Model {
         ir,
@@ -4674,6 +4690,16 @@ fn slice(
     })
 }
 
+/// The prefix of every record of the component file `definition` stands for, when an Alibre
+/// assembly merged it: the reader states file `m0` as `alibre:xref:product-definition#m0`, and
+/// its records under `alibre:m0@`.
+fn alibre_file_records(definition: &str) -> Option<String> {
+    let (scope, key) = definition
+        .strip_prefix("alibre:")?
+        .split_once("xref:product-definition#")?;
+    (scope.is_empty() || scope.ends_with('@')).then(|| format!("alibre:{key}@"))
+}
+
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
 /// slice makes, and the document's other fields whole. Native records are left out.
 fn typed_part(
@@ -4683,6 +4709,7 @@ fn typed_part(
     carried: &BTreeMap<String, Placement3x4>,
     carried_features: &BTreeSet<String>,
     definition: Option<&str>,
+    file: Option<&str>,
 ) -> Result<cadmpeg_ir::CadIr, String> {
     let kept = |id: &str| keep.contains_key(id);
     let source = &model.ir;
@@ -4693,7 +4720,11 @@ fn typed_part(
     ir.tolerances = source.tolerances;
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
-    ir.design = crate::ir_retain::design(&source.design, &kept);
+    // A component file's design records (its sketch constraints and sheet-metal rule among
+    // them, which no row points to) all go with its part.
+    ir.design = crate::ir_retain::design(&source.design, &|id| {
+        kept(id) || file.is_some_and(|prefix| id.starts_with(prefix))
+    });
     history_slice::parameters(&mut ir.design, &source.design)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design

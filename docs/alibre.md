@@ -29,10 +29,15 @@ differs only in letter case is found. The converted design holds each component 
 where the assembly places it, the grounded component, the assembly's constraints as joints,
 and its configurations as design configurations.
 
+Each part keeps the feature history of its own file, as the part converted alone does, and is
+written once however many times the assembly places it. A placement that names another
+configuration of its part takes the state the part file was saved in, and the report says so.
+When no component's history can be read, the report names it with
+`alibre/history.not-supported`.
+
 A component file that is not beside the assembly is not read. The component stays placed
 as an empty reference, and the report names it with
-`alibre/assembly.member-unavailable` and the reason. The parts' own feature history is
-still not written, as for a part; the report names it with `alibre/history.not-supported`.
+`alibre/assembly.member-unavailable` and the reason.
 A diagnostic bundle for an assembly includes the component files beside it.
 
 Whole, hole-free profile boundaries use the existing sketch profile nesting proof,

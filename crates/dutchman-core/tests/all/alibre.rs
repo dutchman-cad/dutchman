@@ -127,6 +127,71 @@ fn a_two_part_assembly_places_both_components_from_the_files_beside_it() {
     assert!(!has_loss(&report, "alibre/history.not-supported"));
 }
 
+/// A part's history as it is written: the projected feature kinds in timeline order, and how
+/// many sketches, sketch constraints, and parameters its design holds.
+fn history(model: &dutchman_core::Model) -> (Vec<String>, usize, usize, usize) {
+    let kinds: Vec<String> =
+        dutchman_core::design_history::project(&model.ir, &mut Report::default())
+            .and_then(|(rows, _)| {
+                Some(
+                    rows.get("features")?
+                        .as_array()?
+                        .iter()
+                        .filter_map(|row| row.pointer("/definition/value/kind")?.as_str())
+                        .map(str::to_owned)
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+    let design = &model.ir.design;
+    (
+        kinds,
+        design.sketches.len(),
+        design.sketch_constraints.len(),
+        design.parameters.len(),
+    )
+}
+
+/// `asm_repeat` places the box and the cylinder twice each, and states no design of its own.
+/// With one part file missing, the design holds the history of a single component.
+#[test]
+fn each_part_of_an_assembly_keeps_its_own_history_once() {
+    const PARTS: [&str; 2] = ["asm_box.AD_PRT", "asm_cylinder.AD_PRT"];
+    for missing in [None, Some(PARTS[0]), Some(PARTS[1])] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("asm_repeat.AD_ASM");
+        std::fs::copy(asm_fixtures().join("asm_repeat.AD_ASM"), &path).unwrap();
+        let mut expected = Vec::new();
+        for name in PARTS.into_iter().filter(|name| Some(*name) != missing) {
+            std::fs::copy(asm_fixtures().join(name), dir.path().join(name)).unwrap();
+            let alone = dutchman_core::read(
+                Format::AlibrePart,
+                &asm_fixtures().join(name),
+                &mut Report::default(),
+            )
+            .unwrap();
+            expected.push(history(&alone));
+        }
+        let mut report = Report::default();
+        let model = dutchman_core::read(Format::AlibreAssembly, &path, &mut report).unwrap();
+        assert_eq!(
+            has_loss(&report, "alibre/assembly.member-unavailable"),
+            missing.is_some()
+        );
+        let assembly = dutchman_core::local_assembly(&model).unwrap().unwrap();
+        let mut found: Vec<_> = assembly.parts.iter().map(history).collect();
+        found.retain(|(kinds, ..)| !kinds.is_empty());
+        found.sort();
+        expected.sort();
+        assert!(expected.iter().all(|(kinds, ..)| !kinds.is_empty()));
+        assert_eq!(found, expected, "missing {missing:?}");
+        if missing.is_none() {
+            assert_eq!(assembly.parts.len(), 2);
+            assert_eq!(assembly.placements.len(), 4);
+        }
+    }
+}
+
 #[test]
 fn a_missing_component_file_is_a_loss_not_a_failure() {
     let dir = tempfile::tempdir().unwrap();
