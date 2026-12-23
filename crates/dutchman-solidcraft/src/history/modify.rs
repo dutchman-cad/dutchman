@@ -182,16 +182,15 @@ fn generated_names(
                 .into_iter()
                 .next()
                 .ok_or("it selects no generated bodies")?
-        } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) || named_alias {
-            let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
-            generated_output_bodies(source, &selected, ctx)?
-                .into_iter()
-                .next()
-                .ok_or("its generated body has no single named output")?
+        } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+            sole_output_body(source, body, ctx)?
         } else {
-            return Err(
-                "it selects a body made by an earlier feature that did not name it".to_owned(),
-            );
+            if !named_alias {
+                return Err(
+                    "it selects a body made by an earlier feature that did not name it".to_owned(),
+                );
+            }
+            sole_output_body(source, body, ctx)?
         };
         if names.iter().any(|(_, known)| known == &resolved.1) {
             return Err("it selects one body twice".to_owned());
@@ -360,6 +359,19 @@ pub(super) fn remove(
     ctx.generated_bodies
         .retain(|(_, name)| !bodies.contains(name));
     Ok(out)
+}
+
+/// The named output of the feature that made one generated body.
+fn sole_output_body(
+    source: &Value,
+    body: &Value,
+    ctx: &Context,
+) -> Result<(Option<String>, String), String> {
+    let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
+    generated_output_bodies(source, &selected, ctx)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "its generated body has no single named output".to_owned())
 }
 
 /// A single generated body can be identified with its producer's single named output.
