@@ -424,7 +424,12 @@ fn meets(points: &[P2], polygon: &[P2]) -> bool {
 }
 
 /// Adds to `found` each of `ids` that a string inside `value` names.
-fn named_in(value: &Value, ids: &BTreeSet<String>, found: &mut BTreeSet<String>, depth: usize) {
+pub(super) fn named_in(
+    value: &Value,
+    ids: &BTreeSet<String>,
+    found: &mut BTreeSet<String>,
+    depth: usize,
+) {
     if depth > MAX_SELECTION_DEPTH {
         found.extend(ids.iter().cloned());
         return;

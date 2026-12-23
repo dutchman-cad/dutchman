@@ -577,6 +577,11 @@ rebuild exactly that face before the hole.
 Sketch ends that miss each other by no more than 0.0001 mm, such as an arc's end computed
 from its angles and the line that meets it, are written as one point, so the profile closes.
 
+A sketch line whose own two ends are that close has zero length. When no profile, constraint,
+dimension, or feature names it, it is left out with a note, and the curves on both sides of it
+meet at the point where it sat. When something names it, the sketch is still refused: give the
+line a length or remove it in Fusion.
+
 When every active feature using a sketch selects explicit whole-loop regions, unused lines
 crossing selected whole circles are kept as construction geometry. This preserves
 layout lines through hole centers without splitting the circular holes during replay. If

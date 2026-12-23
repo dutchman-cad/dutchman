@@ -211,7 +211,7 @@ before construction, including when several midpoints share a sketch.
 | Custom FeatureScript | One fixed body, as the bundle stores it right after the feature, with later steps editable on it; the named `onshape/history.not-supported` loss stays | Needs the complete body in the rollback `bodydetails` right after the feature. Otherwise the history stops here with the reason, with the final STEP shape visible and the editable prefix retained where possible. |
 | Other features | Named `onshape/history.not-supported` loss | The shared partial-history path keeps the final STEP shape visible and retains the editable prefix where possible. |
 
-A construction line with no length (both ends at one point, as in a sketch chamfer's helper lines) or a construction arc with no sweep is left out with a loss that names it, and a constraint on one of its ends moves to the point where it sits; a profile line with no length is still refused.
+A construction line with no length (both ends at one point, as in a sketch chamfer's helper lines) or a construction arc with no sweep is left out with a loss that names it, and a constraint on one of its ends moves to the point where it sits; a solid line with no length is left out the same way only when no profile, constraint, dimension, or feature uses it, and is refused otherwise.
 
 Custom features from a Feature Studio are identified by their non-empty `namespace`,
 even when their feature type has the same name as a built-in feature. The bundle does not say
