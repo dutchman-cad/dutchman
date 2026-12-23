@@ -1789,6 +1789,8 @@ struct PlanarFace {
     corners: Vec<V3>,
     /// The exact outline, when the source states it. `corners` then only approximates arcs.
     edges: Option<Vec<super::face_profile::Edge>>,
+    /// The holes the face has before the hole feature, each a loop of exact edges.
+    holes: Vec<Vec<super::face_profile::Edge>>,
     entry: Option<super::face_profile::EntryFace>,
 }
 
@@ -1800,6 +1802,17 @@ impl PlanarFace {
         if self.corners.is_empty() {
             // A stated plane whose boundary the input does not carry: any point on it.
             return true;
+        }
+        let in_hole = |hole: &Vec<super::face_profile::Edge>| {
+            super::face_profile::outline_points(hole, self.normal, self.u, self.v).map_or(
+                true,
+                |corners| {
+                    super::face_profile::outline_contains(hole, &corners, self.u, self.v, point)
+                },
+            )
+        };
+        if self.holes.iter().any(in_hole) {
+            return false;
         }
         if let Some(edges) = &self.edges {
             return super::face_profile::outline_contains(
@@ -1905,6 +1918,7 @@ fn start_face(
                 v,
                 corners: Vec::new(),
                 edges: None,
+                holes: Vec::new(),
                 entry: None,
             })
         }
@@ -1921,6 +1935,7 @@ fn replayed(entry: super::face_profile::EntryFace) -> PlanarFace {
         v: [0.0; 3],
         corners: Vec::new(),
         edges: None,
+        holes: Vec::new(),
         entry: Some(entry),
     }
 }
@@ -1949,6 +1964,7 @@ fn earlier_face(
                 v,
                 corners,
                 edges: None,
+                holes: Vec::new(),
                 entry: None,
             },
             ctx,
@@ -1997,17 +2013,80 @@ fn earlier_face(
     let origin = v3(geometry.get("origin")).ok_or("its face's origin is missing")?;
     // Only the outer loop can be compared with an earlier extrusion cap. Inner
     // loops in the saved result may have been introduced by this very hole; the
-    // proven earlier cap has the single, filled profile reconstructed below.
+    // proven earlier cap has the profile's own holes, reconstructed below.
     let boundary = face.get("loops").ok_or("its face's boundary is missing")?;
-    let id = match boundary.get("kind").and_then(Value::as_str) {
-        Some("classified") => boundary.get("outer"),
-        _ => boundary
-            .get("loops")
-            .and_then(Value::as_array)
-            .and_then(|ids| ids.first()),
+    let (edges, straight_corners) =
+        if boundary.get("kind").and_then(Value::as_str) == Some("classified") {
+            face_loop(boundary.get("outer"), ctx)?
+        } else {
+            let ids = boundary
+                .get("loops")
+                .and_then(Value::as_array)
+                .filter(|ids| ids.len() <= 4096)
+                .ok_or("its face's outer boundary is missing")?;
+            let first = face_loop(ids.first(), ctx)?;
+            if ids.len() == 1 {
+                first
+            } else {
+                // The source does not say which loop is the outer one: it encloses the most area.
+                let read = ids
+                    .iter()
+                    .map(|id| {
+                        let read = face_loop(Some(id), ctx)?;
+                        let area = super::face_profile::outline_area(&read.0, normal, u, v)?;
+                        Ok((area, read))
+                    })
+                    .collect::<Result<Vec<_>, String>>();
+                // A loop that cannot be measured leaves the first one, as the source lists it.
+                read.ok()
+                    .and_then(|read| read.into_iter().max_by(|(a, _), (b, _)| a.total_cmp(b)))
+                    .map_or(first, |(_, read)| read)
+            }
+        };
+    // Preserve the polygon path's chosen plane point and serialized placement.
+    let corners = if straight_corners.len() == edges.len() {
+        if straight_corners.len() < 3 {
+            return Err("its face has no polygonal boundary".to_owned());
+        }
+        straight_corners
+    } else {
+        super::face_profile::circular_boundary_supported(ctx)?;
+        super::face_profile::outline_points(&edges, normal, u, v)?
+    };
+    if corners
+        .iter()
+        .any(|p| dot(sub(*p, origin), normal).abs() > 1e-7)
+    {
+        return Err("its face's boundary is not on its plane".to_owned());
     }
-    .ok_or("its face's outer boundary is missing")?;
+    let (mut planar, _) = interior(
+        feature,
+        PlanarFace {
+            point: [0.0; 3],
+            normal,
+            u,
+            v,
+            corners,
+            edges: Some(edges),
+            holes: Vec::new(),
+            entry: None,
+        },
+        ctx,
+    )?;
+    // The underlying surface normal need not be the face's outward normal.
+    if face.get("sense").and_then(Value::as_str) == Some("reversed") {
+        planar.normal = planar.normal.map(|c| -c);
+    }
+    Ok(planar)
+}
+
+/// The edges of one loop of a face, and the start of each straight one along the loop.
+fn face_loop(
+    id: Option<&Value>,
+    ctx: &Context,
+) -> Result<(Vec<super::face_profile::Edge>, Vec<V3>), String> {
     let lp = id
+        .ok_or("its face's outer boundary is missing")?
         .as_str()
         .and_then(|id| ctx.row("loops", id))
         .ok_or("its face's boundary is missing")?;
@@ -2035,56 +2114,40 @@ fn earlier_face(
         }
         edges.push(edge);
     }
-    // Preserve the polygon path's chosen plane point and serialized placement.
-    let corners = if straight_corners.len() == edges.len() {
-        if straight_corners.len() < 3 {
-            return Err("its face has no polygonal boundary".to_owned());
-        }
-        straight_corners
-    } else {
-        super::face_profile::circular_boundary_supported(ctx)?;
-        super::face_profile::outline_points(&edges, normal, u, v)?
-    };
-    if corners
-        .iter()
-        .any(|p| dot(sub(*p, origin), normal).abs() > 1e-7)
-    {
-        return Err("its face's boundary is not on its plane".to_owned());
-    }
-    let (mut planar, _) = interior(
-        feature,
-        PlanarFace {
-            point: [0.0; 3],
-            normal,
-            u,
-            v,
-            corners,
-            edges: Some(edges),
-            entry: None,
-        },
-        ctx,
-    )?;
-    // The underlying surface normal need not be the face's outward normal.
-    if face.get("sense").and_then(Value::as_str) == Some("reversed") {
-        planar.normal = planar.normal.map(|c| -c);
-    }
-    Ok(planar)
+    Ok((edges, straight_corners))
 }
 
-/// `planar` with a point inside its outline, and the way its cap faces when it is the cap of
-/// the extrusion just before the hole.
+/// `planar` with a point inside its outline and outside its holes, and the way its cap faces
+/// when it is the cap of the extrusion just before the hole.
 fn interior(
     feature: &Value,
     mut planar: PlanarFace,
     ctx: &Context,
 ) -> Result<(PlanarFace, V3), String> {
+    let (outward, holes) = earlier_cap_with_holes(feature, &planar, ctx)
+        .ok_or("its face is not proven to exist before the hole")?;
+    planar.holes = holes;
     let curved = planar
         .edges
         .as_deref()
         .filter(|edges| super::face_profile::is_curved(edges));
     let point = if let Some(edges) = curved {
         // Triangles of neighboring arc samples hug the rim; take a point clear of it.
-        super::face_profile::outline_interior(edges, planar.normal)?
+        let all: Vec<_> = edges
+            .iter()
+            .chain(planar.holes.iter().flatten())
+            .cloned()
+            .collect();
+        super::face_profile::outline_interior(&all, planar.normal)?
+    } else if !planar.holes.is_empty() {
+        let outer = planar.corners.iter();
+        let mut all: Vec<_> = outer
+            .clone()
+            .zip(outer.cycle().skip(1))
+            .map(|(&start, &end)| super::face_profile::Edge::Line { start, end })
+            .collect();
+        all.extend(planar.holes.iter().flatten().cloned());
+        super::face_profile::outline_interior(&all, planar.normal)?
     } else {
         // As in faces.rs, choose the centroid of a nondegenerate corner triangle
         // inside the earlier cap's filled outline.
@@ -2111,8 +2174,6 @@ fn interior(
             .ok_or("its face has no resolved interior point")?
     };
     planar.point = point;
-    let outward = earlier_cap(feature, &planar, ctx)
-        .ok_or("its face is not proven to exist before the hole")?;
     Ok((planar, outward))
 }
 
@@ -2120,6 +2181,17 @@ fn interior(
 /// with no intervening solid operation. Matching the cap's ordered outer edges
 /// rules out a blind bottom or shoulder introduced by this hole or a later cut.
 fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> {
+    earlier_cap_with_holes(feature, face, ctx)
+        .filter(|(_, holes)| holes.is_empty())
+        .map(|(outward, _)| outward)
+}
+
+/// [`earlier_cap`] of a profile that may have holes of its own, with those holes on the cap.
+fn earlier_cap_with_holes(
+    feature: &Value,
+    face: &PlanarFace,
+    ctx: &Context,
+) -> Option<(V3, Vec<Vec<super::face_profile::Edge>>)> {
     use super::face_profile::{same_outline, Edge};
     let previous = ctx
         .arena("features")
@@ -2139,7 +2211,7 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
         .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))?;
     let op = super::operation(previous);
     if super::operation_kind(previous) == Some("block") {
-        return box_cap(op, face);
+        return box_cap(op, face).map(|outward| (outward, Vec::new()));
     }
     if super::operation_kind(previous) != Some("extrude")
         || op.get("op").and_then(Value::as_str) != Some("new_body")
@@ -2168,15 +2240,18 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
     let Ok((sketch_id, selection)) = super::profile::profile(op.get("profile"), ctx) else {
         return None;
     };
-    // A region can prove the same cap only when the mapper established that
-    // it takes the whole sketch. The single-loop and complete-boundary checks
-    // below still reject subdivisions, holes, and faces introduced later.
-    if op
-        .get("profile")
-        .map(super::profile::planar)
-        .and_then(|profile| profile.get("kind"))
-        .and_then(Value::as_str)
-        == Some("sketch_regions")
+    let region = stated_region(op);
+    // A region that does not state its loops can prove the same cap only when the
+    // mapper established that it takes the whole sketch. The single-loop and
+    // complete-boundary checks below still reject subdivisions, holes, and faces
+    // introduced later.
+    if region.is_none()
+        && op
+            .get("profile")
+            .map(super::profile::planar)
+            .and_then(|profile| profile.get("kind"))
+            .and_then(Value::as_str)
+            == Some("sketch_regions")
         && selection.get("type").and_then(Value::as_str) != Some("all")
     {
         return None;
@@ -2191,6 +2266,7 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
     // below still require a bijection onto the candidate face's straight edges.
     let inferred;
     let uses = match profiles.as_slice() {
+        _ if region.is_some() => profiles.get(region.as_ref()?.0)?.as_array()?,
         [profile] => profile.as_array()?,
         [] if selection.get("type").and_then(Value::as_str) == Some("all")
             || op
@@ -2241,14 +2317,30 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
     if unique.len() != uses.len() {
         return None;
     }
+    let holes = region
+        .as_ref()
+        .map_or(&[][..], |(_, holes)| holes.as_slice())
+        .iter()
+        .map(|index| {
+            profiles
+                .get(*index)?
+                .as_array()
+                .filter(|ring| !ring.is_empty())
+        })
+        .collect::<Option<Vec<_>>>()?;
     let direction = extrusion_sign(op, sketch.normal)?;
     let mut caps = [0.0, direction * length].into_iter().filter_map(|height| {
         let lift = |p: [f64; 2]| add(sketch.world(p), sketch.normal, height);
-        let mut boundary = Vec::new();
-        for entry in uses {
-            let id = entry.get("entity")?.as_str()?;
-            boundary.push(sketch_edge(id, sketch, lift, ctx)?);
-        }
+        let ring = |uses: &Vec<Value>| {
+            uses.iter()
+                .map(|entry| sketch_edge(entry.get("entity")?.as_str()?, sketch, lift, ctx))
+                .collect::<Option<Vec<Edge>>>()
+        };
+        let boundary = ring(uses)?;
+        let holes = holes
+            .iter()
+            .map(|uses| ring(uses))
+            .collect::<Option<Vec<_>>>()?;
         let polygon: Vec<Edge>;
         let expected = if let Some(edges) = &face.edges {
             edges
@@ -2262,11 +2354,32 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
         };
         same_outline(expected, &boundary).then(|| {
             let along = if height == 0.0 { -direction } else { direction };
-            sketch.normal.map(|c| c * along)
+            (sketch.normal.map(|c| c * along), holes)
         })
     });
     let cap = caps.next()?;
     caps.next().is_none().then_some(cap)
+}
+
+/// The outer loop and the holes of an extrusion's one profile region, as positions in its
+/// sketch's list of loops, when the profile states them all.
+fn stated_region(op: &Value) -> Option<(usize, Vec<usize>)> {
+    let profile = op.get("profile").map(super::profile::planar)?;
+    if profile.get("kind").and_then(Value::as_str) != Some("sketch_regions") {
+        return None;
+    }
+    let [region] = profile.pointer("/value/regions")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if region.get("kind").and_then(Value::as_str) != Some("loops") {
+        return None;
+    }
+    let index = |value: &Value| usize::try_from(value.as_u64()?).ok();
+    let holes = region.get("holes")?.as_array()?;
+    Some((
+        index(region.get("outer")?)?,
+        holes.iter().map(index).collect::<Option<_>>()?,
+    ))
 }
 
 /// One line, arc or circle of a sketch, placed in space by `lift`.
@@ -2510,6 +2623,7 @@ fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<Plana
         v: sketch.y_dir,
         corners,
         edges: None,
+        holes: Vec::new(),
         entry: None,
     };
     face.normal = earlier_cap(feature, &face, ctx)?;
@@ -2786,6 +2900,7 @@ mod tests {
             v: [0.0, 1.0, 0.0],
             corners,
             edges: Some(edges),
+            holes: Vec::new(),
             entry: None,
         }
     }
@@ -2910,6 +3025,75 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_cap_keeps_the_holes_its_profile_states() {
+        use super::super::face_profile::{outline_area, Edge};
+        use super::super::sketch::Curve;
+        let circle = |id: &str, radius: f64| {
+            json!({"id": id, "sketch": "s", "geometry": {"kind": "circle",
+                "center": {"u": 0.0, "v": 0.0}, "radius": radius}})
+        };
+        let entities = json!([circle("rim", 5.0), circle("bore", 2.0)]);
+        let loops = json!([[{"entity": "rim"}], [{"entity": "bore"}]]);
+        let at = |radius: f64| Edge::Circle {
+            start: [radius, 0.0, 10.0],
+            mid: [-radius, 0.0, 10.0],
+            center: [0.0, 0.0, 10.0],
+            radius,
+            axis: [0.0, 0.0, 1.0],
+        };
+        // The region states both loops, or an outer one the face does not have.
+        for (outer, hole, proven) in [(0, 1, true), (1, 0, false)] {
+            let mut model = extruded(10.0, &loops, &entities);
+            *model
+                .pointer_mut("/features/0/definition/value/value/profile")
+                .unwrap() = json!({"kind": "sketch_regions", "value": {"sketch": "s",
+                "regions": [{"kind": "loops", "outer": outer, "holes": [hole]}]}});
+            let mut ctx = Context::testing(&model);
+            ctx.feature_names
+                .insert("base".to_owned(), "Base".to_owned());
+            let mut mapped = sketch();
+            mapped.origin = [0.0; 3];
+            mapped.shapes.clear();
+            for (index, id) in ["rim", "bore"].into_iter().enumerate() {
+                let curve = Curve {
+                    pieces: Vec::new(),
+                    index,
+                    id: format!("c{index}"),
+                    kind: "circle",
+                    start: None,
+                    end: None,
+                    center: None,
+                };
+                mapped.shapes.insert(id.to_owned(), Shape::Curve(curve));
+            }
+            ctx.sketches.insert("s".to_owned(), mapped);
+            let feature = json!({"ordinal": 1});
+            let found = interior(&feature, flat_face(vec![at(5.0)], Vec::new()), &ctx);
+            assert_eq!(found.is_ok(), proven);
+            if let Ok((mut face, outward)) = found {
+                assert_eq!(outward, [0.0, 0.0, 1.0]);
+                let from_axis = face.point[0].hypot(face.point[1]);
+                assert!(from_axis > 2.0 && from_axis < 5.0, "{:?}", face.point);
+                let edges = face.edges.clone().unwrap();
+                face.corners =
+                    super::super::face_profile::outline_points(&edges, face.normal, face.u, face.v)
+                        .unwrap();
+                assert!(face.contains([3.5, 0.0, 10.0]));
+                assert!(!face.contains([1.0, 0.0, 10.0]));
+            }
+        }
+        let area = |radius| {
+            outline_area(
+                &[at(radius)],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            )
+        };
+        assert!(area(5.0).unwrap() > area(2.0).unwrap());
+    }
+
     fn mapped_for(version: &str, definition: &Value) -> Result<Value, String> {
         let model = json!({});
         let mut ctx = Context::testing(&model);
@@ -3025,6 +3209,7 @@ mod tests {
                 v: [0.0, 1.0, 0.0],
                 entry: None,
                 edges: None,
+                holes: Vec::new(),
                 corners: vec![
                     [0.0, 0.0, 10.0],
                     [10.0, 0.0, 10.0],

@@ -114,6 +114,11 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
                 // Their order changed, so the positions by step are found again.
                 plan.input_index.take();
             }
+            if let Some(Value::Array(entries)) =
+                rows.get_mut(crate::state_parts::ARENA).map(Value::take)
+            {
+                plan.parts = crate::state_parts::Parts::from_entries(entries);
+            }
             (rows, plan)
         }
         other => {

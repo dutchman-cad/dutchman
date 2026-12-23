@@ -36,6 +36,7 @@ pub use evaluator::SolidCraftEvaluator;
 #[cfg(test)]
 mod historical_profiles;
 mod history;
+mod kept_steps;
 mod onshape_rows;
 mod placements;
 mod preview;
@@ -1590,7 +1591,9 @@ impl SolidCraftWriter {
     }
 
     /// Keeps the prefix before SolidCraft's first error or a measured geometry difference,
-    /// and says which kept features nothing compared with the source.
+    /// and says which kept features nothing compared with the source. `evaluator` is the one the
+    /// import check uses next, so that it can take over an evaluation of the same bytes.
+    #[allow(clippy::too_many_arguments)]
     fn partial(
         &self,
         model: &Model,
@@ -1599,10 +1602,19 @@ impl SolidCraftWriter {
         why: Option<String>,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
     ) -> Result<Check, Error> {
         let mut compared = Compared::default();
-        let check =
-            self.partial_prefix(model, mapping, step, why, report, progress, &mut compared)?;
+        let check = self.partial_prefix(
+            model,
+            mapping,
+            step,
+            why,
+            report,
+            progress,
+            evaluator,
+            &mut compared,
+        )?;
         let Check::Partial(message) = check else {
             return Ok(check);
         };
@@ -1624,6 +1636,9 @@ impl SolidCraftWriter {
             )
         });
         Ok(Check::Partial(match unchecked {
+            0 if compared.finished => {
+                format!("{message}; the bodies they make match the original's finished bodies")
+            }
             // Said only here: a count of 0 without a comparison proves nothing.
             0 if !compared.confirmed.is_empty() => format!(
                 "{message}; the bodies they make match the ones the original stores at that point"
@@ -1653,6 +1668,7 @@ impl SolidCraftWriter {
         why: Option<String>,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
         compared: &mut Compared,
     ) -> Result<Check, Error> {
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
@@ -1664,6 +1680,8 @@ impl SolidCraftWriter {
         // Whether a confirmed last step was given up for the whole replay: once is enough to
         // tell whether that step was the reason.
         let mut stepped_back = false;
+        // The rows kept because the bodies they leave match the original's finished ones.
+        let mut finished: Option<history::Confirmed> = None;
         if let Some(why) = why {
             let error = why
                 .strip_prefix("replay differs (")
@@ -1729,19 +1747,37 @@ impl SolidCraftWriter {
                     } else if Self::stop_before_last(mapping, walked.as_ref(), &why) {
                         stepped_back = true;
                     } else {
-                        // Nothing names a step: give up edits from the end.
-                        final_difference = Some(why.clone());
-                        let confirmed = walked
-                            .as_ref()
-                            .map(|walk| walk.confirmed.clone())
-                            .unwrap_or_default();
-                        if !only_body_stop(mapping, &confirmed) {
-                            Self::omit_last_edit(
+                        let kept = match &mapping.result {
+                            Ok(history) => self.kept_steps(model, history, step),
+                            Err(_) => None,
+                        };
+                        match kept {
+                            Some(Ok(kept)) => {
+                                finished = Some(Self::keep_steps(mapping, kept, &why));
+                            }
+                            Some(Err(unconfirmed)) => Self::stop_geometry_difference(
                                 mapping,
-                                format!(
+                                format!("{why}; no step could be confirmed: {unconfirmed}"),
+                            ),
+                            None => {
+                                // Nothing names a step: give up edits from the end.
+                                let confirmed = walked
+                                    .as_ref()
+                                    .map(|walk| walk.confirmed.clone())
+                                    .unwrap_or_default();
+                                // A step on the only body is the assumption that failed. The
+                                // steps before it stay as they would without that step, marked
+                                // as not compared.
+                                if !only_body_stop(mapping, &confirmed) {
+                                    final_difference = Some(why.clone());
+                                    Self::omit_last_edit(
+                                        mapping,
+                                        format!(
                                     "{why}; difference in the whole history; no step identified"
                                 ),
-                            );
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -1751,7 +1787,10 @@ impl SolidCraftWriter {
                 }
             }
         }
-        let cli = self.selected_evaluator(&self.verification);
+        let cli = evaluator
+            .cloned()
+            .map(Ok)
+            .unwrap_or_else(|| self.selected_evaluator(&self.verification));
         let _checking = progress.map(|p| {
             p.step(
                 dutchman_core::StepKind::CheckingPrefix,
@@ -1799,7 +1838,15 @@ impl SolidCraftWriter {
                 )));
             }
             let remaining = self.timeout;
-            let design = self.history_design(model, history, step, Live::History, false)?;
+            // SolidCraft computes an import it opens even when it is suppressed. Steps that
+            // build no body have nothing to compare with the stored one, so their replay is
+            // given the steps alone.
+            let live = if history.builds_no_body() {
+                Live::Whole
+            } else {
+                Live::History
+            };
+            let design = self.history_design(model, history, step, live, false)?;
             if let Some(why) = self.memory_refusal() {
                 if let Some(difference) = unproven {
                     Self::stop_geometry_difference(mapping, difference);
@@ -1855,8 +1902,10 @@ impl SolidCraftWriter {
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material. Where something may, it
-                    // can still show that the prefix is in another place.
-                    let conflict = if differs.is_none() {
+                    // can still show that the prefix is in another place. Steps kept for their
+                    // finished bodies have nothing left to compare, and what they lack is what
+                    // was left out.
+                    let conflict = if differs.is_none() && finished.is_none() {
                         let budget = self.timeout;
                         self.prefix_conflict(model, history, step, &counted, budget)
                     } else {
@@ -1971,7 +2020,11 @@ impl SolidCraftWriter {
                         history.rest_from = rest;
                     }
                     if let Ok(history) = &mapping.result {
-                        *compared = Compared::of(history, walked.as_ref(), measured);
+                        *compared = Compared::of(history, walked.as_ref(), whole);
+                        if let Some(rows) = finished {
+                            compared.confirmed = rows;
+                            compared.finished = true;
+                        }
                     }
                     if whole {
                         compared
@@ -1993,6 +2046,7 @@ impl SolidCraftWriter {
                     )));
                 }
                 verify::Outcome::Differs(why) => {
+                    finished = None;
                     if !self.stop_replay(mapping, &why, report) {
                         mapping.result = Err(format!("cannot replay retained history: {why}"));
                         break;
@@ -2385,14 +2439,16 @@ impl SolidCraftWriter {
         if budget.is_zero() || self.memory_refusal().is_some() {
             return None;
         }
-        let source = self
-            .history_design(model, history, step, Live::Original, false)
-            .ok()?;
+        // In this order an evaluator that keeps its last answer computes neither design twice:
+        // the prefix was just replayed, and the import check opens the original next.
         let prefix = self
             .history_design(model, history, step, Live::History, false)
             .ok()?;
-        let source = verify::extents(cli, budget, "original", &source)?;
         let prefix = verify::extents(cli, budget, "prefix", &prefix)?;
+        let source = self
+            .history_design(model, history, step, Live::Original, false)
+            .ok()?;
+        let source = verify::extents(cli, budget, "original", &source)?;
         match removes {
             Some(removes) => verify::prefix_misses_source(&prefix, &source, removes),
             None => verify::prefix_apart_from_source(&prefix, &source),
@@ -2483,6 +2539,24 @@ impl SolidCraftWriter {
         );
         history::shorten(mapping, *row, reason);
         true
+    }
+
+    /// Stops a history whose whole replay differs (`difference`) before its first assumed step,
+    /// and keeps only the earlier steps in `kept`. Returns the rows of those.
+    fn keep_steps(
+        mapping: &mut history::Mapping,
+        kept: kept_steps::Kept,
+        difference: &str,
+    ) -> history::Confirmed {
+        // No `history/body-mismatch` loss: that one says the kept features don't match.
+        history::shorten(mapping, kept.source, format!("{}; {difference}", kept.why));
+        history::leave_out(
+            mapping,
+            &kept.dropped,
+            "left out because its result could not be compared with the original: a later step \
+             that was left out changes the same body, or no finished body shows this step",
+        );
+        kept.compared
     }
 
     /// A final-body difference does not identify the operation that introduced it.
@@ -3176,6 +3250,8 @@ struct Compared {
     confirmed: history::Confirmed,
     /// The differences found at kept steps whose stored state may be short.
     unsure: Vec<String>,
+    /// Whether `confirmed` rests on the original's finished bodies, not on stored states.
+    finished: bool,
 }
 
 impl Compared {
@@ -3203,6 +3279,7 @@ impl Compared {
         Self {
             confirmed,
             unsure: unsure.into_iter().map(|(_, why)| why.clone()).collect(),
+            finished: false,
         }
     }
 }
@@ -3365,7 +3442,7 @@ fn unrebuilt(model: &Model, reason: String) -> Check {
 pub(crate) fn design_only_history(model: &Model) -> bool {
     !model.ir.design.features.is_empty()
         && !dutchman_core::design_history::without_design_history(&model.ir)
-        && dutchman_core::design_history::project(&model.ir, &mut Report::default()).is_none()
+        && model.ir.projects_nothing()
 }
 
 /// Whether a design-only history (see [`design_only_history`]) holds anything to rebuild. A
@@ -3392,7 +3469,8 @@ pub(crate) fn design_history_to_rebuild(model: &Model) -> bool {
 
 /// Why nothing of a design's history is rebuilt, when cadmpeg decodes none of its features:
 /// every one it keeps (suppressed ones and those SolidCraft needs none for aside) is in its
-/// native form. The design converts as geometry, and the history is reported `flattened` with
+/// native form. A feature whose kind is stated but one of whose picks was not read is decoded:
+/// its own reason says why it stops. The design converts as geometry, and the history is reported `flattened` with
 /// this reason: the source has one, so it is a stop, not a design without history.
 fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
     let kept: Vec<&FeatureOutcome> = features
@@ -3401,7 +3479,7 @@ fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
         .collect();
     let native = kept
         .iter()
-        .all(|f| f.status == FeatureStatus::Blocked && f.kind == "native");
+        .all(|f| f.status == FeatureStatus::Blocked && f.kind == "native" && f.stated.is_none());
     (!kept.is_empty() && native).then(|| {
         format!(
             "no feature history cadmpeg decodes: {}",
@@ -4058,9 +4136,18 @@ impl SolidCraftWriter {
                     Some(format!("replay differs ({why})")),
                     report,
                     progress,
+                    final_evaluator.as_ref(),
                 )?)
             } else if mapping.result.as_ref().is_ok_and(|h| h.stop.is_some()) {
-                Some(self.partial(model, &mut mapping, &step, None, report, progress)?)
+                Some(self.partial(
+                    model,
+                    &mut mapping,
+                    &step,
+                    None,
+                    report,
+                    progress,
+                    final_evaluator.as_ref(),
+                )?)
             } else {
                 None
             };
@@ -4127,7 +4214,8 @@ impl SolidCraftWriter {
                         report,
                     )?;
                     // Check the visible original separately: hidden editable bodies also
-                    // appear in SolidCraft's numerical eval result.
+                    // appear in SolidCraft's numerical eval result. The written design isn't
+                    // the same input, so its own opening check can't take over this answer.
                     let original =
                         self.history_design(model, history, &step, Live::Original, false)?;
                     // The written design embeds the same original, which the final check
@@ -4578,7 +4666,7 @@ mod mesh_only_tests {
             .unwrap(),
         );
         let model = Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "mesh".to_owned(),
             source_file: Some("mesh.f3d".to_owned()),
@@ -4615,6 +4703,9 @@ mod reuse_tests;
 
 #[cfg(test)]
 mod checkpoint_tests;
+
+#[cfg(test)]
+mod partial_calls_tests;
 
 #[cfg(test)]
 mod determinism_tests;

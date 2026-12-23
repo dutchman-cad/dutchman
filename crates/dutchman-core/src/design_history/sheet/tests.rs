@@ -148,6 +148,19 @@ fn flange_uses_only_its_own_input_edges() {
     assert_eq!(row["value"]["thickness"], 1.5);
     assert_eq!(row["value"]["bend_radius"], 1.0);
     assert_eq!(row["value"]["edges"]["value"]["state"], "before");
+    assert_eq!(row["value"]["bend_position"], "material_outside");
+    let mut inside = value.clone();
+    inside["kind"]["value"]["position"] = json!("material_inside");
+    let inside = project(
+        &inside,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap()
+    .0;
+    assert_eq!(inside["value"]["bend_position"], "inside");
     // A radius of 0 the flange states itself is no reason to use its rule's.
     let mut sharp = value.clone();
     sharp["kind"]["value"]["bend"] = json!({"radius_side":"inside"});
@@ -161,6 +174,18 @@ fn flange_uses_only_its_own_input_edges() {
         &Binder::new(&Value::Null),
     );
     assert!(refused.unwrap_err().contains("sharp bend"));
+    // The flip has no typed field: without it, the wall would start at the wrong sheet face.
+    let mut flipped = value.clone();
+    flipped["native_options"]["f3d:flange_flipped"] =
+        json!({"kind":"bool","value":{"kind":"literal","value":true}});
+    let refused = project(
+        &flipped,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    );
+    assert!(refused.unwrap_err().contains("flipped"));
     plan.input_topologies[0]["input_of"] = json!(feature_id(1));
     assert!(project(
         &value,
@@ -349,6 +374,93 @@ fn generated_flange_edge_targets_still_require_their_own_input_state() {
     assert!(project_row(&value)
         .unwrap_err()
         .contains("whole named input edges"));
+}
+
+#[test]
+fn a_fold_along_a_line_names_what_the_source_leaves_out() {
+    // A reader that has the radius and only a native reference to the line.
+    let unread = sheet(
+        "bend",
+        json!({"line":{"at":{"kind":"input"},"picks":{"kind":"unread"},"native":"test:line"},
+            "radius":{"kind":"literal","value":2.0},"radius_side":"inside"}),
+    );
+    let why = run(unread).unwrap_err();
+    for what in [
+        "which sketch line or edge it folds along",
+        "its angle",
+        "where the bend lies against the line",
+        "which face of the sheet holds the line",
+        "which side of the line stays put",
+    ] {
+        assert!(why.contains(what), "{why}");
+    }
+    assert!(!why.contains("its radius"), "{why}");
+
+    let stated = sheet(
+        "bend",
+        json!({"line":selection(json!({"kind":"sketch_entity","value":"test:line"})),
+            "angle":{"kind":"literal","value":1.0},
+            "radius":{"kind":"literal","value":2.0},"radius_side":"inside",
+            "zone":"centered","line_face":"inner","fixed_side":"left"}),
+    );
+    assert_eq!(
+        run(stated).unwrap_err(),
+        "its fold line is not in a sketch of this design"
+    );
+}
+
+fn complete_fold() -> Value {
+    json!({"line":selection(json!({"kind":"sketch_entity","value":"test:design:sketch-entity#10"})),
+        "angle":{"kind":"literal","value":1.0},
+        "radius":{"kind":"literal","value":2.0},"radius_side":"inside",
+        "zone":"centered","line_face":"inner","fixed_side":"left"})
+}
+
+#[test]
+fn a_complete_fold_keeps_what_the_source_states_and_its_sketch() {
+    let (row, dependencies) = run(sheet("bend", complete_fold())).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"sheet_fold","value":{
+            "line":{"sketch":sketch_id(1),"entity":"test:design:sketch-entity#10"},
+            "angle":1.0,"radius":2.0,"radius_side":"inside",
+            "zone":"centered","line_face":"inner","fixed_side":"left"}})
+    );
+    assert_eq!(dependencies, vec![feature_id(1)]);
+}
+
+#[test]
+fn a_fold_the_row_cannot_hold_is_refused_by_name() {
+    for (key, value, reason) in [
+        (
+            "flat_length",
+            json!({"kind":"literal","value":4.0}),
+            "flat length",
+        ),
+        ("zone", json!("other"), "position against the line"),
+        ("line_face", json!("other"), "line face"),
+        ("fixed_side", json!("other"), "fixed side"),
+        ("radius_side", json!("other"), "radius side"),
+        (
+            "line",
+            selection(json!({"kind":"edge","value":"test:edge"})),
+            "a fold along an edge",
+        ),
+    ] {
+        let mut data = complete_fold();
+        data[key] = value;
+        let why = run(sheet("bend", data)).unwrap_err();
+        assert!(why.contains(reason), "{key}: {why}");
+    }
+    let mut data = complete_fold();
+    let pick = data["line"]["picks"]["value"][0].clone();
+    data["line"]["picks"]["value"]
+        .as_array_mut()
+        .unwrap()
+        .push(pick);
+    assert!(run(sheet("bend", data))
+        .unwrap_err()
+        .contains("more than one line"));
 }
 
 #[test]
@@ -566,6 +678,32 @@ fn seam_and_remnant_options_are_not_silently_dropped() {
     }
 }
 
+// Without the named refusal, a seam stops on its option keys, its source settings, or "native".
+#[test]
+fn an_inventor_corner_seam_is_refused_by_name_whatever_it_states() {
+    let gap = json!({"inventor:gap":{"kind":"length","value":{"kind":"literal","value":0.5}}});
+    for (options, settings) in [
+        (json!({}), json!({})),
+        (gap.clone(), json!({})),
+        (json!({}), gap.clone()),
+    ] {
+        let mut seam = json!({"kind":{"kind":"native","value":"inventor:SheetMetalCornerSeam"}});
+        seam["native_options"] = options;
+        seam["source_settings"] = settings;
+        assert_eq!(
+            run(seam).unwrap_err(),
+            "Inventor corner seams aren't supported yet"
+        );
+    }
+    // Another native sheet-metal kind keeps its own reason.
+    let other = run(
+        json!({"kind":{"kind":"native","value":"inventor:Synthetic"},
+        "native_options":{},"source_settings":{}}),
+    )
+    .unwrap_err();
+    assert!(!other.contains("corner seam"), "{other}");
+}
+
 #[test]
 fn source_settings_require_checked_constructions_and_preserve_typed_refusals() {
     let mut value = sheet(
@@ -721,6 +859,82 @@ fn attached_options_require_complete_exact_typed_duplicates() {
 
 // A plate or bend as Inventor states it: native picks proven by their witnesses, and options
 // that repeat the typed operands before those proofs.
+#[test]
+fn a_bend_stored_as_one_change_with_its_plate_takes_the_plates_edges() {
+    let point = |x: f64| json!({"x":x,"y":0.0,"z":0.0});
+    let attachment = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"inventor","value":{"kind":"integers","value":[1]}},
+        "witness":{"point":point(2.0),"direction":{"x":1.0,"y":0.0,"z":0.0},
+            "endpoints":[point(0.0),point(4.0)],"curves":[]}}]}});
+    let plate = sheet(
+        "attached_plate",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+            "thickness":{"kind":"literal","value":1.0},"side":"along","attachment":attachment}),
+    );
+    let bend = sheet(
+        "attached_bend",
+        json!({"plate":feature_id(2),"attachment":attachment,
+            "inside_radius":{"kind":"literal","value":2.0}}),
+    );
+    // The state before the plate holds the edge. The one after it is the finished flange,
+    // where that edge is gone.
+    let states = [
+        json!({"id":"before-plate","input_of":feature_id(2),"edges":["test:edge#joined"],
+            "edge_geometry":[{"edge":"test:edge#joined","start":point(0.0),"end":point(4.0),
+                "interior":point(2.0),"tangent":{"x":1.0,"y":0.0,"z":0.0},"curve_kind":"line"}]}),
+        json!({"id":"finished","input_of":feature_id(3),"input_after":feature_id(2),
+            "edges":["test:edge#outer"],
+            "edge_geometry":[{"edge":"test:edge#outer","start":point(-9.0),"end":point(9.0),
+                "interior":point(5.0),"tangent":{"x":1.0,"y":0.0,"z":0.0},"curve_kind":"line"}]}),
+    ];
+    let run = |plate: &Value, bend: &Value, states: &[Value]| {
+        let mut d = design();
+        d["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"feature","value":feature_id(3)}));
+        d["features"][1]["definition"]["operation"]["value"] = plate.clone();
+        d["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":feature_id(3),
+            "definition":{"operation":{"kind":"sheet_metal","value":bend}}}));
+        let mut plan = Plan::new(&d).unwrap();
+        plan.input_topologies = states.to_vec();
+        super::super::ops::project(
+            &json!({"kind":"sheet_metal","value":bend}),
+            &feature_id(3),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+    let (row, _) = run(&plate, &bend, &states).unwrap();
+    assert_eq!(row["kind"], "sheet_metal_bend");
+    assert_eq!(row["value"]["plate"], feature_id(2));
+    assert_eq!(row["value"]["attachment"]["value"]["state"], "before-plate");
+    assert_eq!(
+        row["value"]["attachment"]["value"]["edges"],
+        json!(["test:edge#joined"])
+    );
+
+    // A plate that states another edge, one with a step between, and one whose own state does
+    // not hold the edge prove nothing about the bend.
+    let reason = "its flange does not select whole named input edges";
+    let mut other = plate.clone();
+    other["kind"]["value"]["attachment"]["picks"]["value"][0]["native"]["value"]["value"] =
+        json!([2]);
+    assert_eq!(run(&other, &bend, &states).unwrap_err(), reason);
+    let mut between = states.clone();
+    between[1]["input_after"] = json!("test:design:feature#between");
+    assert_eq!(run(&plate, &bend, &between).unwrap_err(), reason);
+    let mut absent = states.clone();
+    absent[0]["edges"] = json!(["test:edge#outer"]);
+    absent[0]["edge_geometry"] = states[1]["edge_geometry"].clone();
+    assert_eq!(run(&plate, &bend, &absent).unwrap_err(), reason);
+}
+
 #[test]
 fn repeated_options_and_witnessed_native_picks_reach_the_attached_rows() {
     let d = design();

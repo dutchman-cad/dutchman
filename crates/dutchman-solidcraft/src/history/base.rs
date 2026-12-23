@@ -109,7 +109,7 @@ pub(super) fn insert(
 /// feature changes them in a way that would apply twice.
 fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
     let later = later_changes(feature, ids, ctx);
-    if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
+    if let Some(twice) = later.iter().find(|row| !reapplies_to(row, ctx)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
              changes it; we need a unique stored body from the end of this base feature \
@@ -431,7 +431,7 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
         return Err("its output already has body history".to_owned());
     }
     let later = later_changes(feature, &ids, ctx);
-    let later_reason = later.iter().find(|row| !reapplies(row)).or(later.first()).map(|change| {
+    let later_reason = later.iter().find(|row| !reapplies_to(row, ctx)).or(later.first()).map(|change| {
         format!(
             "the body it makes is changed by the later feature \"{}\", and the source stores that body only as the design ends, so neither a stored result nor a profile read from its faces can be proven",
             name(change).unwrap_or("?")
@@ -496,7 +496,10 @@ fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
         return ids
             .iter()
             .map(|body| {
-                captured_input(feature, id, body, ctx).map_or(Stored::Missing, Stored::Proven)
+                // Until the first change to any of the bodies, each is as the base made it.
+                captured_input(feature, id, body, &[*body], ctx)
+                    .or_else(|| captured_input(feature, id, body, ids, ctx))
+                    .map_or(Stored::Missing, Stored::Proven)
             })
             .collect();
     }
@@ -529,13 +532,20 @@ fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
         .collect()
 }
 
-/// `body` as the first later feature that changes it took it, when every feature between the
-/// base feature `id` and that one only reads it.
-fn captured_input(feature: &Value, id: &str, body: &str, ctx: &Context) -> Option<StoredBody> {
+/// `body` as the first later feature that changes one of the bodies `ids` took it, when every
+/// feature between the base feature `id` and that one only reads them.
+fn captured_input(
+    feature: &Value,
+    id: &str,
+    body: &str,
+    ids: &[&str],
+    ctx: &Context,
+) -> Option<StoredBody> {
     let states = ctx.states()?;
-    let ids = [body];
     let base_at = feature.get("ordinal")?.as_u64()?;
-    let changes = later_changes(feature, &ids, ctx);
+    let changes = later_rows(feature, ids, ctx, |row, ids| {
+        outputs_any(row, ids) || moves_any(row, ids)
+    });
     let first = changes.first()?;
     let consumer = first.get("id")?.as_str()?;
     let consumer_at = first.get("ordinal")?.as_u64()?;
@@ -546,7 +556,7 @@ fn captured_input(feature: &Value, id: &str, body: &str, ctx: &Context) -> Optio
                 .get("ordinal")
                 .and_then(Value::as_u64)
                 .is_none_or(|at| at > base_at && at < consumer_at)
-            && !reads_only(row, &ids)
+            && !reads_only(row, ids)
             && !matches!(
                 super::operation_kind(row),
                 Some("sketch" | "datum_plane" | "datum_axis" | "datum_point")
@@ -864,7 +874,7 @@ pub(crate) fn records_model(
     ir.tolerances.clone_from(&model.ir.tolerances);
     ir.geometry = records;
     Model {
-        ir,
+        ir: ir.into(),
         fidelity: None,
         name: name.to_owned(),
         source_file: None,
@@ -1118,35 +1128,83 @@ fn reads_only(row: &Value, ids: &[&str]) -> bool {
             definition.get("op").and_then(Value::as_str) == Some("new_body")
         }
         Some("move_body") => {
-            let resolved =
-                definition.pointer("/bodies/kind").and_then(Value::as_str) == Some("resolved");
-            let bodies = definition
-                .pointer("/bodies/value/bodies")
-                .and_then(Value::as_array);
-            resolved
-                && bodies.is_some_and(|bodies| {
-                    !bodies.is_empty()
-                        && bodies.iter().all(|body| body.as_str().is_some())
-                        && (definition.get("copies").and_then(Value::as_u64) == Some(1)
-                            || bodies
-                                .iter()
-                                .all(|body| body.as_str().is_some_and(|body| !ids.contains(&body))))
-                })
+            // An id picked from a stored state can be that state's own id for the body, so only
+            // its presence among `ids` says anything, never its absence.
+            let own_ids =
+                definition.pointer("/bodies/kind").and_then(Value::as_str) != Some("historical");
+            moved_bodies(definition).is_some_and(|bodies| {
+                !bodies.is_empty()
+                    && bodies.iter().all(|body| body.as_str().is_some())
+                    && (definition.get("copies").and_then(Value::as_u64) == Some(1)
+                        || (own_ids
+                            && bodies.iter().all(|body| {
+                                body.as_str().is_some_and(|body| !ids.contains(&body))
+                            })))
+            })
         }
         _ => false,
     }
 }
 
+/// The body ids a move selects, however the selection states them.
+fn moved_bodies(definition: &Value) -> Option<&Vec<Value>> {
+    match definition.pointer("/bodies/kind").and_then(Value::as_str)? {
+        "resolved" | "historical" => definition.pointer("/bodies/value/bodies"),
+        "bodies" => definition.pointer("/bodies/value"),
+        _ => None,
+    }?
+    .as_array()
+}
+
+/// Whether a feature states one of the bodies `ids` as its output.
+fn outputs_any(row: &Value, ids: &[&str]) -> bool {
+    row.get("outputs")
+        .and_then(Value::as_array)
+        .is_some_and(|outputs| {
+            outputs
+                .iter()
+                .any(|out| out.as_str().is_some_and(|out| ids.contains(&out)))
+        })
+}
+
+/// Whether a feature moves one of the bodies `ids` itself, by selecting it. A source that
+/// names no bodies states no outputs for a move, so its selection is the only evidence.
+fn moves_any(row: &Value, ids: &[&str]) -> bool {
+    super::operation_kind(row) == Some("move_body")
+        && moved_bodies(super::operation(row)).is_some_and(|bodies| {
+            bodies
+                .iter()
+                .any(|body| body.as_str().is_some_and(|body| ids.contains(&body)))
+        })
+}
+
+/// [`reapplies`], for a refused feature too when its stated kind alone settles it: a hole does,
+/// whichever of its picks was not read. A refused extrude or sweep may make a body of its own.
+fn reapplies_to(row: &Value, ctx: &Context) -> bool {
+    reapplies(row) || ctx.refused_kind(row) == Some("hole")
+}
+
 /// The active features after `feature` on the timeline that output one of the bodies `ids`,
 /// which they then change, in timeline order.
 fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'a Value> {
+    later_rows(feature, ids, ctx, outputs_any)
+}
+
+/// The active features after `feature` on the timeline that do more than read the bodies
+/// `ids` and of which `touches` holds, in timeline order.
+fn later_rows<'a>(
+    feature: &Value,
+    ids: &[&str],
+    ctx: &Context<'a>,
+    touches: fn(&Value, &[&str]) -> bool,
+) -> Vec<&'a Value> {
     let Some(ordinal) = feature.get("ordinal").and_then(Value::as_u64) else {
         return Vec::new();
     };
     let mut rows: Vec<&'a Value> = ctx
         .arena("features")
         .iter()
-        .filter(|row| !matches!(super::growth_of(row), super::Growth::Inert))
+        .filter(|row| !matches!(ctx.growth_of(row), super::Growth::Inert))
         .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
         // An explicitly empty base may share a retained state's body identities,
         // but it cannot change any of those bodies.
@@ -1159,15 +1217,7 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
                 .is_some_and(|at| at > ordinal)
         })
         .filter(|row| !reads_only(row, ids))
-        .filter(|row| {
-            row.get("outputs")
-                .and_then(Value::as_array)
-                .is_some_and(|outputs| {
-                    outputs
-                        .iter()
-                        .any(|out| out.as_str().is_some_and(|out| ids.contains(&out)))
-                })
-        })
+        .filter(|row| touches(row, ids))
         .collect();
     rows.sort_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
     rows
@@ -1450,7 +1500,7 @@ mod tests {
             "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
             "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
         })));
-        source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
         let input = states.input_topology("test:design:feature#2").unwrap();
         let model = json!({"feature_input_topologies":[input]});
@@ -1856,6 +1906,34 @@ mod tests {
     }
 
     #[test]
+    fn a_move_is_read_from_its_selection_however_it_is_stated() {
+        let row = |bodies: Value, copies: u64| {
+            json!({"definition": {"kind": "operation", "value": {"kind": "move_body",
+                "value": {"copies": copies, "bodies": bodies}}}, "outputs": []})
+        };
+        let ids = ["body#1"];
+        let named = json!({"kind": "bodies", "value": ["body#1"]});
+        let other = json!({"kind": "bodies", "value": ["body#2"]});
+        let held =
+            |id: &str| json!({"kind": "historical", "value": {"state": "s", "bodies": [id]}});
+        for (bodies, moves, reads) in [
+            (named.clone(), true, false),
+            (other, false, true),
+            (held("body#1"), true, false),
+            // The state may know the body by another id, so this proves nothing.
+            (held("state#1"), false, false),
+            (json!({"kind": "native"}), false, false),
+        ] {
+            let row = row(bodies, 0);
+            assert_eq!(moves_any(&row, &ids), moves, "{row}");
+            assert_eq!(reads_only(&row, &ids), reads, "{row}");
+        }
+        // A copy leaves the body it reads where it is.
+        assert!(reads_only(&row(named, 1), &ids));
+        assert!(reads_only(&row(held("state#1"), 1), &ids));
+    }
+
+    #[test]
     fn later_joins_and_cuts_re_apply_and_others_do_not() {
         let row = |kind: &str, op: &str| json!({"kind": kind, "definition": {"kind":"operation", "value": {"kind": kind, "value": {"op": op}}}});
         assert!(reapplies(&row("extrude", "join")));
@@ -1868,6 +1946,27 @@ mod tests {
         assert!(!reapplies(&row("fillet", "")));
         assert!(!reapplies(&row("move_body", "")));
         assert!(!reapplies(&row("delete_face", "")));
+        // A refused later hole re-applies whichever pick was not read; a refused extrude may
+        // make a body of its own, so it stays a change nothing is known about.
+        for (kind, again) in [("hole", true), ("extrude", false), ("fillet", false)] {
+            let later = json!({"id": "l", "name": "Later", "ordinal": 2, "outputs": ["body#1"],
+                "definition": {"kind": "operation", "value": {"kind": "native", "value": {
+                    "kind": kind, "parameters": {}, "projection_reason": "a pick is unread"}}}});
+            let model = json!({"features": [base(1), later]});
+            let mut ctx = Context::testing(&model);
+            let changes = later_changes(&base(1), &["body#1"], &ctx);
+            assert_eq!(changes.len(), 1);
+            assert!(!reapplies_to(changes[0], &ctx));
+            ctx.stated.insert(
+                "l".to_owned(),
+                dutchman_core::design_history::StatedFeature {
+                    kind: kind.to_owned(),
+                    reason: Some("a pick is unread".to_owned()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(reapplies_to(changes[0], &ctx), again, "{kind}");
+        }
         // A suppressed later feature, or one making another body, is not a later change.
         let model = json!({"features": [
             base(1),

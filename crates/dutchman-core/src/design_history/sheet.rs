@@ -26,6 +26,14 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    // The reader keeps an Inventor corner seam in its native form, with its gap, overlap, and
+    // relief as options. Name the seam before the option checks list those keys.
+    if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("native")
+        && sheet.pointer("/kind/value").and_then(Value::as_str)
+            == Some("inventor:SheetMetalCornerSeam")
+    {
+        return Err("Inventor corner seams aren't supported yet".into());
+    }
     let inherited = governing_sheet(sheet, feature, plan, binder)?;
     let sheet = &inherited;
     let source_settings = unread_source_settings(sheet, plan);
@@ -71,6 +79,7 @@ pub(super) fn project(
             row.pointer("/value/construction/profile/value/sketch")
                 .and_then(Value::as_str)
         })
+        .or_else(|| row.pointer("/value/line/sketch").and_then(Value::as_str))
     {
         dependencies.push(super::ops::carrier(sketch, feature, plan, sketches)?.to_owned());
     }
@@ -317,7 +326,7 @@ fn unread_bend_relief(sheet: &Value, feature: &str, plan: &Plan) -> Option<Strin
         return None;
     }
     let rule = sheet.pointer("/kind/value/rule")?.as_str()?;
-    let relief = super::json::rows(&plan.design, "sheet_metal_rules")
+    let relief = super::json::rows(plan.design, "sheet_metal_rules")
         .find(|row| text(row, "id") == Some(rule))?
         .pointer("/bend/relief")?;
     let shape = relief.get("shape")?;
@@ -588,6 +597,7 @@ fn operation(
                 "profile":profile,"thickness":binder.number(data.get("thickness").ok_or("its attached-plate thickness is missing")?)?,
                 "side":side,"attachment":attachment}}))
         }
+        Some("bend") if data.get("line").is_some() => fold(data, feature, sketches, binder, plan),
         Some("bend") | Some("attached_bend") => {
             super::ops::refuse_stated(
                 data,
@@ -606,7 +616,10 @@ fn operation(
             stated_rule(data, feature, &mut json!({}), plan, binder)?;
             let plate =
                 text(data, "plate").ok_or("its attached bend plate reference is missing")?;
-            let attachment = attachment(data, feature, plan, binder)?;
+            let attachment = match attachment(data, feature, plan, binder) {
+                Ok(edges) => edges,
+                Err(reason) => plate_attachment(plate, feature, plan, binder).ok_or(reason)?,
+            };
             let mut row = json!({"plate":plate,"attachment":attachment,
                 "inside_radius":binder.number(data.get("inside_radius").ok_or("its attached bend inside_radius is missing")?)?});
             if data.get("transition_form").is_some() || data.get("transition_radius").is_some() {
@@ -909,6 +922,34 @@ fn solved_contour(
     Ok((sketch.to_owned(), entities))
 }
 
+/// The edges a bend joins, proven in the input state of its plate. A source can store the plate
+/// and its bend as one change: the state between them then holds the finished flange, and the
+/// edge both attach to is gone. Only a bend that follows its plate directly and states the
+/// plate's own selection takes them.
+fn plate_attachment(plate: &str, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Option<Value> {
+    if plan.input_after(feature) != Some(plate) {
+        return None;
+    }
+    let stated = |id: &str, expected: &str| {
+        let record = plan.features.get(id)?;
+        let sheet = record.pointer("/definition/operation/value/kind")?;
+        (matches!(super::suppressed(record), Ok(None | Some(false)))
+            && kind(sheet) == Some(expected))
+        .then(|| sheet.pointer("/value/attachment"))
+        .flatten()
+    };
+    let selection = stated(plate, "attached_plate")?;
+    if stated(feature, "attached_bend") != Some(selection) {
+        return None;
+    }
+    let data = super::native_picks::normalize(
+        &json!({"attachment":selection}),
+        plate,
+        &plan.whole_inputs(plate),
+    );
+    attachment(&data, plate, plan, binder).ok()
+}
+
 // Require named, local sketch operands before using the shared region proof.
 fn profile(
     value: &Value,
@@ -1050,6 +1091,10 @@ fn historical_edges(picks: &[Value], feature: &str, plan: &Plan) -> Result<Value
     if states.next().is_some() {
         return Err("its flange input state is ambiguous".into());
     }
+    let state = plan.whole(state);
+    let state: &Value = &state;
+    let state = plan.whole(state);
+    let state: &Value = &state;
     let members = state
         .get("edges")
         .and_then(Value::as_array)
@@ -1162,6 +1207,15 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             return Err(format!("sheet-metal {key} ({names}) are not supported yet; their construction has no established SolidCraft equivalent"));
         }
     }
+    if sheet
+        .pointer("/native_options/f3d:flange_flipped")
+        .is_some()
+    {
+        return Err(
+            "its flange is flipped to the other side of the sheet; this is not supported yet"
+                .into(),
+        );
+    }
     let data = sheet
         .pointer("/kind/value")
         .ok_or("its flange operands are missing")?;
@@ -1219,7 +1273,9 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             "bend_position".into(),
             json!(match position {
                 "material_inside" => "inside",
-                "material_outside" => "outside",
+                // The wall's inner face is at the edge. A bend that starts at the edge is another
+                // place, one inside radius (times the tangent of half the angle) further out.
+                "material_outside" => "material_outside",
                 _ => return Err("its flange bend position is not supported yet".into()),
             }),
         );
@@ -1248,6 +1304,154 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let mut row = json!({"kind":"sheet_metal_edge_flange","value":row});
     assume(&mut row, &assumed);
     Ok(row)
+}
+
+// A CADIR `bend` with a line folds a flat sheet along it. It is not an attached bend: it
+// names no plate. SolidCraft's `sheet.fold` takes all of these, so say which ones the source
+// leaves out instead of choosing a fold for it.
+fn fold_missing(data: &Value) -> Vec<&'static str> {
+    let stated = |pointer: &str| data.pointer(pointer).is_some_and(|value| !value.is_null());
+    let mut missing = Vec::new();
+    if data
+        .pointer("/line/picks/value")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty)
+    {
+        missing.push("which sketch line or edge it folds along");
+    }
+    // A rolled bend states the flat length it takes up in place of its angle.
+    if !stated("/angle") && !stated("/flat_length") {
+        missing.push("its angle");
+    }
+    // A radius the bend leaves out is the governing rule's.
+    if !stated("/radius") && !stated("/rule/bend_radius/value") {
+        missing.push("its radius");
+    }
+    if stated("/radius") && !stated("/radius_side") {
+        missing.push("which side of the sheet its radius is measured on");
+    }
+    for (pointer, what) in [
+        ("/zone", "where the bend lies against the line"),
+        ("/line_face", "which face of the sheet holds the line"),
+        ("/fixed_side", "which side of the line stays put"),
+    ] {
+        if !stated(pointer) {
+            missing.push(what);
+        }
+    }
+    missing
+}
+
+// The row keeps CADIR's words; the writer turns them into directions from the base sheet.
+fn fold(
+    data: &Value,
+    feature: &str,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+    plan: &Plan,
+) -> Result<Value, String> {
+    let missing = fold_missing(data);
+    if !missing.is_empty() {
+        return Err(format!(
+            "a fold of a sheet along a line is not supported yet, and the source does not state {}",
+            missing.join(", ")
+        ));
+    }
+    super::ops::refuse_stated(
+        data,
+        &[
+            "line",
+            "angle",
+            "radius",
+            "radius_side",
+            "flat_length",
+            "zone",
+            "line_face",
+            "fixed_side",
+            "rule",
+        ],
+        &[],
+    )?;
+    if data.get("flat_length").is_some_and(|v| !v.is_null()) {
+        return Err("a rolled bend stated by its flat length is not supported yet".into());
+    }
+    let word = |key: &str, known: &[&str], what: &str| {
+        text(data, key)
+            .filter(|word| known.contains(word))
+            .map(str::to_owned)
+            .ok_or_else(|| format!("its fold {what} is not supported yet"))
+    };
+    let zone = word(
+        "zone",
+        &["moving_side", "centered", "fixed_side"],
+        "position against the line",
+    )?;
+    let line_face = word("line_face", &["inner", "outer"], "line face")?;
+    let fixed_side = word("fixed_side", &["left", "right"], "fixed side")?;
+    let line = data.get("line").ok_or("its fold line is missing")?;
+    let pick = line
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .and_then(|picks| match picks.as_slice() {
+            [pick] => Some(pick),
+            _ => None,
+        })
+        .ok_or("a fold along more than one line is not supported yet")?;
+    if line.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || line.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || line.get("native").is_some()
+    {
+        return Err("its fold line has no complete input selection".into());
+    }
+    let target = pick
+        .get("target")
+        .ok_or("its fold line target is missing")?;
+    if kind(target) != Some("sketch_entity") || !states_only(pick, NAME_AND_WITNESS) {
+        return Err(
+            "its fold line is not one sketch line; a fold along an edge is not supported yet"
+                .into(),
+        );
+    }
+    let entity = payload(target)
+        .as_str()
+        .ok_or("its fold line identity is missing")?;
+    let sketch = sketches
+        .sketch_of(entity)
+        .ok_or("its fold line is not in a sketch of this design")?;
+    let mut operands = json!({});
+    rule(data, feature, &mut operands, plan, binder)?;
+    let angle = binder.number(data.get("angle").ok_or("its fold angle is missing")?)?;
+    let (radius, radius_side) = match data.get("radius").filter(|v| !v.is_null()) {
+        Some(radius) => (
+            binder.number(radius)?,
+            word("radius_side", &["inside", "outside"], "radius side")?,
+        ),
+        // A sheet rule's radius is an inside radius.
+        None => (
+            operands
+                .get("bend_radius")
+                .and_then(Value::as_f64)
+                .ok_or("its fold radius is missing")?,
+            "inside".to_owned(),
+        ),
+    };
+    let mut row = json!({
+        "line": {"sketch": sketch, "entity": entity},
+        "angle": angle,
+        "radius": radius,
+        "radius_side": radius_side,
+        "zone": zone,
+        "line_face": line_face,
+        "fixed_side": fixed_side,
+    });
+    if let Some(fields) = row.as_object_mut() {
+        for name in ["thickness", "neutral_factor"] {
+            if let Some(value) = operands.get(name) {
+                fields.insert(name.into(), value.clone());
+            }
+        }
+    }
+    Ok(json!({"kind":"sheet_fold","value":row}))
 }
 
 // This variant proves geometry and topology unchanged. The bend is provenance,

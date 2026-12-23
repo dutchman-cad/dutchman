@@ -181,7 +181,7 @@ fn level<'a>(
             if definition_key(row).is_some_and(|id| bodies.contains(id)) {
                 let own = inner.parts.len();
                 inner.parts.push(Model {
-                    ir: cadmpeg_ir::CadIr::empty(),
+                    ir: cadmpeg_ir::CadIr::empty().into(),
                     fidelity: None,
                     name: String::new(),
                     source_file: None,
@@ -208,7 +208,7 @@ fn level<'a>(
         };
         path.pop();
         assembly.parts.push(Model {
-            ir: cadmpeg_ir::CadIr::empty(),
+            ir: cadmpeg_ir::CadIr::empty().into(),
             fidelity: None,
             name: String::new(),
             source_file: None,

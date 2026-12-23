@@ -1422,7 +1422,7 @@ mod option_tests {
             Ok(OutputFormat::Solidworks)
         );
         let model = Model {
-            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
             fidelity: None,
             name: "Synthetic".to_owned(),
             source_file: None,
@@ -1470,7 +1470,7 @@ mod option_tests {
         );
         let model = Model {
             preview: None,
-            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
             fidelity: None,
             name: "Synthetic".to_owned(),
             source_file: None,

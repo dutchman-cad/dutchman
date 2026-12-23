@@ -70,6 +70,7 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 
 /// [`dutchman_core::ir_wire::from_value`] for a document whose history is stated as model rows.
 pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
+    dutchman_core::state_parts::unshare(&mut wire);
     restore_closed_profiles(&mut wire);
     resolve_native_consumed_bodies(&mut wire);
     states::qualify(&mut wire);
@@ -1511,6 +1512,7 @@ fn extrude(value: &Value) -> Option<Value> {
         "solid",
         "feature_input",
         "inner_wire_taper",
+        "draft_proof",
         "outside",
     ];
     if value
@@ -1597,7 +1599,20 @@ fn extrude(value: &Value) -> Option<Value> {
         } else if value["inner_wire_taper"] == "unstated" {
             draft.as_object_mut()?.remove("holes");
         }
-        operation["value"]["draft"] = draft;
+        if value["draft_proof"] == "stored_result" {
+            // The reader keeps an unsettled angle as an option, with the source's own sign.
+            for (key, side) in [
+                ("f3d:TaperAngle", Some(first)),
+                ("f3d:Side2TaperAngle", second),
+            ] {
+                if let Some(angle) = side.and_then(|side| side["draft"].as_f64()) {
+                    operation["value"]["native_options"][key] =
+                        json!({"kind":"angle","value":lit(json!(angle))});
+                }
+            }
+        } else {
+            operation["value"]["draft"] = draft;
+        }
     }
     Some(operation)
 }

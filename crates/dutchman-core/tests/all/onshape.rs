@@ -74,6 +74,8 @@ fn rest_history_replaces_the_step_members_snapshot_design() {
 
 fn timeline(model: &Model) -> Value {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Tests read the topology rows' lists, which the document shares.
+    dutchman_core::state_parts::unshare(&mut wire);
     wire["model"]["features"]
         .as_array_mut()
         .unwrap()

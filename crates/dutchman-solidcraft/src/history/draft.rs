@@ -118,6 +118,8 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         if state.get("input_of") != feature.get("id") {
             return Err(reason.into());
         }
+        let state = ctx.whole(state);
+        let state: &Value = &state;
         let held = state
             .get("bodies")
             .and_then(Value::as_array)
@@ -191,6 +193,8 @@ fn outward_normal(feature: &Value, value: &Value, face: &str, ctx: &Context) -> 
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return None;
     }
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let rows = state.get("face_geometry")?.as_array()?;
     if rows.len() > FACE_ROWS {
         return None;
@@ -229,6 +233,8 @@ fn check_face_owners(
         .and_then(Value::as_str)
         .and_then(|id| ctx.row("feature_input_topologies", id))
         .ok_or(reason)?;
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let faces = value.get("faces").and_then(Value::as_array).ok_or(reason)?;
     let owners = state
         .get("face_owners")

@@ -103,7 +103,7 @@ pub(super) fn resolve_sketch_features(model: &mut Value, target: crate::SolidCra
 
 /// Points and infinite reference axes cannot bound a profile, even when a sketch has a
 /// resolved frame. Unknown curve kinds still reach the sketch mapper's existing refusal.
-fn profile_curve(entity: &Value) -> bool {
+pub(super) fn profile_curve(entity: &Value) -> bool {
     entity.get("construction").and_then(Value::as_bool) != Some(true)
         && entity
             .pointer("/geometry/kind")
@@ -222,6 +222,9 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                 .collect();
             if let Some(selection) = wanted.and_then(|wanted| nested(ctx, sketch, &wanted, mapped))
             {
+                return Ok((sketch.to_owned(), selection));
+            }
+            if let Some(selection) = overlapped(indices, ctx, sketch, mapped)? {
                 return Ok((sketch.to_owned(), selection));
             }
             // The one loop of a one-loop sketch whose other curves bound no profile: they
@@ -485,6 +488,28 @@ pub(super) fn swept_area(profile: Option<&Value>, ctx: &Context) -> Option<f64> 
     let row = ctx.row("sketches", sketch)?;
     let entities = sketch_entities(ctx, sketch);
     super::crossing::selected_area(row, &entities, &wanted)
+}
+
+/// A selection of whole profiles, each the entities of its outer loop and of its holes in
+/// `mapped`'s sketch: a loop inside another is a hole of it, and the region inside the hole is not taken.
+pub(super) fn whole_faces(
+    profiles: Vec<(Vec<String>, Vec<Vec<String>>)>,
+    mapped: &Mapped,
+) -> Result<Value, String> {
+    let mut whole = Vec::with_capacity(profiles.len());
+    for (outer, holes) in profiles {
+        let mut rings = mapped.boundaries(std::iter::once(outer).chain(holes).collect())?;
+        if rings.is_empty() {
+            return Err("it selects no profile".to_owned());
+        }
+        let outer = rings.remove(0);
+        let holes: Vec<_> = rings
+            .into_iter()
+            .map(|hole| canonical_loop(hole, mapped))
+            .collect();
+        whole.push(json!({"outer": canonical_loop(outer, mapped), "holes": holes}));
+    }
+    sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
 }
 
 /// Selected boundary samples in the source sketch's resolved model-space frame.
@@ -1475,6 +1500,22 @@ fn regions(
             return Ok(json!({"type": "all"}));
         }
     }
+    let whole_outers: Option<Vec<Value>> = regions
+        .iter()
+        .map(|region| {
+            (region.get("kind").and_then(Value::as_str) == Some("loops")
+                && region
+                    .get("holes")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty))
+            .then(|| region.get("outer").cloned())?
+        })
+        .collect();
+    if let Some(indices) = whole_outers {
+        if let Some(selection) = overlapped(&indices, ctx, sketch, mapped)? {
+            return Ok(selection);
+        }
+    }
     let expanded = expand_enclosing_loops(regions, ctx, sketch);
     let regions = expanded.as_deref().unwrap_or(regions);
     let mut whole = Vec::with_capacity(regions.len());
@@ -1576,6 +1617,62 @@ fn regions(
         }
         sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
     }
+}
+
+/// Selected whole loops whose areas partly overlap cover their union. Neither the loops
+/// themselves nor one point for each states it (the shared area is a region of its own), so
+/// every region of every loop is taken once; SolidCraft makes those that share edges one
+/// body. `None` when no two selected straight-sided loops overlap.
+fn overlapped(
+    indices: &[Value],
+    ctx: &Context,
+    sketch: &str,
+    mapped: &Mapped,
+) -> Result<Option<Value>, String> {
+    let entities = sketch_entities(ctx, sketch);
+    let rings: Vec<Option<Vec<P2>>> = indices
+        .iter()
+        .map(|index| {
+            let members = source_members(ctx, sketch, index).ok()?;
+            let straight = members.iter().all(|member| {
+                entities.iter().any(|entity| {
+                    entity.get("id") == member.get("entity")
+                        && entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("line")
+                })
+            });
+            straight.then(|| super::crossing::loop_ring(members, &entities))?
+        })
+        .collect();
+    let overlap = rings.iter().enumerate().any(|(i, a)| {
+        rings
+            .iter()
+            .skip(i + 1)
+            .any(|b| matches!((a, b), (Some(a), Some(b)) if super::crossing::areas_overlap(a, b)))
+    });
+    if !overlap {
+        return Ok(None);
+    }
+    let mut taken = BTreeSet::new();
+    let mut atoms = Vec::new();
+    for (index, ring) in indices.iter().zip(&rings) {
+        let regions = match ring {
+            Some(_) => split_loop(ctx, sketch, index, mapped).ok(),
+            None => source_loop(ctx, sketch, index, mapped)
+                .ok()
+                .filter(|ring| !needs_split(ctx, sketch, index, ring))
+                .map(|ring| vec![ring]),
+        }
+        .ok_or(
+            "its selected profile loops overlap each other, and the area they cover together \
+             cannot be picked yet",
+        )?;
+        for region in regions {
+            if taken.insert(region.iter().cloned().collect::<BTreeSet<String>>()) {
+                atoms.push(region);
+            }
+        }
+    }
+    curves(atoms).map(Some)
 }
 
 /// A selection of whole-loop regions where a hole-less region encloses another loop the
@@ -1912,8 +2009,8 @@ fn region_points_at(
             _ => return None,
         }
     }
-    // These sampled rings contain only lines, circles and arcs. A line moves by at
-    // most the largest defining-point displacement; a circle by its center's.
+    // A line moves by at most the largest defining-point displacement, a circle by its
+    // center's, and a spline by its poles'.
     // An arc's center moves by d and its radius by at most 2d (both its center
     // and endpoint can move). Thus 3d bounds the emitted boundary displacement,
     // including endpoint-reference merges farther apart than the position tolerance.

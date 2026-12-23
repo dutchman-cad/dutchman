@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 /// Bound combinatorial work and only reconsider one ambiguous historical pick.
 pub(crate) fn candidates(model: &Model) -> Vec<(usize, Value)> {
-    let Ok(document) = dutchman_core::ir_wire::to_value(&model.ir) else {
+    let Ok(document) = dutchman_core::ir_wire::model_to_value(&model.ir) else {
         return Vec::new();
     };
     let features = document
@@ -175,7 +175,7 @@ pub(crate) mod tests {
                 "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}],
             "face_owners": [], "body_writers": [], "vertices": []}]);
         // The rows above are the model-history view; the adapter states them in the design layer.
-        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+        *model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         model
     }
 

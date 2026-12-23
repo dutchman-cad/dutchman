@@ -73,7 +73,7 @@ pub(super) fn typed(
             }
             let position = match value.get("position").and_then(Value::as_str) {
                 Some("material_inside") => "inside",
-                Some("material_outside") => "outside",
+                Some("material_outside") => "material_outside",
                 _ => return Err("its flange bend position is not supported yet".into()),
             };
             fields.insert("bend_position".into(), json!(position));
@@ -380,7 +380,7 @@ fn attached_contour(
         prove_picks(&state, selected, &base)?
     } else {
         let (state, selected) = selected_edges(feature, selection, ctx)?;
-        prove_picks(state, selected, &base)?
+        prove_picks(&ctx.whole(state), selected, &base)?
     };
     let first = picks
         .first()
@@ -844,6 +844,190 @@ fn walked_chain<'a>(
         .collect())
 }
 
+/// A fold of the flat base sheet along a sketch line, as SolidCraft's `sheet.fold`.
+///
+/// CADIR states the direction and the stationary side from the face that holds the line, so
+/// that face is proved first: the line must lie on one of the two faces of the base sheet.
+pub(super) fn fold(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Value, String> {
+    const TOL: f64 = 1e-6;
+    if !crate::VersionGate::SheetFold.supported(ctx.target_version) {
+        return Err(
+            "a sheet fold needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable"
+                .to_owned(),
+        );
+    }
+    let mut solids = preceding
+        .iter()
+        .filter(|f| f.get("type").and_then(Value::as_str) != Some("sketch"));
+    let base = solids
+        .next()
+        .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))
+        .ok_or("a fold of a body that is not a base sheet is not supported yet")?;
+    if solids.next().is_some() {
+        return Err(
+            "a fold of a base sheet that earlier features changed is not supported yet".to_owned(),
+        );
+    }
+    let plate = ctx
+        .sketches
+        .values()
+        .find(|sketch| Some(sketch.feature) == base.get("sketch").and_then(Value::as_u64))
+        .ok_or("its base sheet's sketch is not known")?;
+    let rule = base
+        .get("rule")
+        .and_then(Value::as_str)
+        .and_then(|name| ctx.sheet_rules.iter().find(|known| known.name == name))
+        .ok_or("its base sheet's rule is not known")?;
+    let thickness = rule.thickness;
+    if number(definition.get("thickness")).is_some_and(|t| (t - thickness).abs() > TOL) {
+        return Err(
+            "its fold rule thickness differs from the base sheet; this is not supported yet"
+                .to_owned(),
+        );
+    }
+    // SolidCraft's default K-factor is what `rule` writes where the source gives none.
+    if number(definition.get("neutral_factor"))
+        .is_some_and(|k| (k - rule.k_factor.unwrap_or(0.44)).abs() > TOL)
+    {
+        return Err(
+            "its fold rule K-factor differs from the base sheet; this is not supported yet"
+                .to_owned(),
+        );
+    }
+    // The way the base sheet grows from its sketch, which SolidCraft folds toward.
+    let growth = if base.get("flip").and_then(Value::as_bool) == Some(true) {
+        scale(plate.normal, -1.0)
+    } else {
+        plate.normal
+    };
+
+    let sketch = definition
+        .pointer("/line/sketch")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.sketches.get(id))
+        .ok_or("its sketch is not an earlier mapped sketch")?;
+    let curve = definition
+        .pointer("/line/entity")
+        .and_then(Value::as_str)
+        .and_then(|id| sketch.curve(id))
+        .filter(|curve| curve.kind == "line" && curve.pieces.is_empty())
+        .ok_or("its fold line is not one whole line of its sketch")?;
+    let end = |index: Option<usize>| {
+        index
+            .and_then(|index| sketch.points.get(index))
+            .map(|(_, at)| sketch.world(*at))
+            .ok_or("its fold line's ends are not known")
+    };
+    let (a, b) = (end(curve.start)?, end(curve.end)?);
+    let height = |p: V3| dot(difference(p, plate.origin), growth);
+    let (ha, hb) = (height(a), height(b));
+    // The outward normal of the face that holds the line.
+    let outward = if ha.abs() < TOL && hb.abs() < TOL {
+        scale(growth, -1.0)
+    } else if (ha - thickness).abs() < TOL && (hb - thickness).abs() < TOL {
+        growth
+    } else {
+        return Err("its fold line lies on neither face of the base sheet".to_owned());
+    };
+    let line = difference(b, a);
+    if dot(line, line) < TOL * TOL {
+        return Err("its fold line has no length".to_owned());
+    }
+    // An inner face turns toward the side it faces.
+    let toward = match definition.get("line_face").and_then(Value::as_str) {
+        Some("inner") => outward,
+        Some("outer") => scale(outward, -1.0),
+        _ => return Err("the face of the sheet that holds its line is not given".to_owned()),
+    };
+    // CADIR's left is d x m; SolidCraft's is the growth direction x d.
+    let left = cross(line, outward);
+    let fixed = match definition.get("fixed_side").and_then(Value::as_str) {
+        Some("left") => left,
+        Some("right") => scale(left, -1.0),
+        _ => return Err("the side of its line that stays put is not given".to_owned()),
+    };
+    let stays = if dot(fixed, cross(growth, line)) > 0.0 {
+        "left"
+    } else {
+        "right"
+    };
+    let position = match definition.get("zone").and_then(Value::as_str) {
+        Some("moving_side") => "start",
+        Some("centered") => "centerline",
+        Some("fixed_side") => "end",
+        _ => return Err("where its bend lies against the line is not given".to_owned()),
+    };
+    let angle = number(definition.get("angle"))
+        .filter(|v| *v > 0.0 && *v < std::f64::consts::PI)
+        .ok_or("a fold angle outside zero to 180 degrees is not supported yet")?;
+    let stated = number(definition.get("radius")).ok_or("its fold radius is not given")?;
+    let outside = match definition.get("radius_side").and_then(Value::as_str) {
+        Some("inside") => false,
+        Some("outside") => true,
+        _ => return Err("the side its fold radius is measured on is not given".to_owned()),
+    };
+    let radius = if outside { stated - thickness } else { stated };
+    if radius <= 0.0 {
+        return Err("a fold with a sharp inside corner is not supported yet".to_owned());
+    }
+    let (sketch, curve) = (sketch.feature, curve.id.clone());
+    // A parameter states the radius as the source measures it, so only an inside one binds.
+    let radius = (!outside)
+        .then(|| ctx.bound_parameter(feature, radius))
+        .flatten()
+        .unwrap_or_else(|| format!("{radius} mm"));
+    let angle = ctx
+        .bound_parameter(feature, angle)
+        .unwrap_or_else(|| format!("{} deg", angle.to_degrees()));
+    let id = ctx.id();
+    let mut out = json!({
+        "id": id,
+        "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Fold{id}")),
+        "type": "sheet_fold", "suppressed": false,
+        "sketch": sketch, "curve": curve, "a": a, "b": b,
+        "angle": angle, "radius": radius, "position": position, "stays": stays,
+    });
+    if let (true, Some(fields)) = (dot(toward, growth) < 0.0, out.as_object_mut()) {
+        fields.insert("flip".to_owned(), Value::Bool(true));
+    }
+    Ok(out)
+}
+
+/// SolidCraft's name for where a flange stands on its edge. With inside radius r, thickness t and
+/// bend angle a, the bend starts this far outside the edge:
+///
+/// | `bend_position` | At the edge | SolidCraft | Bend start |
+/// |---|---|---|---|
+/// | `inside` | outer faces meet | `inside` | -(r + t) tan(a/2) |
+/// | `material_outside` | inner faces meet | `material_outside` | -r tan(a/2) |
+/// | `at_edge` | bend starts | `outside` | 0 |
+///
+/// A target without `material_outside` has no equal among the other two: a bend with a radius
+/// would need an offset, and what SolidCraft measures its flange offset from is not proven. Only a
+/// sharp bend makes `material_outside` and `at_edge` one place, and those are refused earlier.
+fn solidcraft_position(
+    position: Option<&str>,
+    target: crate::SolidCraftVersion,
+) -> Result<&'static str, String> {
+    match position {
+        Some("inside") => Ok("inside"),
+        Some("at_edge") => Ok("outside"),
+        Some("material_outside") => {
+            if crate::VersionGate::FlangeMaterialOutside.supported(target) {
+                Ok("material_outside")
+            } else {
+                Err("a flange with its material outside the edge needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned())
+            }
+        }
+        _ => Err("this flange bend position is not supported yet".to_owned()),
+    }
+}
+
 /// A flange on a proven perimeter edge of the sole, unchanged rectangular base sheet.
 /// Selection reads only this feature's input state; the final B-rep is never consulted.
 pub(super) fn edge_flange(
@@ -880,11 +1064,6 @@ pub(super) fn edge_flange(
     if definition.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
         return Err("a flange spanning only part of its edge is not supported yet".to_owned());
     }
-    let position = match definition.get("bend_position").and_then(Value::as_str) {
-        Some("inside") => "inside",
-        Some("outside") => "outside",
-        _ => return Err("this flange bend position is not supported yet".to_owned()),
-    };
     let height = number(definition.pointer("/height/value"))
         .filter(|v| *v > 0.0)
         .ok_or("its flange height is not given")?;
@@ -902,6 +1081,10 @@ pub(super) fn edge_flange(
     if radius == 0.0 {
         return Err("its flange has a sharp bend (radius 0); this is not supported yet".to_owned());
     }
+    let position = solidcraft_position(
+        definition.get("bend_position").and_then(Value::as_str),
+        ctx.target_version,
+    )?;
     let base = base_edges(ctx, preceding, false)?;
     if number(definition.get("thickness")).is_some_and(|t| (t - base.thickness).abs() > 1e-6) {
         return Err(
@@ -925,7 +1108,7 @@ pub(super) fn edge_flange(
     if !outer_height.is_finite() {
         return Err("its flange height is not given".to_owned());
     }
-    let picks: Vec<V3> = prove_picks(state, selected, &base)?
+    let picks: Vec<V3> = prove_picks(&ctx.whole(state), selected, &base)?
         .into_iter()
         .map(|pick| pick.point)
         .collect();
@@ -1292,6 +1475,8 @@ fn tip_edges(
     for flange in preceding
         .iter()
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_flange"))
+        // The tip below is over the picked edge only where the wall's outer face is at that edge.
+        .filter(|f| f.get("position").and_then(Value::as_str) == Some("inside"))
     {
         let Some(height) = millimetres(flange.get("height")) else {
             continue;
@@ -1590,7 +1775,7 @@ pub(super) fn attached_plate(
     if (thickness - base.thickness).abs() > TOL {
         return Err("its thickness differs from the base sheet's".to_owned());
     }
-    let picks = prove_picks(state, selected, &base)?;
+    let picks = prove_picks(&ctx.whole(state), selected, &base)?;
     let (pick, others) = picks
         .split_first()
         .ok_or("a plate needs at least one attached edge")?;
@@ -2204,6 +2389,165 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod fold_tests {
+    use std::collections::BTreeMap;
+
+    use super::super::sketch::{Curve, Mapped, Shape};
+    use super::*;
+
+    /// A sketch parallel to XY at `z`, holding one line along +Y at x = 60.
+    fn sketch(feature: u64, z: f64) -> Mapped {
+        let line = Shape::Curve(Curve {
+            pieces: Vec::new(),
+            index: 0,
+            id: "l1".to_owned(),
+            kind: "line",
+            start: Some(0),
+            end: Some(1),
+            center: None,
+        });
+        Mapped {
+            feature,
+            normal: [0.0, 0.0, 1.0],
+            origin: [0.0, 0.0, z],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, 1.0, 0.0],
+            point_displacement: 0.0,
+            points: vec![
+                ("l1.start".to_owned(), [60.0, 0.0]),
+                ("l1.end".to_owned(), [60.0, 60.0]),
+            ],
+            shapes: BTreeMap::from([("e1".to_owned(), line)]),
+        }
+    }
+
+    fn definition(change: Value) -> Value {
+        let mut full = json!({
+            "line": {"sketch": "line", "entity": "e1"},
+            "angle": 1.0, "radius": 3.0, "radius_side": "inside",
+            "zone": "centered", "line_face": "inner", "fixed_side": "left",
+            "thickness": 2.0,
+        });
+        for (key, value) in change.as_object().unwrap() {
+            full[key] = value.clone();
+        }
+        full
+    }
+
+    /// Folds a 2 mm base sheet, grown along +Z unless `flipped`, along a line at `z`.
+    fn folded(
+        z: f64,
+        flipped: bool,
+        change: Value,
+        after: &[Value],
+        target: crate::SolidCraftVersion,
+    ) -> Result<Value, String> {
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        ctx.target_version = target;
+        ctx.sketches.insert("base".to_owned(), sketch(1, 0.0));
+        ctx.sketches.insert("line".to_owned(), sketch(2, z));
+        let rule = ctx.sheet_rule(2.0);
+        let mut base = json!({"type": "sheet_base", "sketch": 1, "rule": rule});
+        if flipped {
+            base["flip"] = json!(true);
+        }
+        let mut preceding = vec![json!({"type": "sketch"}), base, json!({"type": "sketch"})];
+        preceding.extend_from_slice(after);
+        fold(
+            &json!({"name": "Fold"}),
+            &definition(change),
+            &mut ctx,
+            &preceding,
+        )
+    }
+
+    fn mapped(z: f64, flipped: bool, change: Value) -> Result<Value, String> {
+        folded(z, flipped, change, &[], crate::SolidCraftVersion::V0_60_0)
+    }
+
+    #[test]
+    fn a_fold_takes_its_direction_and_side_from_the_face_holding_the_line() {
+        // (line height, base flipped, line face, fixed side, flip, stays)
+        for (z, flipped, face, side, flip, stays) in [
+            (0.0, false, "inner", "left", true, "left"),
+            (0.0, false, "outer", "right", false, "right"),
+            (2.0, false, "inner", "left", false, "right"),
+            (2.0, false, "outer", "right", true, "left"),
+            (0.0, true, "inner", "left", true, "left"),
+            (-2.0, true, "inner", "left", false, "right"),
+        ] {
+            let row = mapped(z, flipped, json!({"line_face": face, "fixed_side": side})).unwrap();
+            assert_eq!(row.get("flip").is_some(), flip, "{z} {flipped} {face}");
+            assert_eq!(row["stays"], stays, "{z} {flipped} {side}");
+        }
+        let row = mapped(0.0, false, json!({})).unwrap();
+        assert_eq!(row["type"], "sheet_fold");
+        assert_eq!(row["sketch"], 2);
+        assert_eq!(row["curve"], "l1");
+        assert_eq!(row["a"], json!([60.0, 0.0, 0.0]));
+        assert_eq!(row["b"], json!([60.0, 60.0, 0.0]));
+        assert_eq!(row["angle"], format!("{} deg", 1.0_f64.to_degrees()));
+        assert_eq!(row["radius"], "3 mm");
+    }
+
+    #[test]
+    fn a_fold_keeps_where_its_bend_lies_and_its_inside_radius() {
+        for (zone, position) in [
+            ("moving_side", "start"),
+            ("centered", "centerline"),
+            ("fixed_side", "end"),
+        ] {
+            let row = mapped(0.0, false, json!({"zone": zone})).unwrap();
+            assert_eq!(row["position"], position);
+        }
+        let outside = mapped(0.0, false, json!({"radius": 5.0, "radius_side": "outside"}));
+        assert_eq!(outside.unwrap()["radius"], "3 mm");
+    }
+
+    #[test]
+    fn a_fold_that_is_not_proved_is_refused_by_name() {
+        for (z, change, reason) in [
+            (1.0, json!({}), "neither face of the base sheet"),
+            (0.0, json!({"thickness": 3.0}), "rule thickness differs"),
+            (0.0, json!({"neutral_factor": 0.3}), "K-factor differs"),
+            (
+                0.0,
+                json!({"line": {"sketch": "line", "entity": "e2"}}),
+                "not one whole line",
+            ),
+            (0.0, json!({"angle": 4.0}), "outside zero to 180"),
+            (
+                0.0,
+                json!({"radius": 2.0, "radius_side": "outside"}),
+                "sharp inside corner",
+            ),
+            (
+                0.0,
+                json!({"radius_side": null}),
+                "measured on is not given",
+            ),
+            (0.0, json!({"line_face": null}), "holds its line"),
+            (0.0, json!({"fixed_side": null}), "stays put"),
+            (0.0, json!({"zone": null}), "against the line"),
+        ] {
+            let error = mapped(z, false, change.clone()).unwrap_err();
+            assert!(error.contains(reason), "{change}: {error}");
+        }
+        let target = crate::SolidCraftVersion::V0_60_0;
+        let changed = [json!({"type": "sheet_fold"})];
+        assert!(folded(0.0, false, json!({}), &changed, target)
+            .unwrap_err()
+            .contains("earlier features changed"));
+        let older = crate::SolidCraftVersion::V0_54_0;
+        assert!(folded(0.0, false, json!({}), &[], older)
+            .unwrap_err()
+            .contains("0.60.0 or newer"));
+    }
+}
+
+#[cfg(test)]
 mod typed_tests {
     use super::*;
 
@@ -2233,6 +2577,51 @@ mod typed_tests {
                 .unwrap_err()
                 .contains("relief")
         );
+    }
+
+    #[test]
+    fn each_flange_position_has_its_own_solidcraft_name() {
+        let new = crate::SolidCraftVersion::V0_60_0;
+        let old = crate::SolidCraftVersion::V0_58_3;
+        for (position, name) in [
+            ("inside", "inside"),
+            ("material_outside", "material_outside"),
+            ("at_edge", "outside"),
+        ] {
+            assert_eq!(solidcraft_position(Some(position), new), Ok(name));
+        }
+        assert_eq!(solidcraft_position(Some("inside"), old), Ok("inside"));
+        assert_eq!(solidcraft_position(Some("at_edge"), old), Ok("outside"));
+        assert!(solidcraft_position(Some("material_outside"), old)
+            .unwrap_err()
+            .contains("needs SolidCraft 0.60.0 or newer"));
+        // SolidCraft's own word for a bend that starts at the edge is no source position.
+        for position in [Some("outside"), Some("tangent_to_side"), None] {
+            assert!(solidcraft_position(position, new)
+                .unwrap_err()
+                .contains("bend position"));
+        }
+    }
+
+    #[test]
+    fn only_a_wall_inside_its_edge_gives_a_tip_over_that_edge() {
+        let edges = [
+            ([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+            ([0.0, 0.0, 1.0], [10.0, 0.0, 1.0]),
+        ];
+        for (position, count) in [("inside", 1), ("material_outside", 0), ("outside", 0)] {
+            let flange = json!({"type": "sheet_flange", "height": "30 mm",
+                "edges": [[5.0, 0.0, 1.0]], "position": position});
+            let tips = tip_edges(
+                &[flange],
+                &edges,
+                &[[0.0, -1.0, 0.0]],
+                1,
+                [0.0, 0.0, 1.0],
+                1.0,
+            );
+            assert_eq!(tips.len(), count, "{position}");
+        }
     }
 
     #[test]

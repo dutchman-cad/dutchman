@@ -36,7 +36,7 @@ fn source() -> Model {
     ir.design.evaluations.push(cached);
     Model {
         preview: None,
-        ir,
+        ir: ir.into(),
         fidelity: None,
         name: "Source".to_owned(),
         source_file: None,

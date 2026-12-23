@@ -39,7 +39,7 @@ impl SolidCraftEvaluator for Host {
 
 fn cube(name: &str) -> Model {
     Model {
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: name.to_owned(),
         source_file: None,

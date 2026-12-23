@@ -2373,9 +2373,19 @@ fn inspect(
                 FeatureStatus::Frozen => "frozen",
             };
             let name = feature.name.as_deref().unwrap_or("(unnamed)");
+            // A feature with a pick that was not read still says what it was.
+            let kind = feature
+                .stated
+                .as_ref()
+                .map_or(feature.kind.as_str(), |stated| stated.kind.as_str());
             match &feature.reason {
-                Some(reason) => println!("  {status:<10} {} \"{name}\": {reason}", feature.kind),
-                None => println!("  {status:<10} {} \"{name}\"", feature.kind),
+                Some(reason) => println!("  {status:<10} {kind} \"{name}\": {reason}"),
+                None => println!("  {status:<10} {kind} \"{name}\""),
+            }
+            if let Some(stated) = feature.stated.as_ref().filter(|_| verbose) {
+                for (place, value) in &stated.values {
+                    println!("             {place}: {value}");
+                }
             }
         }
     }

@@ -7,6 +7,7 @@ use crate::SolidCraftEvaluator;
 
 pub(crate) mod checkpoints;
 mod evidence;
+pub(crate) mod finished;
 mod regions;
 pub(crate) mod states;
 #[cfg(not(target_family = "wasm"))]
@@ -808,6 +809,9 @@ pub enum VersionGate {
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
     MeasuredSplit,
+    /// A fold of a flat sheet along a line (`sheet_fold`). SolidCraft has it in the oldest
+    /// supported release; older targets keep the original geometry.
+    SheetFold,
     /// A hole to both sides of its sketch plane, written as two holes with the sketch-point side
     /// control. New work, so it starts at the oldest release of the support window.
     HoleBothSides,
@@ -823,6 +827,11 @@ pub enum VersionGate {
     /// had them since 0.52.0; the gate starts at the default target, which is inside the support
     /// window.
     SlantedPlaneExtent,
+    /// Edge flanges whose inner faces meet at the picked edge (`position: material_outside`).
+    /// SolidCraft has the value since design format 37, which is before 0.28 (format 45); the gate
+    /// starts at the default target, which is inside the support window. Older targets keep the
+    /// original geometry.
+    FlangeMaterialOutside,
 }
 
 impl VersionGate {
@@ -863,10 +872,12 @@ impl VersionGate {
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin
             | Self::MeasuredSplit
+            | Self::SheetFold
             | Self::HoleBothSides
             | Self::MirroredPartCopy
             | Self::ThinLoft
-            | Self::SlantedPlaneExtent => SolidCraftVersion::V0_60_0,
+            | Self::SlantedPlaneExtent
+            | Self::FlangeMaterialOutside => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -2706,8 +2717,9 @@ pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Pla
     }
 }
 
-/// Whether every stored body states a volume and a face count, and the replay holds exactly
-/// those bodies with the same measures. A step read as changing no shape needs this much.
+/// Whether every stored and every replayed body states a volume and a face count, and the
+/// replay holds exactly the stored bodies with the same measures. A step read as changing no
+/// shape needs this much.
 pub(crate) fn whole_shape_matches(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
@@ -2715,6 +2727,9 @@ pub(crate) fn whole_shape_matches(
     stored.zip(replayed).is_some_and(|(stored, replayed)| {
         stored.len() == replayed.len()
             && stored
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+            && replayed
                 .iter()
                 .all(|body| body.volume.is_some() && body.faces.is_some())
     }) && bodies_match(stored, replayed)

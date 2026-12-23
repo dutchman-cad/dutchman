@@ -96,8 +96,10 @@ fn visit(
     }
     match value {
         Value::Object(fields) => {
+            let cut = split_targets(fields);
             for (key, child) in fields.iter_mut() {
                 let operand = match key.as_str() {
+                    "targets" if cut.is_some() => cut,
                     "faces" | "face" | "start_face" | "end_face" => Some("face"),
                     "edges" | "edge" => Some("edge"),
                     "bodies" | "body" => Some("body"),
@@ -123,6 +125,22 @@ fn visit(
             }
         }
         _ => {}
+    }
+}
+
+/// What the `targets` of a split that keeps every piece are: the form of its pieces says it, so a
+/// face witness on a body target proves the body that owns the face, not the face.
+fn split_targets(fields: &serde_json::Map<String, Value>) -> Option<&'static str> {
+    if fields.get("kind").and_then(Value::as_str) != Some("by_tools") {
+        return None;
+    }
+    let kept = fields
+        .get("kept")
+        .filter(|kept| kind(kept) == Some("all"))?;
+    match text(payload(kept), "form") {
+        Some("bodies") => Some("body"),
+        Some("faces") => Some("face"),
+        _ => None,
     }
 }
 
@@ -278,7 +296,12 @@ fn witness_agrees(
     })
 }
 
-fn member_row<'a>(state: &'a Value, arena: &str, key: &str, id: &Value) -> Option<&'a Value> {
+pub(super) fn member_row<'a>(
+    state: &'a Value,
+    arena: &str,
+    key: &str,
+    id: &Value,
+) -> Option<&'a Value> {
     let mut rows = state
         .get(arena)?
         .as_array()
@@ -368,7 +391,7 @@ fn placed_on(witness: &Value, surface: &Value) -> Option<bool> {
     (off <= 1e-7 && dot(direction, axis).abs() >= 1.0 - 1e-9).then_some(true)
 }
 
-fn plane(surface: &Value) -> Option<([f64; 3], [f64; 3])> {
+pub(super) fn plane(surface: &Value) -> Option<([f64; 3], [f64; 3])> {
     let fields = surface.get("value").unwrap_or(surface);
     Some((vector(fields, "origin")?, unit(vector(fields, "normal")?)?))
 }
@@ -855,6 +878,26 @@ mod comparison_tests {
     }
     fn mark(normalized: &Value) -> Option<&Value> {
         normalized.pointer("/value/positions/value/points/picks/value/0/resolution")
+    }
+
+    #[test]
+    fn a_split_target_is_proven_as_the_kind_its_pieces_have() {
+        let surface = plane_at(at(0.0, 0.0, 4.0), at(0.0, 0.0, 1.0));
+        let state = json!({"input_of":"split","bodies":["body"],"faces":["face"],
+            "face_geometry":[{"face":"face","surface":surface}],
+            "face_owners":[{"face":"face","body":"body"}]});
+        for (form, kind) in [("bodies", "body"), ("faces", "face")] {
+            let operation = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+                "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                    "target":{"kind":"native","value":{}},"witness":{"surface":surface}}]}},
+                "kept":{"kind":"all","value":{"form":form}}}}});
+            let normalized = normalize(&operation, "split", std::slice::from_ref(&state));
+            assert_eq!(
+                normalized.pointer("/value/mode/targets/picks/value/0/resolved"),
+                Some(&json!([{"kind":kind,"value":kind}])),
+                "{form}"
+            );
+        }
     }
 
     #[test]
