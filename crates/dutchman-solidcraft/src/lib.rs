@@ -1252,10 +1252,17 @@ impl SolidCraftWriter {
         let mut compared = Compared::default();
         let check =
             self.partial_prefix(model, mapping, step, why, report, progress, &mut compared)?;
+        if let Some(row) = compared
+            .differs
+            .and_then(|row| mapping.features.get_mut(row))
+        {
+            row.stored_body = Some(dutchman_core::StoredBodyCheck::Differs);
+        }
         let Check::Partial(message) = check else {
             return Ok(check);
         };
         let unchecked = history::mark_unchecked(mapping, &compared.confirmed);
+        history::mark_compared(mapping, &compared.equal);
         let message = compared.unsure.iter().fold(message, |message, why| {
             format!(
                 "{message}; {why}, but the state the source stores there can lack its last changes"
@@ -1319,6 +1326,7 @@ impl SolidCraftWriter {
                     .map(|history| self.state_walk(model, history, step))
                     .unwrap_or_default();
                 let stop = walk.stop.clone();
+                compared.differs = walk.differs;
                 walked = Some(walk);
                 if let Some((source, reason)) = stop {
                     report.push_coded(
@@ -1426,6 +1434,7 @@ impl SolidCraftWriter {
                     if walked.is_none() {
                         let walk = self.state_walk(model, history, step);
                         let stop = walk.stop.clone();
+                        compared.differs = walk.differs;
                         walked = Some(walk);
                         if let Some((source, reason)) = stop {
                             report.push_coded(
@@ -1460,7 +1469,7 @@ impl SolidCraftWriter {
                             "no replayable prefix remains: {why}"
                         )));
                     }
-                    // A Fusion design states the bodies step by step, so each step stands on
+                    // Such a design states the bodies step by step, so each step stands on
                     // its own: a later one that agrees says nothing about a region before it.
                     let rows = walked.as_ref().map(|walk| walk.confirmed.clone());
                     if !confirmed && unconfirmed_stop(mapping, &rows.unwrap_or_default()) {
@@ -1631,6 +1640,7 @@ impl SolidCraftWriter {
             ));
         }
         walk.stop = Some((*row, reason));
+        walk.differs = steps.get(cut.differs).map(|(_, row)| *row);
         walk
     }
 
@@ -2305,6 +2315,10 @@ pub(crate) struct Measuring<'a, 'p> {
 
 impl history::infer::Host for Measuring<'_, '_> {
     fn stored(&mut self, feature: &str) -> Option<Vec<verify::StoredBody>> {
+        // SolidWorks' states only check the steps a history keeps: they choose none of them.
+        if !self.stored.fusion() {
+            return None;
+        }
         history::stored_states::exact(&self.stored.after(self.model, feature)?)
     }
 
@@ -2461,6 +2475,8 @@ const STATE_LAUNCHES: usize = 16;
 struct StateWalk {
     /// The source row to stop before, and why, when a step differs.
     stop: Option<(usize, String)>,
+    /// The source row of the step that differs. The history can have to stop before it.
+    differs: Option<usize>,
     /// The source rows after which every stored body agreed in place and in shape. A step that
     /// was merely compared without conflict confirms nothing.
     confirmed: history::Confirmed,
@@ -2474,6 +2490,10 @@ struct StateWalk {
 struct Compared {
     /// The kept source rows whose bodies match the source's.
     confirmed: history::Confirmed,
+    /// Of those, the rows whose own step was compared with the bodies stored right after it.
+    equal: history::Confirmed,
+    /// The source row whose step differs from the bodies stored after it.
+    differs: Option<usize>,
     /// The differences found at kept steps whose stored state may be short.
     unsure: Vec<String>,
 }
@@ -2494,14 +2514,21 @@ impl Compared {
             .flat_map(|walk| &walk.unsure)
             .filter(|(row, _)| kept.contains(row))
             .collect();
-        let confirmed = kept
+        let confirmed: history::Confirmed = kept
             .iter()
             .filter(|row| end || walk.is_some_and(|walk| walk.confirmed.contains(row)))
             .filter(|row| unsure.iter().all(|(differs, _)| differs != *row))
             .copied()
             .collect();
+        let equal = confirmed
+            .iter()
+            .filter(|row| walk.is_some_and(|walk| walk.confirmed.contains(row)))
+            .copied()
+            .collect();
         Self {
             confirmed,
+            equal,
+            differs: walk.and_then(|walk| walk.differs),
             unsure: unsure.into_iter().map(|(_, why)| why.clone()).collect(),
         }
     }

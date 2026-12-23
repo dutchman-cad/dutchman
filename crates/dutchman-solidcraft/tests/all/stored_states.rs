@@ -1,4 +1,4 @@
-//! Whole conversions of a synthetic Fusion design that stops part way, against the bodies it
+//! Whole conversions of a synthetic Fusion or SolidWorks design that stops part way, against the bodies it
 //! stores after each step. The design is built in code over cadmpeg's 10 mm example cube.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dutchman_core::{FeatureStatus, Format, Model, Report, Writer};
+use dutchman_core::{FeatureStatus, Format, Model, Report, StoredBodyCheck, Writer};
 use dutchman_solidcraft::{SolidCraftEvaluator, SolidCraftWriter, Verification};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -275,4 +275,117 @@ fn solidcraft_finds_a_step_whose_body_is_displaced() {
     assert_displaced_step_stops(|_| {
         SolidCraftWriter::new().verification(Verification::With(cli.clone().into()))
     });
+}
+
+/// [`design`] as a part read from a SolidWorks file.
+fn solidworks(stored: f64, states: &[usize]) -> Model {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/solidworks_cube.sldprt");
+    let read = dutchman_core::read(Format::SolidWorksPart, &path, &mut Report::default()).unwrap();
+    let mut model = design(stored, states);
+    model.ir.source = read.ir.source;
+    model
+}
+
+/// The report of a conversion of `model`, whose file ends with a cube at `stored`.
+fn report_of(model: &Model, stored: f64) -> Report {
+    let mut report = Report::default();
+    SolidCraftWriter::new()
+        .evaluator(Arc::new(Cubes { stored }))
+        .write(model, &mut Vec::new(), &mut report)
+        .unwrap();
+    report
+}
+
+/// Each step's status, and what its row says about the stored bodies.
+fn rows(report: &Report) -> Vec<(FeatureStatus, Option<StoredBodyCheck>)> {
+    let features = &report.outcome().unwrap().features;
+    ["First", "Second", "Unmapped"]
+        .map(|name| {
+            let mut features = features.iter();
+            let row = features
+                .find(|feature| feature.name.as_deref() == Some(name))
+                .unwrap();
+            (row.status, row.stored_body)
+        })
+        .into()
+}
+
+#[test]
+fn each_solidworks_step_says_whether_it_equals_its_stored_bodies() {
+    let _integration_test = crate::parallel_test();
+    use FeatureStatus::{Blocked, Mapped};
+    use StoredBodyCheck::{Equal, NotCompared};
+    for (states, first, second) in [
+        (&[1, 2][..], Equal, Equal),
+        // A step without a stored state stops nothing, and is told from one that was compared.
+        (&[1], Equal, NotCompared),
+        (&[2], NotCompared, Equal),
+        (&[], NotCompared, NotCompared),
+    ] {
+        let report = report_of(&solidworks(50.0, states), 50.0);
+        assert_eq!(
+            rows(&report),
+            [
+                (Mapped, Some(first)),
+                (Mapped, Some(second)),
+                (Blocked, None)
+            ],
+            "states after {states:?}"
+        );
+    }
+}
+
+#[test]
+fn a_solidworks_step_that_differs_from_its_stored_body_is_not_kept() {
+    let _integration_test = crate::parallel_test();
+    use FeatureStatus::{Blocked, Mapped};
+    let report = report_of(&solidworks(100.0, &[1, 2]), 100.0);
+    assert_eq!(
+        rows(&report),
+        [
+            (Mapped, Some(StoredBodyCheck::Equal)),
+            (Blocked, Some(StoredBodyCheck::Differs)),
+            (Blocked, None)
+        ]
+    );
+    let features = &report.outcome().unwrap().features;
+    let why = features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Second"))
+        .and_then(|feature| feature.reason.clone())
+        .unwrap();
+    // Both values, so that the step can be looked up in either program.
+    for part in [
+        "Second: body differs from the source after this feature",
+        "it runs from (50.000, 0.000, 0.000) to (60.000, 10.000, 10.000) mm",
+        "the source's from (100.000, 0.000, 0.000) to (110.000, 10.000, 10.000) mm",
+    ] {
+        assert!(why.contains(part), "{why}");
+    }
+}
+
+#[test]
+fn a_solidworks_state_that_cannot_be_measured_is_not_compared() {
+    let _integration_test = crate::parallel_test();
+    // cadmpeg gave up a part of the second state, so what is left of it proves nothing.
+    let mut report = Report::default();
+    report.push_coded(
+        dutchman_core::Severity::Degraded,
+        "sldprt/geometry.synthetic-loss",
+        "sldprt/geometry.synthetic-loss",
+        "Evaluation test:design:evaluation#2 (PMARK 7): a face could not be read.",
+    );
+    SolidCraftWriter::new()
+        .evaluator(Arc::new(Cubes { stored: 50.0 }))
+        .write(&solidworks(50.0, &[1, 2]), &mut Vec::new(), &mut report)
+        .unwrap();
+    assert_eq!(
+        rows(&report),
+        [
+            (FeatureStatus::Mapped, Some(StoredBodyCheck::Equal)),
+            (FeatureStatus::Mapped, Some(StoredBodyCheck::NotCompared)),
+            (FeatureStatus::Blocked, None)
+        ]
+    );
 }

@@ -152,7 +152,8 @@ stored body needs a replayed body whose box center is within the larger of 0.5 m
 replayed box diagonal when the stored box is the solid's own, or 1 mm and 2% when it is a box
 over sampled points. More replayed bodies than the source lists is not a difference.
 
-**States a Fusion design stores after its steps** (a partial history against each of them):
+**States a Fusion or SolidWorks design stores after its steps** (a partial history against each
+of them):
 
 | Measure | Allowed difference |
 |---|---|
@@ -178,6 +179,14 @@ bodies the finished design still has are compared. A Base Feature's step is comp
 holds every body it brought in. A body the history holds from the start as the design ends with
 it is compared from its last change on. In a very large design, the later steps are measured first,
 and some may be left out.
+
+A SolidWorks part stores the whole model after most of its features. Such a state isn't used where
+cadmpeg reports any loss in its geometry, where it had to guess which records name the states, or
+where the file says that the part needs a rebuild. The states only check the steps that a partial
+history keeps. They are not used to choose a profile region.
+
+The JSON report says on each step what was found (`stored_body`): `equal`, `not_compared`, or
+`differs`.
 
 A component's bodies are measured in the component itself, so moving, joining, or copying
 components later in the timeline doesn't matter. A body that may have been moved into the

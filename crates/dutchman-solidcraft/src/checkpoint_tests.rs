@@ -943,6 +943,7 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
     };
     let walk = StateWalk {
         stop: None,
+        differs: None,
         confirmed: [10, 13].into(),
         unsure: vec![(12, "Mirror".to_owned()), (13, "Cut off".to_owned())],
     };
