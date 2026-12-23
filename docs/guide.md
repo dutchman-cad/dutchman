@@ -1228,6 +1228,10 @@ count as one body. Circular boundaries use points clear of
 both outer trims and holes. An offset-face body blocker means ownership is not proven;
 selecting among several input bodies is not supported yet. The original geometry is kept.
 Older targets keep the previous point-only representation.
+An offset face on an imported body that no step has changed is kept only when each of its
+points lies on a flat face of that body; a face whose edges cannot be read is judged by its
+plane alone. Otherwise the body is not stored as the step took it, the history stops at the
+step, and the original geometry is kept.
 
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and one earlier named body. A shell input-face

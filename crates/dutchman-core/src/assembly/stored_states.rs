@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use cadmpeg_ir::design::evaluation::{Evaluation, StateBase, StateContent, StateDelta};
+use cadmpeg_ir::design::evaluation::{
+    Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
+};
 use cadmpeg_ir::design::ids::ContainerId;
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position, RecordRef};
 use cadmpeg_ir::design::scope::DesignScope;
@@ -60,6 +62,52 @@ enum Read<'a> {
 struct Extent {
     records: Vec<usize>,
     names: BTreeMap<EntityRef, cadmpeg_ir::design::names::NameEntry>,
+}
+
+/// The bodies of the current geometry that are the state right after `feature`, when a scope
+/// states that its current state stands there. A source stores no other state after the last
+/// step of a timeline.
+fn current_bodies<'a>(design: &'a Design, feature: &str) -> Option<BTreeSet<&'a str>> {
+    design
+        .scopes
+        .iter()
+        .flat_map(|scope| &scope.current)
+        .find(|current| {
+            current.status == EvaluationStatus::Current
+                && matches!(&current.at, Position::After(Member::Feature(id)) if id.as_str() == feature)
+        })
+        .map(|current| current.bodies.iter().map(|id| id.as_str()).collect())
+}
+
+/// The bodies a cut or an intersection works on, when it names every one of them and each is in
+/// `finals`. Such a step changes no other body. `None` when the source leaves any of them open.
+fn named_targets(
+    feature: &cadmpeg_ir::design::feature::Feature,
+    finals: &BTreeSet<&str>,
+) -> Option<BTreeSet<String>> {
+    let row = serde_json::to_value(feature).ok()?;
+    let boolean = row.pointer("/definition/operation/value/output/boolean")?;
+    let text = |at: &str| boolean.pointer(at).and_then(serde_json::Value::as_str);
+    if text("/kind") != Some("apply")
+        || !matches!(text("/op/kind"), Some("cut" | "intersect"))
+        || text("/targets/kind") != Some("selected")
+        || text("/targets/picks/kind") != Some("named")
+    {
+        return None;
+    }
+    let picks = boolean.pointer("/targets/picks/value")?.as_array()?;
+    let named = picks
+        .iter()
+        .map(|pick| {
+            let [body] = pick.get("resolved")?.as_array()?.as_slice() else {
+                return None;
+            };
+            let id = body.get("value")?.as_str()?;
+            (body.get("kind")?.as_str() == Some("body") && finals.contains(id))
+                .then(|| id.to_owned())
+        })
+        .collect::<Option<BTreeSet<String>>>()?;
+    (!named.is_empty()).then_some(named)
 }
 
 /// The record that owns `row`, for the arenas whose records have one owner.
@@ -406,6 +454,20 @@ impl Index {
                 }
             }
         }
+        for feature in &ir.design.features {
+            let Some(changed) = self.feature_bodies.get_mut(feature.id.as_str()) else {
+                continue;
+            };
+            // A state difference also holds bodies that only stood between two steps.
+            if changed.iter().all(|body| finals.contains(body.as_str())) {
+                continue;
+            }
+            if named_targets(feature, &finals)
+                .is_some_and(|targets| targets.iter().all(|body| changed.contains(body)))
+            {
+                changed.retain(|body| finals.contains(body.as_str()));
+            }
+        }
         let mut features: Vec<_> = ir.design.features.iter().collect();
         features.sort_by_cached_key(|feature| stored.step_visit(feature.id.as_str()));
         for feature in &features {
@@ -483,14 +545,21 @@ impl Index {
             if changed.iter().any(home) {
                 continue;
             }
-            let Some(records) = stored.records_after(id) else {
+            let after = stored.records_after(id);
+            let current = current_bodies(&ir.design, id);
+            let Some(records) = after.as_deref().or(current.as_ref().map(|_| &ir.geometry)) else {
                 continue;
             };
             let mut held = records.bodies.iter().filter(|body| {
-                self.ids
-                    .get(body.id.as_str())
-                    .and_then(|number| descendants.get(number))
-                    .is_some_and(|targets| targets == changed)
+                (after.is_some()
+                    || current
+                        .as_ref()
+                        .is_some_and(|current| current.contains(body.id.as_str())))
+                    && self
+                        .ids
+                        .get(body.id.as_str())
+                        .and_then(|number| descendants.get(number))
+                        .is_some_and(|targets| targets == changed)
             });
             let (Some(body), None) = (held.next(), held.next()) else {
                 continue;

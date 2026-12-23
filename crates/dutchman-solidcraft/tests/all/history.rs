@@ -12922,13 +12922,21 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
 /// `based_cube_changed_later` with a stored state right after the base feature: the cube as the
 /// design ends, or with one point elsewhere.
 fn based_cube_with_a_state_after(as_final: bool) -> Model {
+    based_cube_with_records_after(|records| {
+        if !as_final {
+            records["points"][0]["position"] = records["points"][1]["position"].clone();
+        }
+    })
+}
+
+/// `based_cube_changed_later` with a stored state right after the base feature: the cube as the
+/// design ends, changed by `change`.
+fn based_cube_with_records_after(change: impl FnOnce(&mut Value)) -> Model {
     let model = based_cube_changed_later(false);
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     let scope = wire["design"]["scopes"][0]["definition"].clone();
     let mut records = wire["geometry"].clone();
-    if !as_final {
-        records["points"][0]["position"] = records["points"][1]["position"].clone();
-    }
+    change(&mut records);
     let body = records["bodies"][0]["id"].as_str().unwrap().to_owned();
     let mut delta =
         serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
@@ -12981,6 +12989,91 @@ fn a_base_feature_imports_a_body_that_stands_as_final_after_it() {
             );
         }
     }
+}
+
+/// Adds `by` to the x of every position in `value`.
+fn shift_positions(value: &mut Value, by: f64) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                if matches!(key.as_str(), "position" | "origin" | "center") {
+                    if let Some(x) = field.get("x").and_then(Value::as_f64) {
+                        field["x"] = json!(x + by);
+                        continue;
+                    }
+                }
+                shift_positions(field, by);
+            }
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(|row| shift_positions(row, by)),
+        _ => {}
+    }
+}
+
+/// A later step that moves faces keeps their identities, so the state after the base feature
+/// holds the same faces elsewhere. That state is imported, not the finished body.
+#[test]
+fn a_base_feature_imports_its_body_from_before_its_faces_were_moved() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = based_cube_with_records_after(|records| {
+        for arena in ["points", "curves", "surfaces"] {
+            shift_positions(&mut records[arena], 250.0);
+        }
+    });
+    let (document, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(
+        base.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{}",
+        history_line(&report)
+    );
+    assert!(!base.final_body && !base.reapplied);
+    assert_eq!(document["features"][0]["type"], "import");
+}
+
+/// Without a state after the base feature, a later step that moves a face and lists no output
+/// would move it a second time on the finished body.
+#[test]
+fn a_base_feature_is_refused_before_a_face_move_that_lists_no_output() {
+    let _integration_test = crate::parallel_test();
+    let (_, mut wire) = based_cube_changed_later_fixture(false);
+    let step = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:feature#9")
+        .unwrap();
+    step["definition"] = json!({"kind": "operation", "value": {"kind": "move_face", "value": {
+        "faces": cube_faces(&["top"]), "motion": {"kind": "offset", "distance": 2.0}}}});
+    step["outputs"] = json!([]);
+    let mut model = based_cube();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert!(
+        base.reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("stored only as the design ends")),
+        "{}",
+        history_line(&report)
+    );
 }
 
 fn base_reader_extrude() -> Value {
@@ -43536,6 +43629,164 @@ fn a_base_of_several_bodies_with_no_stored_state_imports_the_final_bodies() {
     );
 }
 
+/// A base feature of two bodies as the design ends: a 10 mm cube with a 5 mm cavity in its
+/// middle, and a 20 mm cube without its top, which is a sheet. `cavity_first` stores the shell
+/// of the cavity before the one around it.
+fn hollow_solid_beside_a_sheet(cavity_first: bool) -> Model {
+    let (mut model, mut wire) = several_stored_base_bodies(2);
+    wire["model"]["history_bodies"] = json!([]);
+    let geometry = &mut wire["geometry"];
+
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+    let text = serde_json::to_string(&cube.geometry).unwrap();
+    let mut cavity: Value =
+        serde_json::from_str(&text.replace("synthetic:cube:", "synthetic:cavity:")).unwrap();
+    resize(&mut cavity, 0.5, 2.5);
+    let turn = |sense: &mut Value| {
+        *sense = json!(if *sense == "forward" {
+            "reversed"
+        } else {
+            "forward"
+        });
+    };
+    for (arena, at) in [
+        ("points", "/position"),
+        ("curves", "/geometry/value/origin"),
+        ("surfaces", "/geometry/value/origin"),
+    ] {
+        for row in cavity[arena].as_array_mut().unwrap() {
+            // `resize` moves along X only.
+            let point = row.pointer_mut(at).unwrap();
+            for axis in ["y", "z"] {
+                point[axis] = json!(point[axis].as_f64().unwrap() + 2.5);
+            }
+        }
+    }
+    // The faces of a cavity look into it, away from the material.
+    for arena in ["faces", "coedges"] {
+        for row in cavity[arena].as_array_mut().unwrap() {
+            turn(&mut row["sense"]);
+        }
+    }
+    for row in cavity["loops"].as_array_mut().unwrap() {
+        row["boundary"]["coedges"].as_array_mut().unwrap().reverse();
+    }
+    cavity["shells"][0]["region"] = geometry["regions"][0]["id"].clone();
+    let shell = cavity["shells"][0]["id"].clone();
+    let shells = geometry["regions"][0]["shells"].as_array_mut().unwrap();
+    shells.insert(if cavity_first { 0 } else { 1 }, shell);
+    for (arena, rows) in cavity.as_object().unwrap() {
+        let rows = rows.as_array().unwrap();
+        if arena != "bodies" && arena != "regions" && !rows.is_empty() {
+            geometry[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.iter().cloned());
+        }
+    }
+
+    geometry["bodies"][1]["kind"] = json!("sheet");
+    let top = |row: &Value, key: &str| {
+        let id = row[key].as_str().unwrap();
+        id.starts_with("synthetic:output1:") && id.contains("top")
+    };
+    let mut gone = Vec::new();
+    for (arena, key) in [("faces", "id"), ("loops", "id"), ("coedges", "owner_loop")] {
+        geometry[arena].as_array_mut().unwrap().retain(|row| {
+            let top = top(row, key);
+            if top {
+                gone.push(row["id"].clone());
+            }
+            !top
+        });
+    }
+    assert_eq!(gone.len(), 6);
+    for row in geometry["coedges"].as_array_mut().unwrap() {
+        if gone.contains(&row["radial_next"]) {
+            row["radial_next"] = row["id"].clone();
+        }
+    }
+    // Each arena is held in id order.
+    for rows in geometry.as_object_mut().unwrap().values_mut() {
+        if let Some(rows) = rows.as_array_mut() {
+            rows.sort_by_key(|row| row["id"].as_str().unwrap_or_default().to_owned());
+        }
+    }
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_base_writes_a_hollow_solid_beside_a_sheet_whichever_shell_is_stored_first() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let step = |cavity_first: bool| {
+        let (bytes, report) = written_with(&hollow_solid_beside_a_sheet(cavity_first), &writer);
+        let base = &report.outcome().unwrap().features[0];
+        assert_eq!(
+            base.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{report:?}"
+        );
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let import = &document["features"][0];
+        assert_eq!(import["body_names"], json!(["Cube 1", "Cube 2"]));
+        let mut step = String::new();
+        archive
+            .by_name(import["step_blob"].as_str().unwrap())
+            .unwrap()
+            .read_to_string(&mut step)
+            .unwrap();
+        step
+    };
+    let written = step(true);
+    assert_eq!(written.matches("BREP_WITH_VOIDS(").count(), 1);
+    assert_eq!(written.matches("SHELL_BASED_SURFACE_MODEL(").count(), 1);
+    assert_eq!(written, step(false));
+}
+
+/// The cube keeps 1000 - 125 mm3, and the sheet beside it is expected to have no volume.
+#[test]
+fn solidcraft_opens_a_base_of_a_hollow_solid_and_a_sheet() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let verification = Verification::With(cli.clone());
+    if dutchman_solidcraft::SolidCraftVersion::detected(&verification)
+        < dutchman_solidcraft::SolidCraftVersion::V0_69_0
+    {
+        eprintln!("skipped: a solid with a cavity is checked with SolidCraft 0.69 or newer");
+        return;
+    }
+    let writer = SolidCraftWriter::new().verification(verification);
+    for cavity_first in [true, false] {
+        let (bytes, report) = written_with(&hollow_solid_beside_a_sheet(cavity_first), &writer);
+        let base = &report.outcome().unwrap().features[0];
+        assert_eq!(
+            base.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{report:?}"
+        );
+        assert!(
+            report
+                .losses()
+                .iter()
+                .all(|loss| !loss.detail.contains("empty shells")),
+            "{report:?}"
+        );
+        let result = evaluated(&cli, &bytes);
+        let solid = result["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|body| body["name"] == "Cube 1")
+            .unwrap_or_else(|| panic!("{result}"));
+        let volume = solid["volume_mm3"].as_f64().unwrap();
+        assert!((volume - 875.0).abs() < 1e-3, "{result}");
+    }
+}
+
 #[test]
 fn a_base_refuses_a_stored_body_that_would_import_open() {
     let _integration_test = crate::parallel_test();
@@ -48705,6 +48956,69 @@ fn older_targets_open_with_the_volume_of_the_newest() {
         assert!(
             (volume[0] - 1000.0).abs() / 1000.0 < dutchman_solidcraft::VOLUME_TOLERANCE,
             "{volume:?}"
+        );
+    }
+}
+
+/// [`face_move`] on a base feature's body, lifted `lift` above where the move takes it.
+fn face_move_on_an_import(lift: f64) -> Model {
+    let model = face_move(json!({"kind": "offset", "distance": 2.0}));
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let base = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["value"]["kind"] == "extrude")
+        .unwrap();
+    base["name"] = json!("Base Feature 1");
+    base["outputs"] = json!([]);
+    base["definition"] = json!({"kind": "operation", "value": {"kind": "base_feature", "value": {
+        "bodies": {"kind": "resolved", "value": {"bodies": [body], "native": "f3d:base#1"}}}}});
+    fn raise(value: &mut Value, lift: f64) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    if key == "origin" || key == "position" || key == "center" {
+                        if let Some(z) = child.get("z").and_then(Value::as_f64) {
+                            child["z"] = json!(z + lift);
+                        }
+                    } else {
+                        raise(child, lift);
+                    }
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(|row| raise(row, lift)),
+            _ => {}
+        }
+    }
+    raise(&mut wire["geometry"], lift);
+    cube_model(&wire)
+}
+
+#[test]
+fn a_face_that_is_not_on_the_imported_body_is_not_moved() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (lift, moved) in [(0.0, true), (4.0, false)] {
+        let (document, report) = convert(&face_move_on_an_import(lift), &writer);
+        assert_eq!(document["features"][0]["type"], "import");
+        assert_eq!(
+            types(&document)
+                .iter()
+                .any(|(kind, _)| kind == "offset_face"),
+            moved,
+            "lifted {lift}: {}",
+            history_line(&report)
+        );
+        assert_eq!(
+            report.outcome().unwrap().features.iter().any(|row| row
+                .reason
+                .as_deref()
+                .is_some_and(|why| why.contains("not on the imported body"))),
+            !moved,
+            "{}",
+            history_line(&report)
         );
     }
 }

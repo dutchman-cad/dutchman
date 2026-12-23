@@ -1212,6 +1212,49 @@ impl<'a> StateIndex<'a> {
         })
     }
 
+    /// The bodies `ids` as they stood right after `feature`, when a later step moved them or
+    /// faces of them: the state holds the faces of the final geometry, some on another surface,
+    /// or a body at another place. A step that moves faces keeps their identities, so the identities alone show no change. `None`
+    /// when the state doesn't hold every one of the bodies that way.
+    pub fn stood_elsewhere(&self, feature: &str, ids: &[&str]) -> Option<Vec<StateBody>> {
+        if self.omits_bodies(feature) {
+            return None;
+        }
+        let place = self.outputs.places.get(feature)?;
+        let (evaluation, after, records) = bodies(self, place.scope, &place.after)?;
+        let mut held = BTreeSet::new();
+        let mut found = Vec::new();
+        for id in ids {
+            let faces = records.faces(id);
+            if faces.is_empty() || !self.final_faces().same(id, &faces) {
+                return None;
+            }
+            held.extend(faces);
+            found.push(StateBody {
+                id: (*id).to_owned(),
+                name: after.get(*id)?.clone(),
+                evaluation: evaluation.clone(),
+                state_of: Some((*id).to_owned()),
+            });
+        }
+        let placed = |topology: &Topology| {
+            topology
+                .bodies
+                .iter()
+                .filter(|body| ids.contains(&body.id.as_str()))
+                .map(|body| {
+                    Some((
+                        body.id.to_string(),
+                        serde_json::to_value(&body.transform).ok()?,
+                    ))
+                })
+                .collect::<Option<BTreeMap<String, Value>>>()
+        };
+        let shown =
+            |topology: &Topology| Some((placed(topology)?, face_surfaces(topology, &held)?));
+        (shown(records.state.records())? != shown(&self.ir.geometry)?).then_some(found)
+    }
+
     /// The records of the state right after `feature`. `None` when no state says.
     pub fn records_after(&self, feature: &str) -> Option<Rc<Topology>> {
         let place = self.outputs.places.get(feature)?;
@@ -2631,6 +2674,26 @@ fn body_records(topology: &Topology) -> Option<BTreeMap<String, BTreeMap<String,
         result.insert(body.id.as_str().to_owned(), records);
     }
     Some(result)
+}
+
+/// The surface each face of `faces` lies on, by the face's identity.
+fn face_surfaces(topology: &Topology, faces: &BTreeSet<String>) -> Option<BTreeMap<String, Value>> {
+    let surfaces: BTreeMap<&str, _> = topology
+        .surfaces
+        .iter()
+        .map(|surface| (surface.id.as_str(), surface))
+        .collect();
+    topology
+        .faces
+        .iter()
+        .filter(|face| faces.contains(face.id.as_str()))
+        .map(|face| {
+            // The same surface can be stored again under another identity.
+            let surface = surfaces.get(face.surface.as_str())?;
+            let shape = serde_json::to_value(&surface.geometry).ok()?;
+            Some((face.id.as_str().to_owned(), shape))
+        })
+        .collect()
 }
 
 /// The identities each record's typed reference fields name. Names and other text are

@@ -1098,8 +1098,10 @@ transform, and each component as a product definition.
   stored result shows where the step was made: a fillet, chamfer, shell, face offset, or face
   removal works on the body's own faces, an extrude must have a face on its sketch plane and
   side faces along its profile, and a revolve must have a cylinder and a flat face about its
-  axis where its profile has them. The part's component can have been moved since. When the result
-  shows no place, or more than one, the history stops at the step.
+  axis where its profile has them. The part's component can have been moved since. The result of
+  the last step of a timeline is the current geometry, when the source states that its current
+  state stands after that step. When the result shows no place, or more than one, the history
+  stops at the step.
   Root-owned history goes to the design's loose-body component when it exists.
   Each sketch is written under the part that owns it, once per part however often it is
   placed, and a sketch owned by a component that holds no bodies goes under that component;
@@ -1685,6 +1687,9 @@ A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewher
 several times. Every face of the one body it made must then lie exactly where the step's own
 position puts it. A cone that ends in a point states no direction this way and isn't given to
 such a part.
+
+A cut or an intersection that names all its target bodies changes only those. A body that stands
+in the stored state next to it, but in no finished part, doesn't make it a step of several parts.
 
 When a step of that timeline changes a part's body but can't be given to the part, the part's
 history stops at that step and the report names it with the reason. The steps before it stay.

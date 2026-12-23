@@ -67,6 +67,12 @@ to lose: the report says, at Info level, “This part holds an imported solid; t
 feature history to bring over”. A part made only of stored geometry is geometry without
 history, with no flattened-history warning.
 
+A Fusion Base Feature is imported as its body stood right after it, when a later step moved
+faces of the body. Such a step keeps the identities of the faces, so their surfaces are compared.
+When no stored state shows the body before a step that moves it or its faces, the Base Feature
+is refused by name instead of importing the finished body. A pasted copy and a stored solid
+follow the same rule.
+
 A Fusion Base Feature holding several bodies becomes one Import at its timeline
 position when every body has a distinct, proven stored state, and later features
 can select each body. When the source stores no state of any of them, the bodies
@@ -74,6 +80,12 @@ are imported as the design ends, under the same rules as one body. States of onl
 some of them, conflicting topology ids, a body that would import open or without
 some faces, and bodies without one imported shape each are refused by name; no
 subset is imported.
+
+A solid with cavities is imported as one solid. Its outer shell is written first, wherever
+the source stores it: a shell is taken as a cavity only when another shell of the solid
+provably reaches farther. When the shapes don't settle which shell is the outer one, the
+stored order is kept. A sheet body in the same Base Feature stays a surface, and is not
+expected to have a volume.
 
 - When every feature in a design's history maps onto SolidCraft, the SolidCraft design keeps
   that history, editable, with the original geometry kept beside it. If `solidcraft-cli` is

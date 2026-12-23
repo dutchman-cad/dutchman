@@ -209,7 +209,17 @@ pub(super) fn insert(
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    if let Some(stood) = stood_elsewhere(feature, &ids, ctx) {
+        return import_history_bodies(feature, &stood, ctx);
+    }
     place(feature, &ids, ctx)
+}
+
+/// The bodies `ids` as they stood right after `feature`, when a later step moved them or their
+/// faces and left every identity.
+fn stood_elsewhere(feature: &Value, ids: &[&str], ctx: &Context) -> Option<Vec<StoredBody>> {
+    let id = feature.get("id").and_then(Value::as_str)?;
+    ctx.states()?.stood_elsewhere(id, ids)
 }
 
 /// Imports the stored bodies `ids` at `feature`'s place in the timeline, unless a later
@@ -222,12 +232,7 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
         later.clear();
     }
     if let Some(twice) = later.iter().find(|row| !reapplies_to(row, ctx)) {
-        return Err(format!(
-            "its body is stored only as the design ends, and the later feature \"{}\" \
-             changes it; we need a unique stored body from the end of this base feature \
-             to replay it, which is not supported yet for this file",
-            name(twice).unwrap_or("?")
-        ));
+        return Err(only_as_the_design_ends(twice));
     }
     let mapped = import(feature, ids, ctx)?;
     if !later.is_empty() {
@@ -240,6 +245,16 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
         );
     }
     Ok(mapped)
+}
+
+/// The refusal of a body that the later feature `twice` would change a second time.
+fn only_as_the_design_ends(twice: &Value) -> String {
+    format!(
+        "its body is stored only as the design ends, and the later feature \"{}\" \
+         changes it; we need a unique stored body from the end of this base feature \
+         to replay it, which is not supported yet for this file",
+        name(twice).unwrap_or("?")
+    )
 }
 
 /// Whether the stored states show the bodies `ids` right after `feature` as the design ends.
@@ -614,6 +629,9 @@ fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
     // Producer evidence, including ambiguity, takes precedence over any fallback.
     let made = states.made_by(id);
     if made.is_empty() {
+        if let Some(stood) = stood_elsewhere(feature, ids, ctx) {
+            return stood.into_iter().map(Stored::Proven).collect();
+        }
         return ids
             .iter()
             .map(|body| {
@@ -626,7 +644,8 @@ fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
     }
     let tool = states.made_by_tool(id);
     let alone = ids.len() == 1;
-    ids.iter()
+    let found: Vec<Stored> = ids
+        .iter()
         .map(|body| {
             // A state that belongs to another final body is no evidence for this one. Among
             // several bodies, neither is a state of no final body under another id: it could
@@ -650,7 +669,14 @@ fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
                 Stored::Missing | Stored::Conflicting => own(&made),
             }
         })
-        .collect()
+        .collect();
+    // The states can show only another body as new here, and these where they stood.
+    if found.iter().all(|body| matches!(body, Stored::Missing)) {
+        if let Some(stood) = stood_elsewhere(feature, ids, ctx) {
+            return stood.into_iter().map(Stored::Proven).collect();
+        }
+    }
+    found
 }
 
 /// `body` as the first later feature that changes one of the bodies `ids` took it, when every
@@ -665,7 +691,7 @@ fn captured_input(
     let states = ctx.states()?;
     let base_at = feature.get("ordinal")?.as_u64()?;
     let changes = later_rows(feature, ids, ctx, |row, ids| {
-        outputs_any(row, ids) || moves_any(row, ids)
+        outputs_any(row, ids) || moves_any(row, ids) || displaces(row, ids, ctx)
     });
     let first = changes.first()?;
     let consumer = first.get("id")?.as_str()?;
@@ -796,6 +822,7 @@ fn import_history_body(
     let text = step::restate(&part, &mut Report::default())
         .map_err(|err| format!("base feature \"{name}\": {err}"))?;
     let names = super::faces::import_names(ctx, &[body], Some(&text));
+    hold(ctx, &names, &part);
     if let [name] = names.as_slice() {
         // The nest's id is a second id for the body `import_names` just named, unless the
         // stored state names the body by the id the final model does.
@@ -818,6 +845,16 @@ fn import_history_body(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(mapped)
+}
+
+/// Keeps the records the bodies `names` are written from, so that a later pick on one of them
+/// can be checked against what the design will hold.
+fn hold(ctx: &mut Context, names: &[String], part: &Model) {
+    let records = std::rc::Rc::new(part.ir.geometry.clone());
+    for name in names {
+        ctx.imported
+            .insert(name.clone(), std::rc::Rc::clone(&records));
+    }
 }
 
 /// Merge each arena by record identity. Anonymous rows have no identity to share:
@@ -958,6 +995,7 @@ fn import_history_bodies(
         ctx.named_bodies.push((nest.id.clone(), name.clone()));
         names.push(name);
     }
+    hold(ctx, &names, &part);
     let id = ctx.id();
     ctx.builds = true;
     let name = name(feature)
@@ -1442,7 +1480,87 @@ fn reapplies_to(row: &Value, ctx: &Context) -> bool {
 /// The active features after `feature` on the timeline that output one of the bodies `ids`,
 /// which they then change, in timeline order.
 fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'a Value> {
-    later_rows(feature, ids, ctx, outputs_any)
+    later_rows(feature, ids, ctx, |row, ids| {
+        outputs_any(row, ids) || displaces(row, ids, ctx)
+    })
+}
+
+/// Whether a feature moves faces of one of the bodies `ids`, or the body itself, which on the
+/// finished body would apply twice. A source can state no outputs for such a step, so its picks
+/// are asked. A pick whose body can't be told counts for every body.
+fn displaces(row: &Value, ids: &[&str], ctx: &Context) -> bool {
+    let definition = super::operation(row);
+    let picked: Vec<Option<String>> = match super::operation_kind(row) {
+        Some("move_body") => {
+            let Some(bodies) = moved_bodies(definition).filter(|bodies| !bodies.is_empty()) else {
+                return true;
+            };
+            bodies
+                .iter()
+                .map(|body| body.as_str().map(str::to_owned))
+                .collect()
+        }
+        Some("move_face" | "draft") => picked_face_bodies(definition, ctx),
+        _ => return false,
+    };
+    let finals: HashSet<&str> = ctx
+        .source
+        .iter()
+        .flat_map(|model| &model.ir.geometry.bodies)
+        .map(|body| body.id.as_str())
+        .collect();
+    picked.iter().any(|body| match body.as_deref() {
+        // An id of a stored state only can be this body under its earlier id.
+        Some(body) => ids.contains(&body) || !finals.contains(body),
+        None => true,
+    })
+}
+
+/// The body of each face a step picks, by its input state or else by the finished design.
+fn picked_face_bodies(definition: &Value, ctx: &Context) -> Vec<Option<String>> {
+    let faces = definition
+        .pointer("/faces/value/faces")
+        .and_then(Value::as_array)
+        .filter(|faces| !faces.is_empty());
+    let Some(faces) = faces else {
+        return vec![None];
+    };
+    let state = definition
+        .pointer("/faces/value/state")
+        .and_then(Value::as_str)
+        .and_then(|state| ctx.row("feature_input_topologies", state))
+        .map(|state| ctx.whole(state));
+    let geometry = ctx.source.map(|model| &model.ir.geometry);
+    faces
+        .iter()
+        .map(|face| {
+            let owned = state.as_ref().and_then(|state| {
+                if let Some([body]) = state.get("bodies")?.as_array().map(Vec::as_slice) {
+                    return body.as_str();
+                }
+                let mut owners = state
+                    .get("face_owners")?
+                    .as_array()?
+                    .iter()
+                    .filter(|row| row.get("face") == Some(face));
+                match (owners.next(), owners.next()) {
+                    (Some(row), None) => row.get("body")?.as_str(),
+                    _ => None,
+                }
+            });
+            if let Some(body) = owned {
+                return Some(body.to_owned());
+            }
+            let geometry = geometry?;
+            let face = geometry
+                .faces
+                .iter()
+                .find(|row| Some(row.id.as_str()) == face.as_str())?;
+            let shell = geometry.shells.iter().find(|row| row.id == face.shell)?;
+            let region = geometry.regions.iter().find(|row| row.id == shell.region)?;
+            Some(region.body.as_str().to_owned())
+        })
+        .collect()
 }
 
 /// The active features after `feature` on the timeline that do more than read the bodies
@@ -1451,7 +1569,7 @@ fn later_rows<'a>(
     feature: &Value,
     ids: &[&str],
     ctx: &Context<'a>,
-    touches: fn(&Value, &[&str]) -> bool,
+    touches: impl Fn(&Value, &[&str]) -> bool,
 ) -> Vec<&'a Value> {
     let Some(ordinal) = feature.get("ordinal").and_then(Value::as_u64) else {
         return Vec::new();
@@ -1489,7 +1607,27 @@ pub(super) fn stored(
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let mapped = import(feature, &ids, ctx)?;
+    let displaced = later_rows(feature, &ids, ctx, |row, ids| displaces(row, ids, ctx));
+    let mapped = match displaced
+        .first()
+        .filter(|_| !stands_as_final(feature, &ids, ctx))
+    {
+        None => import(feature, &ids, ctx)?,
+        Some(later) => {
+            let stood: Option<Vec<StoredBody>> = stored_bodies(feature, &ids, ctx)
+                .into_iter()
+                .map(|body| match body {
+                    Stored::Proven(nest) => Some(nest),
+                    Stored::Missing | Stored::Conflicting => None,
+                })
+                .collect();
+            match (stood.as_deref(), ids.as_slice()) {
+                (Some([nest]), [body]) => import_history_body(feature, body, nest, ctx)?,
+                (Some(nests), [_, _, ..]) => import_history_bodies(feature, nests, ctx)?,
+                _ => return Err(only_as_the_design_ends(later)),
+            }
+        }
+    };
     report.push(Severity::Info, describe(feature), STORED_SOLID);
     Ok(mapped)
 }
@@ -1521,6 +1659,7 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
         }
     })?;
     let names = super::faces::import_names(ctx, ids, Some(&text));
+    hold(ctx, &names, &part);
     let mut mapped = json!({
         "id": id,
         "name": name,
@@ -1742,6 +1881,54 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("different points rows with one id"));
+    }
+
+    #[test]
+    fn a_later_move_counts_without_outputs_unless_it_picks_another_body() {
+        let source = crate::testing::cube();
+        let geometry = &source.ir.geometry;
+        let body = geometry.bodies[0].id.to_string();
+        let face = geometry.faces[0].id.to_string();
+        let faces = |faces: Value| json!({"kind": "historical", "value": {"state": "before", "faces": faces}});
+        let owners = |body: &str| {
+            json!({"id": "before", "bodies": [body, "third"],
+                "face_owners": [{"face": "picked", "body": body}]})
+        };
+        let offset = |faces: Value| {
+            json!({"kind": "move_face", "value": {"faces": faces,
+                "motion": {"kind": "offset", "distance": 1.0}}})
+        };
+        let moves = |bodies: Value| {
+            json!({"kind": "move_body", "value": {"bodies":
+                {"kind": "historical", "value": {"bodies": bodies}}}})
+        };
+        let whose = |step: Value, state: Value, ids: &[&str]| {
+            let model = json!({"features": [
+                {"id": "base", "ordinal": 0},
+                {"id": "later", "ordinal": 1, "outputs": [],
+                    "definition": {"kind": "operation", "value": step}},
+            ], "feature_input_topologies": [state]});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            !later_changes(&model["features"][0], ids, &ctx).is_empty()
+        };
+        let own = [body.as_str()];
+        // The input state says whose face it is, else the finished design does.
+        assert!(whose(offset(faces(json!(["picked"]))), owners(&body), &own));
+        assert!(whose(offset(faces(json!([face]))), json!({}), &own));
+        assert!(!whose(offset(faces(json!([face]))), json!({}), &["other"]));
+        // Nothing says whose face or body it is.
+        assert!(whose(offset(faces(json!(["picked"]))), json!({}), &own));
+        assert!(whose(offset(json!({"kind": "native"})), json!({}), &own));
+        assert!(whose(moves(json!(["earlier"])), json!({}), &own));
+        assert!(whose(moves(json!([body])), json!({}), &own));
+        assert!(!whose(moves(json!([body])), json!({}), &["other"]));
+        // A step that doesn't move anything needs to list the body.
+        assert!(!whose(
+            json!({"kind": "fillet", "value": {}}),
+            json!({}),
+            &own
+        ));
     }
 
     #[test]

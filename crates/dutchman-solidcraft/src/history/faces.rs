@@ -1304,6 +1304,40 @@ fn in_listed_order<T: Clone>(named: &[T], step: &str) -> Option<Vec<T>> {
     }
 }
 
+/// Whether each of `points` lies inside a planar face of the body records `records`. `true`
+/// too where the records can't settle it: a placed body, or a surface that may be flat without
+/// saying so.
+pub(super) fn hold_points(records: &cadmpeg_ir::document::Topology, points: &[V3]) -> bool {
+    let Ok(records) = serde_json::to_value(records) else {
+        return true;
+    };
+    let ctx = Context::new(&records).with_geometry(&records);
+    if ctx
+        .arena("bodies")
+        .iter()
+        .any(|body| body.get("transform").is_some_and(|t| !t.is_null()))
+    {
+        return true;
+    }
+    points.iter().all(|&point| {
+        ctx.arena("faces").iter().any(|face| {
+            let Some(geometry) = face
+                .get("surface")
+                .and_then(Value::as_str)
+                .and_then(|id| ctx.row("surfaces", id))
+                .and_then(|surface| surface.get("geometry"))
+            else {
+                return true;
+            };
+            match geometry.pointer("/value/kind").and_then(Value::as_str) {
+                Some("plane") => uv::holds(&ctx, face, geometry, point),
+                Some("cylinder" | "cone" | "sphere" | "torus") => false,
+                _ => true,
+            }
+        })
+    })
+}
+
 /// The faces of `body`.
 fn faces<'a>(ctx: &Context<'a>, body: &Value) -> Vec<&'a Value> {
     let Some(body) = body.get("id").and_then(Value::as_str) else {
@@ -1862,6 +1896,24 @@ mod flat_face_tests {
         assert!(
             flat_face([1.0, 0.0, 0.0], up, true).is_err_and(|why| why.contains("along the travel"))
         );
+    }
+}
+
+#[cfg(test)]
+mod hold_points_tests {
+    use super::hold_points;
+
+    #[test]
+    fn a_trim_that_cannot_be_sampled_refuses_only_a_point_off_its_plane() {
+        let mut records = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        let outside = [[20.0, 5.0, 0.0]];
+        let off = [[5.0, 5.0, 4.0]];
+        assert!(hold_points(&records, &[[5.0, 5.0, 0.0]]));
+        assert!(!hold_points(&records, &outside));
+        assert!(!hold_points(&records, &off));
+        records.coedges.clear();
+        assert!(hold_points(&records, &outside));
+        assert!(!hold_points(&records, &off));
     }
 }
 

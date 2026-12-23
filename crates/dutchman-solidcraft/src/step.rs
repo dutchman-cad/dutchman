@@ -1,6 +1,7 @@
 //! The model's geometry restated as STEP text, the form a SolidCraft Import keeps.
 
 mod bounds;
+mod exterior;
 mod split;
 mod surfaces;
 pub(crate) use split::split_sheet_edges;
@@ -161,8 +162,11 @@ fn geometry_plan_checked(
     if model.ir.geometry.bodies.is_empty() || model.ir.geometry.faces.is_empty() {
         return Err(no_geometry());
     }
-    let input = EncodeInput::new(&model.ir, model.fidelity.as_ref())
-        .with_target(TargetRequest::Explicit(SCHEMA));
+    // The writer takes the first shell of a solid as its outer boundary, wherever it was read.
+    let ordered = exterior::first(&model.ir);
+    let ir = ordered.as_ref().unwrap_or(&model.ir);
+    let input =
+        EncodeInput::new(ir, model.fidelity.as_ref()).with_target(TargetRequest::Explicit(SCHEMA));
     let plan = build_encoder(Format::Step)
         .plan(input)
         .map_err(|err| Error::Restate(format!("cannot restate the model as STEP: {err}")))?;
