@@ -20,10 +20,16 @@ pub(super) fn is_imported_solid(stored: &Value) -> bool {
     )
 }
 
-/// Only source-stated markers and proven native kinds may bypass body history.
+/// Only source-stated markers, proven native kinds, and reference geometry the reader could not
+/// place may bypass body history. A plane, axis, point, or frame shapes no body; a step that
+/// needs its position is refused by `unresolved_body_free_reference`.
 pub(super) fn body_free_marker(operation: &Value) -> Option<&'static str> {
-    if kind(operation) != Some("native") {
-        return None;
+    match kind(operation) {
+        Some("native") => {}
+        Some("unresolved") if text(payload(operation), "family") == Some("datum") => {
+            return Some("tree_node");
+        }
+        _ => return None,
     }
     match text(payload(operation), "marker") {
         Some("reference_image") => Some("reference_image"),
