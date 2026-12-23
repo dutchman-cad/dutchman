@@ -70,7 +70,7 @@ fn public_synthetic_controls_and_planted_assembly_placement() {
         Model {
             assembly: Some(dutchman_core::Assembly {
                 own_part: None,
-                parts: vec![part.clone()],
+                parts: vec![part.clone()].into(),
                 placements: vec![at(0.0), at(x)],
                 definitions: vec![],
                 identities: vec![],

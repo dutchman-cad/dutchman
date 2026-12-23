@@ -28,6 +28,7 @@ const KEYS: &[&str] = &[
     "instances",
     "native_options",
     "source_settings",
+    "native",
 ];
 
 pub(super) fn project(
@@ -48,10 +49,17 @@ pub(super) fn project(
         sketches,
         binder,
     )?;
-    Ok((
-        json!({"kind": "pattern", "value": {"seeds": seeds, "pattern": pattern}}),
-        dependencies,
-    ))
+    let mut value = json!({"seeds": seeds, "pattern": pattern});
+    if operation
+        .pointer("/seeds/method/kind")
+        .and_then(Value::as_str)
+        == Some("adjust")
+    {
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("compute".into(), json!("adjust"));
+        }
+    }
+    Ok((json!({"kind": "pattern", "value": value}), dependencies))
 }
 
 /// The seeds as the row states them, and the feature rows they read.
@@ -68,9 +76,7 @@ fn seeds(
                 .ok_or("its seed features are missing")?;
             match seeds.get("method").map(kind) {
                 None | Some(Some("identical")) => {}
-                Some(Some("adjust")) => {
-                    return Err("its instances are rebuilt against the model (an adjusting pattern), which is not projected yet".to_owned())
-                }
+                Some(Some("adjust")) => {}
                 Some(_) => return Err("its instance method is not projected yet".to_owned()),
             }
             let ids = feature_picks(selection, feature, plan)?;
@@ -92,8 +98,36 @@ fn seeds(
                 ));
             }
             if selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
-                let (value, dependencies) = generated_seeds(selection, feature, plan)?;
+                // A seed named twice would be copied twice, and nothing here proves the
+                // two copies are one, so a repeated seed stays refused.
+                let (value, dependencies) = generated_seeds(selection, feature, plan, false)?;
                 return Ok((json!([{"kind":"bodies","value":value}]), dependencies));
+            }
+            // A native body pick is bound by what it resolves to in this feature's own
+            // input evaluation, as a Boolean operand is.
+            let native = selection
+                .pointer("/picks/value")
+                .and_then(Value::as_array)
+                .is_some_and(|picks| {
+                    picks.iter().any(|pick| {
+                        pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                    })
+                });
+            if native {
+                let mut states = plan
+                    .input_topologies
+                    .iter()
+                    .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+                let state = states.next().ok_or("its input topology is missing")?;
+                if states.next().is_some() {
+                    return Err("its input topology is ambiguous".into());
+                }
+                let bodies = super::body::input_bodies(selection, feature, plan)?;
+                return Ok((
+                    json!([{"kind":"bodies","value":{"kind":"historical",
+                        "value":{"state":state.get("id"),"bodies":bodies}}}]),
+                    Vec::new(),
+                ));
             }
             let bodies = super::body::selection(Some(selection))?;
             let input_pick = selection
@@ -110,7 +144,7 @@ fn seeds(
                 .iter()
                 .filter(|_| input_pick)
                 .find(|state| {
-                    state.get("input_of").and_then(Value::as_str) == Some(feature)
+                    super::implicit_input_of(state, feature)
                         && bodies.iter().all(|id| {
                             state
                                 .get("bodies")
@@ -130,14 +164,14 @@ fn seeds(
 }
 
 /// A producer's body identities belong to the state immediately after that producer.
+/// `set_of_bodies` counts several picks of one body once, for a Boolean operand.
 pub(super) fn generated_seeds(
     selection: &Value,
     feature: &str,
     plan: &Plan,
+    set_of_bodies: bool,
 ) -> Result<(Value, Vec<String>), String> {
-    let _: cadmpeg_ir::design::selection::OrderedSelection =
-        serde_json::from_value(selection.clone())
-            .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
+    super::body::readable(selection, set_of_bodies)?;
     let producer = selection
         .pointer("/at/value/value/value")
         .and_then(Value::as_str)
@@ -175,7 +209,14 @@ pub(super) fn generated_seeds(
     let mut bodies = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        // The alias mark says this pick repeats another one, which only a set may drop.
+        let pick = if set_of_bodies {
+            super::body::without_alias(pick, picks)
+        } else {
+            std::borrow::Cow::Borrowed(pick)
+        };
+        let pick = pick.as_ref();
+        super::ops::refuse_stated(pick, &["target", "resolved", "native", "witness"], &[])?;
         if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "body")
             || (pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
                 && pick
@@ -196,7 +237,10 @@ pub(super) fn generated_seeds(
             .as_str()
             .filter(|id| !id.is_empty() && kind(body) == Some("body"))
             .ok_or("its body identity is missing")?;
-        if !seen.insert(id) {
+        if !seen.insert(id.to_owned()) {
+            if set_of_bodies {
+                continue;
+            }
             return Err("its body selection repeats a body".into());
         }
         bodies.push(json!({"feature":producer,"local_id":id}));
@@ -233,7 +277,7 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
         }
         let target = pick.get("target").unwrap_or(&Value::Null);
         if kind(target) != Some("feature_result")
-            || !pick.as_object().is_some_and(|pick| pick.len() == 1)
+            || !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS)
         {
             return Err(
                 "its seeds are not whole feature results, which is all that is projected yet"
@@ -359,7 +403,11 @@ enum Placed {
 }
 
 fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
-    refuse_stated(run, &["spacing", "sides", "seed", "increments"], &[])?;
+    refuse_stated(
+        run,
+        &["spacing", "sides", "seed", "increments", "native"],
+        &[],
+    )?;
     if run
         .get("increments")
         .and_then(Value::as_array)
@@ -581,7 +629,7 @@ fn difference(start: &Value, end: &Value) -> Option<[f64; 3]> {
 }
 
 fn linear(layout: &Value, omitted: Vec<Value>, binder: &Binder<'_>) -> Result<Value, String> {
-    refuse_stated(layout, &["first", "second", "seed_only"], &[])?;
+    refuse_stated(layout, &["first", "second", "seed_only", "native"], &[])?;
     if let Some(flag) = layout.get("seed_only").filter(|flag| !flag.is_null()) {
         if super::json::literal(flag).and_then(Value::as_bool) != Some(false) {
             return Err(
@@ -657,7 +705,7 @@ enum Run {
 }
 
 fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
-    refuse_stated(run_value, &["direction", "run"], &[])?;
+    refuse_stated(run_value, &["direction", "run", "native"], &[])?;
     let direction = resolved(run_value.get("direction"), "", "direction").or_else(|reason| {
         run_value
             .get("direction")
@@ -697,7 +745,11 @@ fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
 }
 
 fn circular(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
-    refuse_stated(layout, &["axis", "angular", "radial", "orientation"], &[])?;
+    refuse_stated(
+        layout,
+        &["axis", "angular", "radial", "orientation", "native"],
+        &[],
+    )?;
     if layout.get("radial").is_some_and(|radial| !radial.is_null()) {
         return Err(
             "its radial run is not projected: SolidCraft circular patterns have none".to_owned(),
@@ -757,7 +809,7 @@ fn path(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<Value, String> {
-    refuse_stated(layout, &["path", "run", "orientation"], &[])?;
+    refuse_stated(layout, &["path", "run", "orientation", "native"], &[])?;
     match layout.get("orientation").map(kind) {
         None | Some(Some("fixed")) => {}
         Some(_) => {
@@ -804,7 +856,7 @@ fn path(
 }
 
 fn mirror(layout: &Value) -> Result<Value, String> {
-    refuse_stated(layout, &["plane", "stitch_tolerance"], &[])?;
+    refuse_stated(layout, &["plane", "stitch_tolerance", "native"], &[])?;
     let plane = layout.get("plane");
     let origin = resolved(plane, "origin", "mirror plane")?;
     let normal = resolved(plane, "normal", "mirror plane")?;
@@ -1199,9 +1251,10 @@ mod tests {
         assert_eq!(value["seeds"][0]["value"], json!({"kind": "unresolved"}));
         let adjust = json!({"kind": "features", "features": picks(&[1]),
             "method": {"kind": "adjust", "value": {}}});
-        assert!(project_seeds(adjust, layout.clone())
-            .unwrap_err()
-            .contains("adjusting"));
+        assert_eq!(
+            project_seeds(adjust, layout.clone()).unwrap()["compute"],
+            "adjust"
+        );
         let identical = json!({"kind": "features", "features": picks(&[1]),
             "method": {"kind": "identical"}});
         assert!(project_seeds(identical, layout.clone()).is_ok());
@@ -1213,6 +1266,37 @@ mod tests {
         assert!(project_seeds(unknown, layout)
             .unwrap_err()
             .contains("not part of the history"));
+    }
+
+    #[test]
+    fn a_seed_may_carry_its_own_native_name_but_not_a_domain_or_context() {
+        let layout = json!({"kind": "linear", "value": {
+            "first": linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0))}});
+        let seed = |extra: Value| {
+            let mut pick = json!({"target": {"kind": "feature_result", "value": feature_id(1)}});
+            pick.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!({"kind": "features", "features":
+                {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}}})
+        };
+        let named =
+            json!({"native": {"codec": "test", "value": {"kind": "integers", "value": [4]}}});
+        let value = project_seeds(seed(named), layout.clone()).unwrap();
+        assert_eq!(value["seeds"][0]["kind"], "feature");
+        let why = project_seeds(
+            seed(json!({"domain": {"kind": "fragment", "value": {"index": 0, "count": 2}}})),
+            layout,
+        )
+        .unwrap_err();
+        assert!(why.contains("whole feature results"), "{why}");
+    }
+
+    #[test]
+    fn the_sources_record_name_for_a_pattern_has_no_design_effect() {
+        let native = json!({"codec": "test", "value": {"kind": "integers", "value": [325]}});
+        assert!(super::refuse_stated(&json!({"native": native}), super::KEYS, &[]).is_ok());
+        assert!(super::refuse_stated(&json!({"twist": true}), super::KEYS, &[]).is_err());
     }
 }
 
@@ -1280,20 +1364,22 @@ mod generated_seed_tests {
             "kind":"generated","value":{"kind":"body","feature":"test:design:feature#maker","index":0}
         }});
         assert_eq!(
-            generated_seeds(&selection, "pattern", &plan).unwrap().0,
+            generated_seeds(&selection, "pattern", &plan, false)
+                .unwrap()
+                .0,
             rows[0]["value"]
         );
         selection["picks"]["value"][0]["target"] =
             json!({"kind":"feature_result","value":"test:design:feature#maker"});
         plan.positions.insert("test:design:feature#maker".into(), 2);
         assert_eq!(
-            generated_seeds(&selection, "pattern", &plan).unwrap_err(),
+            generated_seeds(&selection, "pattern", &plan, false).unwrap_err(),
             "its seed test:design:feature#maker is not available before this feature"
         );
         plan.positions.insert("test:design:feature#maker".into(), 0);
         selection["picks"]["value"][0]["target"]["value"] = json!("test:design:feature#other");
         assert_eq!(
-            generated_seeds(&selection, "pattern", &plan).unwrap_err(),
+            generated_seeds(&selection, "pattern", &plan, false).unwrap_err(),
             "its generated body does not name its anchored producer"
         );
     }
@@ -1302,6 +1388,29 @@ mod generated_seed_tests {
 #[cfg(test)]
 mod native_reason_tests {
     use super::*;
+
+    #[test]
+    fn a_native_body_seed_binds_by_its_input_state_identity() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+            "bodies":["test:model:body#1"]})];
+        let mut value = json!({"kind":"bodies","bodies":{"at":{"kind":"input"},"picks":{
+            "kind":"named","value":[{"target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}}});
+        let (rows, _) = seeds(Some(&value), "consumer", &plan).unwrap();
+        assert_eq!(
+            rows,
+            json!([{"kind":"bodies","value":{"kind":"historical",
+                "value":{"state":"input","bodies":["test:model:body#1"]}}}])
+        );
+        value["bodies"]["picks"]["value"][0]["resolved"][0]["value"] = json!("test:model:body#2");
+        assert!(seeds(Some(&value), "consumer", &plan)
+            .unwrap_err()
+            .contains("native body reference"));
+    }
 
     #[test]
     fn native_spacing_still_stops() {

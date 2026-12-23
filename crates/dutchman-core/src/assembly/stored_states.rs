@@ -24,6 +24,9 @@ use crate::ir_retain;
 /// Built once and shared by all component slices.
 pub(super) struct Index {
     ids: HashMap<String, usize>,
+    /// Changed bodies followed to final identities. Unresolved historical identities remain
+    /// in the set, so that a known output cannot hide an unproven one during adoption.
+    pub feature_bodies: BTreeMap<String, BTreeSet<String>>,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -100,6 +103,7 @@ impl Index {
     pub fn new(ir: &CadIr) -> Result<Self, String> {
         let mut index = Self {
             ids: HashMap::new(),
+            feature_bodies: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -151,7 +155,219 @@ impl Index {
         }
         index.reaches(&held)?;
         index.current_extents(ir);
+        index.attribute_features(ir);
         Ok(index)
+    }
+
+    /// A stored difference proves ownership only when exactly one shape step lies between
+    /// its endpoints. Shared record identities follow historical bodies to final bodies;
+    /// carrier geometry shared by adjacent bodies never establishes that relationship.
+    fn attribute_features(&mut self, ir: &CadIr) {
+        let stored = crate::design_history::states::StateIndex::new(ir);
+        let mut record_bodies: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut observe = |topology: &Topology| {
+            let parents: BTreeMap<&str, &str> = owners(topology).into_iter().collect();
+            let bodies: BTreeSet<&str> = topology.bodies.iter().map(|b| b.id.as_str()).collect();
+            for &record in parents.keys().chain(bodies.iter()) {
+                let mut at = record;
+                for _ in 0..super::MAX_DEPTH {
+                    if bodies.contains(at) {
+                        record_bodies
+                            .entry(record.to_owned())
+                            .or_default()
+                            .insert(at.to_owned());
+                        break;
+                    }
+                    let Some(parent) = parents.get(at) else { break };
+                    at = parent;
+                }
+            }
+        };
+        observe(&ir.geometry);
+        for evaluation in &ir.design.evaluations {
+            if !ir.design.scopes.iter().any(|scope| {
+                scope.definition == evaluation.scope
+                    && scope.active_configuration == evaluation.configuration
+            }) {
+                continue;
+            }
+            if let Some(records) = stored.records(evaluation.id.as_str()) {
+                observe(&records);
+            }
+        }
+        let mut links: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for bodies in record_bodies.values() {
+            let Some(first) = bodies.first() else {
+                continue;
+            };
+            for body in bodies {
+                links
+                    .entry(first.as_str())
+                    .or_default()
+                    .insert(body.as_str());
+                links
+                    .entry(body.as_str())
+                    .or_default()
+                    .insert(first.as_str());
+            }
+        }
+        let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
+        let mut descendants: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+        for (body, &number) in &self.ids {
+            if !self.reach.contains_key(&number) {
+                continue;
+            }
+            let mut pending = vec![body.as_str()];
+            let mut seen = BTreeSet::new();
+            while let Some(body) = pending.pop() {
+                if seen.insert(body) {
+                    pending.extend(links.get(body).into_iter().flatten().copied());
+                }
+            }
+            let targets: BTreeSet<String> = seen
+                .intersection(&finals)
+                .map(|id| (*id).to_owned())
+                .collect();
+            // An unresolved historical body must prevent adoption, rather than disappear
+            // from a feature that also changes a known body.
+            descendants.insert(
+                number,
+                if targets.is_empty() {
+                    BTreeSet::from([body.clone()])
+                } else {
+                    targets
+                },
+            );
+        }
+        let Some(histories) = crate::design_history::histories(&ir.design) else {
+            return;
+        };
+        let shape: BTreeSet<&str> = ir
+            .design
+            .features
+            .iter()
+            .filter(|f| {
+                serde_json::to_value(f).ok().is_some_and(|row| {
+                    !matches!(
+                        row.pointer("/definition/operation/kind")
+                            .and_then(Value::as_str),
+                        Some(
+                            "sketch"
+                                | "spatial_sketch"
+                                | "datum"
+                                | "assembly_joint"
+                                | "insert_component"
+                                | "component_transfer"
+                        )
+                    ) && !matches!(
+                        row.pointer("/definition/operation/value/kind")
+                            .and_then(Value::as_str),
+                        Some("f3d:NewComponent" | "f3d:Position")
+                    )
+                })
+            })
+            .map(|f| f.id.as_str())
+            .collect();
+        let evaluations: BTreeMap<&str, &Evaluation> = ir
+            .design
+            .evaluations
+            .iter()
+            .map(|e| (e.id.as_str(), e))
+            .collect();
+        for feature in &ir.design.features {
+            if !shape.contains(feature.id.as_str()) {
+                continue;
+            }
+            for body in stored.made_by(feature.id.as_str()) {
+                if stored.topology(&body).is_none() {
+                    continue;
+                }
+                let targets = self.ids.get(&body.id).and_then(|id| descendants.get(id));
+                self.feature_bodies
+                    .entry(feature.id.as_str().to_owned())
+                    .or_default()
+                    .extend(
+                        targets
+                            .cloned()
+                            .unwrap_or_else(|| BTreeSet::from([body.id])),
+                    );
+            }
+        }
+        for history in histories {
+            let ranks: BTreeMap<&str, usize> = history
+                .members
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (id.as_str(), i.saturating_add(1)))
+                .collect();
+            let rank = |p: &Position| match p {
+                Position::Start(id) => ir
+                    .design
+                    .scopes
+                    .iter()
+                    .find(|scope| scope.definition.as_str() == history.definition)
+                    .filter(|scope| scope.roots.contains(id))
+                    .map(|_| 0),
+                Position::After(Member::Feature(id)) => ranks.get(id.as_str()).copied(),
+                Position::After(Member::Container(_)) => None,
+            };
+            for evaluation in &ir.design.evaluations {
+                if evaluation.scope.as_str() != history.definition
+                    || !ir.design.scopes.iter().any(|scope| {
+                        scope.definition == evaluation.scope
+                            && scope.active_configuration == evaluation.configuration
+                    })
+                {
+                    continue;
+                }
+                let Some(content) = &evaluation.content else {
+                    continue;
+                };
+                if stored.records(evaluation.id.as_str()).is_none() {
+                    continue;
+                }
+                let Evaluated::State(position) = &evaluation.of else {
+                    continue;
+                };
+                let base = match &content.base {
+                    StateBase::Empty => Some(0),
+                    StateBase::Current(p) => rank(p),
+                    StateBase::Evaluation(id) => evaluations
+                        .get(id.as_str())
+                        .filter(|e| {
+                            e.scope == evaluation.scope
+                                && e.configuration == evaluation.configuration
+                        })
+                        .and_then(|e| match &e.of {
+                            Evaluated::State(p) => rank(p),
+                            _ => None,
+                        }),
+                };
+                let (Some(a), Some(b)) = (rank(position), base) else {
+                    continue;
+                };
+                let mut steps = ranks
+                    .iter()
+                    .filter(|(id, r)| **r > a.min(b) && **r <= a.max(b) && shape.contains(**id));
+                let Some((&feature, _)) = steps.next() else {
+                    continue;
+                };
+                if steps.next().is_some() {
+                    continue;
+                }
+                let mut changed = BTreeSet::new();
+                ir_retain::each_identity(&content.delta.records, &mut |id| {
+                    changed.extend(self.bodies(id));
+                });
+                for record in &content.delta.removed {
+                    changed.extend(self.bodies(removed_id(record)));
+                }
+                let targets = self.feature_bodies.entry(feature.to_owned()).or_default();
+                for body in changed {
+                    targets.extend(descendants.get(&body).into_iter().flatten().cloned());
+                }
+            }
+        }
     }
 
     /// Follows each body down through its regions, shells, faces, loops and coedges, and from

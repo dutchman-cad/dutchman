@@ -601,7 +601,7 @@ mod tests {
         second.transform[0][3] = 50.0;
         source.assembly = Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part],
+            parts: vec![part].into(),
             definitions: vec![],
             identities: vec![],
             placements: vec![origin, second],

@@ -45,6 +45,7 @@ fn turned_model() -> Model {
         source_file: Some("cube.FCStd".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: None,

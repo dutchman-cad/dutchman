@@ -12,13 +12,23 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") => face_profile::interior_points(feature,
             selection.get("value").unwrap_or(&Value::Null), ctx)?,
+        Some("carrier_face") => {
+            // The body is the one the faces are found on; a stated one could not be checked.
+            if definition.get("bodies").is_some_and(|v| !v.is_null()) {
+                return Err("a shell that names its bodies and states its faces only by their planes is not supported yet".to_owned());
+            }
+            face_profile::carried::queue(selection, ctx, face_profile::carried::Fill::Faces { body: true })?;
+            Vec::new()
+        }
         found @ Some("native" | "unresolved") => return Err(super::unsupported_selection("face", found)),
         Some("historical_partial") => return Err("some shell input faces are not resolved yet".to_owned()),
+        Some("produced") => super::produced::points(selection.get("value").unwrap_or(&Value::Null), ctx)?,
         _ => return Err("shell requires faces from its own input topology; final-body faces are not supported yet".to_owned()),
     };
     let thickness = number(definition.get("thickness"))
         .filter(|v| *v > 0.0)
         .ok_or("its shell thickness is not resolved")?;
+    // Unstated SolidWorks directions reach here only after infer measured both readings.
     // BothSides states the direction itself; the one-sided outward flag is
     // optional in CADIR and must never be defaulted when no mode states it.
     let direction = match definition.get("mode").and_then(Value::as_str) {
@@ -36,7 +46,10 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     {
         return Err("this shell corner continuation is not supported yet".to_owned());
     }
-    let body = if let Some(selection) = definition.get("bodies").filter(|v| !v.is_null()) {
+    let body = if selection.get("kind").and_then(Value::as_str) == Some("carrier_face") {
+        // The rebuilt body its faces are found on, written once they are.
+        None
+    } else if let Some(selection) = definition.get("bodies").filter(|v| !v.is_null()) {
         let names = super::modify::body_names(feature, selection, ctx)?;
         match names.as_slice() {
             [name] => Some(name.clone()),
