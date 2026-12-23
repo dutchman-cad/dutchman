@@ -2,7 +2,9 @@
 //!
 //! A deleted face is gone after the step. So is a face an extrude starts from: a join covers it
 //! and a cut takes the material behind it away, and either leaves a cap at the stated distance.
-//! When exactly as many faces are gone as the step picks, those are the picked faces. Any other
+//! When exactly as many faces are gone as the step picks, those are the picked faces. A deletion
+//! can take more faces away than it picks: healing closes over a neighbor. Which of them a pick
+//! means is open then, but all of them are deleted, so the step is given all of them. Any other
 //! count, and any change these steps do not explain, proves nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,12 +88,11 @@ pub(super) fn settle(
         .filter(|state| super::implicit_input_of(state, feature));
     let before = inputs.next().filter(|_| inputs.next().is_none())?;
     let change = Change::between(before, before.get(RESULT)?)?;
-    if change.gone.len() != picks.len() {
-        return None;
-    }
     match kind(operation)? {
-        "delete_faces" if change.new.is_empty() => {}
-        "extrude" => capped(operation.get("value")?, &change, binder)?,
+        "delete_faces" if change.new.is_empty() && change.gone.len() >= picks.len() => {}
+        "extrude" if change.gone.len() == picks.len() => {
+            capped(operation.get("value")?, &change, binder)?;
+        }
         _ => return None,
     }
 
@@ -115,18 +116,30 @@ pub(super) fn settle(
     }
     // The picks of one step are taken together, so which of them is which face is all one.
     let mut left = left.into_iter();
+    let named = |pick: &mut Value, face: &str| {
+        let face = json!([{"kind": "face", "value": face}]);
+        pick.as_object_mut()?.insert("resolved".into(), face);
+        Some(())
+    };
     let mut settled = operation.clone();
-    for pick in settled
+    let rows = settled
         .pointer_mut(faces_of(operation)?)?
         .pointer_mut("/picks/value")?
-        .as_array_mut()?
-        .iter_mut()
-        .filter(|pick| open(pick))
-    {
-        let face = json!([{"kind": "face", "value": left.next()?}]);
-        pick.as_object_mut()?.insert("resolved".into(), face);
+        .as_array_mut()?;
+    let unread = rows.iter().find(|pick| open(pick))?.clone();
+    for pick in rows.iter_mut().filter(|pick| open(pick)) {
+        named(pick, left.next()?)?;
     }
-    left.next().is_none().then_some(settled)
+    // Only a deletion has faces left here: the ones it took away beside its picks.
+    for face in left {
+        if rows.len() >= MAX_PICKS {
+            return None;
+        }
+        let mut pick = unread.clone();
+        named(&mut pick, face)?;
+        rows.push(pick);
+    }
+    Some(settled)
 }
 
 /// Proves that `change` is what an extrude of the faces that are gone makes: they lie in one

@@ -1624,7 +1624,8 @@ A Delete Face pick can name no face at all, and so can some picks of an extrude 
 several faces. Dutchman compares the stored states before and after the feature here too. The faces
 that are gone are the picked ones when there are exactly as many of them as picks, every pick that
 does name a face is among them, and every other face keeps its identity and surface. A Delete Face
-may add no face. The faces an extrude starts from must lie in one plane, and each must have a cap at
+may add no face, and where healing took neighbors away beside the picks, it is given every face that
+is gone. The faces an extrude starts from must lie in one plane, and each must have a cap at
 the stated distance: outside the body for a join, inside it for a cut. Any other change, and a
 design without both states, leaves the feature blocked.
 A deleted face can be flat or cylindrical, also a whole cylinder that states no seam; other

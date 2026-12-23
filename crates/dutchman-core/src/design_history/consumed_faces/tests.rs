@@ -138,7 +138,8 @@ fn a_deleted_face_that_could_not_be_sampled_still_counts() {
         .unwrap()
         .push(json!({"face": "other", "body": "body"}));
     // Two faces are gone, and one of them only as an unsampled one.
-    assert!(named(&delete(vec![unread(1)]), &states).is_none());
+    let two = named(&delete(vec![unread(1)]), &states).unwrap();
+    assert_eq!(two, ["hole", "other"]);
 }
 
 #[test]
@@ -159,10 +160,10 @@ fn a_kept_face_that_could_not_be_sampled_does_not_hide_the_deleted_one() {
 
 #[test]
 fn another_count_or_change_proves_no_deleted_face() {
-    let holes = || with(walls(), vec![round("a", 5.), round("b", 9.)]);
-    // Two faces are gone for one pick: healing can take a neighbor away.
-    assert!(named(&delete(vec![unread(1)]), &states(holes(), walls())).is_none());
-    // Nothing is gone.
+    // Nothing is gone, or fewer faces than were picked.
+    let hole = || with(walls(), vec![round("a", 5.)]);
+    let two = vec![unread(1), unread(2)];
+    assert!(named(&delete(two), &states(hole(), walls())).is_none());
     assert!(named(&delete(vec![unread(1)]), &states(walls(), walls())).is_none());
     // The step makes a face, or gives a kept one another surface.
     let made = with(walls(), vec![round("new", 7.)]);
@@ -186,7 +187,33 @@ fn another_count_or_change_proves_no_deleted_face() {
 }
 
 #[test]
-fn several_deleted_faces_need_a_pick_each() {
+fn a_deletion_is_given_every_face_that_healing_took_away_too() {
+    let holes = || {
+        with(
+            walls(),
+            vec![round("a", 5.), round("b", 9.), round("c", 12.)],
+        )
+    };
+    let gone = || states(holes(), walls());
+    let one = delete(vec![unread(1)]);
+    assert_eq!(named(&one, &gone()).unwrap(), ["a", "b", "c"]);
+    // A pick that names its face keeps it, and has to be among them.
+    let mixed = delete(vec![read(1, "b"), unread(2)]);
+    assert_eq!(named(&mixed, &gone()).unwrap(), ["b", "a", "c"]);
+    assert!(named(&delete(vec![read(1, "floor"), unread(2)]), &gone()).is_none());
+    // One new face: the step did more than remove faces.
+    let made = with(walls(), vec![round("new", 7.)]);
+    assert!(named(&one, &states(holes(), made)).is_none());
+    // An extrude does not take a neighbor away unexplained.
+    let mut more = pads();
+    more.push(plane("pad3", [40., 0., 10.], UP));
+    let joined = states(more, with(walls(), caps(13.)));
+    let picks = vec![unread(1), read(2, "pad1")];
+    assert!(named(&extrude("join", 3., picks), &joined).is_none());
+}
+
+#[test]
+fn every_named_pick_of_a_deletion_is_one_of_the_faces_that_are_gone() {
     let holes = with(walls(), vec![round("a", 5.), round("b", 9.)]);
     let states = states(holes, walls());
     let two = delete(vec![unread(1), unread(2)]);
