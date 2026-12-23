@@ -9403,6 +9403,79 @@ fn inspecting_an_assembly_maps_each_parts_history() {
         ]
     );
 }
+
+/// [`assembly_of_histories`] with one shape step in the design's own timeline that no part holds.
+fn assembly_with_an_unassigned_step(suppressed: bool) -> Model {
+    let mut model = assembly_of_histories();
+    let timeline = "test:design:container#root";
+    let step = "test:design:feature#1";
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["design"]["scopes"] = json!([{
+        "definition":"test:design:component#root","roots":[timeline],
+        "active_arrangements":[],"occurrences":{},"current":[],"unproduced":[]
+    }]);
+    wire["design"]["containers"] = json!([{"kind":"ordered","value":{
+        "id":timeline,"kind":"timeline","members":[{"kind":"feature","value":step}],
+        "folders":[],"rollback":{"kind":"end"}
+    }}]);
+    let mut feature = json!({"id":step,"name":"Unassigned shape","definition":{"operation":{
+        "kind":"native","value":{"kind":"test:Extrude","native_options":{},"source_settings":{}}}}});
+    if suppressed {
+        feature["suppressed"] = json!({"kind":"literal","value":true});
+    }
+    wire["design"]["features"] = json!([feature]);
+    *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn only_an_unsuppressed_step_of_no_part_makes_the_assembly_partly_rebuilt() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let written = |model: &Model| convert(model, &writer).1.outcome().unwrap().clone();
+    let planned = |model: &Model| writer.plan(model, &mut Report::default());
+    let whole = assembly_of_histories();
+    let unassigned = assembly_with_an_unassigned_step(false);
+    let suppressed = assembly_with_an_unassigned_step(true);
+    for (name, base, blocked, left_out) in [
+        (
+            "written",
+            written(&whole),
+            written(&unassigned),
+            written(&suppressed),
+        ),
+        (
+            "planned",
+            planned(&whole),
+            planned(&unassigned),
+            planned(&suppressed),
+        ),
+    ] {
+        assert!(!matches!(base.check, Check::Partial(_)), "{name}");
+        let Check::Partial(reason) = &blocked.check else {
+            panic!("{name}: {:?}", blocked.check);
+        };
+        assert!(
+            reason.contains("could not be assigned to a part"),
+            "{name}: {reason}"
+        );
+        // With the step suppressed, the verdict is the one the parts alone get.
+        assert_eq!(left_out.check, base.check, "{name}");
+        for (outcome, status) in [
+            (&blocked, dutchman_core::FeatureStatus::Blocked),
+            (&left_out, dutchman_core::FeatureStatus::LeftOut),
+        ] {
+            assert_eq!(outcome.features.len(), base.features.len() + 1, "{name}");
+            let step = outcome
+                .features
+                .iter()
+                .find(|row| row.name.as_deref() == Some("Unassigned shape"))
+                .unwrap();
+            assert_eq!(step.status, status, "{name}");
+        }
+    }
+}
+
 /// The cube history followed by a pattern of its extrude, laid out by `layout`.
 fn patterned(layout: Value) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
