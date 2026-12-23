@@ -126,6 +126,9 @@ pub struct SolidCraftWriter {
     evaluator: Option<std::sync::Arc<dyn SolidCraftEvaluator>>,
     construction: bool,
     construction_failure: std::sync::Arc<OnceLock<String>>,
+    /// The `opening_timeout` the caller set, for the report-only comparison of an assembly's
+    /// parts, which runs while the design is constructed.
+    part_check_timeout: Option<Duration>,
     threads: usize,
     #[cfg(test)]
     reuse_evaluations: bool,
@@ -178,6 +181,7 @@ impl Default for SolidCraftWriter {
             replay: Verification::Auto,
             timeout: DEFAULT_TIMEOUT,
             opening_timeout: None,
+            part_check_timeout: None,
             hide_unverified: false,
             orientation: dutchman_core::Orientation::Auto,
             caller_orients: false,
@@ -4214,7 +4218,9 @@ impl SolidCraftWriter {
         // What is only compared comes after what still has to be checked for missing geometry.
         checks.sort_by_key(|check| check.0);
         let started = dutchman_core::time::Instant::now();
-        let budget = self.opening_budget();
+        let budget = self
+            .part_check_timeout
+            .unwrap_or_else(|| self.opening_budget());
         let mut alone = Vec::new();
         for &(judged, part, source, placed, settled) in &checks {
             let record = missing::record(part);
@@ -4975,6 +4981,7 @@ impl Writer for SolidCraftWriter {
         // Keep the established construction work limits; finite timeouts belong
         // only to verify_written after the archive has been completed.
         builder.timeout = DEFAULT_TIMEOUT;
+        builder.part_check_timeout = self.opening_timeout;
         builder.opening_timeout = None;
         builder.construction_failure = std::sync::Arc::new(OnceLock::new());
         builder.detected_version = OnceLock::new();
