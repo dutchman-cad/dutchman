@@ -231,20 +231,21 @@ fn absent(value: &Value, keys: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses an end of a loft whose surface has to leave it in a stated way. `plain` is the kind
+/// Refuses a section of a loft whose surface has to leave it in a stated way. `plain` is the kind
 /// that asks for nothing, which a source may also leave unstated.
 fn plain_end(section: &Value, plain: &str) -> Result<(), String> {
-    match section.get("condition") {
-        None => Ok(()),
-        Some(condition)
-            if kind(condition) == Some(plain) && payload(condition).get("support").is_none() =>
-        {
-            Ok(())
+    let Some(condition) = section.get("condition") else {
+        return Ok(());
+    };
+    match kind(condition) {
+        Some(stated) if stated == plain && payload(condition).get("support").is_none() => Ok(()),
+        Some(stated @ ("tangent" | "curvature" | "normal_to_profile" | "tangent_to_plane")) => {
+            Err(format!(
+                "a loft section with the condition \"{}\" is not supported yet",
+                stated.replace('_', " ")
+            ))
         }
-        Some(condition) => Err(format!(
-            "a loft end with the condition \"{}\" is not supported yet",
-            kind(condition).unwrap_or("unresolved").replace('_', " ")
-        )),
+        _ => absent(section, &["condition"]),
     }
 }
 
