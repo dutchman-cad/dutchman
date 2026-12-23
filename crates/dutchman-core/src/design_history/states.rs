@@ -2527,17 +2527,19 @@ impl<'a> StateIndex<'a> {
     /// Complete sampled geometry at the shell's own stored endpoint. Never use
     /// the final model as a substitute for a missing evaluation.
     pub(super) fn shell_result(&self, feature: &str) -> Option<Value> {
-        self.sampled_after(feature, 1)
+        self.sampled_after(feature, 1, true)
     }
 
-    /// The sampled shape just after a fillet or chamfer, with all its bodies.
+    /// The sampled shape just after a fillet or chamfer, with all its bodies. Faces with an edge
+    /// that could not be sampled are listed as such.
     pub(super) fn blend_result(&self, feature: &str) -> Option<Value> {
-        self.sampled_after(feature, SAMPLED_EDGES)
+        self.sampled_after(feature, SAMPLED_EDGES, false)
     }
 
     /// The sampled shape of the one current state stored right after `feature`, when it holds
-    /// between one and `bodies` bodies and every face of it was sampled.
-    fn sampled_after(&self, feature: &str, bodies: usize) -> Option<Value> {
+    /// between one and `bodies` bodies and the surface of every face was read. With `whole`,
+    /// every edge of every face has to be sampled too.
+    fn sampled_after(&self, feature: &str, bodies: usize, whole: bool) -> Option<Value> {
         let place = self.outputs.places.get(feature)?;
         let mut evaluations = self.ir.design.evaluations.iter().filter(|evaluation| {
             evaluation.scope == place.scope.definition
@@ -2559,7 +2561,12 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         let sampled = self.sampled_input(&state)?;
-        (sampled.get("faces")?.as_array()?.len() == records.faces.len()).then_some(sampled)
+        let unread = if whole {
+            0
+        } else {
+            sampled.get("unsampled_faces")?.as_array()?.len()
+        };
+        (sampled.get("faces")?.as_array()?.len() + unread == records.faces.len()).then_some(sampled)
     }
 
     /// The surfaces of `faces` in the state after another feature that `at` pins a pick of
