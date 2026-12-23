@@ -555,10 +555,17 @@ fn picked_regions(
         }
         _ => return Err(unresolved()),
     }
+    let stated = stated_regions(design.get("profile"));
+    // The source's own holes count too: the projection can state a ring as two whole loops.
+    let mut holed = stated.iter().any(|region| {
+        region
+            .get("holes")
+            .and_then(Value::as_array)
+            .is_some_and(|holes| !holes.is_empty())
+    });
     let mut seen_regions = BTreeSet::new();
     let mut used = BTreeSet::new();
     let mut curves = Vec::new();
-    let mut holed = false;
     for rings in regions {
         let mut names: Vec<Vec<&str>> = Vec::with_capacity(rings.len());
         for ring in &rings {
@@ -598,12 +605,17 @@ fn picked_regions(
     if curves.is_empty() {
         return Err(unresolved());
     }
+    // A wall along fewer or other regions than the source picks is another shape.
+    if stated.len() != seen_regions.len() {
+        return Err(refusal(
+            "profile kind (the picked regions don't match the resolved ones)",
+        ));
+    }
     Ok((sketch.to_owned(), curves, holed))
 }
 
-/// Whether two different picked regions state the same piece of a curve: the same fragment,
-/// or a curve that either one takes whole.
-fn stated_regions_share_an_edge(profile: Option<&Value>) -> bool {
+/// The different sketch regions the typed record picks, each once.
+fn stated_regions(profile: Option<&Value>) -> Vec<&Value> {
     let mut regions: Vec<&Value> = Vec::new();
     for pick in profile
         .and_then(|profile| profile.pointer("/picks/value"))
@@ -617,9 +629,15 @@ fn stated_regions_share_an_edge(profile: Option<&Value>) -> bool {
             }
         }
     }
+    regions
+}
+
+/// Whether two different picked regions state the same piece of a curve: the same fragment,
+/// or a curve that either one takes whole.
+fn stated_regions_share_an_edge(profile: Option<&Value>) -> bool {
     // For each curve, the regions before this one that use it, by fragment.
     let mut used: BTreeMap<&str, Vec<(usize, Option<u64>)>> = BTreeMap::new();
-    for (index, region) in regions.into_iter().enumerate() {
+    for (index, region) in stated_regions(profile).into_iter().enumerate() {
         let holes = region
             .get("holes")
             .and_then(Value::as_array)
