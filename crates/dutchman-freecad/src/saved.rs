@@ -7,9 +7,12 @@ use dutchman_solidcraft::saved::{evaluated_rows, Finished, SavedParameter};
 use dutchman_solidcraft::MappedHistory;
 use serde_json::{json, Value};
 
-use crate::{bodies, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW};
+use crate::{
+    bodies, generate, holes, loops, primitives, revolve, run, unfinished, FreeCadWriter, SHOW,
+};
 
-const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
+pub(crate) const RUN: &str =
+    "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
 const RUN_ALONE: &str = concat!(
     "nothing was compared, because there is no finished shape; ",
     "run the macro in FreeCAD and check the model yourself"
@@ -17,8 +20,9 @@ const RUN_ALONE: &str = concat!(
 
 impl FreeCadWriter {
     /// Writes the macro for `mapping`. With `finished`, its STEP is embedded, the rebuild is
-    /// compared with it, and it stands in when the history cannot be rebuilt. Without it,
-    /// every step has to be one the macro can rebuild.
+    /// compared with it, and it stands in when the history cannot be rebuilt. A history that
+    /// stops keeps the steps before the stop (see [`crate::unfinished`]); without `finished`,
+    /// they are hidden, and at least one of them has to be more than a sketch.
     pub fn write_history(
         &self,
         name: &str,
@@ -34,7 +38,6 @@ impl FreeCadWriter {
         if let Some(finished) = finished {
             crate::readable(&finished.step)?;
         }
-        let mut multi = false;
         let generated = if self.import_only {
             Err("geometry only was requested".to_owned())
         } else {
@@ -44,32 +47,30 @@ impl FreeCadWriter {
                 .map_err(Clone::clone)
                 .and_then(|rows| {
                     let bounds = finished.map(|finished| finished.bbox_mm);
-                    prepared(rows, parameters, bounds, &mapping.outcomes)
-                })
-                .and_then(|rows| {
-                    multi = rows
-                        .iter()
-                        .filter(|row| {
-                            row.get("operation").and_then(Value::as_str) == Some("new_body")
-                        })
-                        .count()
-                        > 1;
-                    if multi {
-                        generate::history_bodies(&rows)
-                    } else {
-                        generate::history(&rows)
-                    }
+                    unfinished::read(rows, |rows| {
+                        prepared(rows, parameters, bounds, &mapping.outcomes)
+                    })
                 })
         };
-        if let (Err(reason), None) = (&generated, finished) {
-            return Err(Error::Encode(format!(
-                "{reason}, and there is no finished shape to bring in instead"
-            )));
-        }
-        if multi && finished.is_none() {
-            return Err(Error::Encode(
-                "several bodies without a finished shape are not supported yet".to_owned(),
-            ));
+        if finished.is_none() {
+            let reason = match &generated {
+                Err(reason) => Some(reason.clone()),
+                Ok(history) => history.nothing_to_keep(),
+            };
+            if let Some(reason) = reason {
+                return Err(Error::Encode(format!(
+                    "{reason}, and there is no finished shape to bring in instead"
+                )));
+            }
+            // A history that stops is hidden and compared with nothing, so it needs no shape.
+            if generated
+                .as_ref()
+                .is_ok_and(|history| history.multi && !history.stopped())
+            {
+                return Err(Error::Encode(
+                    "several bodies without a finished shape are not supported yet".to_owned(),
+                ));
+            }
         }
 
         let mut script = generate::PRELUDE.to_owned();
@@ -93,11 +94,16 @@ impl FreeCadWriter {
             crate::embed_original(&mut script, name, &finished.step)?;
         }
         match &generated {
-            Ok(code) if multi => bodies::write(&mut script, name, code)?,
-            Ok(code) if finished.is_some() => crate::compared_body(&mut script, name, code)?,
-            Ok(code) => {
+            Ok(history) if history.stepwise() => {
+                history.write(&mut script, name, &mapping.outcomes, finished.is_some())?;
+            }
+            Ok(history) if history.multi => bodies::write(&mut script, name, &history.code)?,
+            Ok(history) if finished.is_some() => {
+                crate::compared_body(&mut script, name, &history.code)?;
+            }
+            Ok(history) => {
                 crate::open_body(&mut script, name)?;
-                script.push_str(code);
+                script.push_str(&history.code);
                 script.push_str("\ndoc.recompute()\nif body.Shape.isNull() or not body.Shape.isValid():\n    raise RuntimeError('Rebuilt body has no valid shape')\n");
             }
             Err(reason) => {
@@ -122,6 +128,13 @@ impl FreeCadWriter {
         }
 
         let mut features = mapping.outcomes.clone();
+        let stopped = generated
+            .as_ref()
+            .ok()
+            .and_then(|history| history.outcome(&mut features, finished.is_some()));
+        if let Some((_, _, note)) = &stopped {
+            report.push(Severity::Degraded, name, note);
+        }
         if let Err(reason) = &generated {
             for feature in &mut features {
                 if feature.status == FeatureStatus::Mapped {
@@ -151,6 +164,7 @@ impl FreeCadWriter {
                 Check::Flattened(format!("{reason}; parts kept as embedded STEP geometry")),
             ),
         };
+        let (mode, check) = stopped.map_or((mode, check), |(mode, check, _)| (mode, check));
         report.set_outcome(Outcome {
             mode,
             check,
@@ -182,9 +196,6 @@ fn prepared(
             ))
         })
         .collect();
-    if rows.iter().all(|row| kind_of(row) == "sketch") {
-        return Err("the part has no feature to rebuild".to_owned());
-    }
     let mut taken: HashSet<String> = names.values().cloned().collect();
     // A step left out, or one already deleted, may still be named by a later one.
     let mut last = outcomes
