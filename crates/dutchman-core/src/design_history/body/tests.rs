@@ -147,27 +147,98 @@ fn a_stored_transform_result_only_confirms_the_steps() {
     assert!(motion(&value).unwrap_err().contains("disagree"));
 }
 
-#[test]
-fn a_body_split_by_sketch_curves_names_its_tool() {
-    let line = |id: &str| {
-        json!({"target":{"kind":"sketch_entity","value":id},
+/// A Fusion body split by two curves of one sketch: every piece kept, the curves projected
+/// along the sketch normal, and the record each pick was read from beside it.
+fn split_by_curves(extend: &str) -> Value {
+    let line = |n: u32| {
+        json!({"target":{"kind":"sketch_entity","value":format!("test:design:sketch-entity#1{n}")},
         "native":{"codec":"f3d","value":{"kind":"integers","value":[4]}}})
     };
-    let why = normalize(
-        &json!({"kind":"split","value":{"native_options":{},"source_settings":{},
-        "mode":{"kind":"by_tools",
-            "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
-                "target":{"kind":"native","value":{}},
-                "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
-                "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
-            "tools":{"kind":"geometry","extend":{"kind":"off"},
-                "tools":{"at":{"kind":"input"},"picks":{"kind":"named",
-                    "value":[line("test:sketch:line#1"), line("test:sketch:line#2")]}}},
-            "method":{"kind":"project","value":{"kind":"sketch_normal"}},
-            "kept":{"kind":"all","value":{"form":"bodies"}}}}}),
-    )
-    .unwrap_err();
-    assert!(why.contains("by sketch curves"), "{why}");
+    json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+    "mode":{"kind":"by_tools",
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+        "tools":{"kind":"geometry","extend":{"kind":extend},
+            "tools":{"at":{"kind":"input"},"picks":{"kind":"named","value":[line(0), line(1)]}}},
+        "method":{"kind":"project","value":{"kind":"sketch_normal"}},
+        "kept":{"kind":"all","value":{"form":"bodies"}}}}})
+}
+
+#[test]
+fn a_body_split_by_sketch_curves_names_its_tool() {
+    for (extend, stated) in [("off", false), ("extended", true)] {
+        let row = normalize(&split_by_curves(extend)).unwrap();
+        assert_eq!(row["kind"], "split_body");
+        assert_eq!(row["value"]["tool"]["kind"], "path");
+        assert_eq!(row["value"]["pieces"], "all");
+        assert_eq!(row["value"]["extend"], stated);
+    }
+    let mut trim = split_by_curves("off");
+    trim["value"]["mode"]
+        .as_object_mut()
+        .unwrap()
+        .remove("kept");
+    assert!(normalize(&trim).unwrap_err().contains("keeps every piece"));
+    let mut along = split_by_curves("off");
+    along["value"]["mode"]["method"] = json!({"kind":"project","value":{"kind":"along"}});
+    assert!(normalize(&along).unwrap_err().contains("split method"));
+}
+
+#[test]
+fn a_body_split_by_sketch_curves_takes_its_curves_and_stored_pieces() {
+    use crate::design_history::tests::{sketch_id, square_sketch};
+    let (sketch, entities) = square_sketch(1, 1);
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}],
+        "sketches":[sketch],"sketch_entities":entities});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"split","bodies":["test:model:body#1"]})];
+    plan.sketch_features.insert(sketch_id(1), "drawn".into());
+    plan.positions.insert("drawn".into(), 0);
+    plan.positions.insert("split".into(), 1);
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let operation = split_by_curves("off");
+
+    // Without the stored pieces nothing says which one keeps the body.
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("one stored body"));
+    plan.split_keeps
+        .insert("split".into(), Err("its stored states are gone".into()));
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("its stored states are gone"));
+    plan.split_keeps.insert(
+        "split".into(),
+        Ok(crate::design_history::states::SplitKeep {
+            body: "test:model:body#1".into(),
+            piece: "test:model:body#2".into(),
+            at: [1.0, 2.0, 3.0],
+        }),
+    );
+    let (row, dependencies) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(dependencies, ["drawn"]);
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"path","value":{"kind":"sketch_curves","value":{"sketch":sketch_id(1),
+            "curves":["test:design:sketch-entity#10","test:design:sketch-entity#11"]}}})
+    );
+    assert_eq!(
+        row["value"]["keep"],
+        json!({"body":"test:model:body#1","piece":"test:model:body#2","at":[1.0,2.0,3.0]})
+    );
+}
+
+#[test]
+fn a_curve_split_names_the_one_body_it_cuts() {
+    let operation = split_by_curves("off");
+    assert_eq!(curve_split_target(&operation), Some("test:model:body#1"));
+    let by_plane = fusion_split("body", "bodies", datum_target(), true);
+    assert_eq!(curve_split_target(&by_plane), None);
 }
 
 #[test]
