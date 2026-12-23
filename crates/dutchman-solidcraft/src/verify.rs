@@ -856,6 +856,9 @@ pub enum VersionGate {
     /// Patterns that leave out positions (`skip`). New work, so it starts at the default
     /// target, inside the support window.
     PatternSkip,
+    /// Fillet and chamfer picks by a spline witness whose edge stands off it by the source's
+    /// approximation.
+    ApproximateSplineWitness,
 }
 
 impl VersionGate {
@@ -910,7 +913,8 @@ impl VersionGate {
             | Self::SlantedPlaneExtent
             | Self::DatumPointedHoleEnd
             | Self::FlangeMaterialOutside
-            | Self::PatternSkip => SolidCraftVersion::V0_69_0,
+            | Self::PatternSkip
+            | Self::ApproximateSplineWitness => SolidCraftVersion::V0_69_0,
         }
     }
 

@@ -1920,8 +1920,10 @@ topology retains operation types and dimensions for the history mapper to report
 
 A fillet or chamfer with no stored input state is found by its edge witnesses on
 the rebuilt body. A spline witness takes a rebuilt edge only when the edge has
-the spline's two ends, its halfway point and its length. A closed spline witness
-is not supported yet. A straight witness that the rebuilt body holds in several
+the spline's two ends, its halfway point and its length. On SolidCraft 0.69 and newer the
+halfway point and the length may differ by 0.001 mm, because a source stores the edge where
+two curved faces meet as a spline near it; the ends may not, and two edges that fit are
+refused. A closed spline witness is not supported yet. A straight witness that the rebuilt body holds in several
 edges takes all of them only when they cover it exactly on one body, with no gap,
 overlap or run past its ends.
 
