@@ -2,6 +2,8 @@
 use dutchman_core::Error;
 use serde_json::Value;
 
+use crate::wholes;
+
 pub(crate) fn quoted(text: &str) -> Result<String, Error> {
     serde_json::to_string(text).map_err(|error| Error::Encode(error.to_string()))
 }
@@ -110,6 +112,7 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
         match kind {
             "sketch" | "extrude" | "revolve" | "loft" | "sweep" | "hole" | "pattern" | "sphere"
             | "torus" | "coil" => {}
+            _ if bodies && wholes::is_step(kind) => {}
             _ => {
                 return Err(format!(
                     "feature {name:?}: {kind} features are not supported yet in FreeCAD output"
@@ -128,7 +131,7 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
                 "feature {name:?}: sketch size exceeds the macro limit"
             ));
         }
-        if row.get("operation").and_then(Value::as_str) == Some("intersect") {
+        if kind != "combine" && row.get("operation").and_then(Value::as_str) == Some("intersect") {
             return Err(format!(
                 "feature {name:?}: intersect operations are not supported yet in FreeCAD output"
             ));
@@ -171,7 +174,7 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
                 .get("body_names")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
-            if made > 1 {
+            if made > 1 && !wholes::is_step(kind) {
                 return Err(format!(
                     "feature {name:?}: one feature that makes several bodies is not supported yet in FreeCAD output"
                 ));

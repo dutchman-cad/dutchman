@@ -7,7 +7,9 @@ use dutchman_solidcraft::saved::{evaluated_rows, Finished, SavedParameter};
 use dutchman_solidcraft::MappedHistory;
 use serde_json::{json, Value};
 
-use crate::{bodies, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW};
+use crate::{
+    bodies, generate, holes, loops, primitives, revolve, run, wholes, FreeCadWriter, SHOW,
+};
 
 const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
 const RUN_ALONE: &str = concat!(
@@ -35,6 +37,7 @@ impl FreeCadWriter {
             crate::readable(&finished.step)?;
         }
         let mut multi = false;
+        let mut whole = false;
         let generated = if self.import_only {
             Err("geometry only was requested".to_owned())
         } else {
@@ -54,6 +57,8 @@ impl FreeCadWriter {
                         })
                         .count()
                         > 1;
+                    whole = rows.iter().any(wholes::needs_bodies);
+                    multi |= whole;
                     if multi {
                         generate::history_bodies(&rows)
                     } else {
@@ -68,7 +73,9 @@ impl FreeCadWriter {
         }
         if multi && finished.is_none() {
             return Err(Error::Encode(
-                "several bodies without a finished shape are not supported yet".to_owned(),
+                "several bodies, or steps on whole bodies, without a finished shape are not \
+                 supported yet"
+                    .to_owned(),
             ));
         }
 
@@ -93,7 +100,10 @@ impl FreeCadWriter {
             crate::embed_original(&mut script, name, &finished.step)?;
         }
         match &generated {
-            Ok(code) if multi => bodies::write(&mut script, name, code)?,
+            Ok(code) if multi => {
+                let steps = if whole { wholes::PRELUDE } else { "" };
+                bodies::write(&mut script, name, steps, code)?;
+            }
             Ok(code) if finished.is_some() => crate::compared_body(&mut script, name, code)?,
             Ok(code) => {
                 crate::open_body(&mut script, name)?;
@@ -198,7 +208,7 @@ fn prepared(
     // What a hole placed by position is placed by.
     let mut solids = Vec::new();
     let mut cut = false;
-    for row in evaluated_rows(rows, parameters)? {
+    for row in wholes::scoped(evaluated_rows(rows, parameters)?) {
         let name = row
             .get("name")
             .and_then(Value::as_str)
@@ -211,6 +221,11 @@ fn prepared(
             Some("cut" | "intersect")
         );
         let placed = kind == "hole" && row.get("points").is_none();
+        // A body moved, split, or removed is no longer where its boxes say.
+        if wholes::is_step(&kind) {
+            cut = true;
+            solids.clear();
+        }
         // Each new step, and whether it still has to be adapted.
         let steps = if matches!(kind.as_str(), "box" | "cylinder") || placed {
             let keys = if placed {
@@ -260,6 +275,7 @@ fn prepared(
             ready.push(row);
         }
     }
+    wholes::prepare(&mut ready)?;
     Ok(ready)
 }
 
@@ -317,7 +333,7 @@ fn kind_of(row: &Value) -> &str {
 }
 
 /// Keys that cannot change the shape, or that the reader has already dealt with.
-const NEUTRAL: &[&str] = &[
+pub(crate) const NEUTRAL: &[&str] = &[
     "id",
     "name",
     "type",
@@ -333,6 +349,8 @@ const NEUTRAL: &[&str] = &[
     "edge_refs",
     "name_kept_by",
     "profile_frame",
+    // Marked by `wholes::scoped`, and read by the macro.
+    "only_bodies",
 ];
 
 /// The keys the generator uses for each kind of feature it writes.
@@ -400,7 +418,7 @@ fn used(kind: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Refuses, by name, a setting of `value` that is not among `keys` and is not its default.
-fn only(value: &Value, keys: &[&str], neutral: &[&str]) -> Result<(), String> {
+pub(crate) fn only(value: &Value, keys: &[&str], neutral: &[&str]) -> Result<(), String> {
     let Some(fields) = value.as_object() else {
         return Ok(());
     };
@@ -672,14 +690,14 @@ fn vector(value: Option<&Value>) -> Option<Vector> {
 }
 
 /// A sketch plane in model space.
-struct Frame {
-    origin: Vector,
-    x: Vector,
-    y: Vector,
+pub(crate) struct Frame {
+    pub(crate) origin: Vector,
+    pub(crate) x: Vector,
+    pub(crate) y: Vector,
 }
 
 impl Frame {
-    fn of(plane: &Value) -> Result<Frame, String> {
+    pub(crate) fn of(plane: &Value) -> Result<Frame, String> {
         let unsupported = || "sketches on this kind of plane are not supported yet".to_owned();
         match plane.get("type").and_then(Value::as_str) {
             Some("origin") => {

@@ -10,6 +10,7 @@ mod revolve;
 mod rows;
 pub mod run;
 mod saved;
+mod wholes;
 
 use dutchman_core::{
     Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, Report, Severity, Writer,
@@ -165,7 +166,7 @@ impl FreeCadWriter {
         }
         embed_original(script, &model.name, &step)?;
         match generated {
-            Ok(code) if multi => bodies::write(script, &model.name, &code)?,
+            Ok(code) if multi => bodies::write(script, &model.name, "", &code)?,
             Ok(code) => compared_body(script, &model.name, &code)?,
             Err(reason) if partial.is_some() => {
                 if let Some(partial) = partial {

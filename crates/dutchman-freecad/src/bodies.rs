@@ -5,8 +5,10 @@ use crate::generate;
 
 /// Writes the history of a multi-body part. The result is the bodies together, compared with
 /// the original STEP; any failure restores the original geometry, as for a single body.
-pub(crate) fn write(script: &mut String, name: &str, code: &str) -> Result<(), Error> {
+/// `steps` holds the functions for steps on whole bodies, when the history has any.
+pub(crate) fn write(script: &mut String, name: &str, steps: &str, code: &str) -> Result<(), Error> {
     script.push_str(PRELUDE);
+    script.push_str(steps);
     script.push_str("fallback_label = ");
     script.push_str(&generate::quoted(name)?);
     script.push_str("\ntry:\n");
