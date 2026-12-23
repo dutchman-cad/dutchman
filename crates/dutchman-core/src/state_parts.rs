@@ -17,11 +17,12 @@ use serde_json::{Map, Value};
 pub const ARENA: &str = "input_topology_parts";
 
 /// The lists of a row whose entries are shared. A reader of one of them takes the row whole.
-const SHARED: [&str; 4] = [
+const SHARED: [&str; 5] = [
     "edge_geometry",
     "entity_names",
     "face_geometry",
     "face_owners",
+    "unsampled_faces",
 ];
 
 /// The row inside a shell's input row that states the state after the shell.

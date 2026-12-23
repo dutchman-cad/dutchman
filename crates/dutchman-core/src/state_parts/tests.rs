@@ -138,3 +138,24 @@ fn a_packed_surface_equals_the_same_surface_and_no_other() {
     let plane = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 0.0}});
     assert_eq!(pack(&plane), plane);
 }
+
+#[test]
+fn faces_that_could_not_be_sampled_are_held_once_for_all_rows() {
+    let full = |step: usize| {
+        let mut full = row(step, 2, 0);
+        full["unsampled_faces"] = json!([{"face": "blend", "surface": spline(1.0)}]);
+        full
+    };
+    let mut parts = Parts::default();
+    let mut rows: Vec<Value> = (1..=5).map(full).collect();
+    for shared in &mut rows {
+        parts.share(shared);
+    }
+    // One surface for each of the five heights of the moved face, the other face, the two
+    // owners and the blend.
+    assert_eq!(parts.len(), 5 + 1 + 2 + 1);
+    let model = json!({ ARENA: parts.into_entries() });
+    for (step, shared) in (1..).zip(&rows) {
+        assert_eq!(*whole(&model, shared), full(step));
+    }
+}
