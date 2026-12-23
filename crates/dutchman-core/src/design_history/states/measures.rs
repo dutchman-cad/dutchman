@@ -984,6 +984,20 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
         .collect()
 }
 
+/// The box and volume of each body of `records`.
+pub(super) fn shapes(ir: &CadIr, records: Topology) -> super::Shapes {
+    measure(ir, records)
+        .into_iter()
+        .map(|body| {
+            let shape = super::Shape {
+                bounds: body.bounds,
+                volume: body.volume,
+            };
+            (body.id, shape)
+        })
+        .collect()
+}
+
 /// A body's box, and its volume and center of mass with the errors stated for them.
 #[derive(Default)]
 struct Row {

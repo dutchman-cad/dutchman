@@ -97,9 +97,15 @@ timelines with empty slots also come through as neutral history. A Combine whose
 generated in another component binds them to the feature that made them. A Combine also maps
 when its input holds several bodies, as long as each body it selects is one an earlier feature
 named. The first body feature of a component is read against the bodies the model already held,
-so its new body keeps a name that a later cut or join of only some bodies can pick. A feature
-that made several bodies at once does not say which is which, and picking one of them stays
-unsupported. Selecting the same body twice, or a native body reference that resolves to no body, is
+so its new body keeps a name that a later cut or join of only some bodies can pick. An extrude
+or revolve that made several bodies at once does not say which is which, so picking one of them
+stays unsupported, and the reason names that step. A later Combine that takes all of them needs
+no such answer and maps: a join of all of them, or a cut, join, or intersection that uses all of
+them as tools, in each case without keeping tools, and as the first Combine to select any of
+them. When the history does not reach that Combine, those bodies keep no source names or colors,
+and a `history/shared-body-names-left-out` loss says so if the source states any. When their
+colors differ, the colors of the bodies the Combine consumes are not written, with a
+`history/shared-body-colors-left-out` loss. Selecting the same body twice, or a native body reference that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.
@@ -154,6 +160,19 @@ name all of them. For a Combine the target is the one input body that changed an
 the tools are the bodies that went, or with kept tools all the other bodies. The order of the
 picks is not used. A count that does not fit, a resolved pick of a body that the step did not
 change, or a missing state stops the history, and the reason says which.
+
+When a Combine uses up a tool, the file can give the tool the id of the target, because that is
+the body left at the end. If the file names the two picks differently, the stored states tell
+them apart in the same way: the target is the body that changed and stayed, and the tool is the
+one that went. A Cut also needs the stored shapes: the result lies inside the box of the target
+as it was and is smaller than it, and does not fit a tool in the same way. A Cut that the shapes
+don't settle stays refused, as does a Combine that picks one body as both its target and a tool.
+
+A tool can come from a step of another component. When the stored states show the Combine using
+it up, it is imported just before the Combine, with the shape it had there. The rebuilt history
+is then used only if a replay in SolidCraft matches, and a `history/combine-tool-imported` loss
+says that the tool is a stored shape. A tool the Combine keeps is not imported, and no tool is
+imported while this part holds a body without a name.
 
 A target body keeps the name of the step that made it. The bodies a step makes are those its
 stored end state holds and the state before it does not. After a sketch or a work plane, which

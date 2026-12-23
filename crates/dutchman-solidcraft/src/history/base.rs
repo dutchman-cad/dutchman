@@ -1012,7 +1012,7 @@ pub(super) fn freeze(feature: &Value, ctx: &mut Context) -> Option<Value> {
     };
     let held = held.id.as_str().to_owned();
     let body = ctx.states()?.sole_result(feature.get("id")?.as_str()?)?;
-    if ctx.unnamed_bodies || !ctx.generated_bodies.is_empty() {
+    if ctx.unnamed() || !ctx.generated_bodies.is_empty() {
         return None;
     }
     let names: BTreeSet<&str> = ctx
@@ -1085,7 +1085,7 @@ pub(super) fn custom_result(feature: &Value, ctx: &Context) -> Result<CustomResu
         Ok(body) => (body, false),
         Err(gap) => (states.sole_addition(id).ok_or_else(|| gap.reason())?, true),
     };
-    if !added && (ctx.unnamed_bodies || !ctx.generated_bodies.is_empty()) {
+    if !added && (ctx.unnamed() || !ctx.generated_bodies.is_empty()) {
         return Err("a body built before it has no name to replace it by".to_owned());
     }
     require_history_version(ctx)?;
@@ -1251,6 +1251,143 @@ pub(super) fn import_consumed(
         ctx.named_bodies.push((target.to_owned(), body.clone()));
     }
     Ok(Some(body))
+}
+
+/// Marks the import of a Combine tool until [`report_tool_import`] has noted it.
+const TOOL_IMPORT: &str = "_tool_import";
+
+/// Says in `report` that the feature `fields`, written for the step `subject`, is the stored
+/// shape of a Combine tool, when it is one, and gives back its id.
+pub(super) fn report_tool_import(
+    fields: &mut serde_json::Map<String, Value>,
+    subject: &str,
+    report: &mut Report,
+) -> Option<u64> {
+    fields.remove(TOOL_IMPORT)?;
+    report.push_coded(
+        Severity::Degraded,
+        subject,
+        "history/combine-tool-imported",
+        "A tool body of this Combine was not built by the history: its stored shape was imported just before the Combine, and that shape can't be edited",
+    );
+    fields.get("id").and_then(Value::as_u64)
+}
+
+/// The names of the tools a Combine uses up, when a step outside this part made some of them:
+/// each of those is imported just before the Combine, as the source stores it there. `None`
+/// when that is not proven: the stored states around the Combine have to show each picked body
+/// used up by it, and no step of this part may have made a body it could be.
+pub(super) fn import_tools(
+    feature: &Value,
+    selection: &Value,
+    ctx: &mut Context,
+) -> Result<Option<Vec<String>>, String> {
+    // A tool could be a body this part made and could not name, and would then be there twice.
+    if selection.get("kind").and_then(Value::as_str) != Some("historical")
+        || ctx.unnamed()
+        || !ctx.unnamed_mirror_copies.is_empty()
+    {
+        return Ok(None);
+    }
+    let Some(picked) = selection
+        .pointer("/value/bodies")
+        .and_then(Value::as_array)
+        .filter(|picked| !picked.is_empty() && picked.len() <= 256)
+    else {
+        return Ok(None);
+    };
+    let id = feature.get("id").and_then(Value::as_str);
+    let consumed = id
+        .and_then(|id| ctx.states().map(|states| states.consumed_by(id)))
+        .unwrap_or_default();
+    let mut tools: Vec<Result<String, StoredBody>> = Vec::new();
+    for body in picked {
+        let Some(body) = body.as_str() else {
+            return Ok(None);
+        };
+        let one = json!({"kind":"historical", "value":{
+            "state":selection.pointer("/value/state"), "bodies":[body]}});
+        if let Ok([name]) = super::modify::body_names(feature, &one, ctx).as_deref() {
+            tools.push(Ok(name.clone()));
+            continue;
+        }
+        let known = ctx.named_bodies.iter().any(|(id, _)| id == body)
+            || ctx.generated_bodies.iter().any(|((_, id), _)| id == body);
+        if known || made_here(body, ctx) {
+            return Ok(None);
+        }
+        let mut stored = consumed.iter().filter(|nest| nest.id == body);
+        let (Some(nest), None) = (stored.next(), stored.next()) else {
+            return Ok(None);
+        };
+        tools.push(Err(nest.clone()));
+    }
+    let title = name(feature).unwrap_or("Combine").to_owned();
+    // Every body is restated before the first one is named.
+    let mut texts = Vec::new();
+    for nest in tools.iter().filter_map(|tool| tool.as_ref().err()) {
+        texts.push(nest_step("combine", &title, nest, ctx)?);
+    }
+    let mut texts = texts.into_iter();
+    let mut names = Vec::new();
+    for tool in tools {
+        let nest = match tool {
+            Ok(name) => {
+                names.push(name);
+                continue;
+            }
+            Err(nest) => nest,
+        };
+        let text = texts.next().ok_or("its stored tool body is missing")?;
+        let base = base_name(nest.name.as_deref());
+        let mut body = base.to_owned();
+        let mut n = 2;
+        while ctx.body_name_taken(&body) {
+            body = format!("{base} ({n})");
+            n += 1;
+        }
+        let label = format!("{title} tool");
+        let import = json!({
+            "id": ctx.id(),
+            "name": label,
+            "type": "import",
+            "suppressed": false,
+            "file": format!("{label}.step"),
+            "step": "",
+            STEP: text,
+            "body_names": [body],
+            TOOL_IMPORT: true,
+        });
+        ctx.extra.push(import);
+        ctx.named_bodies.push((nest.id, body.clone()));
+        names.push(body);
+    }
+    ctx.builds = true;
+    // The tool comes from another component: only a replay shows that it stands in place.
+    ctx.topological_replay_required = true;
+    Ok(Some(names))
+}
+
+/// Whether a step of this part states `body` as a body it made or changed.
+fn made_here(body: &str, ctx: &Context) -> bool {
+    ctx.arena("features")
+        .iter()
+        .any(|row| outputs_any(row, &[body]))
+        || ctx.arena("feature_result_topologies").iter().any(|state| {
+            state
+                .get("output_of")
+                .and_then(Value::as_str)
+                .is_some_and(|step| ctx.row("features", step).is_some())
+                && state
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|member| {
+                        member.get("kind").and_then(Value::as_str) == Some("body")
+                            && member.get("id").and_then(Value::as_str) == Some(body)
+                    })
+        })
 }
 
 /// Whether a later feature re-applies to a body that already holds its result without

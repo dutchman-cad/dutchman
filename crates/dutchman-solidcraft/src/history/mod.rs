@@ -11,6 +11,7 @@ pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
 mod blocks;
+mod body_groups;
 mod cap;
 #[cfg(test)]
 mod captured_profile_tests;
@@ -100,6 +101,8 @@ const CUT_STOP: &str = "the feature where its history was cut on request";
 pub(crate) struct History {
     /// The bodies called by their source names because a split that divides them mapped.
     pub(crate) split_names: Vec<SplitName>,
+    /// Names held by bodies one step made together, each good only while its Combine is held.
+    pub(crate) group_names: Vec<body_groups::GroupNames>,
     /// Imported names that previously came from STEP rather than CADIR. They
     /// must not reserve slots in the existing explicit-name allocator.
     pub(crate) default_bodies: BTreeMap<String, String>,
@@ -148,6 +151,8 @@ pub(crate) struct History {
     /// Newly mapped topological picks cannot replace the original after an inconclusive check.
     pub(crate) topological_replay_required: bool,
     pub(crate) native_loft_replay_required: bool,
+    /// The features that import the stored shape of a Combine tool.
+    pub(crate) tool_imports: BTreeSet<u64>,
     /// Source features that became SolidCraft features or needed none.
     pub(crate) mapped: usize,
     /// Of those, the ones that needed no feature: a component insert, a joint, a default plane.
@@ -1216,6 +1221,15 @@ enum Mapped {
 }
 
 impl History {
+    /// Whether the history holds the stored shape of a Combine tool. Only a replay that matches
+    /// the original shows that the shape stands in place, so no other history with one is shown.
+    pub(crate) fn imports_a_tool(&self) -> bool {
+        self.features
+            .iter()
+            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+            .any(|id| self.tool_imports.contains(&id))
+    }
+
     /// Names inferred from a STEP default select looks, but must not override
     /// the import's existing naming behavior or its automatic body numbering.
     pub(crate) fn preserve_import_names(&mut self) {
@@ -1742,6 +1756,12 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
+    /// Bodies steps made together that a later Combine takes all at once.
+    body_groups: Vec<body_groups::Group>,
+    /// The names given to each of those groups, and the Combine that consumes it.
+    group_names: Vec<body_groups::GroupNames>,
+    /// The timeline ordinal of the first feature the rollback bar leaves out.
+    rolled_back: Option<u64>,
     /// Mirrors whose copy goes without a name only because the target is too old to give it one.
     unnamed_mirror_copies: Vec<String>,
     /// The source names of split bodies whose extrude could only number them.
@@ -1914,6 +1934,9 @@ impl<'a> Context<'a> {
             removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
+            body_groups: Vec::new(),
+            group_names: Vec::new(),
+            rolled_back: None,
             unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
@@ -2025,7 +2048,18 @@ impl<'a> Context<'a> {
             .iter()
             .map(|(_, known)| known)
             .chain(self.generated_bodies.iter().map(|(_, known)| known))
+            // A group's names stay its own after its bodies are consumed.
+            .chain(
+                self.group_names
+                    .iter()
+                    .flat_map(body_groups::GroupNames::names),
+            )
             .any(|known| known == name)
+    }
+
+    /// Whether an earlier feature made a body that no name is bound to.
+    fn unnamed(&self) -> bool {
+        self.unnamed_bodies || !self.body_groups.is_empty()
     }
 
     /// A feature's output in current geometry, or its own uniquely bound history state.
@@ -3101,6 +3135,9 @@ fn map_into(
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
+    ctx.rolled_back = rollback
+        .and_then(|at| features.get(at))
+        .and_then(|feature| feature.get("ordinal").and_then(Value::as_u64));
     let last_builder = features.iter().take(live).rposition(|feature| {
         !is_sketch(feature) && !ctx.refused_reference(feature) && builds_geometry(feature)
     });
@@ -3373,6 +3410,8 @@ fn map_into(
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
+        let body_groups = ctx.body_groups.clone();
+        let formed = ctx.group_names.len();
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
@@ -3407,6 +3446,7 @@ fn map_into(
                     ctx.builds = builds;
                     ctx.named_bodies.truncate(named_bodies);
                     ctx.unnamed_bodies = unnamed_bodies;
+                    body_groups::restore(&body_groups, formed, &mut ctx);
                     ctx.extra.clear();
                     ctx.blends.truncate(blends);
                     ctx.terminal_faces.truncate(terminal_faces);
@@ -3478,6 +3518,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            body_groups::restore(&body_groups, formed, &mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3540,6 +3581,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            body_groups::restore(&body_groups, formed, &mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3675,6 +3717,11 @@ fn map_into(
                     }
                     let name = ctx.unique_name(&extra, history.features.iter());
                     if let Some(fields) = extra.as_object_mut() {
+                        history.tool_imports.extend(base::report_tool_import(
+                            fields,
+                            &describe(feature),
+                            report,
+                        ));
                         fields.insert("name".to_owned(), Value::String(name));
                     }
                     history.features.push(extra);
@@ -3878,6 +3925,7 @@ fn map_into(
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
+                body_groups::restore(&body_groups, formed, &mut ctx);
                 out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
             }
             Err(reason) => {
@@ -3899,12 +3947,17 @@ fn map_into(
                 history.features.truncate(before);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
+                body_groups::restore(&body_groups, formed, &mut ctx);
                 if blocked.is_none() {
                     blocked_at_sheet = is_sheet_metal(feature);
                     blocked = Some(format!("{}: {reason}", describe(feature)));
                 }
                 out.push(outcome(FeatureStatus::Blocked, Some(reason)));
             }
+        }
+        if let Some(step) = feature.get("id").and_then(Value::as_str) {
+            let emitted = history.features.get(before..).unwrap_or_default();
+            body_groups::named_by(&mut ctx.group_names, step, emitted);
         }
         let measured = ctx.measured.take();
         let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
@@ -4136,6 +4189,8 @@ fn map_into(
         .collect();
     history.blends = std::mem::take(&mut ctx.blends);
     history.name_split_bodies(std::mem::take(&mut ctx.split_names));
+    history.group_names = std::mem::take(&mut ctx.group_names);
+    history.unname_body_groups(report);
     history.frozen_notes = std::mem::take(&mut ctx.frozen_notes);
     Ok(history)
 }
@@ -5660,6 +5715,7 @@ pub(crate) fn leave_out(mapping: &mut Mapping, dropped: &BTreeSet<usize>, reason
         return;
     };
     history.drop_rows(dropped);
+    history.unname_body_groups(&mut mapping.notes);
     for (index, feature) in mapping.features.iter_mut().enumerate() {
         if dropped.contains(&index) && feature.status == FeatureStatus::Mapped {
             feature.status = FeatureStatus::Blocked;
@@ -5706,6 +5762,7 @@ fn cut_at(mapping: &mut Mapping, source: usize, reason: String) {
                 .is_some_and(|row| *row < source)
     });
     history.unname_split_bodies();
+    history.unname_body_groups(&mut mapping.notes);
     // Only the 0.44 writer emits wire_constraints. Keep its independent/repaired spatial
     // sketches as reference rows, just like planar sketches, when body history stops.
     let spatial: BTreeSet<usize> = history
@@ -10561,6 +10618,25 @@ mod end_face_chain_tests {
             reason.starts_with(BASE_FACE_UNPROVEN) && reason.ends_with(NO_RESULT_AFTER),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn a_history_with_an_imported_tool_is_shown_only_when_its_replay_matched() {
+        let writer =
+            crate::SolidCraftWriter::new().target_version(Some(crate::SolidCraftVersion::V0_69_0));
+        let mut history = History {
+            features: vec![json!({"id": 5, "type": "import"})],
+            replayed_bodies: Some(vec!["Body1".to_owned()]),
+            ..History::default()
+        };
+        assert!(writer.writes_rest_visibly(&history));
+        assert!(!writer.keep_unverified_history_hidden(&history));
+        history.tool_imports.insert(5);
+        assert!(!writer.writes_rest_visibly(&history));
+        assert!(writer.keep_unverified_history_hidden(&history));
+        // A history cut before the Combine holds the import no more.
+        history.features.clear();
+        assert!(!history.imports_a_tool());
     }
 }
 

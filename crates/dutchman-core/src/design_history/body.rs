@@ -7,7 +7,7 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 mod entries;
 mod touched;
-pub(super) use touched::reads_touched_bodies;
+pub(super) use touched::{measures_shapes, reads_touched_bodies};
 
 type Projection = Result<(Value, Vec<String>), String>;
 
@@ -41,7 +41,25 @@ pub(super) fn project(
             let normalized = normalize_unread(operation)?;
             let label = kind(&normalized).ok_or("its split kind is missing")?;
             let mut row = payload(&normalized).clone();
-            if label == "combine" {
+            let apart = (label == "combine")
+                .then(|| touched::told_apart(operation, feature, plan))
+                .flatten()
+                .transpose()?;
+            if let Some((target, tools)) = apart {
+                let state = plan
+                    .input_topologies
+                    .iter()
+                    .find(|state| super::implicit_input_of(state, feature))
+                    .and_then(|state| state.get("id"))
+                    .ok_or("its input topology is missing")?;
+                let held = |bodies: &[String]| json!({"kind":"historical","value":{"state":state,"bodies":bodies}});
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert(
+                        "operands".into(),
+                        json!({"target":held(&[target]),"tools":held(&tools)}),
+                    );
+                }
+            } else if label == "combine" {
                 let (target, target_dependencies) = combine_selection(
                     row.pointer("/operands/target"),
                     feature,

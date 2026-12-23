@@ -501,15 +501,18 @@ impl SolidCraftWriter {
 
     /// Whether a partial history is written as its features, a Remove of the bodies they
     /// make, and the Import of the rest: when SolidCraft has the Remove feature and a replay
-    /// of the features gave the bodies' names.
+    /// of the features gave the bodies' names. Never a history that imports a Combine tool:
+    /// a part of a history is not compared with the whole original.
     fn writes_rest_visibly(&self, history: &history::History) -> bool {
         history.replayed_bodies.is_some()
+            && !history.imports_a_tool()
             && VersionGate::RemoveBody.supported(self.resolved_version())
     }
 
     fn keep_unverified_history_hidden(&self, history: &history::History) -> bool {
         self.keep_unverified_hidden()
             || history.topological_replay_required
+            || history.imports_a_tool()
             || history.native_loft_replay_required
             || !history.unsided.is_empty()
     }

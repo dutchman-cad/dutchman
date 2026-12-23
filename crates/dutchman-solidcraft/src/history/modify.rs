@@ -252,7 +252,10 @@ fn input_state_body(
     if held_bodies.len() > 1 {
         return slot_bodies(source, held_bodies, selection, ctx)
             .or_else(|| made_bodies(source, held_bodies, selection, ctx))
-            .ok_or_else(|| UNSUPPORTED.to_owned());
+            .ok_or_else(|| match made_together(source, selection, ctx) {
+                Some(which) => format!("{UNSUPPORTED}: {which}"),
+                None => UNSUPPORTED.to_owned(),
+            });
     }
     let [held] = held_bodies else {
         return Err(UNSUPPORTED.to_owned());
@@ -268,7 +271,7 @@ fn input_state_body(
     if selected != held {
         return Err("it selects a body its input state does not hold".to_owned());
     }
-    if ctx.unnamed_bodies {
+    if ctx.unnamed() {
         return Err(
             "its one input body cannot be matched to a named body: an earlier feature made a body the history could not name"
                 .to_owned(),
@@ -340,6 +343,57 @@ fn made_bodies(
     Some(found)
 }
 
+/// Which selected body is one of several that an earlier step made at once, for the refusal:
+/// nothing then says which of the step's solids it is. A body that has a name is not the one.
+pub(super) fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
+    let selected = selection.pointer("/value/bodies")?.as_array()?;
+    selected.iter().take(MAX_HELD).find_map(|body| {
+        let body = body.as_str()?;
+        if ctx.named_bodies.iter().any(|(known, _)| known == body)
+            || ctx.generated_bodies.iter().any(|((_, local), _)| local == body)
+        {
+            return None;
+        }
+        let step = maker(source, body, ctx)?;
+        let row = ctx.row("features", step)?;
+        // The step's result also lists the bodies it only changed.
+        let made: std::collections::BTreeSet<&str> = ctx
+            .arena("feature_result_topologies")
+            .iter()
+            .filter(|state| state.get("output_of").and_then(Value::as_str) == Some(step))
+            .flat_map(|state| {
+                state
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
+            .filter_map(|member| member.get("id").and_then(Value::as_str))
+            .filter(|id| !had_body(row, id, ctx))
+            .collect();
+        let name = ctx.feature_names.get(step)?;
+        (made.len() > 1).then(|| {
+            format!(
+                "it picks one of the {} bodies {name} made together, and the source does not say which is which",
+                made.len()
+            )
+        })
+    })
+}
+
+/// Whether `body` was there before the step `row` ran.
+fn had_body(row: &Value, body: &str, ctx: &Context) -> bool {
+    ctx.implicit_input_states(row).any(|input| {
+        input
+            .get("bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|held| held.as_str() == Some(body))
+    })
+}
+
 /// Bodies of one input state that are named one by one to find the one left over.
 const MAX_HELD: usize = 256;
 
@@ -375,7 +429,7 @@ fn remaining_name(
     named: &dyn Fn(&Value) -> Option<String>,
     ctx: &Context,
 ) -> Option<String> {
-    if ctx.unnamed_bodies
+    if ctx.unnamed()
         || !ctx.unnamed_mirror_copies.is_empty()
         || held.len() > MAX_HELD
         || held.iter().filter(|other| *other == body).count() != 1
@@ -464,15 +518,7 @@ fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
             .and_then(Value::as_u64)
             .is_some_and(|ordinal| ordinal < own);
         // A step's result also lists the bodies it only changed.
-        let had_it = ctx.implicit_input_states(row).any(|input| {
-            input
-                .get("bodies")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .any(|held| held.as_str() == Some(body))
-        });
-        if earlier && !had_it {
+        if earlier && !had_body(row, body, ctx) {
             makers.insert(step);
         }
     }
@@ -732,6 +778,26 @@ pub(super) fn combine(
     definition: &Value,
     ctx: &mut Context,
 ) -> Result<Value, String> {
+    let named = ctx.named_bodies.clone();
+    let generated = ctx.generated_bodies.clone();
+    let groups = ctx.body_groups.clone();
+    let released = super::body_groups::release(definition, ctx);
+    let out = combine_named(source, definition, ctx);
+    match &out {
+        Ok(built) => {
+            let id = built.get("id").and_then(Value::as_u64);
+            super::body_groups::consumed_by(&released, id, ctx);
+        }
+        Err(_) => {
+            ctx.named_bodies = named;
+            ctx.generated_bodies = generated;
+            ctx.body_groups = groups;
+        }
+    }
+    out
+}
+
+fn combine_named(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let operands = definition
         .get("operands")
         .ok_or("its boolean operands are missing")?;
@@ -740,13 +806,6 @@ pub(super) fn combine(
         [target] => target.clone(),
         _ => return Err("combining several target bodies is not supported yet".to_owned()),
     };
-    let tools = body_names(source, operands.get("tools").unwrap_or(&Value::Null), ctx)?;
-    if tools.contains(&target) {
-        return Err(
-            "it uses one body as both the target and a tool, and a body cannot be combined with itself"
-                .to_owned(),
-        );
-    }
     let operation = definition
         .get("op")
         .and_then(Value::as_str)
@@ -756,6 +815,19 @@ pub(super) fn combine(
         .get("keep_tools")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let selection = operands.get("tools").unwrap_or(&Value::Null);
+    let tools = match body_names(source, selection, ctx) {
+        Ok(names) => names,
+        // A tool the step keeps stays a body of the part that made it, so it is not imported.
+        Err(why) if keep_tools => return Err(why),
+        Err(why) => super::base::import_tools(source, selection, ctx)?.ok_or(why)?,
+    };
+    if tools.contains(&target) {
+        return Err(
+            "it uses one body as both the target and a tool, and a body cannot be combined with itself"
+                .to_owned(),
+        );
+    }
     let out = feature(
         source,
         ctx,
@@ -1216,7 +1288,7 @@ pub(super) fn split_face(
         names.extend(ctx.generated_bodies.iter().map(|(_, name)| name));
     }
     let body = match names.into_iter().collect::<Vec<_>>().as_slice() {
-        [name] if !ctx.unnamed_bodies => Some((*name).clone()),
+        [name] if !ctx.unnamed() => Some((*name).clone()),
         _ if all => face_owner(source, selection.get("value"), ctx),
         _ => None,
     }
@@ -1674,7 +1746,7 @@ fn selected_id(selection: &Value) -> Option<&str> {
 /// several and each is one live body by its id. A body divided or merged by an earlier feature
 /// leaves more bodies than names, or more names than bodies, and proves nothing.
 fn body_by_id(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
-    if selection.get("kind").and_then(Value::as_str) != Some("historical") || ctx.unnamed_bodies {
+    if selection.get("kind").and_then(Value::as_str) != Some("historical") || ctx.unnamed() {
         return None;
     }
     let state = ctx.row(
@@ -1901,7 +1973,7 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
             .map(|(_, name)| name.clone())
             .chain(ctx.generated_bodies.iter().map(|(_, name)| name.clone()))
             .collect();
-        if ctx.unnamed_bodies || names.len() != 1 {
+        if ctx.unnamed() || names.len() != 1 {
             return Err("its split target is not the only earlier named body".into());
         }
         names.into_iter().collect::<Vec<_>>()
@@ -2149,6 +2221,144 @@ mod tests {
         let definition = json!({"operands": {"target": body, "tools": body}, "op": "join"});
         let error = combine(&json!({}), &definition, &mut ctx).unwrap_err();
         assert!(error.contains("both the target and a tool"), "{error}");
+    }
+
+    /// The step before the Combine belongs to another component, so this part has no name for
+    /// the body it made. The stored states show the Combine using that body up.
+    #[test]
+    fn a_tool_another_component_made_is_imported_as_the_combine_used_it() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Before", native_operation()),
+                design_feature(2, "Join", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let after = wire["geometry"].clone();
+        let tool: Value = serde_json::from_str(
+            &after
+                .to_string()
+                .replace("synthetic:cube:", "synthetic:tool:"),
+        )
+        .unwrap();
+        let mut before = after.clone();
+        for (arena, rows) in tool.as_object().unwrap() {
+            if let (Some(rows), Some(held)) = (rows.as_array(), before[arena].as_array_mut()) {
+                held.extend(rows.iter().cloned());
+            }
+        }
+        wire["design"]["evaluations"] = json!([(1, before), (2, after)].map(|(n, records)| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let id = "test:design:feature#2";
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology(id).unwrap();
+        let (cube, tool) = ("synthetic:cube:body#0", "synthetic:tool:body#0");
+        let row = json!({"id": id, "name": "Join", "ordinal": 2, "outputs": []});
+        let operand = |body: &str| json!({"kind": "historical", "value": {"state": input["id"], "bodies": [body]}});
+        let join = |tool: &str, keep: bool| {
+            json!({"operands": {"target": operand(cube), "tools": operand(tool)},
+                "op": "join", "keep_tools": keep})
+        };
+        let model = json!({"feature_input_topologies": [input.clone()]});
+        let start = |model| {
+            let mut ctx = Context::testing(model);
+            ctx.set_source(&source);
+            ctx.named_bodies.push((cube.into(), "Seed body".into()));
+            ctx
+        };
+
+        let mut ctx = start(&model);
+        let mapped = combine(&row, &join(tool, false), &mut ctx).unwrap();
+        let [import] = ctx.extra.as_slice() else {
+            panic!("{:?}", ctx.extra)
+        };
+        assert_eq!(import["type"], "import");
+        assert!(import["_step"].as_str().unwrap().contains("ISO-10303-21"));
+        assert_eq!(mapped["target"], "Seed body");
+        assert_eq!(mapped["tools"], import["body_names"]);
+        assert_ne!(mapped["tools"][0], mapped["target"]);
+        // The report says once that the tool is a stored shape.
+        let mut fields = import.as_object().unwrap().clone();
+        let mut report = dutchman_core::Report::default();
+        let mut note =
+            || super::super::base::report_tool_import(&mut fields, "feature", &mut report);
+        assert_eq!(note(), import["id"].as_u64());
+        assert_eq!(note(), None);
+        let [loss] = report.losses() else {
+            panic!("{:?}", report.losses())
+        };
+        assert_eq!(loss.code.as_deref(), Some("history/combine-tool-imported"));
+        // The history stays hidden until a replay confirms it, and the tool is gone after it.
+        assert!(ctx.topological_replay_required);
+        assert_eq!(
+            ctx.named_bodies,
+            vec![(cube.to_owned(), "Seed body".to_owned())]
+        );
+
+        // One body in both places is still refused, and so is a tool the step keeps.
+        let error = combine(&row, &join(cube, false), &mut start(&model)).unwrap_err();
+        assert!(error.contains("both the target and a tool"), "{error}");
+        let mut ctx = start(&model);
+        assert!(combine(&row, &join(tool, true), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty());
+
+        // With a body without a name in this part, the tool could be that one.
+        for mirrored in [false, true] {
+            let mut ctx = start(&model);
+            if mirrored {
+                ctx.unnamed_mirror_copies.push("mirror".into());
+            } else {
+                ctx.unnamed_bodies = true;
+            }
+            assert!(combine(&row, &join(tool, false), &mut ctx).is_err());
+            assert!(ctx.extra.is_empty());
+        }
+
+        // Bodies one step made together, taken all at once beside the other component's tool.
+        let mut wide = input.clone();
+        wide["bodies"] = json!([cube, tool, "g1", "g2"]);
+        let step = |id: &str, ordinal: u64, kind: &str, value: Value| {
+            json!({"id": id, "ordinal": ordinal, "name": id,
+                "definition": {"kind": "operation", "value": {"kind": kind, "value": value}}})
+        };
+        let all = |tools: &[&str]| {
+            json!({"operands": {"target": operand(cube), "tools":
+                {"kind": "historical", "value": {"state": input["id"], "bodies": tools}}},
+                "op": "join", "keep_tools": false})
+        };
+        let maker = step("many", 1, "extrude", json!({}));
+        let grouped = json!({"feature_input_topologies": [wide], "features":
+            [maker.clone(), step(id, 2, "combine", all(&["g1", "g2", tool]))]});
+        let formed = |ctx: &mut Context| {
+            super::super::body_groups::form(&maker, &["g1", "g2"], ctx).unwrap()
+        };
+        let mut ctx = start(&grouped);
+        let names = formed(&mut ctx);
+        let mapped = combine(&row, &all(&["g1", "g2", tool]), &mut ctx).unwrap();
+        let imported = ctx.extra[0]["body_names"][0].clone();
+        assert_eq!(mapped["tools"], json!([names[0], names[1], imported]));
+        assert!(!names.iter().any(|name| imported == json!(name)));
+        // While the group is held back, one of its bodies could be the tool.
+        let mut ctx = start(&grouped);
+        formed(&mut ctx);
+        assert!(combine(&row, &all(&[tool]), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty() && ctx.unnamed());
+
+        // A step of this part made it: importing it would leave it there twice.
+        let model = json!({"feature_input_topologies": [input], "features": [
+            {"id": "maker", "name": "Maker", "ordinal": 1, "outputs": [tool]}]});
+        let mut ctx = start(&model);
+        assert!(combine(&row, &join(tool, false), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty());
     }
 
     /// The final design holds the mirrored body under another shape, so the mirror states no

@@ -2160,6 +2160,8 @@ fn touched_plan(operation: Value, held: &[&str], changed: &[&str], gone: &[&str]
             changed: owned(changed),
             gone: owned(gone),
             made: false,
+            before: Default::default(),
+            after: Default::default(),
         }),
     );
     plan
@@ -2230,6 +2232,135 @@ fn a_combine_takes_the_changed_body_as_target_and_the_consumed_one_as_tool() {
         assert!(input_bodies(&target, "consumer", &plan).is_err());
         assert!(input_body_list(&tools, "consumer", &plan).is_err());
     }
+}
+
+/// A pick of the source's own record `id` that the reader resolves to `body`.
+fn followed_pick(id: u32, body: &str) -> Value {
+    let mut pick = unread_pick(id);
+    pick["resolved"] = json!([{"kind":"body","value":body}]);
+    pick
+}
+
+fn combine_of(target: Value, tools: &[Value], after: &str) -> Value {
+    json!({"kind":"combine","value":{"target":named_picks(&[target]),"tools":named_picks(tools),
+        "op":{"kind":"join"},"tools_after":after,"native_options":{},"source_settings":{}}})
+}
+
+#[test]
+fn a_consumed_tool_that_shares_the_targets_id_is_the_body_that_went() {
+    let design = json!({});
+    let (sketches, binder) = (Sketches::new(&design), Binder::new(&design));
+    let run = |operation: &Value, plan: &Plan| {
+        project(operation, "consumer", plan, &sketches, &binder)
+            .map(|(row, _)| row["value"]["operands"].clone())
+    };
+    let bodies = |operands: &Value| {
+        ["target", "tools"].map(|side| {
+            assert_eq!(operands[side]["kind"], "historical");
+            operands[side]["value"]["bodies"].clone()
+        })
+    };
+    let held = ["a", "b", "c"];
+    let shared = combine_of(followed_pick(7, "a"), &[followed_pick(8, "a")], "consumed");
+    assert!(reads_touched_bodies(&shared));
+    let plan = touched_plan(shared.clone(), &held, &["a"], &["b"]);
+    assert_eq!(
+        bodies(&run(&shared, &plan).unwrap()),
+        [json!(["a"]), json!(["b"])]
+    );
+    // A second tool with an id of its own keeps it.
+    let two = combine_of(
+        followed_pick(7, "a"),
+        &[followed_pick(8, "a"), followed_pick(9, "c")],
+        "consumed",
+    );
+    let plan = touched_plan(two.clone(), &held, &["a"], &["b", "c"]);
+    assert_eq!(
+        bodies(&run(&two, &plan).unwrap()),
+        [json!(["a"]), json!(["b", "c"])]
+    );
+    // States that leave the tool or the target open prove nothing.
+    for (changed, gone) in [
+        (["a"].as_slice(), [].as_slice()),
+        (["a"].as_slice(), ["b", "c"].as_slice()),
+        (["c"].as_slice(), ["b"].as_slice()),
+        ([].as_slice(), ["b"].as_slice()),
+    ] {
+        let plan = touched_plan(shared.clone(), &held, changed, gone);
+        let why = run(&shared, &plan).unwrap_err();
+        assert!(why.contains("two different picks"), "{why}");
+    }
+    let mut plan = touched_plan(shared.clone(), &held, &["a"], &["b"]);
+    plan.touched_bodies.clear();
+    assert!(run(&shared, &plan).is_err());
+}
+
+/// A solid filling the box from the origin to `size` on each axis.
+fn solid(size: f64, volume: f64) -> crate::design_history::states::Shape {
+    let bounds = ([0.0; 3], [size; 3]);
+    crate::design_history::states::Shape {
+        bounds: Some(crate::design_history::states::measures::StoredBox {
+            outer: bounds,
+            inner: Some(bounds),
+        }),
+        volume: Some((volume, 1e-9)),
+    }
+}
+
+#[test]
+fn a_cut_told_apart_takes_its_target_only_where_the_shapes_show_it() {
+    let mut cut = combine_of(followed_pick(7, "a"), &[followed_pick(8, "a")], "consumed");
+    assert!(!measures_shapes(&cut));
+    cut["value"]["op"]["kind"] = json!("cut");
+    assert!(measures_shapes(&cut));
+    let design = json!({});
+    let (sketches, binder) = (Sketches::new(&design), Binder::new(&design));
+    // The body `a` and the consumed `b` before the cut, and `a` after it.
+    let run = |a, b, result| {
+        let mut plan = touched_plan(cut.clone(), &["a", "b"], &["a"], &["b"]);
+        if let Some(Ok(touched)) = plan.touched_bodies.get_mut("consumer") {
+            touched.before = [("a".to_owned(), a), ("b".to_owned(), b)].into();
+            touched.after = [("a".to_owned(), result)].into();
+        }
+        project(&cut, "consumer", &plan, &sketches, &binder)
+            .map(|(row, _)| row["value"]["operands"]["target"]["value"]["bodies"].clone())
+    };
+    let (block, pin, notched) = (solid(10.0, 1000.0), solid(2.0, 8.0), solid(10.0, 992.0));
+    assert_eq!(run(block, pin, notched).unwrap(), json!(["a"]));
+    // The survivor carries the tool's id: the result came from `b`.
+    let why = run(pin, block, notched).unwrap_err();
+    assert!(why.contains("inside its target"), "{why}");
+    let why = run(block, block, notched).unwrap_err();
+    assert!(why.contains("as well as its target"), "{why}");
+    let unmeasured = crate::design_history::states::Shape {
+        volume: None,
+        ..block
+    };
+    for (a, b) in [(unmeasured, pin), (block, unmeasured)] {
+        let why = run(a, b, notched).unwrap_err();
+        assert!(why.contains("no box and volume"), "{why}");
+    }
+    let plan = touched_plan(cut.clone(), &["a", "b"], &["a"], &["b"]);
+    assert!(project(&cut, "consumer", &plan, &sketches, &binder).is_err());
+}
+
+#[test]
+fn one_pick_as_target_and_tool_stays_one_body() {
+    let own = combine_of(followed_pick(7, "a"), &[followed_pick(7, "a")], "consumed");
+    assert!(!reads_touched_bodies(&own));
+    // Even where another body went, both operands are the picked body, which the writer refuses.
+    let plan = touched_plan(own.clone(), &["a", "b"], &["a"], &["b"]);
+    let design = json!({});
+    let (row, _) = project(
+        &own,
+        "consumer",
+        &plan,
+        &Sketches::new(&design),
+        &Binder::new(&design),
+    )
+    .unwrap();
+    let operands = &row["value"]["operands"];
+    assert_eq!(operands["target"], operands["tools"]);
 }
 
 #[test]

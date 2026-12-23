@@ -182,6 +182,21 @@ pub(super) struct Touched {
     pub(super) gone: Vec<String>,
     /// Whether the output state holds a body the input state does not.
     pub(super) made: bool,
+    /// The shapes of the bodies of the input and of the output state, where
+    /// [`StateIndex::measure_touched`] read them.
+    pub(super) before: Shapes,
+    pub(super) after: Shapes,
+}
+
+/// The box and the volume of each body of a state that has them, by the body's id.
+pub(super) type Shapes = BTreeMap<String, Shape>;
+
+/// The measured shape of a body.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Shape {
+    pub(super) bounds: Option<measures::StoredBox>,
+    /// The volume of a solid and the error stated for it, in cubic millimeters.
+    pub(super) volume: Option<(f64, f64)>,
 }
 
 /// Where a feature stands: its scope, the position before it and the position after it.
@@ -1546,7 +1561,23 @@ impl<'a> StateIndex<'a> {
                 .collect(),
             made: new.keys().any(|id| !old.contains_key(id)),
             held: old.into_keys().collect(),
+            before: Shapes::new(),
+            after: Shapes::new(),
         })
+    }
+
+    /// Adds the shapes of the bodies on each side of the step to `touched`.
+    pub(super) fn measure_touched(&self, feature: &str, touched: &mut Touched) {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return;
+        };
+        let shapes = |after| {
+            self.step_state(place, after)
+                .map(|state| measures::shapes(self.ir, state.records().clone()))
+                .unwrap_or_default()
+        };
+        touched.before = shapes(false);
+        touched.after = shapes(true);
     }
 
     /// The state just before a step, or just after it. Only steps that never change a body

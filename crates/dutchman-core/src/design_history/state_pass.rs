@@ -334,8 +334,16 @@ pub(super) fn read(
                         removed_bodies.insert(id.clone(), bodies);
                     }
                 }
-                if operation(plan, id).is_some_and(super::body::reads_touched_bodies) {
-                    touched_bodies.insert(id.clone(), index.touched_bodies(id));
+                if let Some(operation) = operation(plan, id) {
+                    if super::body::reads_touched_bodies(operation) {
+                        let mut touched = index.touched_bodies(id);
+                        if let Ok(touched) = &mut touched {
+                            if super::body::measures_shapes(operation) {
+                                index.measure_touched(id, touched);
+                            }
+                        }
+                        touched_bodies.insert(id.clone(), touched);
+                    }
                 }
                 if changes_a_corner(plan, id) && index.changes_topology(id) {
                     corner_changes.insert(at);

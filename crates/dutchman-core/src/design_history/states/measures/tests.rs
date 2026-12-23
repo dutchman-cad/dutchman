@@ -853,3 +853,17 @@ fn the_states_of_a_real_design_hold_what_its_author_describes() {
         assert!(body.volume.is_some() && body.centroid.is_some() && body.pieces == 1);
     }
 }
+
+#[test]
+fn the_shapes_around_a_step_are_measured_for_the_proof_of_a_cut() {
+    let ir = chain();
+    let index = crate::design_history::states::StateIndex::new(&ir);
+    let step = feature_id(2);
+    let mut touched = index.touched_bodies(&step).unwrap();
+    assert!(touched.before.is_empty() && touched.after.is_empty());
+    index.measure_touched(&step, &mut touched);
+    assert_eq!(touched.before.len(), 2);
+    assert_eq!(touched.after.len(), 1);
+    let cube = touched.after[CUBE];
+    assert!(cube.bounds.is_some() && cube.volume.is_some());
+}

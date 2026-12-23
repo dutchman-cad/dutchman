@@ -80,6 +80,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/combine-tool-imported",
+        "A body that a Combine uses up couldn't be rebuilt here, so its stored shape was imported as a solid; that body can't be edited.",
+        Shown::Yes,
+    ),
+    coded(
         "history/body-mismatch",
         "Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.",
         Shown::Yes,
