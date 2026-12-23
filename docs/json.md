@@ -125,8 +125,9 @@ face/cap sketch attachments without a stored complete frame, up-to-next extents 
 exact stored-target coverage, ambiguous directed region boundaries
 and missing required hole facts retain `onshape/history.not-supported` with a specific
 reason. `onshape/history.hole-default-assumed` means the hole's record leaves out a value, such
-as its drill point angle or threaded depth, and Onshape's default was read instead; the hole stays
-native in the projected history unless it goes through the whole part. `onshape/record.malformed`
+as its drill point angle or threaded depth, and Onshape's default was read instead; the hole
+stays editable with that value, and like every step it is kept only where its rebuilt shape fits the
+stored one. `onshape/record.malformed`
 means a stored record is unreadable, contradicts another record, or repeats an earlier feature; the
 loss names the record. When two records give one feature id different content, that feature stays
 native in the projected history. A repeat with the same content changes nothing. When the reader
@@ -638,6 +639,11 @@ already on a plane through the axis keeps its sketch and gets no such loss.
 edge was not read from the file, and exactly one candidate on the base sheet rebuilt the
 original shape. The message says what was inferred: the edge, and the bend position and width
 when those were not read either. Its `inferred` object uses `selection: "edges"` and `measured_against: "original_shape"`.
+
+`history/flange-datum-inferred` has level `Degraded` and names the flange in `subject`: the
+source doesn't state where its height is measured from, and of the outer and the inner faces
+exactly one rebuilt the original shape. The message says which. The feature has no `inferred`
+object.
 
 An unresolved `sketch_selection` may retain a candidate built from selected neutral curve ids or
 its carrier sketch only after the same source body comparison confirms it. The loss
@@ -3629,6 +3635,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `history/frozen-step` | A feature that can't be rebuilt is kept as the body the file stores right after it; later features build on that body. |
 | `history/omitted-solid` | A feature that makes a solid left out of the design (for example, one whose void can't be written as a closed shell) is left out of editable history. |
 | `history/point-end-fixed` | An extrude that ends at a point in the source ends at a fixed distance in the design, and no longer follows the point. |
+| `history/faceless-body-left-out` | Stored geometry with no solid or surface is left out of editable history; a later step that uses it stops. |
 | `history/split-face-left-out` | The split-face feature is left out of editable history. |
 | `history/split-options-unread` | A body split's native options were not read; exactly one rebuilt result matched the bodies recorded after it. |
 | `history/thread-face-resize-unproven` | An equivalent resize of the threaded face has not been proven; editable thread mapping is not supported yet for this selection. |

@@ -4064,12 +4064,7 @@ fn open_losses(
 /// display name can name several: the steps the codec already keeps native are then the ones
 /// meant, unless `open`, the number of losses like this one, is more than they account for.
 /// Otherwise each of them may be meant.
-fn refused_rows(
-    rows: &[serde_json::Value],
-    subject: &str,
-    code: Option<&str>,
-    open: usize,
-) -> Vec<usize> {
+fn refused_rows(rows: &[serde_json::Value], subject: &str, open: usize) -> Vec<usize> {
     let text = |row: &serde_json::Value, key: &str| {
         row.get(key)
             .and_then(serde_json::Value::as_str)
@@ -4108,13 +4103,8 @@ fn refused_rows(
                 .map(|(index, _)| *index)
                 .collect()
         };
-        let meant = if code == Some("onshape/history.hole-default-assumed") {
-            of("hole")
-        } else {
-            of("native")
-        };
-        let settled = code == Some("onshape/history.hole-default-assumed") || open <= meant.len();
-        if settled && !meant.is_empty() {
+        let meant = of("native");
+        if open <= meant.len() && !meant.is_empty() {
             named = meant;
         }
     }
@@ -4136,7 +4126,7 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
                 continue;
             }
             let refusal = match loss.code.as_deref() {
-                Some("onshape/history.not-supported" | "onshape/history.hole-default-assumed") => Some(loss.detail.clone()),
+                Some("onshape/history.not-supported") => Some(loss.detail.clone()),
                 // The reader kept the first record of the two. A repeat with the same content
                 // leaves no doubt about the step.
                 Some("onshape/record.malformed")
@@ -4155,21 +4145,11 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
             };
             let code = loss.code.as_deref();
             let open = open_losses(rows, report, subject, code);
-            for index in refused_rows(rows, subject, code, open) {
+            for index in refused_rows(rows, subject, open) {
                 let Some(row) = rows.get_mut(index) else {
                     continue;
                 };
                 if crate::design_history::restates_note(&loss.detail, row) {
-                    continue;
-                }
-                // A through bore may retain an unresolved thread-depth control.
-                // Its absent bottom angle does not affect the material cut.
-                if loss.code.as_deref() == Some("onshape/history.hole-default-assumed")
-                    && row
-                        .pointer("/definition/operation/value/extent/kind")
-                        .and_then(serde_json::Value::as_str)
-                        == Some("through_all")
-                {
                     continue;
                 }
                 if let Some(settings) = row
@@ -4198,7 +4178,10 @@ fn keep_unread_control(rows: &mut [serde_json::Value], detail: &str) {
         .iter_mut()
         .filter(|row| row.get("name").and_then(serde_json::Value::as_str) == Some(subject))
     {
-        let Some(reason) = crate::design_history::unread_control(detail, row) else {
+        let Some(reason) = crate::design_history::unread_control(detail, row)
+            .map(str::to_owned)
+            .or_else(|| crate::design_history::unstored_control(detail, row))
+        else {
             continue;
         };
         if let Some(settings) = row
@@ -4835,20 +4818,14 @@ mod tests {
             row("onshape:design:feature#E", "Rib", "extrude"),
             row("onshape:design:feature#F", "Rib", "extrude"),
         ];
-        let refused = "onshape/history.not-supported";
-        let assumed = "onshape/history.hole-default-assumed";
-        for (subject, code, expected) in [
-            ("Fillet", refused, vec![1]),
-            ("Bore", assumed, vec![3]),
-            ("C", refused, vec![2]),
-            ("Rib", refused, vec![4, 5]),
-            ("Absent", refused, vec![]),
+        for (subject, expected) in [
+            ("Fillet", vec![1]),
+            ("Bore", vec![2, 3]),
+            ("C", vec![2]),
+            ("Rib", vec![4, 5]),
+            ("Absent", vec![]),
         ] {
-            assert_eq!(
-                refused_rows(&rows, subject, Some(code), 1),
-                expected,
-                "{subject}"
-            );
+            assert_eq!(refused_rows(&rows, subject, 1), expected, "{subject}");
         }
     }
 
@@ -4872,7 +4849,7 @@ mod tests {
                 );
             }
             let open = super::open_losses(&rows, &report, "Fillet", Some(code));
-            refused_rows(&rows, "Fillet", Some(code), open)
+            refused_rows(&rows, "Fillet", open)
         };
         let control = "its control is not supported yet; kept STEP geometry";
         let native = "its form is not supported yet; the design states the stored parameters \

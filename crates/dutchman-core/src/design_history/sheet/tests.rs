@@ -1975,3 +1975,27 @@ fn a_flange_whose_stored_edge_or_relief_is_not_complete_is_refused() {
         assert!(why.contains(reason), "{path}: {why}");
     }
 }
+
+#[test]
+fn a_flange_set_back_from_its_ends_names_the_end_its_first_setback_is_measured_from() {
+    let mut d = design();
+    table_rule(&mut d);
+    let mut value = stored_edge_flange();
+    let fields = value["kind"]["value"].as_object_mut().unwrap();
+    fields.insert(
+        "width".into(),
+        json!({"kind":"from_ends","value":{"first":{"kind":"literal","value":2.0},
+            "second":{"kind":"literal","value":3.0}}}),
+    );
+    fields.insert("bend".into(), json!({"radius_side":"inside"}));
+    let row = run_in(&d, &value).unwrap().0;
+    assert_eq!(
+        row["value"]["width"],
+        json!({"kind":"from_ends","start":2.0,"end":3.0,
+            "first_end":{"x":0.0,"y":0.0,"z":2.0}})
+    );
+    assert_eq!(
+        row["value"]["assumptions"],
+        json!([RADIUS_ASSUMED, PARTIAL_RELIEF])
+    );
+}

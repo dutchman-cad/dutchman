@@ -3943,6 +3943,16 @@ pub(super) fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
     if listed.is_empty() || listed.len() > 256 {
         return Err(EMPTY.to_owned());
     }
+    let picks = unaliased(listed)?;
+    if picks.is_empty() {
+        return Err(EMPTY.to_owned());
+    }
+    Ok(picks)
+}
+
+/// The picks that add to a selection: an alias of another adds nothing, and a pick that did
+/// not resolve is refused.
+fn unaliased(listed: Vec<&Value>) -> Result<Vec<&Value>, String> {
     let mut picks = Vec::new();
     for pick in listed {
         match pick.pointer("/resolution/kind").and_then(Value::as_str) {
@@ -3967,9 +3977,6 @@ pub(super) fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
                 )
             }
         }
-    }
-    if picks.is_empty() {
-        return Err(EMPTY.to_owned());
     }
     Ok(picks)
 }
@@ -4010,18 +4017,7 @@ fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
         if term.pointer("/rule/kind").and_then(Value::as_str) != Some("explicit") {
             return Err("its edge selection is a rule (edges of faces, loops, or other) whose result is not stated, which is not supported yet".to_owned());
         }
-        match term.pointer("/propagation/kind").and_then(Value::as_str) {
-            Some("off") => {}
-            // SolidCraft's fillet and chamfer run on along tangent edges from the edges they
-            // are given, as the source's blend does, so the seeds are the picks.
-            Some("connected") => connected_by_tangency(term.pointer("/propagation/value"))?,
-            Some("minimal") => {
-                return Err("its edge selection continues past its picks only where it cannot end otherwise, which is not supported yet".to_owned())
-            }
-            _ => {
-                return Err("its edge selection does not state whether it extends past its picks, which is not supported yet".to_owned())
-            }
-        }
+        extends_as_a_blend(term.get("propagation"))?;
         seeds.extend(
             term.get("seeds")
                 .and_then(Value::as_array)
@@ -4029,6 +4025,18 @@ fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
         );
     }
     Ok(seeds)
+}
+
+/// Whether a term's propagation is one SolidCraft's blend gives from the edges themselves.
+pub(super) fn extends_as_a_blend(propagation: Option<&Value>) -> Result<(), String> {
+    match propagation.and_then(|p| p.get("kind")).and_then(Value::as_str) {
+        Some("off") => Ok(()),
+        // SolidCraft's fillet and chamfer run on along tangent edges from the edges they are
+        // given, as the source's blend does, so the seeds are the picks.
+        Some("connected") => connected_by_tangency(propagation.and_then(|p| p.get("value"))),
+        Some("minimal") => Err("its edge selection continues past its picks only where it cannot end otherwise, which is not supported yet".to_owned()),
+        _ => Err("its edge selection does not state whether it extends past its picks, which is not supported yet".to_owned()),
+    }
 }
 
 /// Whether a connected propagation is the tangent chain SolidCraft runs a blend on along: one
@@ -4055,7 +4063,11 @@ fn connected_by_tangency(propagation: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
-fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result<Value, String> {
+pub(super) fn blend_edges(
+    selection: &Value,
+    feature: &str,
+    topologies: &[Value],
+) -> Result<Value, String> {
     // An explicitly unread operand is a known blend with an unresolved pick.
     // Keep its dimensions and kind so the writer can explain the refusal.
     if selection == &json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}) {
@@ -4076,12 +4088,25 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     // FreeCAD can ask for every edge of its base shape, or pick a face for all of its edges.
     let freecad = feature.starts_with("fcstd:");
     let every_edge = freecad.then(|| every_edge_of(selection)).flatten();
-    let picks = if every_edge.is_some() {
-        Vec::new()
+    let face_rule = if freecad {
+        None
     } else {
-        blend_picks(selection)?
+        super::face_edges::face_rule(selection).transpose()?
+    };
+    let (picks, faces) = match &face_rule {
+        Some(rule) => (
+            rule.listed
+                .as_ref()
+                .map(blend_picks)
+                .transpose()?
+                .unwrap_or_default(),
+            unaliased(rule.faces.clone())?,
+        ),
+        None if every_edge.is_some() => (Vec::new(), Vec::new()),
+        None => (blend_picks(selection)?, Vec::new()),
     };
     if every_edge.is_none()
+        && face_rule.is_none()
         && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
     {
         if let Some(edges) = super::native_picks::generated_edges(&picks) {
@@ -4108,6 +4133,7 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     // legacy edge samples. Preserve bounded face picks for proof on the rebuilt
     // body before this blend, rather than demanding absent legacy geometry.
     if every_edge.is_none()
+        && face_rule.is_none()
         && input.is_none_or(|state| {
             state
                 .get("edge_geometry")
@@ -4188,8 +4214,17 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             }
         }
     }
+    for pick in faces {
+        for face in super::face_edges::picked_faces(pick, state)? {
+            let around = super::face_edges::boundary(face, pick, state, &edges)?;
+            edges.extend(around.into_iter().map(str::to_owned));
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     edges.retain(|id| seen.insert(id.clone()));
+    if edges.is_empty() {
+        return Err("its edge selection takes the edges of faces that are tangent to their neighbors all around, so the source rounds none of them".to_owned());
+    }
     if expanded && edges.len() > 256 {
         return Err(
             "its picked faces or base shape have more than 256 edges, the blend limit".into(),
@@ -5556,7 +5591,7 @@ mod blend_tests {
         refused(
             rule(
                 term(
-                    json!({"kind":"of","value":{"kind":"edge"}}),
+                    json!({"kind":"of","value":{"kind":"loop"}}),
                     Some(json!({"kind":"off"})),
                 ),
                 json!([]),
@@ -5577,6 +5612,124 @@ mod blend_tests {
         refused(
             json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[],"excluded":[]}}}),
             "empty",
+        );
+    }
+
+    /// A unit cube's top face, `z = 1`, between four side faces. The face `round` leaves it
+    /// tangentially along the edge at `x = 1`: a cylinder of radius 1 about the line `x = 1,
+    /// z = 0`.
+    fn face_state() -> Value {
+        let xyz = |p: [f64; 3]| json!({"x":p[0],"y":p[1],"z":p[2]});
+        let plane =
+            |origin, normal| json!({"kind":"plane","origin":xyz(origin),"normal":xyz(normal)});
+        let edge = |id: &str, a: [f64; 3], b: [f64; 3], faces: [&str; 2]| {
+            let middle = [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2., (a[2] + b[2]) / 2.];
+            json!({"edge":id,"start":xyz(a),"end":xyz(b),"interior":xyz(middle),
+                "tangent":xyz([b[0] - a[0], b[1] - a[1], b[2] - a[2]]),"curve_kind":"line","faces":faces})
+        };
+        let surfaces = [
+            ("top", plane([0., 0., 1.], [0., 0., 1.])),
+            ("front", plane([0., 0., 0.], [0., 1., 0.])),
+            ("back", plane([0., 1., 0.], [0., 1., 0.])),
+            ("left", plane([0., 0., 0.], [1., 0., 0.])),
+            (
+                "round",
+                json!({"kind":"cylinder","origin":xyz([1., 0., 0.]),"axis":xyz([0., 1., 0.]),"radius":1.}),
+            ),
+        ];
+        let faces: Vec<&str> = surfaces.iter().map(|(face, _)| *face).collect();
+        let geometry: Vec<Value> = surfaces
+            .iter()
+            .map(|(face, surface)| json!({"face":face,"surface":surface,"reversed":false}))
+            .collect();
+        json!({"id":"before","input_of":"blend","faces":faces,"face_geometry":geometry,
+        "edges":["f","b","l","r"],
+        "entity_names":[{"entity":{"kind":"face","value":"top"},"name":null,
+            "native":{"codec":"onshape","value":{"kind":"text","value":"T"}}}],
+        "edge_geometry":[
+            edge("f", [0., 0., 1.], [1., 0., 1.], ["top", "front"]),
+            edge("b", [0., 1., 1.], [1., 1., 1.], ["back", "top"]),
+            edge("l", [0., 0., 1.], [0., 1., 1.], ["top", "left"]),
+            edge("r", [1., 0., 1.], [1., 1., 1.], ["top", "round"]),
+        ]})
+    }
+
+    fn face_selection(listed: &[&str], propagation: [Value; 2]) -> Value {
+        let [first, second] = propagation;
+        let face = json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"onshape","value":{"kind":"text","value":"T"}}});
+        let mut terms = vec![
+            json!({"rule":{"kind":"of","value":{"kind":"edge"}},"seeds":[face],"propagation":second}),
+        ];
+        if !listed.is_empty() {
+            let seeds: Vec<Value> = listed
+                .iter()
+                .map(|id| json!({"target":{"kind":"edge","value":id}}))
+                .collect();
+            terms.insert(
+                0,
+                json!({"rule":{"kind":"explicit"},"seeds":seeds,"propagation":first}),
+            );
+        }
+        json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":terms,"excluded":[]}}})
+    }
+
+    #[test]
+    fn a_picked_face_stands_for_the_edges_where_it_meets_its_neighbors_at_an_angle() {
+        let off = || json!({"kind":"off"});
+        let read = |selection: &Value, state: &Value| {
+            blend_edges(selection, "blend", std::slice::from_ref(state))
+        };
+        let state = face_state();
+        // The edge onto the round is smooth, so the source rounds nothing there.
+        let rows = read(&face_selection(&[], [off(), off()]), &state).unwrap();
+        assert_eq!(rows["value"]["edges"], json!(["f", "b", "l"]));
+        // Listed edges and the face's edges are one set.
+        let rows = read(&face_selection(&["l"], [off(), off()]), &state).unwrap();
+        assert_eq!(rows["value"]["edges"], json!(["l", "f", "b"]));
+        // A seam borders its face twice and is no corner.
+        let mut seam = face_state();
+        seam["edge_geometry"][2]["faces"] = json!(["top", "top"]);
+        let rows = read(&face_selection(&[], [off(), off()]), &seam).unwrap();
+        assert_eq!(rows["value"]["edges"], json!(["f", "b"]));
+
+        let refused = |selection: Value, state: &Value, needle: &str| {
+            let message = read(&selection, state).unwrap_err();
+            assert!(message.contains(needle), "{message}");
+        };
+        let chain = json!({"kind":"connected","value":{"continuity":{"kind":"g1"}}});
+        refused(
+            face_selection(&["l"], [off(), chain]),
+            &state,
+            "differently",
+        );
+        let mut unread = face_state();
+        unread["face_geometry"][4]["surface"] = json!({"kind":"nurbs"});
+        refused(
+            face_selection(&[], [off(), off()]),
+            &unread,
+            "tangent to its neighbor",
+        );
+        let mut unnamed = face_state();
+        unnamed["entity_names"] = json!([]);
+        refused(
+            face_selection(&[], [off(), off()]),
+            &unnamed,
+            "does not hold the face T",
+        );
+        let mut open = face_state();
+        open["faces"] = json!(["front", "back", "left", "round"]);
+        refused(
+            face_selection(&[], [off(), off()]),
+            &open,
+            "without its whole boundary",
+        );
+        let mut bare = face_state();
+        bare["edge_geometry"] = json!([]);
+        refused(
+            face_selection(&[], [off(), off()]),
+            &bare,
+            "without its whole boundary",
         );
     }
 

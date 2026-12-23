@@ -492,8 +492,10 @@ cannot tell apart (or, at a full circle, are not such a plane and cylinder), and
 cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
 offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
 the faces, unless the faces meet at a right angle. It maps with equal or unequal distances where
-the right angle is proven as for a 45-degree chamfer above, and is refused otherwise, as is such
-a chamfer with an angle other than 45 degrees. Any other stated measure is refused.
+the right angle is proven as for a 45-degree chamfer above, and is refused otherwise. That holds
+with an angle too: the face that takes the distance has that setback along it, and the chamfer face
+makes the angle with it, so the other setback is the distance times the angle's tangent. Any other
+stated measure is refused.
 Inventor and Solid Edge chamfers
 that state a reference face map when both faces of each picked edge are planes the stored input
 topology proves and the reference face is exactly one of them: the first distance goes on the
@@ -862,7 +864,8 @@ options). The final geometry is kept when that disagreement prevents editable hi
 You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file whether a part is sheet metal, and converts it the same way as any other part.
 
 Sheet-metal history includes base flanges (not of symmetric thickness) and full-edge flanges
-on a rectangular base sheet. Several flange steps can follow each other: each can use a free side
+on a base sheet whose outline is one closed ring of lines and arcs, on a straight edge of it.
+Several flange steps can follow each other: each can use a free side
 of the sheet, or the free end of an earlier right-angle flange. A corner break becomes a fillet or
 an equal-distance chamfer of the sheet's corner. An edge flange needs its own CADIR input topology
 with edge midpoint, tangent, and end vertices, or a straight edge whose two end points the
@@ -874,10 +877,19 @@ is at the selected edge. It needs SolidCraft 0.69 or newer; older targets keep t
 report the reason, because their other placements put the wall somewhere else. SolidCraft
 measures a flange height from where the outer faces meet, so a height measured from the inner
 faces is written as the equal outer height, without a link to its parameter. A stated K-factor
-must be the base sheet's. Partial widths and tangent bend placement (except the FreeCAD walls
+must be the base sheet's. A flange that stops a stated distance short of the ends of one edge of
+the base sheet maps too, on SolidCraft 0.60 or newer; the reliefs beside those ends are the ones
+SolidCraft cuts by the sheet's rule. After it, a flange on a side that shares a corner with its side
+keeps the geometry. Other partial widths and tangent bend placement (except the FreeCAD walls
 below), object-ended heights, adjacent bend placement,
 flanges flipped to the other side of the sheet, and flanges after a cut or another shape change keep the
 geometry and report the reason. Final-body edges alone never select a flange.
+On a base that is not one plain rectangle, the whole outline must stay on the sheet's side of
+the flange's edge, so an edge that ends at an inward corner keeps the geometry. A bend that cuts
+the sheet back (material inside or outside, not one that starts at the edge) also needs a square
+corner with a straight edge at both ends, and a sheet at least that deep behind the whole edge.
+Two flanges on neighbouring edges need a square corner between them. Outlines with holes, other
+curves, or two edges end to end in one straight line aren't supported yet.
 A flange's height, angle, and radius can be read from a file whose edge for it was not. Dutchman
 then builds the flange along each edge of the base sheet's two faces. It tries every bend
 position the target SolidCraft can write if the position was not read either, and uses the whole edge if the width was not. It keeps a
@@ -885,8 +897,12 @@ flange only when the source's final solid matches exactly one of them, so no lat
 change the body, the body must be a single solid, and every candidate must be measured. The
 height, angle, radius, and the faces the height is measured from must have been read. The report
 says
-`history/flange-edge-inferred`. A narrower flange, two flanges made in one step, or a base that
-is not one plain rectangle keep the geometry and report the reason.
+`history/flange-edge-inferred`. A narrower flange, two flanges made in one step, or a base with
+an edge that can't take the flange keeps the geometry and reports the reason.
+
+A flange whose edge was read can still leave out where its height is measured from. Dutchman then builds it from the outer and from the
+inner faces, and keeps it only when the source's final solid matches exactly one of the two, so
+no later step may change the body. The report says `history/flange-datum-inferred`.
 
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
