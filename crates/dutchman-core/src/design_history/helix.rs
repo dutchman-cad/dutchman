@@ -68,7 +68,8 @@ pub(super) fn project(
         None
     };
     let row = normalize(operation, &sketch_index, &earlier, binder, resolved)?;
-    if let Some(start) = operation.pointer("/helix/start") {
+    if let Some(helix) = operation.get("helix").filter(|h| h.get("start").is_some()) {
+        let start = start_point(helix, binder)?;
         let sketch = row
             .pointer("/construction/profile/value")
             .and_then(Value::as_str)
@@ -242,36 +243,85 @@ fn normalize(
 /// How far (mm) a stated start point may lie from the profile's plane.
 const START_TOLERANCE: f64 = 1e-6;
 
-/// A coil turns its profile from where the profile lies. A helix that states its start point
+/// Where a helix states that it starts: at a point, or at a radius along the placement's x axis
+/// turned about the helix axis by a stated angle (radians, by the right-hand rule, whatever the
+/// hand of the helix). A start that leaves the direction open is refused, never assumed.
+fn start_point(helix: &Value, binder: &Binder<'_>) -> Result<[f64; 3], String> {
+    let start = helix.get("start").unwrap_or(&Value::Null);
+    match kind(start) {
+        Some("point") => Some(start)
+            .filter(|point| {
+                point
+                    .get("resolved_in")
+                    .and_then(Value::as_object)
+                    .is_none_or(|m| m.keys().all(|key| key == "fcstd:Tolerance"))
+            })
+            .and_then(|point| point.get("resolved"))
+            .and_then(vector)
+            .ok_or_else(|| {
+                "its helix start is not a resolved point, which is not supported yet".into()
+            }),
+        Some("radius") => {
+            let radius = start
+                .get("radius")
+                .ok_or("its helix start states no radius")?;
+            let scale = match kind(radius) {
+                Some("radius") => 1.0,
+                Some("diameter") => 0.5,
+                _ => return Err("its helix start radius is malformed".into()),
+            };
+            let radius = scale * binder.number(payload(radius))?;
+            let angle = start
+                .get("angle")
+                .ok_or("its helix start states no start angle, so where the sweep begins is not proven")?;
+            let (sin, cos) = binder.number(angle)?.sin_cos();
+            let axis = |key: &str| {
+                helix
+                    .pointer("/placement/resolved")
+                    .and_then(|frame| frame.get(key))
+                    .and_then(vector)
+                    .ok_or("its helix axis origin is malformed")
+            };
+            let (origin, x, y) = (axis("origin")?, axis("x_axis")?, axis("y_axis")?);
+            let at = |o: f64, x: f64, y: f64| o + radius * (cos * x + sin * y);
+            let ([o0, o1, o2], [x0, x1, x2], [y0, y1, y2]) = (origin, x, y);
+            let point = [at(o0, x0, y0), at(o1, x1, y1), at(o2, x2, y2)];
+            if radius > 0.0 && point.iter().all(|n| n.is_finite()) {
+                Ok(point)
+            } else {
+                Err("its helix start radius is malformed".into())
+            }
+        }
+        Some("circle") => Err(
+            "its helix start is a circle, which does not state the start angle, so where the sweep begins is not proven".into(),
+        ),
+        _ => Err("its helix start is not supported yet".into()),
+    }
+}
+
+/// A coil turns its profile from where the profile lies. A helix that states its start
 /// sweeps the same solid only when the profile is at that start: the point lies in the
 /// profile's plane, and the profile is on the same side of the axis, within half a pitch
-/// along it, so neither the end of the helix nor another turn.
+/// along it and nearer to the start than to the end, so neither the end of the helix nor
+/// another turn.
 fn proven_start(
-    start: &Value,
+    point: [f64; 3],
     row: &Value,
     placed: &Value,
     entities: &[Value],
     picked: &[&str],
 ) -> Result<(), String> {
-    let point = (kind(start) == Some("point"))
-        .then_some(start)
-        .filter(|point| {
-            point
-                .get("resolved_in")
-                .and_then(Value::as_object)
-                .is_none_or(|m| m.keys().all(|key| key == "fcstd:Tolerance"))
-        })
-        .and_then(|point| point.get("resolved"))
-        .and_then(vector)
-        .ok_or("its helix start is not a resolved point, which is not supported yet")?;
     let construction = row
         .get("construction")
         .ok_or("its helical construction is not resolved")?;
     let read = |value: Option<&Value>| value.and_then(vector);
-    let (Some(base), Some(axis), Some(pitch)) = (
+    let (Some(base), Some(axis), Some(pitch), Some(height)) = (
         read(construction.get("axis_origin")),
         read(construction.get("axis_direction")),
         construction.get("pitch").and_then(Value::as_f64),
+        construction
+            .pointer("/travel/height")
+            .and_then(Value::as_f64),
     ) else {
         return Err("its helical construction is not resolved".into());
     };
@@ -341,7 +391,7 @@ fn proven_start(
             rel[2] - along * axis[2],
         ]
     };
-    if dot(sub(centre, point), axis).abs() >= pitch / 2.0
+    if dot(sub(centre, point), axis).abs() >= pitch.min(height) / 2.0
         || dot(radial(centre), radial(point)) <= 0.0
     {
         return Err(unproven.into());

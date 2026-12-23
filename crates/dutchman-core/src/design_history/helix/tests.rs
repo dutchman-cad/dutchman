@@ -313,24 +313,16 @@ fn operation_of(row: &Value) -> &Value {
 
 #[test]
 fn a_helix_curve_is_left_out_and_the_sweep_along_it_keeps_place_and_hand() {
-    for (stated, hand, left) in [
-        (
-            law("pitch_turns", ("pitch", 7.0), ("turns", 3.0)),
-            "right",
-            false,
-        ),
-        (
-            law("pitch_height", ("pitch", 7.0), ("height", 21.0)),
-            "left",
-            true,
-        ),
-        (
-            law("height_turns", ("height", 21.0), ("turns", 3.0)),
-            "right",
-            false,
-        ),
-    ] {
-        let helix = helix_definition(&stated, hand, along(RADIUS, 0.0));
+    let laws = [
+        law("pitch_turns", ("pitch", 7.0), ("turns", 3.0)),
+        law("pitch_height", ("pitch", 7.0), ("height", 21.0)),
+        law("height_turns", ("height", 21.0), ("turns", 3.0)),
+    ];
+    for (stated, (hand, left)) in laws
+        .iter()
+        .flat_map(|law| [("right", false), ("left", true)].map(|hand| (law, hand)))
+    {
+        let helix = helix_definition(stated, hand, along(RADIUS, 0.0));
         let (rows, codes) = history(&helix, [RADIUS, 0.0]);
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(codes.contains(&"design-history/helix-curve-not-kept".to_owned()));
@@ -368,14 +360,88 @@ fn a_start_away_from_the_profile_is_refused() {
     }
 }
 
+/// A start on the placement's x axis turned by `angle` radians, at `size` as `form`.
+fn start_by(form: &str, size: f64, angle: Option<f64>) -> Value {
+    let mut start = json!({"kind": "radius",
+        "radius": {"kind": form, "value": {"kind": "literal", "value": size}}});
+    if let Some(angle) = angle {
+        start["angle"] = json!({"kind": "literal", "value": angle});
+    }
+    start
+}
+
 #[test]
-fn a_start_by_radius_is_refused() {
-    let row = json!({"construction": {"axis_origin": point(BASE),
-        "axis_direction": point(AXIS), "pitch": 7.0}});
-    let start = json!({"kind": "radius",
-        "radius": {"kind": "radius", "value": {"kind": "literal", "value": RADIUS}}});
-    let reason = proven_start(&start, &row, &json!({}), &[], &[]).unwrap_err();
-    assert!(reason.contains("not a resolved point"), "{reason}");
+fn a_stated_start_angle_places_the_start_for_both_hands() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let stated = law("pitch_height", ("pitch", 7.0), ("height", 21.0));
+    for (hand, left) in [("right", false), ("left", true)] {
+        // The profile lies on the x axis at zero angle, and across the axis half a turn on.
+        for (start, centre) in [
+            (start_by("radius", RADIUS, Some(0.0)), RADIUS),
+            (start_by("diameter", 2.0 * RADIUS, Some(PI)), -RADIUS),
+        ] {
+            let mut helix = helix_definition(&stated, hand, along(RADIUS, 0.0));
+            helix["start"] = start;
+            let (rows, _) = history(&helix, [centre, 0.0]);
+            let sweep = operation_of(&rows[1]);
+            assert_eq!(sweep["kind"], "helical_sweep", "{sweep}");
+            assert_eq!(sweep["value"]["construction"]["left_handed"], left);
+        }
+        // A quarter turn puts the start off the profile's plane, half a turn across the axis.
+        for angle in [FRAC_PI_2, PI] {
+            let mut helix = helix_definition(&stated, hand, along(RADIUS, 0.0));
+            helix["start"] = start_by("radius", RADIUS, Some(angle));
+            let (rows, _) = history(&helix, [RADIUS, 0.0]);
+            let sweep = operation_of(&rows[1]);
+            assert_eq!(sweep["kind"], "native", "{sweep}");
+            let reason = sweep["value"]["projection_reason"].as_str().unwrap();
+            assert!(reason.contains("does not lie at its profile"), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn a_quarter_turn_start_follows_the_right_hand_rule() {
+    let stated = law("pitch_turns", ("pitch", 7.0), ("turns", 3.0));
+    let mut helix = helix_definition(&stated, "right", along(RADIUS, 0.0));
+    helix["start"] = start_by("radius", RADIUS, Some(std::f64::consts::FRAC_PI_2));
+    let design = json!({});
+    let point = start_point(&helix, &Binder::new(&design)).unwrap();
+    // AXIS x RADIAL = (0, 0.8, -0.6), six millimetres from BASE.
+    for (got, want) in point.into_iter().zip([10.0, -0.2, -1.6]) {
+        assert!((got - want).abs() < 1e-12, "{point:?}");
+    }
+}
+
+#[test]
+fn a_start_that_leaves_the_angle_open_is_refused() {
+    let stated = law("pitch_turns", ("pitch", 7.0), ("turns", 3.0));
+    let design = json!({});
+    for (start, named) in [
+        (start_by("radius", RADIUS, None), "states no start angle"),
+        (json!({"kind": "circle"}), "is a circle"),
+        (
+            json!({"kind": "point", "resolved_in": {}}),
+            "not a resolved point",
+        ),
+    ] {
+        let mut helix = helix_definition(&stated, "right", along(RADIUS, 0.0));
+        helix["start"] = start;
+        let reason = start_point(&helix, &Binder::new(&design)).unwrap_err();
+        assert!(reason.contains(named), "{reason}");
+    }
+}
+
+#[test]
+fn a_profile_at_the_end_of_a_short_helix_is_refused() {
+    // A third of a turn rises 2 mm, less than half the pitch, so the end is near the start.
+    let stated = law("pitch_height", ("pitch", 6.0), ("height", 2.0));
+    let helix = helix_definition(&stated, "right", along(RADIUS, 0.0));
+    let (rows, _) = history(&helix, [RADIUS, 2.0]);
+    let sweep = operation_of(&rows[1]);
+    assert_eq!(sweep["kind"], "native", "{sweep}");
+    let reason = sweep["value"]["projection_reason"].as_str().unwrap();
+    assert!(reason.contains("start point"), "{reason}");
 }
 
 #[test]
