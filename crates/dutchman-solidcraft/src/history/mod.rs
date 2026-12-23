@@ -3094,13 +3094,15 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        let assumed = base::assumed_pick(feature, ctx.design, source_losses);
+        let judged = operation_kind(feature) == Some("extrude");
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
-            .or_else(|| base::assumed_pick(feature, ctx.design, source_losses))
+            .or_else(|| assumed.clone().filter(|_| !judged))
         {
             Err(reason)
         } else {
-            infer::map(
+            let mapped = infer::map(
                 feature,
                 &mut ctx,
                 report,
@@ -3109,7 +3111,26 @@ fn map_into(
                 last_builder == Some(position),
                 check,
             )
-            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
+            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features));
+            match assumed {
+                // The step is kept only if its result is the source's, so a wrong pick
+                // can't pass.
+                Some(reason) if !mapped.as_ref().is_ok_and(judged_by_result) => {
+                    ctx.builds = builds;
+                    ctx.named_bodies.truncate(named_bodies);
+                    ctx.unnamed_bodies = unnamed_bodies;
+                    ctx.extra.clear();
+                    ctx.blends.truncate(blends);
+                    ctx.terminal_faces.truncate(terminal_faces);
+                    ctx.profile_unverified = false;
+                    ctx.profile_mismatch = false;
+                    ctx.inferred = None;
+                    ctx.measured = None;
+                    history.features.truncate(before);
+                    Err(reason)
+                }
+                _ => mapped,
+            }
         };
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
         // refuses the feature when it replays.
@@ -4051,6 +4072,11 @@ fn replay_for(
         return replay(history, steps, false);
     }
     replayed
+}
+
+/// Whether `mapped` is kept only if its result matches the source's.
+fn judged_by_result(mapped: &Mapped) -> bool {
+    matches!(mapped, Mapped::Feature(built) if built.get(extrude::BASE_FACE_RESULT).is_some())
 }
 
 /// Why a face extrude on an imported base is refused when no check of the source's result

@@ -28,7 +28,8 @@ A Move/Copy Body pick binds the same way, to a body its own input holds. Shell, 
 Offset Face picks that carry the name are still refused. The
 rule is not only Fusion's: cadmpeg's SolidWorks and FreeCAD readers also state picks this way.
 A pick with no resolved identity, or whose cached surface differs from the face's, stays a named
-loss, and so does a step whose pick cadmpeg reports as assumed.
+loss, and so does a step whose pick cadmpeg reports as assumed. An extrude of a face of an
+imported base is the exception: it is kept when its result matches the source's.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved
