@@ -152,6 +152,7 @@ SolidWorks set:
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
 | Sweeps | A circular profile stated by its diameter is drawn in a sketch of its own at an end of the open path; "a circular section along a closed path is not mapped yet". Other sweeps stop at "it has no path", or "its swept shape is not resolved" (an unstated form is read as a solid only when every saved body is a solid). | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
 | Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
+| Splits and surface cuts | "which pieces it keeps is not stated, and the stored result does not show it", or the operand that is missing ([details](#splits-surface-cuts-and-split-lines)). | cadmpeg / Dutchman |
 | Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
 | Sheet metal | Sheet-Metal, Corner Relief, and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
 | Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
@@ -450,6 +451,32 @@ SolidCraft 0.44 or newer, and gives their total for older targets. The sketch ke
 solved size, so a dimension that was left out doesn't drive it. A 3D sketch with a curve
 or point that can't be read, or with a relation to a point that is missing, is still
 handled as before.
+
+### Splits, surface cuts, and split lines
+
+A SolidWorks Split or surface cut of one body keeps editable history when its tool is one
+earlier reference plane, one flat face of the state before it, or a sketch of one straight line.
+It needs SolidCraft 0.69 or newer.
+
+The file does not state in a form Dutchman reads which pieces the feature keeps, so the stored
+state after the step decides. Each piece there must lie on one side of the cutting plane, with a
+flat face on it, and every other body must be unchanged. A piece on each side maps to a SolidCraft
+Split that keeps both. A piece on one side only maps to a Split and a Remove of the other piece,
+and the kept piece keeps the body's name.
+
+These cases keep the original geometry, and the report names the reason:
+
+- The cut body, the plane, or the face is not resolved, or several bodies are cut at once.
+- Several planes, sketches, or faces cut together, the face is curved, or the sketch is not one
+  straight line.
+- The states before and after the step are missing, stale, or ambiguous, or they do not show the
+  pieces.
+- The cut leaves several separate pieces on one side of its plane.
+
+A projected split line maps to a SolidCraft Split Face when its sketch is a closed loop and its
+target faces are flat, for SolidCraft 0.69 or newer. The source does not say whether it projects one way or both, which matters
+on a curved face, and SolidCraft extends open ends. Such a split line is left out with its reason,
+and later features continue on the undivided faces.
 
 ### Features that make no solid geometry
 
