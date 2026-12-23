@@ -6312,6 +6312,31 @@ mod tests {
         assert!(error.contains("not a unique member"), "{error}");
     }
 
+    /// The two input faults a stored design state cannot spell, since its samples always carry a
+    /// tangent and its input always belongs to the feature that reads it.
+    #[test]
+    fn an_input_edge_without_a_tangent_or_of_another_feature_is_refused() {
+        let feature = json!({"id": "f", "ordinal": 2});
+        let refused = |change: fn(&mut Value)| {
+            let mut model = blend_edges();
+            change(&mut model["feature_input_topologies"][0]);
+            historical(&feature, &picks(&["a"]), &Context::testing(&model)).unwrap_err()
+        };
+        assert_eq!(
+            refused(|state| {
+                state["edge_geometry"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("tangent");
+            }),
+            "its input edge tangent is missing"
+        );
+        assert_eq!(
+            refused(|state| state["input_of"] = json!("another")),
+            "its input topology does not uniquely belong to this feature"
+        );
+    }
+
     #[test]
     fn an_input_edge_with_unproven_stored_geometry_is_refused() {
         type Change = fn(&mut Value);
