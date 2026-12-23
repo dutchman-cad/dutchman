@@ -20,6 +20,22 @@ pub(super) fn is_imported_solid(stored: &Value) -> bool {
     )
 }
 
+/// Only source-stated markers and proven native kinds may bypass body history.
+pub(super) fn body_free_marker(operation: &Value) -> Option<&'static str> {
+    if kind(operation) != Some("native") {
+        return None;
+    }
+    match text(payload(operation), "marker") {
+        Some("reference_image") => Some("reference_image"),
+        Some(_) => None,
+        None => match text(payload(operation), "kind") {
+            Some("f3d:Canvas") => Some("reference_image"),
+            Some("f3d:CoordinateSystem") => Some("tree_node"),
+            _ => None,
+        },
+    }
+}
+
 pub(super) fn project(
     operation: &Value,
     feature: &str,
@@ -35,6 +51,9 @@ pub(super) fn project(
             .and_then(Value::as_str)
             .unwrap_or("this feature failed the source model's checks")
             .to_owned());
+    }
+    if let Some(marker) = body_free_marker(operation) {
+        return Ok((json!({"kind":marker,"value":{}}), Vec::new()));
     }
     match kind(operation) {
         Some("curve") => Err(curve_refusal(payload(operation))),

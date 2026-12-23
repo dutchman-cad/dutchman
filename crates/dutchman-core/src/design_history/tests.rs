@@ -4141,3 +4141,87 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn design_history_body_free_items_keep_the_timeline() {
+    for source in ["f3d:Canvas", "f3d:CoordinateSystem", "f3d:Unknown"] {
+        for position in 0..=2 {
+            let mut features = vec![
+                feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            ];
+            features.insert(position, feature(3, "Reference", native(source)));
+            let ir = design_only(features, vec![square_sketch(1, 1)], None);
+            let mut report = Report::default();
+            let (rows, summary) = super::project(&ir, &mut report).unwrap();
+            assert_eq!(summary.unprojected, usize::from(source == "f3d:Unknown"));
+            let reference = rows["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == feature_id(3))
+                .unwrap();
+            assert_eq!(
+                reference["definition"]["value"]["kind"],
+                match source {
+                    "f3d:Canvas" => "reference_image",
+                    "f3d:CoordinateSystem" => "tree_node",
+                    _ => "native",
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn design_history_coordinate_reference_requires_resolved_geometry() {
+    for resolved in [false, true] {
+        let (mut sketch, entities) = square_sketch(1, 2);
+        sketch["plane"]["inputs"] = json!([{"role":{"subject":"whole","relation":{"kind":"coincident"}},"reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"datum","value":{"feature":feature_id(1)}}}]}}}}]);
+        if !resolved {
+            sketch["plane"].as_object_mut().unwrap().remove("resolved");
+        }
+        let ir = design_only(
+            vec![
+                feature(1, "Frame", native("f3d:CoordinateSystem")),
+                feature(2, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            ],
+            vec![(sketch, entities)],
+            None,
+        );
+        let mut report = Report::default();
+        let (_, summary) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(summary.unprojected, usize::from(!resolved), "{report:?}");
+        if !resolved {
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(&feature_id(1))));
+        }
+    }
+}
+
+#[test]
+fn design_history_body_free_markers_are_explicit() {
+    let mut operation = native("f3d:RenamedImage");
+    operation["value"]["marker"] = json!("reference_image");
+    assert_eq!(
+        super::ops::body_free_marker(&operation),
+        Some("reference_image")
+    );
+    operation["value"]["marker"] = json!("unknown");
+    assert_eq!(super::ops::body_free_marker(&operation), None);
+}
+
+#[test]
+fn design_history_coordinate_axis_reference_is_named_unless_resolved() {
+    let frame = feature(1, "Frame", native("f3d:CoordinateSystem"));
+    let features = [(feature_id(1), frame)].into_iter().collect();
+    let mut axis = json!({"inputs":[{"kind":"datum","value":{"feature":feature_id(1)}}],
+        "after":[],"resolved_in":{}});
+    assert!(super::unresolved_body_free_reference(&axis, &features)
+        .unwrap()
+        .contains(&feature_id(1)));
+    axis["resolved"] = json!({"origin":{"x":0.,"y":0.,"z":0.},"direction":{"x":0.,"y":0.,"z":1.}});
+    assert!(super::unresolved_body_free_reference(&axis, &features).is_none());
+}

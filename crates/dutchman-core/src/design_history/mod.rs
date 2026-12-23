@@ -944,9 +944,18 @@ impl Plan {
                 .unwrap_or_default();
             let label = sketches.name(sketch).unwrap_or(&name).to_owned();
             report_without_geometry(sketches, sketch, &label, report);
-            let built = sketches.build(sketch).map(|(row, entities, unstated)| {
-                (sketch_operation(sketch), row, entities, unstated)
-            });
+            let plane_refusal = json::rows(&self.design, "sketches")
+                .find(|row| text(row, "id") == Some(sketch))
+                .and_then(|row| row.get("plane"))
+                .and_then(|plane| unresolved_body_free_reference(plane, &self.features));
+            let built = plane_refusal.map_or_else(
+                || {
+                    sketches.build(sketch).map(|(row, entities, unstated)| {
+                        (sketch_operation(sketch), row, entities, unstated)
+                    })
+                },
+                Err,
+            );
             out.sketch_feature(
                 Header {
                     id: row_id,
@@ -968,6 +977,16 @@ impl Plan {
             (Err(reason), _) => (None, Some(reason.clone())),
             (Ok(state), refusal) => (*state, self.order.refusals.get(id).cloned().or(refusal)),
         };
+        let refusal = refusal.or_else(|| {
+            let unresolved = |value: &Value| unresolved_body_free_reference(value, &self.features);
+            unresolved(operation).or_else(|| {
+                let sketch = sketch_of(feature)?;
+                let plane = json::rows(&self.design, "sketches")
+                    .find(|row| text(row, "id") == Some(sketch))?
+                    .get("plane")?;
+                unresolved(plane)
+            })
+        });
         let mut header = Header {
             id: id.to_owned(),
             name,
@@ -1487,6 +1506,14 @@ impl Rows {
                 return;
             }
         }
+        if built.is_ok() && ops::body_free_marker(operation).is_some() {
+            report.push_coded(
+                Severity::Info,
+                &header.name,
+                "design-history/body-free-item-omitted",
+                "left out: this reference item is not needed for the body",
+            );
+        }
         let label = kind(operation).unwrap_or("unknown");
         let reason = match built {
             Ok((definition, dependencies)) => {
@@ -1863,4 +1890,36 @@ fn input_references(value: &Value, id: &str) -> bool {
 pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Value, String> {
     states::blend_input(ir, feature)
         .ok_or_else(|| "the blend input evaluation is not available yet".to_owned())
+}
+
+/// Resolved carriers already state the geometry their provenance refers to. An omitted
+/// helper must otherwise be refused by its consumer, rather than cutting at the helper.
+fn unresolved_body_free_reference(
+    value: &Value,
+    features: &BTreeMap<String, Value>,
+) -> Option<String> {
+    match value {
+        Value::String(id) => {
+            let feature = features.get(id)?;
+            let operation = feature.pointer("/definition/operation")?;
+            ops::body_free_marker(operation)?;
+            Some(format!(
+                "reference {id} ({}) is not supported yet: its geometry is not resolved",
+                text(feature, "name").unwrap_or(id)
+            ))
+        }
+        Value::Array(values) => values
+            .iter()
+            .find_map(|v| unresolved_body_free_reference(v, features)),
+        Value::Object(fields) => {
+            if fields.get("resolved").is_some_and(Value::is_object) {
+                return None;
+            }
+            fields
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "native_options" | "source_settings"))
+                .find_map(|(_, v)| unresolved_body_free_reference(v, features))
+        }
+        _ => None,
+    }
 }

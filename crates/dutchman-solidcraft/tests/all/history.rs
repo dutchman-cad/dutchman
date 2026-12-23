@@ -33518,3 +33518,104 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         history_line(&report)
     );
 }
+
+#[test]
+fn design_history_canvas_and_coordinate_system_are_not_needed() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{Mapped, NotNeeded};
+    for kind in ["f3d:Canvas", "f3d:CoordinateSystem"] {
+        for position in 0..=2 {
+            let mut features = vec![
+                design_feature(
+                    1,
+                    "Sketch",
+                    json!({"kind":"sketch","value":"se:design:sketch#1"}),
+                ),
+                design_feature(
+                    2,
+                    "Block",
+                    design_extrude(
+                        1,
+                        design_span(json!({"kind":"at_origin"}), design_amount(10.0)),
+                        json!({"kind":"new_body"}),
+                    ),
+                ),
+            ];
+            features.insert(
+                position,
+                design_feature(
+                    3,
+                    "Reference",
+                    json!({"kind":"native",
+                "value":{"kind":kind,"native_options":{},"source_settings":{}}}),
+                ),
+            );
+            let (_, report) = projected(design_cube(features, &[(1, 1)], None));
+            let outcome = report.outcome().unwrap();
+            assert_eq!(
+                outcome
+                    .features
+                    .iter()
+                    .filter(|row| row.status == Mapped)
+                    .count(),
+                2,
+                "{report:?}"
+            );
+            assert_eq!(
+                outcome
+                    .features
+                    .iter()
+                    .find(|row| row.name.as_deref() == Some("Reference"))
+                    .unwrap()
+                    .status,
+                NotNeeded
+            );
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("not needed for the body")));
+        }
+    }
+}
+
+#[test]
+fn design_history_canvas_keeps_a_verified_single_part_verified() {
+    let _integration_test = crate::parallel_test();
+    let model = design_block(design_span(
+        json!({"kind":"at_origin"}),
+        design_amount(10.0),
+    ));
+    let writer =
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
+    let (_, baseline) = convert(&model, &writer);
+    assert_eq!(
+        baseline.outcome().unwrap().check,
+        Check::Verified,
+        "{baseline:?}"
+    );
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let canvas = design_feature(
+        9,
+        "Reference",
+        json!({"kind":"native","value":{
+        "kind":"f3d:Canvas","marker":"reference_image","native_options":{},"source_settings":{}}}),
+    );
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(canvas.clone());
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":canvas["id"]}));
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    };
+    let (_, report) = convert(&model, &writer);
+    assert_eq!(
+        report.outcome().unwrap().check,
+        Check::Verified,
+        "{report:?}"
+    );
+}
