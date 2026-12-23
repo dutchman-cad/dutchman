@@ -2144,7 +2144,12 @@ fn new_caps(
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .any(|f| f.get("face") == face.get("id") && f.get("surface") == Some(surface));
+                .any(|f| {
+                    f.get("face") == face.get("id")
+                        && f.get("surface").is_some_and(|held| {
+                            dutchman_core::state_parts::same_surface(held, surface)
+                        })
+                });
             if unchanged {
                 continue;
             }

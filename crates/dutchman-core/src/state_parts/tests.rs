@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use super::{whole, Parts, ARENA};
+use super::{pack_poles, same_surface, whole, Parts, ARENA};
 
 /// The state before a step of a body of `faces` faces, where face `changed` has moved.
 fn row(step: usize, faces: usize, changed: usize) -> Value {
@@ -75,4 +75,66 @@ fn entries_are_numbered_as_the_rows_name_them() {
     parts.share(&mut again);
     assert_eq!(again, rows[3]);
     assert_eq!(parts.into_entries(), expected.into_entries());
+}
+
+/// A flat spline surface whose last pole lies at `height`.
+fn spline(height: f64) -> Value {
+    let pole = |x: f64, y: f64, z: f64| json!({"point": {"x": x, "y": y, "z": z}, "weight": 1.0});
+    json!({"kind": "nurbs", "u_degree": 1, "v_degree": 1,
+        "u_knots": [0.0, 0.0, 1.0, 1.0], "v_knots": [0.0, 0.0, 1.0, 1.0],
+        "poles": {"kind": "rational", "rows": [
+            [pole(0.0, 0.0, 0.0), pole(0.0, 0.1, 0.0)],
+            [pole(1.0, 0.0, 0.0), pole(1.0, 0.1, height)]]}})
+}
+
+#[test]
+fn packed_poles_keep_every_number() {
+    let full = spline(1.0 / 3.0);
+    let mut packed = full.clone();
+    pack_poles(&mut packed);
+    let text = packed["poles"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), full["poles"]);
+    let mut others = packed.clone();
+    others["poles"] = full["poles"].clone();
+    assert_eq!(others, full);
+    // Packing again changes nothing.
+    let once = packed.clone();
+    pack_poles(&mut packed);
+    assert_eq!(packed, once);
+}
+
+#[test]
+fn a_packed_surface_equals_the_same_surface_and_no_other() {
+    let pack = |surface: &Value| {
+        let mut packed = surface.clone();
+        pack_poles(&mut packed);
+        packed
+    };
+    let nested = |surface: Value| json!({"kind": "offset", "cache": surface, "sides": [1, 2]});
+    let near = f64::from_bits(1.0_f64.to_bits() + 1);
+    for (held, stated) in [
+        (spline(1.0), spline(1.0)),
+        (spline(0.0), spline(-0.0)),
+        (nested(spline(1.0)), nested(spline(1.0))),
+    ] {
+        assert_eq!(held, stated);
+        assert!(same_surface(&pack(&held), &stated));
+        assert!(same_surface(&stated, &pack(&held)));
+        assert!(same_surface(&pack(&held), &pack(&stated)));
+    }
+    let mut knots = spline(1.0);
+    knots["u_knots"][3] = json!(2.0);
+    for other in [
+        spline(near),
+        knots,
+        nested(spline(1.0)),
+        json!({"kind": "nurbs"}),
+    ] {
+        assert!(!same_surface(&pack(&spline(1.0)), &other));
+        assert!(!same_surface(&other, &pack(&spline(1.0))));
+        assert!(!same_surface(&pack(&spline(1.0)), &pack(&other)));
+    }
+    // A plane has no poles and stays as it is.
+    let plane = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 0.0}});
+    assert_eq!(pack(&plane), plane);
 }

@@ -10,6 +10,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::Hasher;
 
+use serde::Serialize as _;
 use serde_json::{Map, Value};
 
 /// The model arena that holds the entries the rows share.
@@ -28,6 +29,77 @@ const NESTED: &str = "shell_result";
 
 /// The key of a list that names shared entries in place of holding them.
 const HELD: &str = "parts";
+
+/// The fields of a spline surface that hold its poles.
+const POLES: [&str; 2] = ["control_points", "poles"];
+
+/// Writes the poles of every spline in the sampled `surface` as one JSON text. As JSON values
+/// each pole is an object of its own, many times the size of its numbers, and a state can hold
+/// a large spline for every face. [`same_surface`] compares a surface in either form.
+pub(crate) fn pack_poles(surface: &mut Value) {
+    match surface {
+        Value::Object(fields) => {
+            for (key, value) in fields.iter_mut() {
+                if POLES.contains(&key.as_str()) && !value.is_string() {
+                    if let Some(text) = poles_text(value) {
+                        *value = Value::String(text);
+                    }
+                } else {
+                    pack_poles(value);
+                }
+            }
+        }
+        Value::Array(entries) => entries.iter_mut().for_each(pack_poles),
+        _ => {}
+    }
+}
+
+/// Whether two statements of a surface are equal, where each may hold its poles as values or
+/// as the text a sample holds.
+pub fn same_surface(first: &Value, second: &Value) -> bool {
+    match (first, second) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(key, x)| {
+                    b.get(key).is_some_and(|y| match (x, y) {
+                        (Value::String(text), poles) | (poles, Value::String(text))
+                            if POLES.contains(&key.as_str()) && !poles.is_string() =>
+                        {
+                            poles_text(poles).as_ref() == Some(text)
+                        }
+                        _ => same_surface(x, y),
+                    })
+                })
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_surface(x, y))
+        }
+        _ => first == second,
+    }
+}
+
+/// `poles` as JSON text. Equal values have equal texts: both zeros are written alike.
+fn poles_text(poles: &Value) -> Option<String> {
+    use serde_json::ser::Formatter as _;
+    struct Plain;
+    impl serde_json::ser::Formatter for Plain {
+        fn write_f64<W: ?Sized + std::io::Write>(
+            &mut self,
+            writer: &mut W,
+            value: f64,
+        ) -> std::io::Result<()> {
+            let value = if value == 0.0 { 0.0 } else { value };
+            serde_json::ser::CompactFormatter.write_f64(writer, value)
+        }
+    }
+    let mut text = Vec::new();
+    poles
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut text, Plain,
+        ))
+        .ok()?;
+    String::from_utf8(text).ok()
+}
 
 /// The distinct entries of the rows built so far.
 #[derive(Default)]
