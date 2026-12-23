@@ -1212,6 +1212,7 @@ fn extrude(
         }
     }
     if let Some(span) = operation.get("span") {
+        extent::refuse_unsettled_offset(operation)?;
         let (extent, against) = extent::extrude_selected(span, binder, |selection| {
             extent::faces(Some(selection), feature, plan)
         })?;

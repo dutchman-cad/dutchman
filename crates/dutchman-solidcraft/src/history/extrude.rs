@@ -1064,6 +1064,35 @@ fn side(
                     );
                 }
             }
+            let offset = number(termination.get("offset"));
+            // SolidCraft's To Object offset moves the picked surface along its own normal,
+            // positive farther along this side's travel. That is what `face_normal` states, so
+            // a plane at any slant takes the number as it is. The two are not proven the same
+            // on every curved surface, so those stop here.
+            if offset.is_some_and(|offset| offset != 0.0)
+                && termination.get("offset_along").and_then(Value::as_str) == Some("face_normal")
+            {
+                let slanted = crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version);
+                return match super::faces::pick(ctx, feature, selection, normal, slanted) {
+                    Ok((point, _)) => Ok(Side::ToObject(point, offset)),
+                    Err(why) => {
+                        let cylinder = selection
+                            .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+                            .and_then(|s| s.get("value"))
+                            .is_some_and(|value| {
+                                super::face_profile::is_cylinder_end(feature, value, ctx)
+                            });
+                        ctx.curved_end =
+                            cylinder || super::faces::curved(ctx, feature, selection);
+                        Err(if ctx.curved_end {
+                            "an extrude ending at an offset along the normals of a curved face is not supported yet"
+                                .to_owned()
+                        } else {
+                            why
+                        })
+                    }
+                };
+            }
             let point = match super::faces::end_pick(
                 ctx,
                 feature,
@@ -1113,7 +1142,7 @@ fn side(
             };
             // ToShape carries only a face selection in CADIR; it has no offset or flip.
             // Keep the same face proof and replay checks as a ToFace termination.
-            Ok(Side::ToObject(point, number(termination.get("offset"))))
+            Ok(Side::ToObject(point, offset))
         }
         Some("to_plane") => {
             let plane = termination.get("plane").ok_or("its terminating plane is missing")?;

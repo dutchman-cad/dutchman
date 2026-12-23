@@ -811,6 +811,12 @@ unresolved selections remain named stops. CADIR's current shape termination has 
 or flip fields; face offsets continue to use `to_face`, and sweep reversal follows the
 source's explicit extrude direction.
 
+A `to_face` end can state an offset, positive farther along that side's own travel. With
+`offset_along: face_normal` (the design layer's `distance`), the face moves along its normals,
+which is what SolidCraft's To Object offset does. The number is written as stated for a planar
+face, parallel to the sketch or slanted (a slanted face at cosine c lengthens the travel by
+offset / c). A curved face with such an offset is refused by name, and so is an angle.
+
 On SolidCraft 0.52 or newer, planar extrude start and end face selections can use
 circular boundaries or mixed line and circular boundaries. Dutchman evaluates the
 trim to choose an interior SolidCraft face pick and retains the source checkpoint

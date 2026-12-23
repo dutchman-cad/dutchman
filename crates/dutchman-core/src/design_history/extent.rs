@@ -321,6 +321,29 @@ fn face_surface_input(
     Ok(true)
 }
 
+/// Refuses an object limit whose offset the source states but whose side is not settled, as for
+/// a Fusion target at a slant to the sketch: the reader keeps such an offset as a source option,
+/// and without it the extrusion would end on the object itself.
+pub(super) fn refuse_unsettled_offset(operation: &Value) -> Result<(), String> {
+    for (limit, option) in [("end", "f3d:Side1Offset"), ("start", "f3d:Side2Offset")] {
+        let Some(limit) = operation.get("span").and_then(|span| span.get(limit)) else {
+            continue;
+        };
+        if kind(limit) == Some("to_geometry")
+            && payload(limit).get("offset").is_none()
+            && operation
+                .get("native_options")
+                .is_some_and(|options| options.get(option).is_some())
+        {
+            return Err(super::json::kind_reason(
+                "the side its object offset runs to is not established, so it is not supported yet",
+                Some(option),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Object limits retain historical face identities for the existing mapper's geometry proof.
 pub(super) fn extrude_selected(
     span: &Value,
@@ -398,15 +421,28 @@ pub(super) fn extrude_selected(
         let body = payload(limit);
         super::ops::refuse_stated(body, &["target", "offset"], &[])?;
         let face = resolve(body.get("target").ok_or("its limit target is missing")?)?;
-        let offset = match body.get("offset") {
-            None => 0.0,
-            Some(offset) if kind(offset) == Some("translated") => binder.number(payload(offset))?,
-            Some(_) => return Err("its object offset is not supported yet".into()),
+        let Some(offset) = body.get("offset") else {
+            return Ok(json!({"termination":{"kind":"to_shape","target":face}}));
         };
-        if body.get("offset").is_none() {
-            Ok(json!({"termination":{"kind":"to_shape","target":face}}))
-        } else {
-            Ok(json!({"termination":{"kind":"to_face","face":face,"offset":offset}}))
+        // Both kinds are positive farther along this side's own travel, whichever way the
+        // face looks. A distance moves the surface along its normals, which only the mapper
+        // can prove for the face it picks, so the row says which kind it is.
+        match kind(offset) {
+            Some("translated") => {
+                let offset = binder.number(payload(offset))?;
+                Ok(json!({"termination":{"kind":"to_face","face":face,"offset":offset}}))
+            }
+            Some("distance") => {
+                let offset = binder.number(payload(offset))?;
+                Ok(
+                    json!({"termination":{"kind":"to_face","face":face,"offset":offset,
+                    "offset_along":"face_normal"}}),
+                )
+            }
+            other => Err(super::json::kind_reason(
+                "its object offset is not supported yet",
+                other,
+            )),
         }
     };
     if kind(start) == Some("at_origin") {
@@ -595,6 +631,92 @@ mod object_tests {
         assert!(extrude_selected(&span, &binder, |v| Ok(v.clone()))
             .unwrap_err()
             .contains("far"));
+    }
+}
+
+#[cfg(test)]
+mod object_offset_tests {
+    use super::*;
+
+    fn limit(kind: &str, value: f64) -> Value {
+        json!({"kind":"to_geometry","value":{"target":{"face":"synthetic"},
+            "offset":{"kind":kind,"value":{"kind":"literal","value":value}}}})
+    }
+
+    fn project(start: Value, end: Value) -> Result<(Value, bool), String> {
+        let design = json!({});
+        extrude_selected(
+            &json!({"kind":"between","start":start,"end":end}),
+            &Binder::new(&design),
+            |v| Ok(v.clone()),
+        )
+    }
+
+    #[test]
+    fn each_offset_kind_keeps_its_sign_and_meaning() {
+        for value in [2.5, -2.5] {
+            for reversed in [false, true] {
+                let origin = json!({"kind":"at_origin"});
+                let ends = |limit: Value| {
+                    if reversed {
+                        project(limit, origin.clone())
+                    } else {
+                        project(origin.clone(), limit)
+                    }
+                };
+                let (row, against) = ends(limit("distance", value)).unwrap();
+                assert_eq!(against, reversed);
+                assert_eq!(
+                    row["side"]["termination"],
+                    json!({"kind":"to_face","face":{"face":"synthetic"},"offset":value,
+                        "offset_along":"face_normal"})
+                );
+                let (row, _) = ends(limit("translated", value)).unwrap();
+                assert_eq!(
+                    row["side"]["termination"],
+                    json!({"kind":"to_face","face":{"face":"synthetic"},"offset":value})
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn two_object_ends_keep_their_own_offsets() {
+        let (row, against) = project(limit("distance", -1.25), limit("distance", 3.5)).unwrap();
+        assert!(!against);
+        assert_eq!(row["kind"], "two_sided");
+        assert_eq!(row["first"]["termination"]["offset"], 3.5);
+        assert_eq!(row["second"]["termination"]["offset"], -1.25);
+    }
+
+    #[test]
+    fn a_remaining_offset_kind_is_refused_by_name() {
+        assert_eq!(
+            project(json!({"kind":"at_origin"}), limit("angle", 0.5)).unwrap_err(),
+            "its object offset is not supported yet (\"angle\")"
+        );
+    }
+
+    #[test]
+    fn an_offset_left_as_a_source_option_is_refused_on_its_own_side_only() {
+        let object = json!({"kind":"to_geometry","value":{"target":{}}});
+        let amount = json!({"kind":"amount","value":{"kind":"literal","value":4.0}});
+        for (start, end, option, refused) in [
+            (&amount, &object, "f3d:Side1Offset", true),
+            (&amount, &object, "f3d:Side2Offset", false),
+            (&object, &amount, "f3d:Side2Offset", true),
+            (&object, &amount, "f3d:Side1Offset", false),
+            (&amount, &amount, "f3d:Side1Offset", false),
+        ] {
+            let mut operation = json!({"span":{"kind":"between","start":start,"end":end},
+                "native_options":{}});
+            assert_eq!(refuse_unsettled_offset(&operation), Ok(()));
+            operation["native_options"][option] = json!({"kind":"length","value":1.5});
+            match refuse_unsettled_offset(&operation) {
+                Ok(()) => assert!(!refused),
+                Err(reason) => assert!(refused && reason.contains(option), "{reason}"),
+            }
+        }
     }
 }
 

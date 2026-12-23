@@ -465,7 +465,10 @@ or point) map as a blind distance from the extrude's start to the plane, on Soli
 or newer, on either side of a two-sided extrude whose other side is blind. Older targets keep
 the stored geometry and name the release. Tilted plane ends and native,
 generated, or historical vertex selections are not supported yet. Symmetric To Object ends
-remain unsupported. A two-sided extrude whose end against the sketch normal reaches a face or
+remain unsupported. An offset from a flat end face parallel to the sketch stays editable: Fusion
+measures it along the face's outward normal, so a positive offset ends short of a face that
+looks back at the sketch, and past a face that looks away from it. An offset from any other
+end object stops the history with a named reason. A two-sided extrude whose end against the sketch normal reaches a face or
 plane, with a blind other side, runs against the normal to that end with the blind side as its
 second distance. On SolidCraft 0.52 and newer targets, two-sided extrudes with two non-blind ends, or through all against the normal,
 use two one-sided features from the same profile, keeping each side’s draft. New-body

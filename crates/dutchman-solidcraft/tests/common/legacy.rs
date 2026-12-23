@@ -1413,7 +1413,8 @@ fn side_end(side: &Value) -> Option<Value> {
         }
         Some("to_face") => Some(json!({"kind":"to_geometry","value":{
             "target":extent_faces(&termination["face"])?,
-            "offset":{"kind":"translated","value":lit(termination.get("offset").cloned().unwrap_or_else(|| json!(0.0)))}
+            "offset":{"kind":if termination["offset_along"] == "face_normal" { "distance" } else { "translated" },
+                "value":lit(termination.get("offset").cloned().unwrap_or_else(|| json!(0.0)))}
         }})),
         Some("to_shape") => Some(json!({"kind":"to_geometry","value":{
             "target":extent_faces(&termination["target"])?
