@@ -1645,7 +1645,11 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
                         .get("bodies")
                         .and_then(Value::as_array)
                         .is_some_and(|bodies| {
-                            bodies.len() == 1 && bodies.first().is_some_and(Value::is_string)
+                            bodies.len() == 1
+                                && bodies
+                                    .first()
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|body| body != super::states::OMITTED_BODIES)
                         })
                     {
                         return Ok(match op {
@@ -6543,6 +6547,10 @@ mod boolean_target_tests {
         plan.input_index.take();
         assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "join");
         plan.input_topologies[0]["bodies"] = json!(["body-a", "body-b"]);
+        plan.input_index.take();
+        assert!(extrude_op(&output, "consumer", &plan).is_err());
+        // A state that leaves its bodies out proves no single target.
+        plan.input_topologies[0]["bodies"] = json!([super::super::states::OMITTED_BODIES]);
         plan.input_index.take();
         assert!(extrude_op(&output, "consumer", &plan).is_err());
         plan.input_topologies[0]["bodies"] = json!(["body-a"]);
