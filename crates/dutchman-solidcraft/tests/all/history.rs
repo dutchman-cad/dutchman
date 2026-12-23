@@ -14223,7 +14223,7 @@ fn only_an_outer_face_flange_height_follows_its_parameter() {
             .unwrap();
         flange["definition"]["operation"]["value"]["kind"]["value"]["height"]["value"] =
             json!({"kind":"parameter","value":"f3d:model:parameter#1"});
-        model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+        model.ir = dutchman_core::ir_wire::from_value(design).unwrap().into();
         let (document, _) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
