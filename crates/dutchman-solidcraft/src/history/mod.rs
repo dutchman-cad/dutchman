@@ -3012,6 +3012,8 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        let split = several_sketches::one_sweep_per_chain(feature, &ctx);
+        let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
             .or_else(|| base::assumed_pick(feature, ctx.design, source_losses))

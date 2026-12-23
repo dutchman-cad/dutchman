@@ -365,20 +365,6 @@ struct Chain {
     start: f64,
     end: f64,
 }
-impl Chain {
-    /// The source curve, when it is one straight line between the two extensions.
-    fn single_line(&self) -> Option<&Curve> {
-        let [first, last] = self.extended.map(usize::from);
-        match self
-            .curves
-            .get(first..self.curves.len().saturating_sub(last))
-        {
-            Some([curve]) if curve.arc.is_none() && curve.spline.is_none() => Some(curve),
-            _ => None,
-        }
-    }
-}
-
 /// The closed region of an open cut profile.
 #[derive(Debug)]
 pub(super) struct Enclosure {
@@ -389,26 +375,23 @@ pub(super) struct Enclosure {
     pub(super) extensions: Vec<[P; 2]>,
 }
 
-fn extensions(chains: &[Chain]) -> Vec<[P; 2]> {
-    chains
-        .iter()
-        .flat_map(|chain| {
-            let [first, last] = chain.extended;
-            [
-                chain
-                    .curves
-                    .first()
-                    .filter(|_| first)
-                    .map(|line| [line.b, line.a]),
-                chain
-                    .curves
-                    .last()
-                    .filter(|_| last)
-                    .map(|line| [line.a, line.b]),
-            ]
-        })
-        .flatten()
-        .collect()
+fn extensions(chain: &Chain) -> Vec<[P; 2]> {
+    let [first, last] = chain.extended;
+    [
+        chain
+            .curves
+            .first()
+            .filter(|_| first)
+            .map(|line| [line.b, line.a]),
+        chain
+            .curves
+            .last()
+            .filter(|_| last)
+            .map(|line| [line.a, line.b]),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Every control point of the profile's splines: a rebuilt rectangle has to hold them.
@@ -557,20 +540,26 @@ pub(super) fn only_closed(entities: &[Value]) -> bool {
     walk(&curves).is_ok_and(|(chains, closed)| chains.is_empty() && (loops || closed))
 }
 
-/// Closes a cut's open profile with tangent extensions and a helper rectangle.
-pub(super) fn enclose(
-    entities: &[Value],
-    corners: [P; 4],
-    side: Option<&str>,
-) -> Result<Enclosure, String> {
-    let left = match side {
-        Some("left") => true,
-        Some("right") => false,
-        _ => return Err(
-            "an open profile cut needs a resolved left or right material side; not supported yet"
-                .into(),
-        ),
-    };
+/// The curves of each open chain, when `entities` hold several open chains and no closed loop.
+pub(super) fn separate_chains(entities: &[Value]) -> Option<Vec<Vec<Value>>> {
+    let curves = profile_curves(entities).ok()?;
+    let (chains, closed) = walk(&curves).ok()?;
+    if closed || chains.len() < 2 {
+        return None;
+    }
+    chains
+        .iter()
+        .map(|chain| {
+            chain
+                .iter()
+                .map(|curve| curve.row.get("id").cloned())
+                .collect()
+        })
+        .collect()
+}
+
+/// The curves of an open profile, in listed order.
+fn profile_curves(entities: &[Value]) -> Result<Vec<Curve>, String> {
     if entities.len() > 10_000 {
         return Err("an open profile exceeds the curve limit; not supported yet".into());
     }
@@ -585,58 +574,73 @@ pub(super) fn enclose(
     if curves.is_empty() || curves.len() > 512 {
         return Err("an open profile exceeds the chain resolution limit; not supported yet".into());
     }
+    Ok(curves)
+}
+
+/// Closes one open chain of a cut with tangent extensions and a helper rectangle.
+pub(super) fn enclose(
+    entities: &[Value],
+    corners: [P; 4],
+    side: Option<&str>,
+) -> Result<Enclosure, String> {
+    let left = match side {
+        Some("left") => true,
+        Some("right") => false,
+        _ => return Err(
+            "an open profile cut needs a resolved left or right material side; not supported yet"
+                .into(),
+        ),
+    };
+    let curves = profile_curves(entities)?;
     let (paths, closed) = walk(&curves)?;
     if closed {
         return Err("a closed loop mixed with an open chain is not supported yet".into());
     }
-    if paths.is_empty() || paths.len() > 2 {
+    let mut paths = paths.into_iter();
+    let (Some(mut path), None) = (paths.next(), paths.next()) else {
         return Err(
-            "an open profile cut needs one or two open chains; more chains are not supported yet"
+            "an open profile with several separate chains is supported only for the cut of an extrude"
                 .into(),
         );
+    };
+    let first = path.first().ok_or("an open profile has no curves")?;
+    let last = path.last().ok_or("an open profile has no curves")?;
+    let (from, to) = (first.a, last.b);
+    let extended = [from, to].map(|p| boundary(p, &corners).is_err());
+    let [before, after] = extended;
+    let a = if before {
+        extend(from, mul(first.tangent(false), -1.0), &corners)?
+    } else {
+        from
+    };
+    let b = if after {
+        extend(to, last.tangent(true), &corners)?
+    } else {
+        to
+    };
+    let start = boundary(a, &corners)?.rem_euclid(4.0);
+    let end = boundary(b, &corners)?.rem_euclid(4.0);
+    if before {
+        path.insert(0, line(a, from, entities.len()));
     }
-    let mut chains = Vec::new();
-    for mut path in paths {
-        let first = path.first().ok_or("an open profile has no curves")?;
-        let last = path.last().ok_or("an open profile has no curves")?;
-        let (from, to) = (first.a, last.b);
-        let extended = [from, to].map(|p| boundary(p, &corners).is_err());
-        let [before, after] = extended;
-        let a = if before {
-            extend(from, mul(first.tangent(false), -1.0), &corners)?
-        } else {
-            from
-        };
-        let b = if after {
-            extend(to, last.tangent(true), &corners)?
-        } else {
-            to
-        };
-        let start = boundary(a, &corners)?.rem_euclid(4.0);
-        let finish = boundary(b, &corners)?.rem_euclid(4.0);
-        if before {
-            path.insert(0, line(a, from, entities.len() + chains.len() * 2));
-        }
-        if after {
-            path.push(line(to, b, entities.len() + chains.len() * 2 + 1));
-        }
-        chains.push(Chain {
-            curves: path,
-            extended,
-            start,
-            end: finish,
-        });
+    if after {
+        path.push(line(to, b, entities.len() + 1));
     }
-    // Only the two ends of a single chain can close at their meeting point.
-    // Other crossings still go through the ordinary intersection refusal below.
+    let mut chain = Chain {
+        curves: path,
+        extended,
+        start,
+        end,
+    };
+    // The two ends can close at their meeting point. Other crossings go through the ordinary
+    // intersection refusal below.
     let mut crossing_loop = None;
-    if chains.len() == 1 && chains.iter().all(|chain| chain.extended == [true; 2]) {
-        let chain = chains.first_mut().ok_or("an open chain is empty")?;
+    if chain.extended == [true; 2] {
         let begin = chain.curves.first().ok_or("an open chain is empty")?;
         let end = chain.curves.last().ok_or("an open chain is empty")?;
         let hits = intersections(begin, end);
-        if hits.len() == 1 {
-            let meeting = *hits.first().ok_or("an open chain has no meeting point")?;
+        if let [meeting] = hits.as_slice() {
+            let meeting = *meeting;
             if near(meeting, begin.b) || near(meeting, end.a) {
                 return Err(
                     "an open profile extension meets a source endpoint; not supported yet".into(),
@@ -654,7 +658,7 @@ pub(super) fn enclose(
         }
     }
     let mut work = clearance::WORK;
-    for curve in chains.iter().flat_map(|chain| &chain.curves) {
+    for curve in &chain.curves {
         if curve.spline.is_none() {
             continue;
         }
@@ -672,60 +676,45 @@ pub(super) fn enclose(
             );
         }
     }
-    for (i, a) in chains.iter().enumerate() {
-        for (j, b) in chains.iter().enumerate().skip(i) {
-            for (u, c) in a.curves.iter().enumerate() {
-                for (v, d) in b.curves.iter().enumerate() {
-                    if i == j && v <= u {
-                        continue;
-                    }
-                    let adjacent = i == j && v == u + 1;
-                    if c.spline.is_some() || d.spline.is_some() {
-                        let joint = adjacent.then_some(c.b);
-                        if clearance::apart(&c.pieces(), &d.pieces(), joint, &mut work) {
-                            continue;
-                        }
-                        let extension =
-                            u == 0 || u + 1 == a.curves.len() || v == 0 || v + 1 == b.curves.len();
-                        return Err(if extension {
-                            "an open profile spline cannot be proven clear of an extension line inside the helper rectangle; not supported yet"
-                        } else {
-                            "an open profile spline cannot be proven clear of another source curve; not supported yet"
-                        }
-                        .into());
-                    }
-                    let hits = intersections(c, d);
-                    if crossing_loop.is_some()
-                        && u == 0
-                        && v + 1 == a.curves.len()
-                        && hits.iter().all(|p| near(*p, c.a) && near(*p, d.b))
-                    {
-                        continue;
-                    }
-                    if hits
-                        .iter()
-                        .any(|p| !adjacent || !near(*p, c.b) || !near(*p, d.a))
-                    {
-                        let extension = |chain: &Chain, at: usize| {
-                            let [first, last] = chain.extended;
-                            (first && at == 0) || (last && at + 1 == chain.curves.len())
-                        };
-                        let first_extension = extension(a, u);
-                        let second_extension = extension(b, v);
-                        let reason = match (first_extension, second_extension) {
-                            (true, true) if i != j => "the extensions of two separate open profile chains cross inside the helper rectangle; not supported yet",
-                            (true, true) => "an open profile extension crosses another extension inside the helper rectangle; not supported yet",
-                            (true, false) | (false, true) => "an open profile extension crosses a source chain inside the helper rectangle; not supported yet",
-                            (false, false) => "open profile chains cross inside the helper rectangle; not supported yet",
-                        };
-                        return Err(reason.into());
-                    }
+    let count = chain.curves.len();
+    for (u, c) in chain.curves.iter().enumerate() {
+        for (v, d) in chain.curves.iter().enumerate().skip(u + 1) {
+            let adjacent = v == u + 1;
+            if c.spline.is_some() || d.spline.is_some() {
+                let joint = adjacent.then_some(c.b);
+                if clearance::apart(&c.pieces(), &d.pieces(), joint, &mut work) {
+                    continue;
                 }
+                return Err(if u == 0 || v + 1 == count {
+                    "an open profile spline cannot be proven clear of an extension line inside the helper rectangle; not supported yet"
+                } else {
+                    "an open profile spline cannot be proven clear of another source curve; not supported yet"
+                }
+                .into());
+            }
+            let hits = intersections(c, d);
+            if crossing_loop.is_some()
+                && u == 0
+                && v + 1 == count
+                && hits.iter().all(|p| near(*p, c.a) && near(*p, d.b))
+            {
+                continue;
+            }
+            if hits
+                .iter()
+                .any(|p| !adjacent || !near(*p, c.b) || !near(*p, d.a))
+            {
+                let [first, last] = chain.extended;
+                let reason = match (first && u == 0, last && v + 1 == count) {
+                    (true, true) => "an open profile extension crosses another extension inside the helper rectangle; not supported yet",
+                    (true, false) | (false, true) => "an open profile extension crosses a source chain inside the helper rectangle; not supported yet",
+                    (false, false) => "open profile chains cross inside the helper rectangle; not supported yet",
+                };
+                return Err(reason.into());
             }
         }
     }
     if crossing_loop.is_some() {
-        let chain = chains.first().ok_or("an open chain is empty")?;
         // Signed area includes the circular segment and the exact spline integral, so every
         // curve kind uses the same material-side rule.
         let origin = chain.curves.first().ok_or("an open chain is empty")?.a;
@@ -754,41 +743,25 @@ pub(super) fn enclose(
         return Ok(Enclosure {
             rows,
             meeting: crossing_loop,
-            extensions: extensions(&chains),
+            extensions: extensions(&chain),
         });
     }
-    // Two parallel lines keep the strip between them, whichever side is stated, so each takes
-    // the side that the other line is on.
-    let mut sides: Vec<bool> = vec![left; chains.len()];
-    if let [a, b] = chains.as_slice() {
-        if let (Some(a), Some(b)) = (a.single_line(), b.single_line()) {
-            let d = sub(a.b, a.a);
-            let e = sub(b.b, b.a);
-            let parallel = cross(d, e).abs() <= 1e-12 * dot(d, d).sqrt() * dot(e, e).sqrt();
-            let offset = cross(d, sub(b.a, a.a));
-            if parallel && offset.abs() > EPS * dot(d, d).sqrt() {
-                sides = vec![offset > 0.0, cross(e, sub(a.a, b.a)) > 0.0];
-            }
-        }
-    }
-    // A kept rectangle interval must be in the closing boundary of every chain.
-    let closing = |chain: &Chain, left: bool, t: f64| {
-        let (a, b) = if left {
-            (chain.end, chain.start)
-        } else {
-            (chain.start, chain.end)
-        };
-        (t - a).rem_euclid(4.0) < (b - a).rem_euclid(4.0)
+    // The rectangle runs from the end of the chain to its start for its left side.
+    let (from, to) = if left {
+        (chain.end, chain.start)
+    } else {
+        (chain.start, chain.end)
     };
+    let closing = |t: f64| (t - from).rem_euclid(4.0) < (to - from).rem_euclid(4.0);
+    let begin = chain.curves.first().ok_or("an open chain is empty")?.a;
+    let end = chain.curves.last().ok_or("an open chain is empty")?.b;
     let mut vertices: Vec<(f64, P)> = corners
         .iter()
         .enumerate()
         .map(|(i, p)| (i as f64, *p))
         .collect();
-    for c in &chains {
-        vertices.push((c.start, c.curves.first().ok_or("an open chain is empty")?.a));
-        vertices.push((c.end, c.curves.last().ok_or("an open chain is empty")?.b));
-    }
+    vertices.push((chain.start, begin));
+    vertices.push((chain.end, end));
     vertices.sort_by(|a, b| a.0.total_cmp(&b.0));
     vertices.dedup_by(|a, b| near(a.1, b.1));
     let mut edges: Vec<(P, P, Vec<Value>)> = Vec::new();
@@ -798,36 +771,18 @@ pub(super) fn enclose(
         .take(vertices.len())
     {
         let mid = (a.0 + (b.0 - a.0).rem_euclid(4.0) * 0.5).rem_euclid(4.0);
-        if chains
-            .iter()
-            .zip(&sides)
-            .all(|(c, side)| closing(c, *side, mid))
-        {
+        if closing(mid) {
             let helper = line(a.1, b.1, entities.len() + edges.len() + 8);
             edges.push((a.1, b.1, vec![helper.row]));
         }
     }
-    for (i, (c, side)) in chains.iter().zip(&sides).enumerate() {
-        if !chains
-            .iter()
-            .zip(&sides)
-            .enumerate()
-            .all(|(j, (other, side))| {
-                i == j || (closing(other, *side, c.start) && closing(other, *side, c.end))
-            })
-        {
-            continue;
-        }
-        let a = c.curves.first().ok_or("an open chain is empty")?.a;
-        let b = c.curves.last().ok_or("an open chain is empty")?.b;
-        edges.push(if *side {
-            (a, b, c.curves.iter().map(|c| c.row.clone()).collect())
-        } else {
-            (b, a, c.curves.iter().rev().map(|c| c.row.clone()).collect())
-        });
-    }
-    let ambiguous =
-        "open profile material sides have no unique overlapping region; not supported yet";
+    let rows = chain.curves.iter().map(|c| c.row.clone());
+    edges.push(if left {
+        (begin, end, rows.collect())
+    } else {
+        (end, begin, rows.rev().collect())
+    });
+    let ambiguous = "an open profile material side has no unique region; not supported yet";
     let origin = edges.first().ok_or(ambiguous)?.0;
     let mut p = origin;
     let mut result = Vec::new();
@@ -855,7 +810,7 @@ pub(super) fn enclose(
     Ok(Enclosure {
         rows: result,
         meeting: None,
-        extensions: extensions(&chains),
+        extensions: extensions(&chain),
     })
 }
 

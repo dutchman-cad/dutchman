@@ -1393,11 +1393,12 @@ each side ends; a side without a wall gets no hole. A fixed depth to both sides,
 chosen face, and older targets keep the original geometry, with a reason.
 
 Planar solid cuts with a stated left or right open profile material side use tangent
-extensions and helper boundary lines to close one chain of lines, arcs, and splines, or
-the overlap of two noncrossing chains. An elliptical arc counts as a curve of a chain, under
+extensions and helper boundary lines to close one chain of lines, arcs, and splines. A
+profile with separate lines or chains becomes one cut for each of them: every chain cuts
+along its own extensions on the stated side, also where the extensions cross, and the cuts
+are taken together. An elliptical arc counts as a curve of a chain, under
 the proofs of a spline. The stated side belongs to the first listed curve
-of a chain, and the curves may be stored in any direction and order. Two parallel lines
-keep the strip between them, and either stated side gives that strip. A spline must be clamped and nonperiodic
+of a chain, and the curves may be stored in any direction and order. A spline must be clamped and nonperiodic
 with equal weights, and its control points must prove that it stays clear of itself, of
 every other curve, and of the helper rectangle; an unproven spline is refused. Extension
 and boundary lines are helper lines, and the source curves are written unchanged.

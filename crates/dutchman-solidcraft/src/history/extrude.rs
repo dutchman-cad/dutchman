@@ -337,10 +337,13 @@ fn map_ends(
         }
         let mut enclosure_profiles = profiles.clone();
         if let Some(side) = open_side {
-            enclosure_profiles
+            let fields = enclosure_profiles
                 .as_object_mut()
-                .ok_or("an open cut has no profile selection")?
-                .insert("open_side".to_owned(), side.clone());
+                .ok_or("an open cut has no profile selection")?;
+            fields.insert("open_side".to_owned(), side.clone());
+            if let Some(chain) = definition.get("open_chain") {
+                fields.insert("open_chain".to_owned(), chain.clone());
+            }
         }
         let (region, proof) = if definition.get("op").and_then(Value::as_str) == Some("join") {
             if open_side.is_none() {
@@ -3134,6 +3137,9 @@ fn enclose_outside(
             return Err("an outside cut profile is not resolved; not supported yet".to_owned());
         }
     }
+    if let Some(chain) = profiles.get("open_chain").and_then(Value::as_array) {
+        entities.retain(|entity| entity.get("id").is_some_and(|id| chain.contains(id)));
+    }
     let id = ctx.id();
     let copy = enclosed_sketch_side(
         id,
@@ -3861,49 +3867,6 @@ mod open_cut_tests {
             selection["profiles"][0]["holes"].as_array().unwrap().len(),
             1
         );
-    }
-
-    /// Two parallel lines give the strip between them for either stated side, also after a rebuild.
-    #[test]
-    fn a_strip_is_rebuilt_for_either_stated_side() {
-        let row = |id: &str, a: [f64; 2], b: [f64; 2]| {
-            json!({"id":id,"geometry":{"kind":"line",
-                "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
-        };
-        // Both lines have the strip on their left.
-        let entities = vec![
-            row("first", [-1.0, 1.0], [-1.0, -1.0]),
-            row("second", [1.0, -1.0], [1.0, 1.0]),
-        ];
-        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        for side in ["left", "right"] {
-            let region = enclosed_sketch_side(
-                1,
-                frame,
-                entities.clone(),
-                vec![[-4.0; 3], [4.0; 3]],
-                0.01,
-                None,
-                Some(&json!(side)),
-            )
-            .unwrap();
-            let bounds = &region[OUTSIDE_BOUNDS];
-            let cut = json!({"id":2,"sketch":1, OUTSIDE_BOUNDS:bounds});
-            let mut history = super::super::History {
-                features: vec![region, cut],
-                ..Default::default()
-            };
-            let body = crate::verify::Placed {
-                center: Some([0.0; 3]),
-                lengths: Some([40.0; 3]),
-                size: None,
-                volume: None,
-                faces: None,
-            };
-            rebuild_outside(&mut history, 1, &[body]).unwrap();
-            let bounds = &history.features[1][OUTSIDE_BOUNDS];
-            assert_eq!(bounds["open_side"], side);
-        }
     }
 
     #[test]
