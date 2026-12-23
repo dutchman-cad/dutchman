@@ -739,6 +739,14 @@ impl<'a> Binder<'a> {
         }
     }
 
+    /// The number of another feature's dimension. Its parameters are not this feature's.
+    pub(super) fn peek(&self, dimension: &Value) -> Result<f64, String> {
+        let used = self.used.borrow().clone();
+        let value = self.number(dimension);
+        *self.used.borrow_mut() = used;
+        value
+    }
+
     /// The evaluated number a dimension binds, and whether the dimension negates it.
     fn evaluation(&self, dimension: &Value) -> Option<(&resolve::Evaluation, bool)> {
         let negated = match kind(dimension) {
