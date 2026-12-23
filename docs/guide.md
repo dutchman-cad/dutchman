@@ -306,8 +306,8 @@ depends on the target:
 
 For a target older than 0.69, a feature that needs 0.69 is not rebuilt. The steps before the first
 step that can't be rebuilt stay editable. From that step on the part comes in as its final shape,
-and the report gives the step's reason, which names the release it needs; the steps after it say
-they follow it. A step the file stores a body for can instead be kept as a
+and the report gives the step's reason; the steps after it say
+they follow it. The reason names 0.69 when Dutchman can write that step for it. A step the file stores a body for can instead be kept as a
 [frozen shape](history.md#a-step-kept-as-a-frozen-shape), and later steps go on. A design with
 several modeling timelines, of which 0.69 keeps the first editable, keeps none of them below 0.69.
 

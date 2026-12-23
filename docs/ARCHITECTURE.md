@@ -572,7 +572,8 @@ outer-face heights, full-edge widths, material-inside placement, material-outsid
 bend radii map. Material outside is SolidCraft's `material_outside` (the inner faces meet at the
 edge), not its `outside` (the bend starts at the edge), and needs a 0.69 or newer target.
 A plain FreeCAD pad under a wall is replaced by a base sheet only after the wall on it is proven,
-for a 0.69 or newer target; an older one keeps the geometry and names that release.
+for a 0.69 or newer target; an older one keeps the geometry, and names that release when 0.69
+proves the wall.
 Hems are refused because their developed lengths cannot be passed as SolidCraft outer-face lengths,
 and rolled, teardrop, and unresolved hems have no SolidCraft form.
 
