@@ -1736,8 +1736,9 @@ farther along the extrude's own direction and a negative one ends short of the f
 way the face looks. A face whose boundary is known becomes a To Object end with its offset, at
 a slant only on SolidCraft 0.44 and newer. When only the plane of the face is known and it is
 parallel to the sketch, the end becomes a distance, on SolidCraft 0.69 and newer after earlier
-geometry. An offset from a curved face, and an offset that brings the end back to the start or
-behind it, stop the history with a named reason.
+geometry. An offset from a curved face is kept only when SolidCraft's result matches the body
+the source stored or finished with. Otherwise, and when an offset brings the end back to the
+start or behind it, the history stops with a named reason.
 
 Some files give the size of that offset but not the side it runs to. Dutchman then looks at the
 shape Fusion stored right after the extrude. If its only new end plane lies at that distance from

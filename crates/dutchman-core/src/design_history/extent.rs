@@ -1353,10 +1353,11 @@ pub(super) fn extrude_selected(
         if body.get("offset").is_none() && !extend {
             Ok(json!({"termination":{"kind":"to_shape","target":face}}))
         } else {
+            // The writer needs to know what the length is measured along.
             let mut termination = json!({"kind":"to_face","face":face,"offset":offset});
-            if body.get("offset").and_then(kind) == Some("distance") {
+            if let Some(offset_kind) = body.get("offset").and_then(kind) {
                 if let Some(fields) = termination.as_object_mut() {
-                    fields.insert("offset_kind".into(), json!("distance"));
+                    fields.insert("offset_kind".into(), json!(offset_kind));
                 }
             }
             if extend {
@@ -1784,6 +1785,21 @@ mod object_tests {
                 row["side"]["termination"]["target"],
                 json!({"face":"synthetic"})
             );
+        }
+        let mut moved = object.clone();
+        moved["value"]["offset"] =
+            json!({"kind":"translated","value":{"kind":"literal","value":-2.5}});
+        for (start, end, side) in [
+            (json!({"kind":"at_origin"}), moved.clone(), "side"),
+            (moved.clone(), json!({"kind":"at_origin"}), "side"),
+            (moved.clone(), object.clone(), "second"),
+            (object.clone(), moved, "first"),
+        ] {
+            let span = json!({"kind":"between","start":start,"end":end});
+            let (row, _) = extrude_selected(&span, &binder, |v| Ok(v.clone())).unwrap();
+            let termination = &row[side]["termination"];
+            assert_eq!(termination["offset"], -2.5);
+            assert_eq!(termination["offset_kind"], "translated");
         }
         let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":{
             "kind":"to_geometry","value":{"target":{},"far":true}}});
@@ -2885,14 +2901,7 @@ mod normal_object_offset_tests {
                     let (row, against) = result.unwrap();
                     assert_eq!(against, reversed);
                     assert_eq!(row["side"]["termination"]["offset"], -2.5);
-                    assert_eq!(
-                        row["side"]["termination"]["offset_kind"],
-                        if offset_kind == "distance" {
-                            json!("distance")
-                        } else {
-                            Value::Null
-                        }
-                    );
+                    assert_eq!(row["side"]["termination"]["offset_kind"], offset_kind);
                 }
             }
         }

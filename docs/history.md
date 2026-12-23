@@ -1199,10 +1199,22 @@ unresolved selections remain named stops. CADIR's current shape termination has 
 or flip fields; face offsets continue to use `to_face`, and sweep reversal follows the
 source's explicit extrude direction.
 
-A `to_face` offset is positive farther along that side's own travel. With `offset_kind:
-distance` the face moves along its normals, as SolidCraft's To Object offset does, so the number is
-written as stated for a planar face, parallel to the sketch or slanted: at cosine c, the travel
-grows by offset / c. A curved face with such an offset is refused by name, and so is an angle.
+An extrude's end can be moved by an offset from its end face. Both kinds of offset are positive
+farther along that side's own travel, whichever way the face looks, so a negative one ends short
+of the face. They differ in what the length is measured along:
+
+| Offset | Flat end face | Curved end face |
+| --- | --- | --- |
+| `distance`: along the face's normals (Fusion) | Written as stated. At a slant, with `cos` between the face's normal and the travel, the end moves `offset / cos` along the travel. | Refused by name unless the source's body proves the result. |
+| `translated`: along the extrude direction (Onshape and FreeCAD) | Written as `offset * cos`, so that the end moves by `offset` along the travel. A face perpendicular to it keeps the number. | Refused by name unless the source's body proves the result. |
+| any other, such as an angle | Refused by name. | Refused by name. |
+
+SolidCraft's To Object offset runs along the face's own normal, which is why only `translated`
+is scaled. A curved end is kept when SolidCraft's result matches the source's stored or finished
+body; without SolidCraft or such a body it stops. A flat end is compared like every rebuilt
+feature: a result that differs is not kept as a complete history, and without a body or
+SolidCraft the report says that the rebuilt history was not checked. An offset from a pinned
+face moves a plane that is parallel to the sketch, where both kinds give the same length.
 
 On SolidCraft 0.52 or newer, planar extrude start and end face selections can use
 circular boundaries or mixed line and circular boundaries. Dutchman evaluates the

@@ -3740,6 +3740,20 @@ fn map_into(
                     });
                 }
 
+                // One check of the result, after the face proofs, where a split extrude has
+                // not asked for one already.
+                if history
+                    .features
+                    .get(main)
+                    .is_some_and(|built| built.get(extrude::CURVED_OFFSET_RESULT).is_some())
+                    && !ctx
+                        .blends
+                        .iter()
+                        .skip(blends)
+                        .any(|pending| pending.extra.is_none() && pending.result_only())
+                {
+                    ctx.blends.push(extrude::result_only());
+                }
                 for pending in ctx.blends.iter_mut().skip(blends) {
                     pending.feature = pending
                         .extra
@@ -3837,6 +3851,7 @@ fn map_into(
                     // An outside cut and a face proof compare a result before the whole history
                     // is known. Every other step is compared later.
                     let early = emitted.get(extrude::OUTSIDE_RESULT).is_some()
+                        || emitted.get(extrude::CURVED_OFFSET_RESULT).is_some()
                         || ctx
                             .blends
                             .iter()
@@ -4627,10 +4642,19 @@ fn prove_blend_inputs(
                 .is_some_and(|feature| feature.get(key).is_some())
         };
         // A face proof of a marked feature leaves the result check to the pending made for it.
-        let result_marked = marked(extrude::OUTSIDE_RESULT) || marked(extrude::SPLIT_RESULT);
+        let result_marked = marked(extrude::OUTSIDE_RESULT)
+            || marked(extrude::SPLIT_RESULT)
+            || marked(extrude::CURVED_OFFSET_RESULT);
         let result_only = result_marked && pending.result_only();
         let outside = result_only && marked(extrude::OUTSIDE_RESULT);
         let result_waits = result_marked && !result_only;
+        // An offset from a curved face is proven by the result alone.
+        let curved_offset = history
+            .features
+            .get(pending.feature.saturating_add(inserted))
+            .filter(|_| result_only)
+            .and_then(|feature| feature.get(extrude::CURVED_OFFSET_RESULT))
+            .map(extrude::curved_offset_refusal);
         let proven = if result_only {
             if marker.is_some() {
                 step = step.saturating_add(1);
@@ -5040,6 +5064,7 @@ fn prove_blend_inputs(
             if !result_waits {
                 fields.remove(extrude::OUTSIDE_RESULT);
                 fields.remove(extrude::SPLIT_RESULT);
+                fields.remove(extrude::CURVED_OFFSET_RESULT);
             }
         }
         let shape_result = history
@@ -5124,6 +5149,14 @@ fn prove_blend_inputs(
                         Err(why) => Some(format!(
                             "its inferred hole entry is not verified against the final body: {why}"
                         )),
+                    }
+                } else if let Some(refusal) = curved_offset {
+                    match fit {
+                        Ok(infer::Fit::Matches(_)) => None,
+                        Ok(infer::Fit::Exhausted(why) | infer::Fit::Differs(why)) => {
+                            Some(format!("{refusal}: {why}"))
+                        }
+                        Ok(infer::Fit::Unknown) | Err(_) => Some(refusal.to_owned()),
                     }
                 } else {
                     match fit {
@@ -7635,6 +7668,102 @@ mod tests {
         assert!(split_blend(&mut over_limit, 1, 1, selections)
             .unwrap_err()
             .contains("10000 seeds"));
+    }
+
+    #[test]
+    fn a_curved_offset_end_is_kept_only_when_its_result_matches() {
+        let row = || FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: "extrude".to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        };
+        let matches = infer::Fit::Matches(infer::Measure {
+            against: dutchman_core::InferredAgainst::OriginalShape,
+            deviation: None,
+        });
+        for (kind, refusal, fit, kept) in ["distance", "translated"]
+            .into_iter()
+            .zip([extrude::CURVED_DISTANCE, extrude::CURVED_TRANSLATION])
+            .flat_map(|(kind, refusal)| {
+                [
+                    (matches.clone(), true),
+                    (infer::Fit::Differs("another volume".to_owned()), false),
+                    (infer::Fit::Unknown, false),
+                ]
+                .map(|(fit, kept)| (kind, refusal, fit, kept))
+            })
+        {
+            let mut end = json!({"id": 2, "name": "End", "type": "extrude"});
+            end[extrude::SHAPE_RESULT] = json!(true);
+            end[extrude::CURVED_OFFSET_RESULT] = json!(kind);
+            let mut mapping = Mapping {
+                notes: Report::default(),
+                result: Ok(History {
+                    features: vec![json!({"id": 1, "name": "Block", "type": "extrude"}), end],
+                    sources: BTreeMap::from([(1, 0), (2, 1)]),
+                    blends: vec![blend::Pending {
+                        feature: 1,
+                        outcome: 1,
+                        subject: "extrude \"End\"".to_owned(),
+                        edges: Vec::new(),
+                        named_edges: Vec::new(),
+                        carriers: Vec::new(),
+                        angle_chamfer: false,
+                        curvature: false,
+                        square_faces: false,
+                        unequal: None,
+                        face: None,
+                        extra: None,
+                        trimmed: false,
+                        path: false,
+                        chain: false,
+                    }],
+                    mapped: 2,
+                    total: 2,
+                    next_id: 3,
+                    ..Default::default()
+                }),
+                features: vec![row(), row()],
+                references: History::default(),
+                keep_sketches: false,
+            };
+            let mut fit = Some(fit);
+            prove_blends(
+                &mut mapping,
+                |_, _, _| Err("no replay".to_owned()),
+                |_, _| infer::Fit::Unknown,
+                |_, id, last, outside| {
+                    assert_eq!((id, last, outside), (2, true, false));
+                    Ok(fit.take().unwrap())
+                },
+            );
+            let outcome = &mapping.features[1];
+            if kept {
+                assert_eq!(outcome.status, FeatureStatus::Mapped, "{outcome:?}");
+                let features = &mapping.result.as_ref().unwrap().features;
+                assert_eq!(
+                    features[1],
+                    json!({"id": 2, "name": "End", "type": "extrude"})
+                );
+            } else {
+                assert_eq!(outcome.status, FeatureStatus::Blocked, "{outcome:?}");
+                let reason = outcome.reason.as_deref().unwrap();
+                assert!(reason.starts_with(refusal), "{reason}");
+            }
+        }
     }
 
     #[test]
