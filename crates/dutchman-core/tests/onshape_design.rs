@@ -272,3 +272,59 @@ fn a_cut_history_stops_there_when_dutchmans_own_onshape_reader_made_it() {
         }
     );
 }
+
+/// The plate alone: no step picks edges or faces, so the bundle needs no rollback states and the
+/// codec reads its whole history.
+fn plate(domain: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(fixture("plate-fillet"))).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().to_string();
+        if name.ends_with("/bodydetails/2.json") {
+            continue;
+        }
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        if name.ends_with("/bodydetails/index.json") {
+            data = b"[]".to_vec();
+        }
+        if name.ends_with("/features.json") {
+            let mut value: Value = serde_json::from_slice(&data).unwrap();
+            let features = value["features"].as_array_mut().unwrap();
+            features.truncate(2);
+            features[1]["parameters"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"parameterId": "domain", "value": domain}));
+            data = serde_json::to_vec(&value).unwrap();
+        }
+        zip.start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn an_option_the_codec_leaves_out_sends_its_history_to_the_in_tree_reader() {
+    let (model, report) = read(&plate("MODEL"));
+    let model = model.unwrap();
+    assert!(read_by_codec(&model), "{:?}", report.losses());
+    let (model, report) = read(&plate("FLAT"));
+    let model = model.unwrap();
+    assert!(!read_by_codec(&model), "{:?}", report.losses());
+    for reason in [
+        "leaves out the option domain",
+        "domain FLAT is not supported yet",
+    ] {
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(reason)),
+            "{reason}: {:?}",
+            report.losses()
+        );
+    }
+}

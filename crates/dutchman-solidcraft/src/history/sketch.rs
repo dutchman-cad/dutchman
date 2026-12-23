@@ -132,6 +132,14 @@ pub(crate) fn map(
         .iter()
         .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch_id))
         .collect();
+    // Refused here, before any step can use it: the replayed shape has the same outer box as the
+    // right one, so a later comparison need not notice.
+    if super::crossing::corners_out_of_order(&entities) {
+        return Err(
+            "the lines of its outline cross each other: its corners were read in the wrong order"
+                .to_owned(),
+        );
+    }
     // A plane at the height an earlier sketch's dimensions reach is offset by them.
     let (plane, frame, turn) = match follow_plane(ctx, &frame, &entities) {
         Some((plane, frame, turn)) => (plane, frame, Some(turn)),

@@ -194,6 +194,16 @@ given up, and the history stops after the confirmed one before it.
 The stored states of a design are measured once, the first time a partial history or an
 unresolved profile needs them. A history that maps and matches without them doesn't measure them.
 
+**A retained prefix against the source's final shape:** when only cuts, holes, fillets, and
+chamfers follow, the final shape may not reach past the prefix by more than the larger of 0.5 mm
+and 1% of its box diagonal, nor, when none of them is a fillet or chamfer, hold over 5% more
+material. When a later feature may add material, the history stops only if no
+retained body's box shares any volume with the final shape; a touch of up to 1% of the thinner
+box and 0.01 mm counts as none. That cannot confirm a retained feature, and a body that is
+only partly out of place is not detected. Neither check runs when a later feature may move,
+split, combine, or delete a body, or when it was not read and its name in the source file does
+not say that it leaves earlier bodies in place, as `Sweep` does and a custom feature does not.
+
 **Geometry written as an import:** a solid body with a volume below 1e-6 mm³ counts as having
 none. For a single solid body with multiple regions, every imported region must have
 volume. There is no independent source measurement to compare with; SolidCraft's warnings

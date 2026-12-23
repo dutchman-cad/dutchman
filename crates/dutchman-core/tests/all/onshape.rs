@@ -2302,3 +2302,33 @@ fn incomplete_bundles_name_missing_data_and_keep_present_parts() {
         );
     }
 }
+
+#[test]
+fn a_start_offset_before_an_unread_step_stops_the_extrude_with_its_reason() {
+    for offset in [false, true] {
+        let bytes = changed(&fixture("plate-fillet"), |path, response| {
+            if !path.ends_with("features.json") {
+                return;
+            }
+            let features = response["features"].as_array_mut().unwrap();
+            features[1]["parameters"].as_array_mut().unwrap().extend([
+                json!({"parameterId":"startOffset","value":offset}),
+                json!({"parameterId":"startOffsetBound","value":"BLIND"}),
+                json!({"parameterId":"startOffsetDistance","expression":"2 mm"}),
+                json!({"parameterId":"startOffsetOppositeDirection","value":true}),
+            ]);
+            features[2]["featureType"] = json!("syntheticUnknown");
+        });
+        let (model, report) = read(&bytes).unwrap();
+        assert_eq!(kinds(&model).contains(&"extrude".into()), !offset);
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("startOffset is not supported yet")),
+            offset,
+            "{:?}",
+            report.losses()
+        );
+    }
+}

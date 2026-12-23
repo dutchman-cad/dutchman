@@ -157,13 +157,16 @@ pub(crate) struct History {
 pub(crate) enum Growth {
     /// It changes no geometry (a sketch, a datum plane, a suppressed feature).
     Inert,
-    /// It only removes material: a cut, an intersection.
+    /// It only removes material: a cut, an intersection, a hole.
     Removes,
     /// A fillet or chamfer: it rounds or fills edges, and stays inside the box of the body
     /// it rounds. Its volume change is not bounded here.
     Rounds,
-    /// It may build material beyond the earlier bodies, or this is not known.
+    /// It may build material beyond the earlier bodies but leaves them in place.
     Builds,
+    /// It may move, split, consume, or delete an earlier body, or what it does is not known, so
+    /// the final shape does not say where that body was.
+    Displaces,
 }
 
 /// Suppresses every feature of `features` that builds or changes a body, leaving sketches,
@@ -213,6 +216,11 @@ fn growth_of(feature: &Value) -> Growth {
     }
     match kind.as_str() {
         "fillet" | "chamfer" => Growth::Rounds,
+        "hole" => Growth::Removes,
+        // A hole the design states but that was not read keeps only its family.
+        "native" if operation(feature).get("kind").and_then(Value::as_str) == Some("hole") => {
+            Growth::Removes
+        }
         "extrude" | "revolve"
             if matches!(
                 operation(feature).get("op").and_then(Value::as_str),
@@ -221,8 +229,79 @@ fn growth_of(feature: &Value) -> Growth {
         {
             Growth::Removes
         }
-        _ => Growth::Builds,
+        "native" | "unresolved" if names_a_building_operation(feature) => Growth::Builds,
+        "extrude" | "revolve" | "sweep" | "helical_sweep" | "loft" | "coil" | "shell" | "draft"
+        | "pattern" | "primitive" | "block" | "sphere" | "torus" => Growth::Builds,
+        sheet
+            if sheet.starts_with("sheet_metal")
+                && (sheet.ends_with("flange") || sheet.ends_with("plate")) =>
+        {
+            Growth::Builds
+        }
+        _ => Growth::Displaces,
     }
+}
+
+/// Whether an operation that was not read still names one that leaves earlier bodies in place:
+/// by its family, or by its record class, which is the source's own operation name. A class
+/// that says nothing of the operation (`feature`, a custom feature's name) names none.
+fn names_a_building_operation(feature: &Value) -> bool {
+    let operation = operation(feature);
+    let text = |key: &str| operation.get(key).and_then(Value::as_str);
+    let Some(name) = text("family").or_else(|| text("kind")) else {
+        return false;
+    };
+    // A step the design left unresolved reads `unresolved <family>`.
+    let name = name.strip_prefix("unresolved ").unwrap_or(name);
+    // Onshape classes read `Onshape <feature type>: <reason>`, others `<name>` or
+    // `<format>:<name>`. The author of a custom feature chose its type name.
+    let name = match name.strip_prefix("Onshape ") {
+        Some(_) if name.contains("custom FeatureScript") => return false,
+        Some(rest) => rest.split(':').next().unwrap_or_default(),
+        None => name.rsplit(':').next().unwrap_or_default(),
+    };
+    let name: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        name.as_str(),
+        "extrude"
+            | "extrusion"
+            | "protrusion"
+            | "boss"
+            | "revolve"
+            | "revolution"
+            | "sweep"
+            | "loft"
+            | "pipe"
+            | "coil"
+            | "rib"
+            | "thicken"
+            | "shell"
+            | "draft"
+            | "cut"
+            | "hole"
+            | "fillhole"
+            | "thread"
+            | "detailedthread"
+            | "fillet"
+            | "round"
+            | "chamfer"
+            | "linearpattern"
+            | "circularpattern"
+            | "edgeflange"
+            | "boxprimitive"
+            | "cylinder"
+            | "cone"
+            | "sphere"
+            | "torus"
+            | "block"
+            | "primitive"
+            | "pattern"
+            | "helicalsweep"
+    )
 }
 
 /// The bodies the source stores right after `feature`, to compare its replay with. A base
@@ -677,6 +756,28 @@ impl History {
     /// material, `Some(false)` when some round edges. `None` when a later feature may build,
     /// when nothing builds a body in this history, or when no feature follows.
     pub(crate) fn unreachable_prefix(&self) -> Option<bool> {
+        let after = self.growth_after()?;
+        if after
+            .iter()
+            .any(|g| matches!(g, Growth::Builds | Growth::Displaces))
+            || after.iter().all(|g| *g == Growth::Inert)
+        {
+            return None;
+        }
+        Some(!after.contains(&Growth::Rounds))
+    }
+
+    /// Whether the final shape can still refute this history though a later feature may build:
+    /// all of them are known to leave earlier bodies in place, so some of each kept body's
+    /// surroundings must still be there. It can never confirm the history.
+    pub(crate) fn refutable_prefix(&self) -> bool {
+        self.growth_after().is_some_and(|after| {
+            after.contains(&Growth::Builds) && !after.contains(&Growth::Displaces)
+        })
+    }
+
+    /// What the source features after this history's last body-building feature do.
+    fn growth_after(&self) -> Option<&[Growth]> {
         let last = self
             .live_features()
             .iter()
@@ -684,11 +785,7 @@ impl History {
             .filter_map(|feature| self.sources.get(&feature.get("id")?.as_u64()?))
             .max()
             .copied()?;
-        let after = self.growth.get(last.checked_add(1)?..)?;
-        if after.contains(&Growth::Builds) || after.iter().all(|g| *g == Growth::Inert) {
-            return None;
-        }
-        Some(!after.contains(&Growth::Rounds))
+        self.growth.get(last.checked_add(1)?..)
     }
 
     /// Where the source stores the bodies at the point this history ends, when its last
@@ -2157,6 +2254,16 @@ fn map_into(
     let source_ir = &model.ir;
     if let Some(model) = document.get_mut("model") {
         blocks::expand(model);
+    }
+    for name in crossing::restore_rectangles(&mut document) {
+        report.push(
+            Severity::Info,
+            format!("sketch \"{name}\""),
+            "the corners of its rectangle were read out of order; they are back in the order its \
+             horizontal and vertical lines state",
+        );
+    }
+    if let Some(model) = document.get_mut("model") {
         bind_captured_face_outputs(model, source_ir);
         prove_captured_transitions(model, source_ir);
         profile::resolve_sketch_features(model, target_version);
@@ -5202,6 +5309,33 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_later_feature_leaves_a_prefix_refutable_unless_one_may_move_it() {
+        let mut history = History {
+            features: vec![
+                json!({"id": 1, "type": "sketch"}),
+                json!({"id": 2, "type": "extrude"}),
+                json!({"id": 3, "type": "hole"}),
+            ],
+            sources: [(1, 0), (2, 1), (3, 2)].into(),
+            ..History::default()
+        };
+        let kept = [Growth::Inert, Growth::Builds, Growth::Removes];
+        for (after, unreachable, refutable) in [
+            // The unread hole after kept holes: the kept body is compared as before a cut.
+            (vec![Growth::Removes], Some(true), false),
+            (vec![Growth::Removes, Growth::Builds], None, true),
+            (vec![Growth::Builds, Growth::Displaces], None, false),
+            (vec![Growth::Removes, Growth::Displaces], None, false),
+            (vec![Growth::Inert], None, false),
+            (vec![], None, false),
+        ] {
+            history.growth = kept.iter().chain(&after).copied().collect();
+            assert_eq!(history.unreachable_prefix(), unreachable, "{after:?}");
+            assert_eq!(history.refutable_prefix(), refutable, "{after:?}");
+        }
+    }
+
+    #[test]
     fn source_features_are_classed_by_what_they_can_do_to_the_bodies_before_them() {
         let with_op = |kind: &str, op: &str| json!({"definition": {"kind": "operation", "value": {"kind": kind, "value": {"op": op}}}});
         assert_eq!(growth_of(&with_op("fillet", "")), Growth::Rounds);
@@ -5210,6 +5344,73 @@ mod tests {
         assert_eq!(growth_of(&with_op("revolve", "intersect")), Growth::Removes);
         assert_eq!(growth_of(&with_op("sweep", "cut")), Growth::Builds);
         assert_eq!(growth_of(&with_op("sketch", "")), Growth::Inert);
+        assert_eq!(growth_of(&with_op("hole", "")), Growth::Removes);
+        for building in ["shell", "sheet_metal_edge_flange"] {
+            assert_eq!(
+                growth_of(&with_op(building, "")),
+                Growth::Builds,
+                "{building}"
+            );
+        }
+        for moving in [
+            "move_body",
+            "delete_body",
+            "combine",
+            "split_body",
+            "native",
+            "unresolved",
+            "unknown",
+        ] {
+            assert_eq!(
+                growth_of(&with_op(moving, "")),
+                Growth::Displaces,
+                "{moving}"
+            );
+        }
+        let native = |class: &str| json!({"definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": class}}}});
+        for class in [
+            "Protrusion",
+            "f3d:EdgeFlange",
+            "Onshape extrude: startOffset is not supported yet",
+            "Onshape linearPattern: linearPattern features are not supported yet",
+        ] {
+            assert_eq!(growth_of(&native(class)), Growth::Builds, "{class}");
+        }
+        for class in [
+            "MoveBodies",
+            "Scaling",
+            "ExtrudeAndMove",
+            "feature",
+            "InventorFeature",
+            "Onshape transform: transform features are not supported yet",
+            "Onshape feature: extrude: its face is not resolved",
+            "Onshape design scope: its extrude is not resolved",
+            "Onshape draft: custom FeatureScript feature Draft is not supported yet",
+        ] {
+            assert_eq!(growth_of(&native(class)), Growth::Displaces, "{class}");
+        }
+        // The design layer hands a step it did not read on as a native row naming its family.
+        assert_eq!(growth_of(&native("hole")), Growth::Removes);
+        for class in ["extrude", "pattern", "helical_sweep", "unresolved loft"] {
+            assert_eq!(growth_of(&native(class)), Growth::Builds, "{class}");
+        }
+        for class in [
+            "combine",
+            "move_body",
+            "unresolved move_object",
+            "unresolved",
+        ] {
+            assert_eq!(growth_of(&native(class)), Growth::Displaces, "{class}");
+        }
+        let unresolved = |family: &str| json!({"definition": {"kind": "operation", "value": {"kind": "unresolved", "value": {"family": family}}}});
+        assert_eq!(growth_of(&unresolved("loft")), Growth::Builds);
+        for family in ["move_object", "combine", "delete_face", "move_face", "brep"] {
+            assert_eq!(
+                growth_of(&unresolved(family)),
+                Growth::Displaces,
+                "{family}"
+            );
+        }
         let mut suppressed = with_op("extrude", "join");
         suppressed["suppressed"] = json!(true);
         assert_eq!(growth_of(&suppressed), Growth::Inert);

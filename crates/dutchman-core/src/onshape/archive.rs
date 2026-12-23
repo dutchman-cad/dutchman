@@ -238,6 +238,14 @@ impl Bundle {
         self.members.contains_key(path)
     }
 
+    /// Every captured Part Studio's feature list response.
+    pub(super) fn feature_lists(&self) -> impl Iterator<Item = &Value> {
+        self.json
+            .iter()
+            .filter(|(path, _)| path.ends_with("/features.json"))
+            .map(|(_, response)| response)
+    }
+
     pub(super) fn json(&self, path: &str) -> Result<&Value, Error> {
         self.json
             .get(path)
