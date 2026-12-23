@@ -10351,20 +10351,22 @@ mod tests {
 
     #[test]
     fn a_sketch_used_before_its_component_moved_stays_where_it_was_drawn() {
-        // Layout stands at the origin and Block, whose body is the 10 mm cube there, at `block`.
-        // The sketch is `drawn` along x from the cube's own corner.
-        let shift = |block: f64, drawn: f64| {
+        // Layout stands at the origin and Block, whose body is the 10 mm cube there, at `block`
+        // along the axis `axis`. The sketch, whose normal is z, is `drawn` along it from the
+        // cube's own corner.
+        let shift_along = |axis: usize, block: f64, drawn: f64| {
             let (model, builder) = with_layout_sketch(0);
             let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             for row in wire["model"]["occurrences"].as_array_mut().unwrap() {
-                let x = if row["prototype"] == "f3d:model:component#block" {
+                let at = if row["prototype"] == "f3d:model:component#block" {
                     block
                 } else {
                     0.0
                 };
-                row["transform"][0][3] = json!(x);
+                row["transform"][axis][3] = json!(at);
             }
-            let origin = &mut wire["design"]["sketches"][0]["plane"]["resolved"]["origin"]["x"];
+            let name = ["x", "y", "z"][axis];
+            let origin = &mut wire["design"]["sketches"][0]["plane"]["resolved"]["origin"][name];
             *origin = json!(origin.as_f64().unwrap() + drawn);
             let model = Model {
                 ir: crate::ir_wire::from_value(wire).unwrap(),
@@ -10379,8 +10381,9 @@ mod tests {
             assert!(feature_ids(part).contains(&builder));
             let wire = crate::ir_wire::to_value(&part.ir).unwrap();
             let frame = &wire["model"]["sketches"][0]["placement"]["frame"];
-            frame["origin"]["x"].as_f64().unwrap() - drawn
+            frame["origin"][name].as_f64().unwrap() - drawn
         };
+        let shift = |block: f64, drawn: f64| shift_along(0, block, drawn);
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
         // Block was moved after it was made: only the sketch as drawn lies on the cube.
         near(shift(40.0, 0.0), 0.0);
@@ -10391,6 +10394,10 @@ mod tests {
         // Partly on the cube where Block stands now, as a cut that reaches over an edge is:
         // it goes along, although the sketch as drawn lies wholly on the cube.
         near(shift(4.0, 0.0), -4.0);
+        // Drawn on a plane above the cube where Block stands now, over its whole top: that the
+        // same height lies inside the cube at the origin does not show that Block was moved.
+        near(shift_along(2, -5.0, 8.0), 5.0);
+        near(shift_along(2, 40.0, 8.0), -40.0);
     }
 
     #[test]
