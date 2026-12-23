@@ -940,6 +940,7 @@ pub struct SolidCraftVersion([u64; 3]);
 impl SolidCraftVersion {
     /// First release that imports the retained result of an adjusted pattern.
     pub const V0_58_0: Self = Self([0, 58, 0]);
+
     /// Oldest release supported by shell-direction inference.
     pub const V0_58_3: Self = Self([0, 58, 3]);
     /// Release used to prove cosmetic thread face resizing from class diameters.
