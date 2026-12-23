@@ -223,7 +223,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                                             .is_some_and(|value| references(value, &identities))
                                     })
                             }) {
-                                return Err(format!("the extra root consumes another root's result at {id}; cross-root modeling order is not supported yet"));
+                                flat.refusals.insert(id.clone(), format!("the extra root consumes another root's result at {id}; cross-root modeling order is not supported yet"));
                             }
                         }
                     }

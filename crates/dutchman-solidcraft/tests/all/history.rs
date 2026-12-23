@@ -2050,6 +2050,10 @@ fn generated_loft_apex_names_do_not_shadow_source_features() {
 /// Two separate square regions in one sketch form the feet of an arch; a third
 /// square, halfway across and 10 mm above them, forms its middle section.
 fn shared_sketch_loft() -> Model {
+    cube_model(&shared_sketch_loft_wire(None))
+}
+
+fn shared_sketch_loft_wire(first: Option<Value>) -> Value {
     let mut wire = loft_wire_with_history(10.0, |definition| {
         definition["sections"].as_array_mut().unwrap().push(json!({
             "kind": "sketch_regions", "value": {"sketch": SKETCH,
@@ -2077,7 +2081,16 @@ fn shared_sketch_loft() -> Model {
         "normal": {"x": 1.0, "y": 0.0, "z": 0.0},
         "u_axis": {"x": 0.0, "y": 1.0, "z": 0.0},
     });
-    cube_model(&wire)
+    if let Some(first) = first {
+        let loft = m["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["definition"]["value"]["kind"] == "loft")
+            .unwrap();
+        loft["definition"]["value"]["value"]["sections"][0] = loft_section(first);
+    }
+    wire
 }
 
 #[test]
@@ -2087,19 +2100,7 @@ fn a_loft_section_taking_several_loops_of_its_sketch_is_refused() {
         json!({"kind": "sketch", "value": SKETCH}),
         json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0, 1]}}),
     ] {
-        let model = shared_sketch_loft();
-        let mut wire = unshared_value(&model.ir).unwrap();
-        let loft = wire["model"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|f| f["definition"]["value"]["kind"] == "loft")
-            .unwrap();
-        loft["definition"]["value"]["value"]["sections"][0] = loft_section(section);
-        let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
-            ..model
-        };
+        let model = cube_model(&shared_sketch_loft_wire(Some(section)));
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -2236,12 +2237,15 @@ const RAIL: &str = "f3d:model:sketch#4";
 /// [`loft_history`] guided by a rail: a line up Z along the cube's edge at the origin, drawn in
 /// its own sketch on XZ before the loft.
 fn railed_loft(top: f64) -> Model {
-    let model = loft_history(top, |definition| {
+    cube_model(&railed_loft_wire(top))
+}
+
+fn railed_loft_wire(top: f64) -> Value {
+    let mut wire = loft_wire_with_history(top, |definition| {
         definition["guidance"] = json!({"kind": "guides", "value": [
             {"kind": "sketch_curves", "value": {"sketch": RAIL, "curves": ["f3d:model:sketch-entity#31"]}}
         ]});
     });
-    let mut wire = unshared_value(&model.ir).unwrap();
     let m = &mut wire["model"];
     m["sketches"].as_array_mut().unwrap().push(json!({
         "id": RAIL,
@@ -2261,17 +2265,13 @@ fn railed_loft(top: f64) -> Model {
         2,
         json!({"id": "f3d:model:feature#4", "ordinal": 2, "name": "Rail sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": RAIL}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}),
     );
-    // The loft (feature #2) now follows the rail sketch in time; cadmpeg writes the arena by id,
-    // so find it by id rather than by position.
+    // The loft (feature #2) now follows the rail sketch in time.
     let loft = features
         .iter_mut()
         .find(|f| f["id"] == "f3d:model:feature#2")
         .unwrap();
     loft["ordinal"] = json!(3);
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
-        ..model
-    }
+    wire
 }
 
 /// A whole-sketch rail: the rail line, or with `split` that line in two spans, beside a
@@ -18031,21 +18031,6 @@ impl dutchman_solidcraft::SolidCraftEvaluator for NoEngine {
 #[test]
 fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
     let _integration_test = crate::parallel_test();
-    // Ten thousand state positions once made the fixture builder quadratic, and this test
-    // spun for most of an hour in CI. Fail fast instead of holding a runner.
-    let (done, finished) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let outcome = std::panic::catch_unwind(curved_end_state_and_membership_limits);
-        let _ = done.send(outcome);
-    });
-    match finished.recv_timeout(std::time::Duration::from_secs(300)) {
-        Ok(Ok(())) => {}
-        Ok(Err(panic)) => std::panic::resume_unwind(panic),
-        Err(_) => panic!("the state and membership limit checks took over 5 minutes"),
-    }
-}
-
-fn curved_end_state_and_membership_limits() {
     for case in ["too many states", "absent member", "too many faces"] {
         let mut model = historical_curved_end("new_body", torus_ring());
         let mut wire = unshared_value(&model.ir).unwrap();
@@ -18116,6 +18101,14 @@ fn curved_end_state_and_membership_limits() {
                         .is_none_or(|index| index < original_states)
                 });
             *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+            // Ten thousand positions, but only a few states for the conversion to resolve.
+            // Count them rather than timing the run, which depends on the machine.
+            assert!(model.ir.design.features.len() > 10_000);
+            assert!(
+                model.ir.design.evaluations.len() < 100,
+                "{} stored states",
+                model.ir.design.evaluations.len()
+            );
         }
         eprintln!("historical state limits: {case}: converting fixture");
         let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
@@ -23115,172 +23108,257 @@ fn construction_proofs_are_independent_of_the_verification_deadline() {
     }
 }
 
+// Mutate the authoritative design, never the regenerated compatibility rows.
 #[cfg(unix)]
-#[test]
-#[ignore = "0.7-blocker #1935: some faults cannot be stated through the test helper"]
-fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
+fn blends_refuse_input_geometry(change: fn(&mut Value), reason: &str, twins: bool) {
     let _integration_test = crate::parallel_test();
-    let cube = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
-    let base = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
-    let check = |cli: &Path, change: fn(&mut Value), reason: &str| {
-        let mut wire = unshared_value(&base.ir).unwrap();
-        let input = input_topology_index(&wire, "f3d:model:feature#3");
-        wire["model"]["feature_input_topologies"]
+    for (kind, dimension) in blend_cases() {
+        let base = input_blend(kind, dimension, false);
+        let mut wire = serde_json::to_value(&base.ir).unwrap();
+        // A later step that builds a body must never be emitted after the refused blend. It
+        // reuses the block's profile: sketches alone are kept after a stop, as reference rows.
+        let mut later = wire["design"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["id"] == "f3d:model:feature#2")
+            .unwrap()
+            .clone();
+        later["id"] = json!("test:design:feature#later");
+        later["name"] = json!("Later extrusion");
+        wire["design"]["features"]
             .as_array_mut()
             .unwrap()
-            .swap(0, input);
-        change(&mut wire["model"]);
+            .push(later);
+        let root = wire["design"]["scopes"][0]["roots"][0].clone();
+        wire["design"]["containers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["value"]["id"] == root)
+            .unwrap()["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"feature","value":"test:design:feature#later"}));
+        change(&mut wire["design"]);
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
-            ..base.clone()
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+            ..base
         };
-        let (document, report) = convert(&model, &replaying(cli));
-        let types = types(&document);
-        eprintln!("blend refusal case: {reason}; report: {report:?}");
+        let mut bodies = vec![("unit cube", prism_edges(&SQUARE, 0.0, 10.0))];
+        if twins {
+            bodies.push(("unit cube (2)", prism_edges(&SQUARE, 0.0, 10.0)));
+        }
+        // A curved input edge needs SolidCraft's faces for a 45-degree chamfer, so the replay
+        // answers a face request too: no faces, as the refusals here are decided on edges.
+        let faces = vec![Vec::new(); bodies.len()];
+        let cli = fake_cli_with_faces(&bodies, &faces, 0);
+        let (document, report) = convert(&model, &replaying(&cli.path));
         assert_partial(&document, &report, 1);
-        assert_eq!(document["features"][1]["type"], "extrude");
-        assert!(!types.iter().any(|(kind, _)| kind == "fillet"), "{types:?}");
-        assert!(history_line(&report).contains(reason), "{report:?}");
-    };
-    let cli = cube.path.as_path();
-    check(
-        cli,
-        |m| m["feature_input_topologies"] = json!([]),
-        "input topology is missing",
-    );
-    check(
-        cli,
-        |m| m["feature_input_topologies"][0]["input_of"] = json!("f3d:model:feature#2"),
-        "does not uniquely belong",
-    );
-    check(
-        cli,
-        |m| m["feature_input_topologies"][0]["edge_geometry"] = json!([]),
-        "input edge geometry is missing",
-    );
-    // A retained line carrier supplies the tangent omitted by the source sample.
-    let mut wire = unshared_value(&base.ir).unwrap();
-    let input = input_topology_index(&wire, "f3d:model:feature#3");
-    wire["model"]["feature_input_topologies"][input]["edge_geometry"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("tangent");
-    let recovered = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
-        ..base.clone()
-    };
-    let (document, report) = convert(&recovered, &replaying(cli));
-    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
-    assert!(
-        types(&document).iter().any(|(kind, _)| kind == "fillet"),
-        "{report:?}"
-    );
-    assert!(
-        !history_line(&report).contains("tangent is missing"),
-        "{report:?}"
-    );
-    check(
-        cli,
-        |m| {
-            m["feature_input_topologies"][0]["edge_geometry"][0]
-                .as_object_mut()
+        assert!(
+            document["features"]
+                .as_array()
                 .unwrap()
-                .remove("tangent");
-        },
-        "tangent is missing",
-    );
-    check(
-        cli,
-        |m| m["feature_input_topologies"][0]["edges"] = json!(["test:input:entity#opposite"]),
-        "not a unique member",
-    );
-    check(
-        cli,
-        |m| {
-            m["feature_input_topologies"][0]["edge_geometry"][0]["interior"] =
-                json!({"x": 0.0, "y": 0.0, "z": 0.0})
-        },
-        "cannot be proven",
-    );
-    // A midpoint on no rebuilt edge, and ends or a tangent other than the rebuilt edge's.
-    check(
-        cli,
-        |m| {
-            m["feature_input_topologies"][0]["edge_geometry"][0]["interior"] =
-                json!({"x": 5.0, "y": 5.0, "z": 5.0})
-        },
-        "cannot be proven",
-    );
-    check(
-        cli,
-        |m| m["feature_input_topologies"][0]["edge_geometry"][0]["end"]["z"] = json!(9.0),
-        "cannot be proven",
-    );
-    check(
-        cli,
-        |m| {
-            m["feature_input_topologies"][0]["edge_geometry"][0]["tangent"] =
-                json!({"x": 1.0, "y": 0.0, "z": 0.0})
-        },
-        "cannot be proven",
-    );
-    // A curve that is neither a line nor a circular arc.
-    check(
-        cli,
-        |m| {
-            m["feature_input_topologies"][0]["edge_geometry"][0]["interior"] =
-                json!({"x": 1.0, "y": 1.0, "z": 4.0})
-        },
-        "other than circular arcs",
-    );
-    check(
-        cli,
-        |m| {
-            m["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"] =
-                json!({"kind": "edges", "value": ["synthetic:cube:edge#8"]})
-        },
-        "require edges from their own feature input topology",
-    );
-    check(
-        cli,
-        |m| {
-            m["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"] = json!({
-                "kind": "resolved", "value": {
-                    "edges": ["synthetic:cube:edge#8"], "native": "synthetic base selection"}})
-        },
-        "not proven members of an earlier stored feature result",
-    );
-    check(
-        cli,
-        |m| {
-            m["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"] =
-                json!({"kind": "native", "value": "feature-property:93"})
-        },
-        "a native edge reference is not supported yet",
-    );
-    check(
-        cli,
-        |m| {
-            let edges = &mut m["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"];
-            let value = edges["value"].clone();
-            *edges = json!({"kind": "historical_partial", "value": {"state": value["state"],
-                "edges": [], "unresolved": ["op:1"], "native": value["native"]}})
-        },
-        "some of its edges are not resolved in its input topology",
-    );
-    // Two bodies in the same place: the midpoint lies on an edge of each.
-    let twins = fake_cli(
-        &[
-            ("unit cube", prism_edges(&SQUARE, 0.0, 10.0)),
-            ("unit cube (2)", prism_edges(&SQUARE, 0.0, 10.0)),
-        ],
-        0,
-    );
-    check(twins.path.as_path(), |_| {}, "cannot be proven");
+                .iter()
+                .skip(2)
+                .all(|feature| feature["type"] == "import"),
+            "{report:?}"
+        );
+        assert_eq!(document["features"][1]["type"], "extrude");
+        let feature = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|feature| feature.name.as_deref() == Some("Edge treatment"))
+            .unwrap();
+        assert_eq!(
+            feature.reason.as_deref(),
+            Some(reason),
+            "{kind}: {report:?}"
+        );
+    }
 }
 
-/// The refusals of the test above that the design layer can state, each on the fillet's own
-/// input state.
+#[cfg(unix)]
+fn blend_input_records(design: &mut Value) -> &mut Value {
+    &mut design["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|evaluation| {
+            evaluation["content"]["delta"]["records"]["edges"]
+                .as_array()
+                .is_some_and(|edges| edges.iter().any(|e| e["id"] == "test:input:entity#near"))
+        })
+        .unwrap()["content"]["delta"]["records"]
+}
+
+#[cfg(unix)]
+fn blend_input_selection(design: &mut Value) -> &mut Value {
+    let feature = design["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#3")
+        .unwrap();
+    let operation = &mut feature["definition"]["operation"]["value"];
+    if operation.get("sets").is_some() {
+        &mut operation["sets"][0]["edges"]
+    } else {
+        &mut operation["groups"][0]["edges"]
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn blends_refuse_missing_input_topology() {
+    blends_refuse_input_geometry(
+        |design| design["evaluations"] = json!([]),
+        "its resolved historical input topology is missing",
+        false,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn blends_refuse_missing_input_carriers() {
+    blends_refuse_input_geometry(
+        |design| {
+            let records = blend_input_records(design);
+            records["curves"] = json!([]);
+            for edge in records["edges"].as_array_mut().unwrap() {
+                edge["carrier"] = json!({});
+            }
+        },
+        "its input edge geometry is missing",
+        false,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn blends_refuse_foreign_input_edges() {
+    blends_refuse_input_geometry(
+        |design| {
+            // Every record that names the edge names another one instead: an edge left on a
+            // face's boundary is still part of the input. The new name sorts where the old did.
+            let records = blend_input_records(design);
+            *records = serde_json::from_str(
+                &records
+                    .to_string()
+                    .replace("test:input:entity#near", "test:input:entity#moved"),
+            )
+            .unwrap();
+        },
+        "its selected edges are not in its historical input topology",
+        false,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn blends_refuse_unread_input_edges() {
+    blends_refuse_input_geometry(
+        |design| {
+            *blend_input_selection(design) =
+                json!({"at":{"kind":"input"},"picks":{"kind":"unread"}});
+        },
+        "an unresolved edge reference is not supported yet: cadmpeg did not resolve it to a \
+         model edge",
+        false,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn blends_refuse_foreign_input_state() {
+    blends_refuse_input_geometry(
+        |design| {
+            blend_input_selection(design)["at"] = json!({"kind":"pinned","value":{"kind":"after",
+            "value":{"kind":"feature","value":"test:design:feature#foreign"}}});
+        },
+        "its selected input topology does not uniquely belong to this feature",
+        false,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn blends_refuse_changed_input_carrier() {
+    blends_refuse_input_geometry(|design| {
+        let records = blend_input_records(design);
+        let curve = records["edges"].as_array().unwrap().iter()
+            .find(|edge| edge["id"] == "test:input:entity#near").unwrap()["carrier"]["curve"].clone();
+        let carrier = records["curves"].as_array_mut().unwrap().iter_mut()
+            .find(|row| row["id"] == curve).unwrap();
+        carrier["geometry"]["value"]["origin"]["x"] = json!(5.0);
+    }, "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: no rebuilt edge passes through it; the nearest rebuilt edge is 5.0 mm away, so the body SolidCraft rebuilds before it differs from the source there", false);
+}
+
+#[cfg(unix)]
+#[test]
+fn blends_refuse_changed_input_ends() {
+    blends_refuse_input_geometry(|design| {
+        let records = blend_input_records(design);
+        let end = records["edges"].as_array().unwrap().iter()
+            .find(|edge| edge["id"] == "test:input:entity#near").unwrap()["ends"]["end"].clone();
+        let point = records["vertices"].as_array().unwrap().iter()
+            .find(|row| row["id"] == end).unwrap()["point"].clone();
+        records["points"].as_array_mut().unwrap().iter_mut()
+            .find(|row| row["id"] == point).unwrap()["position"]["z"] = json!(9.0);
+    }, "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: the rebuilt edge through it has other ends", false);
+}
+
+#[cfg(unix)]
+#[test]
+fn blends_refuse_two_bodies_sharing_an_input_edge() {
+    blends_refuse_input_geometry(|_| {},
+        "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: more than one rebuilt edge passes through it", true);
+}
+
+#[cfg(unix)]
+#[test]
+fn blends_refuse_ambiguous_input_edges() {
+    blends_refuse_input_geometry(
+        |design| {
+            // Two distinct edges carry the same stable native name.
+            let shared = json!({"codec":"test","value":{"kind":"text","value":"shared edge"}});
+            let records = blend_input_records(design);
+            let edges = records["edges"].as_array().unwrap();
+            let names: Vec<_> = edges
+                .iter()
+                .map(|edge| {
+                    json!([
+                        {"kind":"edge","value":edge["id"]}, {"native":shared}
+                    ])
+                })
+                .collect();
+            let evaluation = design["evaluations"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| {
+                    row["content"]["delta"]["records"]["edges"]
+                        .as_array()
+                        .is_some_and(|edges| {
+                            edges
+                                .iter()
+                                .any(|edge| edge["id"] == "test:input:entity#near")
+                        })
+                })
+                .unwrap();
+            evaluation["content"]["delta"]["names"] = json!(names);
+            *blend_input_selection(design) = json!({"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},"native":shared}]}});
+        },
+        "its historical input topology is ambiguous",
+        false,
+    );
+}
+
+/// Refusals stated as model rows with the stored carriers dropped, so that the samples beside
+/// them are the input edges, each on the fillet's own input state.
 #[cfg(unix)]
 #[test]
 fn blends_refuse_input_edges_their_design_state_does_not_prove() {
@@ -41541,6 +41619,34 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         "{}",
         history_line(&report)
     );
+}
+
+// Synthetic roots share a solved profile, but never a body-building recipe.
+#[test]
+fn two_roots_keep_only_the_first_pad() {
+    let _integration_test = crate::parallel_test();
+    for consumer in [false, true] {
+        let model =
+            common::with_second_timeline(cube_with_history(10.0, first_profile(), None), consumer);
+        let mapped = dutchman_solidcraft::mapped_history_prefix(&model, &mut Report::default());
+        let Ok(dutchman_solidcraft::HistoryPrefix::Stopped { rows, stop }) = mapped.history else {
+            panic!("{consumer}: {:?}", mapped.history);
+        };
+        let why = if consumer {
+            "cross-root modeling order"
+        } else {
+            "multiple modeling timelines"
+        };
+        assert!(stop.contains(why), "{consumer}: {stop}");
+        assert_eq!(rows.iter().filter(|f| f["type"] == "extrude").count(), 1);
+        assert!(mapped
+            .outcomes
+            .iter()
+            .any(|f| f.status == dutchman_core::FeatureStatus::Blocked));
+        // Writers that take only a whole history get none.
+        let whole = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
+        assert_eq!(whole.features.unwrap_err(), stop);
+    }
 }
 
 #[test]

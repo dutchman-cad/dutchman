@@ -2440,8 +2440,8 @@ fn cross_root_consumption_is_declined() {
         let mut wire = independent_modeling_roots();
         wire["design"]["features"][consumer]["inputs"] =
             json!([{"kind":"feature", "value":feature_id(producer)}]);
-        let error = super::timeline::order(&wire["design"]).err().unwrap();
-        assert!(error.contains("cross-root"), "{error}");
+        let order = super::timeline::order(&wire["design"]).unwrap();
+        assert!(order.refusals[&feature_id(consumer as u32 + 1)].contains("cross-root"));
     }
 }
 
@@ -2468,8 +2468,8 @@ fn cross_root_named_body_consumption_is_declined() {
     ir.design.names = entries.into();
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["features"][1]["inputs"] = json!([{"kind":"body", "value":body}]);
-    let error = super::timeline::order(&wire["design"]).err().unwrap();
-    assert!(error.contains("cross-root"), "{error}");
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(order.refusals[&feature_id(2)].contains("cross-root"));
 }
 
 fn defined_entity(n: u32, form: Value, solved: Option<Value>) -> Value {
