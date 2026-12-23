@@ -690,7 +690,7 @@ mod tests {
         let mut op = operation();
         op["native_options"]["f3d:Side1Offset"] =
             json!({"kind":"length","value":{"kind":"literal","value":1.5}});
-        let why = typed(&op).unwrap_err();
+        let why = typed(&op).map(|_| ()).unwrap_err();
         assert!(why.contains("offset without its side"), "{why}");
         // The option belongs to an end at an object only.
         op["span"]["end"] = json!({"kind":"through_all"});
