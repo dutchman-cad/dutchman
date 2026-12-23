@@ -1551,22 +1551,6 @@ fn sole_target_cut(
     )
 }
 
-#[cfg(test)]
-mod sole_target_tests {
-    #[test]
-    fn a_through_all_cut_of_a_body_only_named_as_a_target_names_the_release_below_0_69() {
-        let older: crate::SolidCraftVersion = "0.68.0".parse().unwrap();
-        let why = super::sole_target_cut(true, false, older).unwrap_err();
-        assert!(why.contains("needs SolidCraft 0.69 or newer"), "{why}");
-        assert!(super::sole_target_cut(true, false, "0.69.0".parse().unwrap()).is_ok());
-        let why = super::sole_target_cut(false, false, older).unwrap_err();
-        assert!(
-            why.ends_with("resolve its body-producing feature first"),
-            "{why}"
-        );
-    }
-}
-
 /// Whether a result row states no stored result, only that a later step names the body of
 /// this one as its target.
 fn only_names_a_target(row: &Value) -> bool {
@@ -5026,5 +5010,21 @@ mod normal_object_offset_tests {
         assert_eq!(feature["extent"]["to"], json!([0.0, 0.0, 12.0]));
         turn_travel(&mut feature);
         assert_eq!(feature["extent"]["direction"], "positive");
+    }
+}
+
+#[cfg(test)]
+mod sole_target_tests {
+    #[test]
+    fn a_through_all_cut_of_a_body_only_named_as_a_target_names_the_release_below_0_69() {
+        let older: crate::SolidCraftVersion = "0.68.0".parse().unwrap();
+        let why = super::sole_target_cut(true, false, older).unwrap_err();
+        assert!(why.contains("needs SolidCraft 0.69 or newer"), "{why}");
+        assert!(super::sole_target_cut(true, false, "0.69.0".parse().unwrap()).is_ok());
+        let why = super::sole_target_cut(false, false, older).unwrap_err();
+        assert!(
+            why.ends_with("resolve its body-producing feature first"),
+            "{why}"
+        );
     }
 }
