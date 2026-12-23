@@ -1281,6 +1281,7 @@ fn map_ends(
         }
     }
     if let Some(thin) = thin {
+        ctx.wall_sides_unknown = thin.prove_sides;
         if let Some(fields) = out.as_object_mut() {
             fields.insert("thin".to_owned(), thin.thin);
         }
