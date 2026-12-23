@@ -27,6 +27,14 @@ fn skipped(what: &str) {
     writeln!(std::io::stderr(), "skipped: {what}").unwrap();
 }
 
+/// A writer for the default target that runs no SolidCraft. Without a stated target it would
+/// write for whatever release `SOLIDCRAFT_CLI` names, and these steps need 0.60 or newer.
+fn writer() -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .target_version(Some(SolidCraftVersion::default()))
+        .verification(Verification::Off)
+}
+
 /// The listed steps, or none when this build does not read FreeCAD documents.
 fn steps(list: &str) -> Vec<Value> {
     if !Format::FreeCadDocument.can_convert() {
@@ -87,7 +95,7 @@ fn volumes(cli: &Path, design: &[u8]) -> Vec<f64> {
 #[test]
 fn every_step_and_the_pocket_after_it_stay_editable() {
     let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = writer();
     for step in steps("rebuilt") {
         let document = step["document"].as_str().unwrap();
         if document.contains("_up_to_") {
@@ -118,7 +126,10 @@ fn every_step_rebuilds_with_the_volume_freecad_gives() {
     };
     let version = SolidCraftVersion::detected(&Verification::With(cli.clone()));
     if version < "0.60.0".parse().unwrap() {
-        skipped("these steps are written for SolidCraft 0.60 and newer");
+        skipped(&format!(
+            "replaying these steps needs SolidCraft 0.60 or newer, found {version}: no volume \
+             and no up-to-face step was checked"
+        ));
         return;
     }
     let writer = SolidCraftWriter::new()
@@ -151,7 +162,7 @@ fn every_step_rebuilds_with_the_volume_freecad_gives() {
 #[test]
 fn an_unsupported_step_stops_the_history_with_its_reason() {
     let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = writer();
     for step in steps("refused") {
         let document = step["document"].as_str().unwrap();
         let (_, report) = write(document, &writer);
