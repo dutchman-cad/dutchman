@@ -15317,6 +15317,12 @@ fn pad_wall(edges: &[usize], edit: impl FnOnce(&mut Value)) -> Model {
     });
     sheet["native_options"] = json!({"fcstd:kfactor": {"kind": "real", "value": literal(0.4)}});
     edit(sheet);
+    // A FreeCAD wall, whose gaps are measured from the ends its edge orders. A wall of another
+    // source has to state the end.
+    let wire = wire
+        .to_string()
+        .replace("f3d:model:feature#3", "fcstd:model:feature#3");
+    let wire = serde_json::from_str(&wire).unwrap();
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     model
 }
