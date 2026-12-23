@@ -8097,7 +8097,7 @@ mod tests {
             .clone()
     }
 
-    fn near(value: &Value, expected: f64) -> bool {
+    fn near_mm(value: &Value, expected: f64) -> bool {
         (value.as_f64().unwrap() - expected).abs() < 1e-9
     }
 
@@ -8116,9 +8116,9 @@ mod tests {
         );
         // The sketch stood at the top's origin along x: the part sees it turned back.
         let plane = sketch_plane(with, 2);
-        assert!(near(&plane["origin"]["x"], 0.0), "{plane}");
-        assert!(near(&plane["origin"]["y"], 8.0), "{plane}");
-        assert!(near(&plane["x_axis"]["y"], -1.0), "{plane}");
+        assert!(near_mm(&plane["origin"]["x"], 0.0), "{plane}");
+        assert!(near_mm(&plane["origin"]["y"], 8.0), "{plane}");
+        assert!(near_mm(&plane["x_axis"]["y"], -1.0), "{plane}");
     }
 
     #[test]
