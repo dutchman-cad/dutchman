@@ -123,6 +123,9 @@ pub(crate) struct Proof {
     input_faces: Vec<Proof>,
 }
 
+/// Why a face with a hole is not mapped as a profile.
+const FACE_WITH_HOLE: &str = "its profile is a face with a hole, which is not supported yet";
+
 /// Maps the faces `value` selects (a `historical_faces` profile) of `feature` to a sketch of
 /// their boundary, left in `ctx` for the history, and returns its key in `ctx.sketches` and
 /// the profile selection.
@@ -147,6 +150,12 @@ pub(super) fn map(
                  inner loop is a hole in the lofted shape is not known"
                     .to_owned(),
             );
+        }
+    }
+    // SolidCraft fills the inner loops of a sketch taken whole.
+    for face in &faces {
+        if loops(&face.edges)?.len() > 1 {
+            return Err(FACE_WITH_HOLE.to_owned());
         }
     }
     let points: Vec<V3> = faces

@@ -13933,6 +13933,58 @@ fn a_negative_second_extent_adds_to_a_start_offset() {
     assert_eq!(document["features"][1]["extent"]["distance"], "4 mm");
 }
 
+/// The design states the parameter of the first side only. SolidCraft measures the body as written
+/// and again after the parameter is edited, which has to move that side and no other.
+#[test]
+fn editing_the_first_sides_parameter_moves_only_that_side() {
+    // With equal sides the body as written looks right even with the parameter on the wrong side.
+    for (reversed, second) in [(false, 2.0), (true, 2.0), (false, 7.0), (true, 7.0)] {
+        let extent = json!({"kind": "two_sided",
+            "first": {"termination": {"kind": "blind", "length": 7.0}},
+            "second": {"termination": {"kind": "blind", "length": second}}});
+        let mut model = cube_with_history(7.0, first_profile(), Some(extent));
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["parameters"][0]["properties"] = json!({"source_kind": "AlongDistance"});
+        if reversed {
+            wire["model"]["features"][1]["definition"]["value"]["value"]["direction"] =
+                json!({"kind": "reversed_profile_normal"});
+        }
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (document, _) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let plain = format!("{second} mm");
+        let (along, against) = if reversed {
+            (plain.as_str(), "d1")
+        } else {
+            ("d1", plain.as_str())
+        };
+        assert_eq!(
+            document["features"][1]["extent"],
+            json!({"direction": "positive", "distance": along, "distance2": against})
+        );
+        let Some(cli) = solidcraft() else { continue };
+        let written = written(&model).0;
+        for (bytes, first) in [
+            (written.clone(), 7.0),
+            (with_param(&written, "d1", "17 mm"), 17.0),
+        ] {
+            let boxes = bounds(&cli, &bytes);
+            assert_eq!(boxes.len(), 1, "{boxes:?}");
+            let (low, high) = if reversed {
+                (-first, second)
+            } else {
+                (-second, first)
+            };
+            assert!(
+                (boxes[0].0[2] - low).abs() < 1e-6 && (boxes[0].1[2] - high).abs() < 1e-6,
+                "reversed {reversed}, first {first}, second {second}: {boxes:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn positive_two_sided_extents_keep_their_distance2() {
     let (document, report) = convert(
@@ -20241,6 +20293,69 @@ fn a_revolve_of_a_historical_face_waits_for_the_replay_that_proves_the_face() {
             "{}",
             history_line(&report)
         );
+    }
+}
+
+/// Cuts round holes of 1 mm radius at `centers` into the picked top face of `model`.
+fn with_face_holes(model: Model, centers: &[(f64, f64)]) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let state = &mut wire["model"]["feature_input_topologies"][0];
+    for (k, (x, y)) in centers.iter().enumerate() {
+        let edge = format!("test:face:historical-edge#hole{k}");
+        let wall = format!("test:face:historical-face#hole{k}");
+        let point = |dx: f64| json!({"x": x + dx, "y": y, "z": 10.0});
+        state["edges"].as_array_mut().unwrap().push(json!(edge));
+        state["faces"].as_array_mut().unwrap().push(json!(wall));
+        state["edge_geometry"].as_array_mut().unwrap().push(json!({
+            "edge": edge, "interior": point(-1.0), "start": point(1.0), "end": point(1.0),
+            "supports": [], "tangent": {"x": 0.0, "y": -1.0, "z": 0.0},
+            "faces": ["test:face:historical-face#target", wall],
+        }));
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_face_with_holes_is_refused_as_a_profile() {
+    let full = json!({"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::TAU}});
+    let one = [(5.0, 5.0)];
+    let two = [(3.0, 5.0), (7.0, 5.0)];
+    for op in ["new_body", "join", "cut"] {
+        let extrude = || face_extrude(true, |definition| definition["op"] = json!(op));
+        let revolve = || {
+            face_extrude(true, |definition| {
+                let profile = definition["profile"]["value"].clone();
+                *definition = json!({"kind": "revolve", "value": {"construction": {"kind": "resolved", "value": {
+                    "profile": profile,
+                    "axis": {"origin": {"x": 0.0, "y": -5.0, "z": 10.0}, "direction": {"x": 1.0, "y": 0.0, "z": 0.0}},
+                    "extent": full,
+                }}, "op": op}});
+            })
+        };
+        for (model, holes) in [
+            (extrude(), &one[..]),
+            (extrude(), &two[..]),
+            (revolve(), &one[..]),
+            (revolve(), &two[..]),
+        ] {
+            let (document, report) = convert(
+                &with_face_holes(model, holes),
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            let line = history_line(&report);
+            assert!(
+                line.contains("its profile is a face with a hole"),
+                "{op}: {line}"
+            );
+            assert!(!document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature["name"] == "Face extrude"));
+        }
     }
 }
 

@@ -219,6 +219,8 @@ pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> 
 /// has replayed them. A replay without errors does not show that they match the original.
 fn kept_features_note(report: &Value) -> String {
     const REST: &str = "The rest is the imported final shape, which is not affected.";
+    const ADVICE: &str = "Compare the bodies with the original before you edit these features, \
+                          or work from the imported final shape in this file.";
     let builds = report
         .pointer("/history/features")
         .and_then(Value::as_array)
@@ -248,14 +250,17 @@ fn kept_features_note(report: &Value) -> String {
             "The bodies they build match the ones the original stores at that point.".to_owned()
         }
         // Features re-applied to the final body, or a base feature: nothing was compared.
-        Some(0) if builds => "They were not compared with the original.".to_owned(),
-        Some(0) => "They are sketches, which build no shape to compare.".to_owned(),
-        Some(1) => "The position and shape of 1 of them could not be confirmed against the \
-                    original, so check it before you edit it."
+        Some(0) if builds => "They were not compared with the original. \
+                                 Compare the bodies with it before you edit these features."
             .to_owned(),
+        Some(0) => "They are sketches, which build no shape to compare.".to_owned(),
+        Some(1) => format!(
+            "The position and shape of 1 of them could not be confirmed against the \
+                    original. {ADVICE}"
+        ),
         Some(n) => format!(
-            "The position and shape of {n} of them could not be confirmed against the original, \
-             so check them before you edit them."
+            "The position and shape of {n} of them could not be confirmed against the original. \
+             {ADVICE}"
         ),
     };
     format!("SolidCraft replayed the features that were kept. {found} {REST}")
@@ -3690,6 +3695,8 @@ mod plain_note_tests {
             let note = counted(count, "extrude");
             assert!(
                 note.contains(&format!("{count} of them could not be confirmed"))
+                    && note.contains("Compare the bodies with the original")
+                    && note.contains("work from the imported final shape")
                     && !note.contains("match"),
                 "{note}"
             );
@@ -3698,7 +3705,9 @@ mod plain_note_tests {
         for kind in ["extrude", "base_feature"] {
             let note = counted(0, kind);
             assert!(
-                note.contains("were not compared with the original"),
+                note.contains("were not compared with the original")
+                    && note.contains("Compare the bodies with it")
+                    && !note.contains("work from"),
                 "{note}"
             );
             assert!(!note.contains("match"), "{note}");

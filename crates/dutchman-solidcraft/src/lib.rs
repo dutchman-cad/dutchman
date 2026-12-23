@@ -1198,14 +1198,8 @@ impl SolidCraftWriter {
                     // A whole-sketch profile of several stays only when the source's bodies
                     // at this point are known and the replay holds them.
                     let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
-                    // A body without a center or box was not compared: that proves nothing.
-                    let measured = confirmed
-                        && stored.is_some_and(|stored| !stored.is_empty())
-                        && bodies.as_ref().is_some_and(|bodies| {
-                            bodies
-                                .iter()
-                                .all(|body| body.center.is_some() && body.size.is_some())
-                        });
+                    // Equal centers prove no shape: a filled hole can keep them.
+                    let whole = verify::whole_shape_matches(stored, bodies.as_deref());
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material. Where something may, it
@@ -1286,7 +1280,7 @@ impl SolidCraftWriter {
                         history.replayed_bodies = names;
                         history.rest_from = rest;
                     }
-                    *compared = measured;
+                    *compared = whole;
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
