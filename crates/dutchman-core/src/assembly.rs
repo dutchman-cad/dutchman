@@ -1708,6 +1708,10 @@ fn with_joint_aliases<'a>(
 /// Why a joint that names a component the design does not place is left out.
 const NOT_PLACED: &str = "it joins a component the design does not place";
 
+/// What a joint holds when its part isn't written but the design says where the part is.
+const HOLDS_AROUND: &str = "it is written, but it holds the whole component around its part, \
+     because the part isn't written";
+
 /// Where the design has its occurrences, with those that aren't written, such as a linked
 /// design whose file is missing.
 #[derive(Default)]
@@ -1787,6 +1791,7 @@ fn joint_container_frames(
     for joint in &mut normalized {
         let mut unresolved = false;
         let mut unplaced = false;
+        let mut around = false;
         if let Some(connectors) = joint
             .pointer_mut("/operands/value/connectors")
             .and_then(Value::as_array_mut)
@@ -1834,7 +1839,10 @@ fn joint_container_frames(
                         .pointer("/container/occurrence")
                         .and_then(Value::as_str);
                     match holder.map_or(Inside::Nowhere, |holder| stated.inside(holder, &keys)) {
-                        Inside::At(leaf) => leaf,
+                        Inside::At(leaf) => {
+                            around = true;
+                            leaf
+                        }
                         Inside::Nowhere if !aliased => {
                             unplaced = true;
                             continue;
@@ -1860,6 +1868,12 @@ fn joint_container_frames(
         } else if unresolved {
             "a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements"
         } else {
+            if let Some(fields) = joint.as_object_mut().filter(|_| around) {
+                let notes = fields.entry("written_notes").or_insert_with(|| json!([]));
+                if let Some(notes) = notes.as_array_mut() {
+                    notes.push(Value::from(HOLDS_AROUND));
+                }
+            }
             continue;
         };
         if let Some(fields) = joint.as_object_mut() {
@@ -5237,10 +5251,10 @@ mod tests {
             json!({"operand": {"container": {"kind": "occurrence", "occurrence": holder,
                 "occurrence_path": path}}, "frame": at([3.0, 0.0, 0.0], 0.0)})
         };
-        let rows = vec![
-            json!({"operands": {"kind": "pair", "value": {"connectors": [
-            connector("assembly#two", json!(["assembly#child"]))]}}}),
-        ];
+        let rows = vec![json!({"operands": {"kind": "pair", "value": {
+            "kind": {"kind": "revolute"}, "connectors": [
+                connector("assembly#two", json!(["assembly#child"])),
+                connector("assembly#one", json!([]))]}}})];
         for written in [true, false] {
             let mut paths = BTreeMap::from([
                 ("assembly#one", located(&[0])),
@@ -5259,6 +5273,20 @@ mod tests {
             assert_eq!(connector["frame"], json!(at([13.0, 0.0, 0.0], 0.0)));
             let (side, ..) = side_path(&connector["operand"], &paths, &worlds, &none).unwrap();
             assert_eq!(side.own, if written { vec![1, 0] } else { vec![1] });
+            // The joint then moves the whole holder, so the report names it.
+            let (kept, notes) = super::joints(&[&framed[0]], &paths, &worlds, &none);
+            assert_eq!(kept.len(), 1, "{notes:?}");
+            assert_eq!(kept[0].a, if written { vec![1, 0] } else { vec![1] });
+            let notes: Vec<_> = notes.iter().map(|note| note.text.as_str()).collect();
+            let expected = format!("joint 1: {HOLDS_AROUND}");
+            assert_eq!(
+                notes,
+                if written {
+                    vec![]
+                } else {
+                    vec![expected.as_str()]
+                }
+            );
         }
     }
 
