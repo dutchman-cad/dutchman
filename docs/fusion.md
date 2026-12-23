@@ -1080,7 +1080,12 @@ transform, and each component as a product definition.
   instead. A part inside a design inserted into a component, which Fusion names by its key
   alone, is found inside that component. A joint whose path ends in such keys is written when the
   keys, taken together, fit exactly one placement; else the report says that the file doesn't
-  hold the component, or doesn't say which placement of it is meant. A component empty in its source becomes an empty
+  hold the component, or doesn't say which placement of it is meant.
+  A rigid group holds a part inside a linked design too,
+  also where that design is inserted more than once: the joint goes to the copy the group names,
+  and holds that whole copy as above when the other side is outside it. A member that no part
+  matches, or that more than one part matches, is left out, and the report says which of the two
+  it is. A component empty in its source becomes an empty
   SolidCraft component, so the joints to it are kept. A joint is left out, and reported as
   Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
   another design, or grounds a part inside a component placed more than once (grounding it would

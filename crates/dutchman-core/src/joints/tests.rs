@@ -897,3 +897,87 @@ fn a_rest_position_never_leaves_a_joint_out_and_is_reported() {
     );
     assert_eq!(notes, "null");
 }
+
+/// A rigid group holding the block `anchor` to a part that it names only by keys, in a linked
+/// design that `copies` occurrences place.
+fn linked_group(listing: &str, copies: usize) -> Value {
+    let member = |id: &str| json!([{"occurrence":{"kind":"occurrence","value":id}}]);
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+    "members":[member("anchor")],
+    "native_options":{
+        "f3d:locator.0":located("anchor", 3.),
+        "f3d:locator.1":located(listing, 5.),
+        "f3d:unresolved_member.1":{"kind":"text","value":{"kind":"literal","value":listing}},
+    }}});
+    let mut wire = document(vec![group]);
+    let inserts: Vec<_> = (1..=copies).map(|n| format!("insert{n}")).collect();
+    let mut occurrences = vec![
+        json!({"id":"anchor","native_ref":"record:anchor","transform":IDENTITY}),
+        json!({"id":"inner","prototype":"block","native_ref":"record:inner","transform":IDENTITY}),
+    ];
+    for id in &inserts {
+        occurrences.push(json!({"id":id,"prototype":"linked",
+            "native_ref":format!("record:{id}"),"transform":IDENTITY}));
+    }
+    let mut held = vec![json!("anchor")];
+    held.extend(inserts.iter().map(|id| json!(id)));
+    wire["model"] = json!({"occurrences":occurrences,"product_definitions":[
+        {"id":"assembly","storage":{"kind":"file"},"occurrences":held},
+        {"id":"linked","storage":{"kind":"file","source":{}},"occurrences":["inner"]},
+        {"id":"block","occurrences":[]}]});
+    let mut records = vec![json!({"id":"record:inner","occurrence_guid":"key-inner"})];
+    for id in &inserts {
+        records.push(json!({"id":format!("record:{id}"),"occurrence_guid":format!("key-{id}")}));
+    }
+    wire["native"] = json!({"f3d":{"design_component_occurrences":records}});
+    wire
+}
+
+#[test]
+fn a_rigid_group_member_named_by_keys_in_a_linked_design_is_held() {
+    for listing in ["key-insert1/key-inner", "insert1/object/key-inner"] {
+        let wire = linked_group(listing, 1);
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(result.rows.len(), 1, "{:?}", result.rows);
+        assert!(reasons(&result.rows).is_empty());
+        let held = &result.rows[0]["operands"]["value"]["connectors"][1];
+        assert_eq!(held["operand"]["container"]["occurrence"], "insert1");
+        assert_eq!(
+            held["operand"]["container"]["occurrence_path"],
+            json!(["inner"])
+        );
+        assert_eq!(held["frame"][0][3], 5.0);
+    }
+}
+
+#[test]
+fn a_rigid_group_holds_only_the_copy_of_a_linked_design_its_keys_name() {
+    let wire = linked_group("key-insert2/key-inner", 2);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.rows.len(), 1, "{:?}", result.rows);
+    assert!(reasons(&result.rows).is_empty());
+    let held = &result.rows[0]["operands"]["value"]["connectors"][1];
+    assert_eq!(held["operand"]["container"]["occurrence"], "insert2");
+    assert_eq!(
+        held["operand"]["container"]["occurrence_path"],
+        json!(["inner"])
+    );
+}
+
+#[test]
+fn a_rigid_group_member_that_cannot_be_found_or_told_apart_is_named() {
+    let unknown = "the design does not say which part this member of the rigid group is";
+    let several = "more than one part matches this member of the rigid group, so it isn't held";
+    for (listing, reason) in [("key-insert1/key-absent", unknown), ("key-inner", unknown)] {
+        let wire = linked_group(listing, 2);
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(reasons(&result.rows), [reason], "{listing}");
+    }
+    // Both copies carry one key.
+    let mut wire = linked_group("key-insert1/key-inner", 2);
+    wire["native"]["f3d"]["design_component_occurrences"][2]["occurrence_guid"] =
+        json!("key-insert1");
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(reasons(&result.rows), [several]);
+}

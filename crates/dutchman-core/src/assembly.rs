@@ -1957,13 +1957,15 @@ fn joint_container_frames(
                     unresolved = true;
                     continue;
                 };
-                let bound = paths.get(key).is_some_and(|path| path.own == located.own)
-                    || aliases.iter().any(|(alias, actual)| {
-                        alias.rsplit('#').next() == Some(key)
-                            && paths
-                                .get(actual.as_str())
-                                .is_some_and(|path| path.own == located.own)
-                    });
+                let bound = paths.iter().any(|(id, path)| {
+                    path.own == located.own
+                        && (*id == key || products::source_id(id).as_deref() == Some(key))
+                }) || aliases.iter().any(|(alias, actual)| {
+                    alias.rsplit('#').next() == Some(key)
+                        && paths
+                            .get(actual.as_str())
+                            .is_some_and(|path| path.own == located.own)
+                });
                 if !bound {
                     unresolved = true;
                     continue;
@@ -3823,11 +3825,24 @@ fn side_path(
                     .get_key_value(key)
                     .filter(|(_, located)| within(located))
                     .map(|(id, _)| *id);
-                let nested = exact.or_else(|| match (found.next(), found.next()) {
-                    (Some((nested, _)), None) => Some(*nested),
-                    (None, None) => prefixed,
-                    _ => None,
-                });
+                // In a later copy of a component, the occurrence a path names by its source
+                // identity has an identity of its own.
+                let copy = || {
+                    let mut copies = paths.iter().filter(|(nested, located)| {
+                        within(located) && products::source_id(nested).as_deref() == Some(key)
+                    });
+                    match (copies.next(), copies.next()) {
+                        (Some((nested, _)), None) => Some(*nested),
+                        _ => None,
+                    }
+                };
+                let nested = exact
+                    .or_else(copy)
+                    .or_else(|| match (found.next(), found.next()) {
+                        (Some((nested, _)), None) => Some(*nested),
+                        (None, None) => prefixed,
+                        _ => None,
+                    });
                 if let Some(nested) = nested {
                     named = nested;
                 }
