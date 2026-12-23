@@ -1127,6 +1127,14 @@ fn extrude(
             fields.remove("loops");
         }
     }
+    if feature.starts_with("onshape:") {
+        if let (Some(whole), Some(fields)) = (
+            super::split::whole_sheet_profile(&operation, sketches),
+            operation.as_object_mut(),
+        ) {
+            fields.insert("profile".into(), whole);
+        }
+    }
     let operation = &operation;
     if let Some(mode) = operation.get("mode").filter(|v| !v.is_null()) {
         let name = mode.as_str().or_else(|| kind(mode)).unwrap_or("unresolved");

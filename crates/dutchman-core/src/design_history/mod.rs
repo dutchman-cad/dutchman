@@ -56,6 +56,7 @@ mod sheet;
 mod sketch;
 mod spatial;
 mod spatial_profiles;
+mod split;
 pub mod states;
 mod sweep;
 pub(crate) mod timeline;
@@ -73,6 +74,10 @@ use crate::{Report, Severity};
 use json::{kind, payload, text};
 
 pub use parameters::Parameter;
+pub(crate) use split::{
+    replay_note_superseded, CONSUMED as SPLIT_TOOLS_CONSUMED,
+    CONSUMED_CODE as SPLIT_TOOLS_CONSUMED_CODE,
+};
 
 /// The design parameters of every scope the design layer states completely, scope by scope.
 pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
@@ -354,8 +359,17 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             })
             .map(|(id, _)| id.clone())
             .collect();
+        let superseded = |id: &String| {
+            plan.features.get(id).is_some_and(|feature| {
+                replay_note_superseded(loss.code.as_deref(), &loss.detail, feature)
+            })
+        };
         if !identities.is_empty() {
-            for id in identities {
+            let refused: Vec<_> = identities
+                .into_iter()
+                .filter(|id| !superseded(id))
+                .collect();
+            for id in refused {
                 plan.order.refusals.insert(id, loss.detail.clone());
             }
             continue;
@@ -365,7 +379,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             .iter()
             .filter(|(_, feature)| text(feature, "name") == Some(subject));
         if let Some((id, _)) = names.next() {
-            if names.next().is_none() {
+            if names.next().is_none() && !superseded(id) {
                 plan.order.refusals.insert(id.clone(), loss.detail.clone());
             }
         }

@@ -741,6 +741,26 @@ impl<'a> StateIndex<'a> {
         )
     }
 
+    /// The sampled model state right after `feature`, in the form of an input topology row
+    /// without its id. `None` when it is not stored, or past the sampling bound.
+    pub fn bodies_after(&self, feature: &str) -> Option<Value> {
+        let place = self.outputs.places.get(feature)?;
+        let evaluation = self.evaluations.at(place.scope, &place.after)?;
+        let state = self.resolve(evaluation)?;
+        let records = state.state.records();
+        if records.bodies.is_empty()
+            || records.bodies.len() > SAMPLED_EDGES
+            || records.faces.len() > SAMPLED_EDGES
+            || state.name_count > SAMPLED_EDGES
+        {
+            return None;
+        }
+        state
+            .sampled_input
+            .get_or_init(|| sample_input(&state))
+            .clone()
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;

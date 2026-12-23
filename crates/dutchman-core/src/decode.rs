@@ -2684,6 +2684,51 @@ fn refuse_validation_features(
     Ok(candidate)
 }
 
+/// Record on each split that its source uses up its surface tool. The design layer states the
+/// tool as unchanged; the reader's loss, which names the split, is the only record of it.
+fn mark_consumed_split_tools(rows: &mut [serde_json::Value], report: &Report) {
+    use crate::design_history::{SPLIT_TOOLS_CONSUMED, SPLIT_TOOLS_CONSUMED_CODE};
+    for loss in report.losses() {
+        if loss.code.as_deref() != Some(SPLIT_TOOLS_CONSUMED_CODE) {
+            continue;
+        }
+        let Some((_, subject)) = loss.detail.rsplit_once("; subject: ") else {
+            continue;
+        };
+        let mut splits: Vec<_> = rows
+            .iter_mut()
+            .filter(|row| {
+                row.get("name").and_then(serde_json::Value::as_str) == Some(subject)
+                    && row
+                        .pointer("/definition/operation/kind")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("split")
+            })
+            .collect();
+        // Two splits of one name leave open which of them uses its surface up.
+        let (key, value) = if splits.len() == 1 {
+            (
+                SPLIT_TOOLS_CONSUMED,
+                serde_json::json!({"kind":"bool","value":{"kind":"literal","value":true}}),
+            )
+        } else {
+            (
+                "dutchman:projection_refusal",
+                serde_json::json!({"kind":"text","value":{"kind":"literal","value":
+                    "several splits have this name, so which one uses up its surface is not known"}}),
+            )
+        };
+        for row in &mut splits {
+            if let Some(settings) = row
+                .pointer_mut("/definition/operation/value/source_settings")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                settings.insert(key.into(), value.clone());
+            }
+        }
+    }
+}
+
 /// Preserve codec admission evidence when model-history views are rebuilt later
 /// without the original decode report. The operation and decoded values stay intact.
 fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Result<(), Error> {
@@ -2716,6 +2761,13 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Res
                 {
                     continue;
                 }
+                if crate::design_history::replay_note_superseded(
+                    loss.code.as_deref(),
+                    &loss.detail,
+                    row,
+                ) {
+                    continue;
+                }
                 if let Some(settings) = row
                     .pointer_mut("/definition/operation/value/source_settings")
                     .and_then(serde_json::Value::as_object_mut)
@@ -2724,6 +2776,7 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Res
                 }
             }
         }
+        mark_consumed_split_tools(rows, report);
     }
     ir.design.features = serde_json::from_value(features)
         .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;

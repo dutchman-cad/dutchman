@@ -16,6 +16,9 @@ pub(super) fn project(
     let value = payload(operation);
     let mut dependencies = Vec::new();
     let row = match label {
+        "split" if feature.starts_with("onshape:") => {
+            return super::split::project(operation, feature, plan, sketches);
+        }
         "combine" | "split" => {
             let normalized = normalize(operation)?;
             let label = kind(&normalized).ok_or("its split kind is missing")?;
@@ -1035,7 +1038,7 @@ mod tests;
 
 /// Bind combine operands to stored result identities, never to display names or
 /// a guessed single output. The downstream mapper proves the producer replayed.
-fn combine_selection(
+pub(super) fn combine_selection(
     value: Option<&Value>,
     feature: &str,
     plan: &Plan,
@@ -1057,6 +1060,16 @@ fn combine_selection(
     let bodies = input_bodies(value, feature, plan).or_else(|_| {
         named_with_resolved_native(Some(value), "body", true, None)
     }).map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
+    earlier_results(bodies, feature, plan)
+}
+
+/// Each body as the result of the one earlier feature that made it, and those features.
+pub(super) fn earlier_results(
+    bodies: Vec<String>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<(Value, Vec<String>), String> {
+    let refusal = "a named combine body has no unique earlier stored result";
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();
