@@ -1153,10 +1153,10 @@ fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
 }
 
 /// How far (mm) a vertex or a flat face may lie from a splitting plane and still be on it.
-const ON_PLANE: f64 = 1e-6;
+pub(super) const ON_PLANE: f64 = 1e-6;
 
 /// The side of a plane all `points` lie on: true where its normal points.
-fn side_of(points: &[[f64; 3]], origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
+pub(super) fn side_of(points: &[[f64; 3]], origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
     let distances: Vec<f64> = points
         .iter()
         .map(|p| {
@@ -1173,6 +1173,19 @@ fn side_of(points: &[[f64; 3]], origin: [f64; 3], normal: [f64; 3]) -> Option<bo
     } else {
         None
     }
+}
+
+/// Whether a stored piece has a flat face on the plane through `origin` with unit `normal`.
+pub(super) fn faces_on(
+    piece: &dutchman_core::design_history::states::StoredPiece,
+    origin: [f64; 3],
+    normal: [f64; 3],
+) -> bool {
+    piece.flat_faces.iter().any(|(at, facing)| {
+        let off = [at[0] - origin[0], at[1] - origin[1], at[2] - origin[2]];
+        dot(off, normal).abs() <= ON_PLANE
+            && unit(*facing).is_some_and(|facing| dot(facing, normal).abs() >= 1.0 - 1e-9)
+    })
 }
 
 /// Which side of the plane through `origin` with `normal` a body lies on: `Some(true)` on the
@@ -1382,7 +1395,7 @@ fn keeps_all(definition: &Value) -> bool {
 
 /// The source's name for a body its extrude could only number, from the final model's body of
 /// the same id.
-fn source_name(numbered: &str, ctx: &Context) -> Option<String> {
+pub(super) fn source_name(numbered: &str, ctx: &Context) -> Option<String> {
     let ((_, local), _) = ctx
         .generated_bodies
         .iter()
@@ -1641,7 +1654,10 @@ pub(super) fn split(
         .is_some_and(|id| id.starts_with("onshape:"));
     let by_result =
         definition.pointer("/kept/kind").and_then(Value::as_str) == Some("stored_result");
-    let mapped = if by_result {
+    let several = definition.pointer("/tool/kind").and_then(Value::as_str) == Some("several");
+    let mapped = if several {
+        super::split_several::map(source, definition, ctx)
+    } else if by_result {
         split_by_stored_result(source, definition, ctx)
     } else if onshape {
         super::part_split::map(source, definition, ctx)
@@ -1657,7 +1673,11 @@ pub(super) fn split(
 
 /// The plane of a splitting tool given as a plane, as a point on it and its unit normal: an
 /// earlier datum feature, or an origin plane by its own frame. `what` names it in reasons.
-fn plane_tool(tool: &Value, ctx: &Context, what: &str) -> Result<([f64; 3], [f64; 3]), String> {
+pub(super) fn plane_tool(
+    tool: &Value,
+    ctx: &Context,
+    what: &str,
+) -> Result<([f64; 3], [f64; 3]), String> {
     let frame = match tool.pointer("/value/frame") {
         Some(frame) => frame.clone(),
         None => tool
@@ -1828,7 +1848,7 @@ fn sketch_line_plane(sketch: &str, ctx: &Context) -> Result<([f64; 3], [f64; 3])
 /// The stored id and the name of the one body a stored-result split works on: the body an
 /// earlier feature named by that id, or the one body the input state and the history both hold.
 /// It is never imported, because the features before it already build it.
-fn stored_target(
+pub(super) fn stored_target(
     source: &Value,
     selection: &Value,
     ctx: &Context,
@@ -1899,12 +1919,7 @@ fn split_by_stored_result(
         .map_err(|why| unproven(&why))?;
     let (mut front, mut behind) = (Vec::new(), Vec::new());
     for piece in &pieces {
-        let on_plane = piece.flat_faces.iter().any(|(at, facing)| {
-            let off = [at[0] - origin[0], at[1] - origin[1], at[2] - origin[2]];
-            dot(off, normal).abs() <= ON_PLANE
-                && unit(*facing).is_some_and(|facing| dot(facing, normal).abs() >= 1.0 - 1e-9)
-        });
-        if !on_plane {
+        if !faces_on(piece, origin, normal) {
             return Err(unproven("a piece has no flat face on the splitting plane"));
         }
         match side_of(&piece.vertices, origin, normal) {

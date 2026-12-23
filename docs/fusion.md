@@ -738,12 +738,22 @@ too: their plane extends through the target body. With "Extend Splitting Tool"
 off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
 the faces reach across the body. With the setting on, a Split Body by flat
 faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
-it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
+it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a whole sketch
 as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
-body or a sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
+body or a whole sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
 yet. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original
 geometry.
+A Split Body with several tools in one step stays editable too, when every tool is a construction
+plane, an origin plane, or a straight sketch line with "Extend Splitting Tool" on; one sketch line
+alone works the same way. SolidCraft's Split takes one plane, so the step becomes one Split after
+another in the source's order, each on the pieces its plane runs through. The bodies stored right
+after the step have to show those pieces: each lies on one side of every plane, and no two lie
+between the same planes. The piece that is the split body in the source keeps the name. Sketch
+lines that meet at an angle, other sketch curves, lines of several sketches, sketch curves that
+are not extended, planes together with faces or bodies, and a tool that alone leaves more than two
+pieces before a later one cuts them stop the Split with a named reason. This needs SolidCraft 0.69
+or newer; older targets keep the original geometry with a named version reason.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, or the history already names the
 body that earlier state belongs to, the Split reuses it. The body check after a Split compares the
