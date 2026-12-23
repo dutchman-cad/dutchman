@@ -56,13 +56,13 @@ pub(super) struct Records {
     /// `Offset` and `Offset2` of each object whose properties are kept. The reader states
     /// neither for an end at the first face, the last face, or a shape.
     offsets: BTreeMap<String, [f64; 2]>,
-    /// The objects in a Body the document hides.
-    concealed: BTreeSet<String>,
+    /// The objects in a Body whose geometry the read left out.
+    left_out: BTreeSet<String>,
 }
 
-/// Reads [`Records`]; `bodies` says whether a Boolean takes another Body, which is when a
-/// hidden one matters.
-pub(super) fn records(ir: &CadIr, bodies: bool) -> Records {
+/// Reads [`Records`]; `bodies` says whether a Boolean takes another Body, which is when one
+/// left out matters.
+pub(super) fn records(ir: &CadIr, design: &Value, bodies: bool) -> Records {
     let mut records = Records::default();
     let Some(native) = ir.native.namespace("fcstd") else {
         return records;
@@ -99,13 +99,7 @@ pub(super) fn records(ir: &CadIr, bodies: bool) -> Records {
         }
     }
     if bodies {
-        let document = json!({"native": {"fcstd": {
-            "objects": arena(native, "objects"),
-            "properties": arena(native, "properties"),
-            "gui_view_providers": arena(native, "gui_view_providers"),
-            "gui_properties": arena(native, "gui_properties"),
-        }}});
-        records.concealed = in_hidden_bodies(&document);
+        records.left_out = in_left_out_bodies(ir, design, native);
     }
     records
 }
@@ -114,24 +108,42 @@ fn arena<'a>(native: &'a NativeNamespace, name: &str) -> &'a [NativeRecord] {
     native.arenas().get(name).map_or(&[][..], Vec::as_slice)
 }
 
-/// The objects listed by each Body the document hides, itself or through what holds it.
-fn in_hidden_bodies(document: &Value) -> BTreeSet<String> {
-    let hidden = crate::hidden::hidden_objects(document);
-    let native = document.pointer("/native/fcstd").unwrap_or(&Value::Null);
-    let bodies: BTreeSet<&str> = rows(native, "objects")
-        .filter(|object| text(object, "type_name") == Some("PartDesign::Body"))
-        .filter_map(|object| text(object, "id"))
-        .filter(|id| hidden.contains(id))
+/// The objects listed by each object whose current bodies the model no longer holds: a hidden
+/// Body whose geometry the read left out. A read that includes hidden bodies leaves none out.
+fn in_left_out_bodies(ir: &CadIr, design: &Value, native: &NativeNamespace) -> BTreeSet<String> {
+    let held: BTreeSet<&str> = ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
         .collect();
-    rows(native, "properties")
-        .filter(|property| {
-            text(property, "name") == Some("Group")
-                && text(property, "owner").is_some_and(|owner| bodies.contains(owner))
+    let gone: BTreeSet<&str> = rows(design, "scopes")
+        .flat_map(|scope| rows(scope, "current"))
+        .filter(|state| {
+            let mut made = rows(state, "bodies").filter_map(Value::as_str).peekable();
+            made.peek().is_some() && made.all(|body| !held.contains(body))
         })
-        .flat_map(|property| rows(property, "links"))
-        .filter_map(|link| text(link, "object"))
-        .map(str::to_owned)
-        .collect()
+        .filter_map(|state| text(state, "native_ref"))
+        .collect();
+    let mut inside = BTreeSet::new();
+    for property in arena(native, "properties") {
+        let field = |name: &str| property.field(name).unwrap_or(Value::Null);
+        let owner = field("owner");
+        if field("name").as_str() != Some("Group")
+            || !owner.as_str().is_some_and(|owner| gone.contains(owner))
+        {
+            continue;
+        }
+        if let Some(links) = field("links").as_array() {
+            inside.extend(
+                links
+                    .iter()
+                    .filter_map(|link| text(link, "object"))
+                    .map(str::to_owned),
+            );
+        }
+    }
+    inside
 }
 
 /// The Bodies whose results a Boolean step takes as its tools.
@@ -158,11 +170,13 @@ fn feature_members(container: &Value) -> impl Iterator<Item = &str> {
 }
 
 /// A design in which each Body that one Boolean step uses runs just before that step, and the
-/// Body every feature belongs to. `None` when no Boolean takes another Body.
+/// Body every feature belongs to, with the Bodies that were moved. `None` when none was.
 ///
 /// FreeCAD lists the Bodies side by side, and the Boolean names the other Body's result. A Body
 /// that is used once and complete has only one place in the order: before its use.
-pub(super) fn nest_used_bodies(design: &Value) -> Option<(Value, BTreeMap<String, String>)> {
+pub(super) fn nest_used_bodies(
+    design: &Value,
+) -> Option<(Value, BTreeMap<String, String>, BTreeSet<String>)> {
     let mut uses: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for feature in rows(design, "features") {
         let Some(id) = text(feature, "id").filter(|id| is_freecad(id)) else {
@@ -312,17 +326,18 @@ pub(super) fn nest_used_bodies(design: &Value) -> Option<(Value, BTreeMap<String
             fields.insert("component".to_owned(), component);
         }
     }
-    Some((nested, bodies))
+    let moved = moves.iter().map(|(tool, _, _)| tool.clone()).collect();
+    Some((nested, bodies, moved))
 }
 
 /// Restates what only the features' stored input states can settle: which face a limit or a
 /// draft picks, and which way a draft pulls. A step left unsettled is refused with its reason.
 pub(super) fn settle(plan: &mut Plan, records: &Records) {
-    plan.concealed = plan
+    plan.left_out = plan
         .features
         .iter()
         .filter(|(_, feature)| {
-            text(feature, "native_ref").is_some_and(|object| records.concealed.contains(object))
+            text(feature, "native_ref").is_some_and(|object| records.left_out.contains(object))
         })
         .map(|(id, _)| id.clone())
         .collect();
@@ -385,8 +400,8 @@ pub(super) fn project(
 
 /// A Boolean of the Body it is in with other Bodies.
 ///
-/// A used Body that the document shows is part of its final model, so the tools stay. One it
-/// hides is not: the Boolean consumes it, and only the result is shown.
+/// A used Body whose geometry the model holds is part of the final design, so the tools stay. A
+/// hidden one that the read left out is not: the Boolean consumes it.
 fn combine(value: &Value, tools: &[&str], feature: &str, plan: &Plan) -> Projection {
     ops::refuse_stated(
         value,
@@ -418,7 +433,7 @@ fn combine(value: &Value, tools: &[&str], feature: &str, plan: &Plan) -> Project
     };
     if !tools
         .iter()
-        .all(|&tool| tool != own.as_str() && earlier(tool))
+        .all(|&tool| tool != own.as_str() && plan.moved.contains(tool) && earlier(tool))
     {
         return Err(MANY_USES.to_owned());
     }
@@ -447,15 +462,13 @@ fn combine(value: &Value, tools: &[&str], feature: &str, plan: &Plan) -> Project
                 .to_owned(),
         );
     }
-    let hidden = |body: &str| {
+    let left_out = |body: &str| {
         plan.bodies
             .iter()
-            .any(|(id, held)| held == body && plan.concealed.contains(id))
+            .any(|(id, held)| held == body && plan.left_out.contains(id))
     };
-    let concealed = tools.iter().filter(|&&tool| hidden(tool)).count();
-    // A document that hides the result too keeps every body, as stored.
-    let consumed = concealed > 0 && !hidden(own);
-    if consumed && concealed != tools.len() {
+    let consumed = tools.iter().filter(|&&tool| left_out(tool)).count();
+    if consumed > 0 && consumed != tools.len() {
         return Err("a Boolean with both hidden and shown Bodies is not supported yet".to_owned());
     }
     Ok((
@@ -465,7 +478,7 @@ fn combine(value: &Value, tools: &[&str], feature: &str, plan: &Plan) -> Project
                 "tools": {"kind": "containers", "value": tools},
             },
             "op": op,
-            "keep_tools": !consumed,
+            "keep_tools": consumed == 0,
         }}),
         vec![base.to_owned()],
     ))

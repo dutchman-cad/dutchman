@@ -91,6 +91,11 @@
       "volume": 8337.168147
     },
     {
+      "document": "boolean_chain_hidden.FCStd",
+      "step": "Combine",
+      "volume": 8817.168147
+    },
+    {
       "document": "boolean_common.FCStd",
       "step": "Combine",
       "volume": 4437.168147

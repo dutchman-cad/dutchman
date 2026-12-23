@@ -315,9 +315,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         return None;
     }
     let nested = freecad::nest_used_bodies(design);
-    let (design, bodies) = match &nested {
-        Some((nested, bodies)) => (nested, bodies.clone()),
-        None => (design, BTreeMap::new()),
+    let (design, bodies, moved) = match &nested {
+        Some((nested, bodies, moved)) => (nested, bodies.clone(), moved.clone()),
+        None => (design, BTreeMap::new(), BTreeSet::new()),
     };
     let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
@@ -334,6 +334,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         }
     };
     plan.bodies = bodies;
+    plan.moved = moved;
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
@@ -435,7 +436,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
-    let records = freecad::records(ir, !plan.bodies.is_empty());
+    let records = freecad::records(ir, design, !plan.bodies.is_empty());
     freecad::settle(&mut plan, &records);
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
@@ -710,8 +711,10 @@ struct Plan {
     owners: BTreeMap<String, Option<String>>,
     /// The Body each feature belongs to, in a FreeCAD design where one Body uses another.
     bodies: BTreeMap<String, String>,
-    /// The features in a Body that such a design hides.
-    concealed: BTreeSet<String>,
+    /// The Bodies that were moved before the step using them.
+    moved: BTreeSet<String>,
+    /// The features in a Body whose geometry the read left out.
+    left_out: BTreeSet<String>,
 }
 
 impl Plan {
@@ -859,7 +862,8 @@ impl Plan {
             owned,
             owners,
             bodies: BTreeMap::new(),
-            concealed: BTreeSet::new(),
+            moved: BTreeSet::new(),
+            left_out: BTreeSet::new(),
         })
     }
 

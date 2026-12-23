@@ -425,6 +425,27 @@ boolean("boolean_cut", "Cut")
 boolean("boolean_cut_hidden", "Cut", hidden=True)
 
 
+@step("boolean_chain_hidden")
+def _(doc, body, plate):
+    # The Body cuts a second Body, from which a third one has cut a notch.
+    tool = doc.addObject("PartDesign::Body", "ToolBody")
+    s = rectangle(sketch(tool, "ToolSketch", (0, 0, 4)), 10, -5, 30, 35)
+    feature(tool, "Pad", "ToolPad", s, Length=12)
+    inner = doc.addObject("PartDesign::Body", "InnerBody")
+    s = rectangle(sketch(inner, "InnerSketch", (0, 0, 4)), 16, -10, 24, 10)
+    feature(inner, "Pad", "InnerPad", s, Length=12)
+    doc.recompute()
+    f = tool.newObject("PartDesign::Boolean", "InnerCombine")
+    f.Type = "Cut"
+    f.setObjects([inner])
+    doc.recompute()
+    f = body.newObject("PartDesign::Boolean", "Combine")
+    f.Type = "Cut"
+    f.setObjects([tool])
+    tool.Visibility = False
+    inner.Visibility = False
+
+
 @step("boolean_common")
 def _(doc, body, plate):
     tool = doc.addObject("PartDesign::Body", "ToolBody")

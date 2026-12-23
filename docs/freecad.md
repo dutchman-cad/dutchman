@@ -114,9 +114,10 @@ and the report says which version to choose. A pad or pocket that ends at a face
   does not state it, so such a step stops the history instead of ending in the wrong place.
 - **A Boolean** puts the steps of the Body it uses just before it, and each step changes only the
   body of its own Body. A used Body that the document hides, as FreeCAD's Boolean command does,
-  is consumed by the Boolean. One that the document shows stays in the design beside the result.
-  A Body used by two Booleans, a Common with several Bodies, several used Bodies of which only
-  some are hidden, and a pattern or mirror beside a used Body stop the history. On a target
+  is consumed by the Boolean, also along a chain of Bodies. One that the document shows, or any
+  used Body when hidden bodies are included, stays in the design beside the result. A Body used
+  by two Booleans, a Common with several Bodies, several used Bodies of which only some are
+  hidden, and a pattern or mirror beside a used Body stop the history. On a target
   older than SolidCraft 0.60, the history stops at the first step that could reach both Bodies.
 
 Hidden container visibility takes precedence over a child's own shown flag, including

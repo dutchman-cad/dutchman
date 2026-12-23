@@ -148,7 +148,7 @@ Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
 
 ### FreeCAD PartDesign steps
 
-`freecad-partdesign/` holds 42 small documents made for this project by running FreeCAD 26.3
+`freecad-partdesign/` holds 43 small documents made for this project by running FreeCAD 26.3
 (revision 49480) as an external program on `partdesign_steps.py`, which uses only FreeCAD's
 public Python scripting API. The script and the documents are dedicated CC0-1.0. Each document
 is a 40 × 30 × 10 mm plate with one PartDesign step, which its file name says, and a round
@@ -180,6 +180,7 @@ FreeCAD writes new ids and dates each time, so the SHA-256 of a new document dif
 | `additive_torus_open.FCStd` | `33ca944f3d9b97a1aa67dd42b5ad0143d6f392c210a5d61eea5f3f26f77c04ee` |
 | `additive_torus_part.FCStd` | `93241f1c7f30dc734935aa5ddcf376aad8084aad1bc1b566afb6079240e8e0f2` |
 | `additive_wedge.FCStd` | `a5eefcd229a955c5a5fd5c3d9a5c65f32f6275f5fbbf1e0dcbaa00c133db9d60` |
+| `boolean_chain_hidden.FCStd` | `50d4898f8d3d8f760651dc918584739358bec918fd969e706db24d39b3adcbbb` |
 | `boolean_common.FCStd` | `743954284ad64c0adf0c7a38c1dc0a22d1f3304325fbdbcc0a048a0551eabbaf` |
 | `boolean_cut.FCStd` | `5dee05579e163aa167daafb4dd34d5e6a67f46c882224b94da957609c912f07c` |
 | `boolean_cut_hidden.FCStd` | `717f4b85e7a692175ebf69584921350d2296cd194d25ce23c9415e65169a6e0d` |

@@ -405,11 +405,12 @@ fn two_bodies(op: &str) -> Value {
 
 #[test]
 fn a_used_body_runs_just_before_its_boolean() {
-    let (nested, bodies) = nest_used_bodies(&two_bodies("join")).unwrap();
+    let (nested, bodies, moved) = nest_used_bodies(&two_bodies("join")).unwrap();
     assert_eq!(nested["scopes"][0]["roots"], json!([BODY]));
     assert_eq!(nested["features"][2]["component"], "one");
     let mut plan = Plan::new(&nested).unwrap();
     plan.bodies = bodies;
+    plan.moved = moved;
     assert_eq!(plan.order.members, [BASE, TOOL, STEP]);
     assert_eq!(plan.bodies[TOOL], TOOL_BODY);
     assert_eq!(plan.bodies[STEP], BODY);
@@ -433,12 +434,13 @@ fn a_used_body_runs_just_before_its_boolean() {
 }
 
 #[test]
-fn a_hidden_used_body_is_consumed() {
-    let (nested, bodies) = nest_used_bodies(&two_bodies("join")).unwrap();
+fn a_used_body_left_out_is_consumed() {
+    let (nested, bodies, moved) = nest_used_bodies(&two_bodies("join")).unwrap();
     let empty = json!({});
     let keeps = |records: &Records| {
         let mut plan = Plan::new(&nested).unwrap();
         plan.bodies = bodies.clone();
+        plan.moved = moved.clone();
         settle(&mut plan, records);
         let row = project(
             &boolean("join", &[TOOL_BODY]),
@@ -450,13 +452,13 @@ fn a_hidden_used_body_is_consumed() {
         row.unwrap().unwrap().0["value"]["keep_tools"].clone()
     };
     let hiding = |ids: &[&str]| Records {
-        concealed: ids.iter().map(|id| (*id).to_owned()).collect(),
+        left_out: ids.iter().map(|id| (*id).to_owned()).collect(),
         ..Records::default()
     };
     assert_eq!(keeps(&Records::default()), true);
     assert_eq!(keeps(&hiding(&[TOOL])), false);
-    // With the result hidden too, the document converts every body.
-    assert_eq!(keeps(&hiding(&[TOOL, BASE])), true);
+    // A tool that is itself left out, as in a chain, still consumes its own tool.
+    assert_eq!(keeps(&hiding(&[TOOL, BASE])), false);
 }
 
 #[test]
@@ -472,7 +474,7 @@ fn a_third_bodys_steps_know_their_body() {
         .as_array_mut()
         .unwrap()
         .push(feature(OTHER, json!({"kind": "native", "value": {}})));
-    let (_, bodies) = nest_used_bodies(&stated).unwrap();
+    let (_, bodies, _) = nest_used_bodies(&stated).unwrap();
     assert_eq!(bodies[OTHER], OTHER_BODY);
 }
 
@@ -508,6 +510,69 @@ fn a_body_used_twice_keeps_its_place_and_the_boolean_is_refused() {
     .unwrap()
     .unwrap_err();
     assert_eq!(refused, MANY_USES);
+}
+
+#[test]
+fn a_body_used_twice_is_refused_beside_one_that_moved() {
+    const ONCE: &str = "fcstd:design:feature#Once";
+    const AGAIN: &str = "fcstd:design:feature#Again";
+    const OTHER: &str = "fcstd:design:feature#Other";
+    const OTHER_BODY: &str = "fcstd:design:container#OtherBody";
+    let mut stated = two_bodies("join");
+    stated["features"].as_array_mut().unwrap().extend([
+        feature(AGAIN, boolean("join", &[TOOL_BODY])),
+        feature(ONCE, boolean("join", &[OTHER_BODY])),
+        feature(OTHER, json!({"kind": "native", "value": {}})),
+    ]);
+    // The twice-used Body is listed first, so it runs before both of its Booleans.
+    let containers = vec![
+        body(TOOL_BODY, &[TOOL]),
+        body(BODY, &[BASE, STEP, AGAIN, ONCE]),
+        body(OTHER_BODY, &[OTHER]),
+    ];
+    stated["scopes"][0]["roots"] = json!([TOOL_BODY, BODY, OTHER_BODY]);
+    stated["containers"] = json!(containers);
+    let (nested, bodies, moved) = nest_used_bodies(&stated).unwrap();
+    assert_eq!(moved, BTreeSet::from([OTHER_BODY.to_owned()]));
+    let mut plan = Plan::new(&nested).unwrap();
+    plan.bodies = bodies;
+    plan.moved = moved;
+    let empty = json!({});
+    let refused = project(
+        &boolean("join", &[TOOL_BODY]),
+        STEP,
+        &plan,
+        &Sketches::new(&empty),
+        &Binder::new(&empty),
+    );
+    assert_eq!(refused.unwrap().unwrap_err(), MANY_USES);
+}
+
+#[cfg(feature = "freecad")]
+#[test]
+fn a_hidden_used_body_stays_when_hidden_bodies_are_included() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/freecad-partdesign/boolean_cut_hidden.FCStd");
+    let bytes = std::fs::read(&path).unwrap();
+    let format = crate::Format::FreeCadDocument;
+    for include_hidden in [true, false] {
+        let mut report = crate::Report::default();
+        let model =
+            crate::decode::decode_with_progress(format, &path, &bytes, &mut report, None).unwrap();
+        let model =
+            crate::source::finish_decoded(format, model, include_hidden, &mut report).unwrap();
+        let wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let combine = wire["model"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["name"] == "Combine")
+            .unwrap();
+        let keeps = combine["definition"]["value"]["keep_tools"]
+            .as_bool()
+            .unwrap_or(false);
+        assert_eq!(keeps, include_hidden);
+    }
 }
 
 #[test]

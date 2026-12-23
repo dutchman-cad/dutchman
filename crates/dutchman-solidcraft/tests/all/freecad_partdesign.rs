@@ -6,6 +6,7 @@
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use dutchman_core::{Check, FeatureStatus, Format, Mode, Report, Writer};
@@ -20,10 +21,16 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../dutchman-core/tests/fixtures/freecad-partdesign")
 }
 
+/// Says what a run left unchecked. Written to the stream itself, which the test harness does
+/// not capture, so a passing run shows it too.
+fn skipped(what: &str) {
+    writeln!(std::io::stderr(), "skipped: {what}").unwrap();
+}
+
 /// The listed steps, or none when this build does not read FreeCAD documents.
 fn steps(list: &str) -> Vec<Value> {
     if !Format::FreeCadDocument.can_convert() {
-        eprintln!("skipped: enable dutchman-core/freecad to run the PartDesign regressions");
+        skipped("enable dutchman-core/freecad to run the PartDesign regressions");
         return Vec::new();
     }
     let text = std::fs::read_to_string(fixtures().join("steps.json")).unwrap();
@@ -85,7 +92,7 @@ fn every_step_and_the_pocket_after_it_stay_editable() {
         let document = step["document"].as_str().unwrap();
         if document.contains("_up_to_") {
             // The face these end at is proven on SolidCraft's own replay, in the test below.
-            eprintln!("skipped here, needs {CLI_ENV}: {document}");
+            skipped(&format!("{document} here, it needs {CLI_ENV}"));
             continue;
         }
         let (_, report) = write(document, &writer);
@@ -104,15 +111,14 @@ fn every_step_and_the_pocket_after_it_stay_editable() {
 fn every_step_rebuilds_with_the_volume_freecad_gives() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
-        eprintln!(
-            "skipped: set {CLI_ENV} to replay histories in SolidCraft; no volume and no \
-             up-to-face step was checked"
-        );
+        skipped(&format!(
+            "SolidCraft is missing (set {CLI_ENV}): no volume and no up-to-face step was checked"
+        ));
         return;
     };
     let version = SolidCraftVersion::detected(&Verification::With(cli.clone()));
     if version < "0.60.0".parse().unwrap() {
-        eprintln!("skipped: these steps are written for SolidCraft 0.60 and newer");
+        skipped("these steps are written for SolidCraft 0.60 and newer");
         return;
     }
     let writer = SolidCraftWriter::new()

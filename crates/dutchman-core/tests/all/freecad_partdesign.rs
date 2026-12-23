@@ -93,6 +93,19 @@ fn limits_name_the_face_a_pad_ends_at() {
 }
 
 #[test]
+fn a_chain_of_hidden_bodies_is_consumed_link_by_link() {
+    let features = features("boolean_chain_hidden.FCStd");
+    for name in ["InnerCombine", "Combine"] {
+        let combine = &named(&features, name)["definition"];
+        assert_eq!(combine["kind"], "combine", "{name}: {combine}");
+        assert!(
+            !combine["value"]["keep_tools"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_boolean_runs_after_the_body_it_uses() {
     for (document, op) in [
         ("boolean_fuse.FCStd", "join"),
