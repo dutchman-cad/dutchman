@@ -935,10 +935,15 @@ any point stated with the pick lies in a chosen region. The report then has
 `design-history/profile-region-from-body` for that extrude.
 
 The extrude is named as not rebuilt when no choice matches, or when several do; the message
-then gives their number. It is also not rebuilt when there is nothing to compare: no body is
-stored after the step, no stored body changed, the sketch has an ellipse or spline, or the
-extrude is symmetric, runs to both sides, or starts at a face. Revolves don't use stored bodies
-for this.
+then gives their number. It is also not rebuilt when the sketch has an ellipse or spline, or
+the extrude is symmetric, runs to both sides, or starts at a face. Revolves don't use stored
+bodies for this.
+
+When the stored bodies give no answer at all, and the file records one or two such picks by
+name or by point, the SolidCraft conversion tries the sketch's possible regions and compares
+each rebuilt result with the source body. The extrude stays editable only when exactly one
+matches, and the report says the region was inferred. Without SolidCraft, or without a stored
+shape to compare with, it is not rebuilt.
 
 A revolve's axis can name a line of its profile sketch or of another sketch. Dutchman keeps that
 link when all the named curves are in one sketch and lie on the axis the file states. Picks in
