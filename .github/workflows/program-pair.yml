@@ -1,0 +1,40 @@
+name: Program pair for a count (scratch)
+on:
+  push:
+    branches: [lane/extrude-onebody-programs]
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 260
+    env:
+      PROGRAMS: >-
+        main=2bc26dfe58bd1da708f6f768007ec180ba8d4f4b
+        extrude=12a84796b09078e1a1af1e447f37d3645d178e7e
+        onebody-base=0fb8f61915e4b643a9168869bf97f61e6766bd9c
+        onebody=8864ff01ec340e257def0975bd495e0f94f4e7e8
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build each the same way, one after the other
+        run: |
+          mkdir -p out
+          for pair in $PROGRAMS; do
+            side=${pair%%=*} commit=${pair#*=}
+            git checkout --quiet --force $commit
+            cargo build --release --locked -p dutchman --bin dutchman --config profile.release.lto=false --config profile.release.codegen-units=16
+            mkdir -p out/$side; cp target/release/dutchman out/$side/dutchman; echo $commit > out/$side/COMMIT
+            out/$side/dutchman --version
+          done
+          cd out && sha256sum */dutchman | tee SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: out
+          if-no-files-found: error
+          retention-days: 14
