@@ -88,8 +88,33 @@
         "id": {"$ref": "#/$defs/id"},
         "name": {"type": "string"},
         "kind": {"enum": ["solid", "surface", "wire", "mixed"]},
-        "step": {"$ref": "#/$defs/id"}
+        "step": {"$ref": "#/$defs/id"},
+        "shape_items": {"$ref": "#/$defs/shape_items"}
       }
+    },
+    "shape_items": {
+      "description": "Which items of shape.step are this body. `found`: these items, in file order, and a body the writer split has more than one. `left_out`: the writer made nothing for it. `not_stated`: we can't show it, and `reason` says why. Never a guess from the order of the items.",
+      "oneOf": [
+        {
+          "properties": {
+            "state": {"const": "found"},
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["entity", "type"],
+                "properties": {
+                  "entity": {"type": "string", "pattern": "^#[0-9]+$"},
+                  "type": {"enum": ["MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "SHELL_BASED_SURFACE_MODEL"]}
+                }
+              }
+            }
+          },
+          "required": ["state", "items"]
+        },
+        {"properties": {"state": {"enum": ["left_out", "not_stated"]}, "reason": {"type": "string"}}, "required": ["state", "reason"]}
+      ]
     },
     "sketch": {
       "type": "object",

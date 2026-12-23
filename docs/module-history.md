@@ -307,6 +307,38 @@ pointing at you. We turn them around if the source has them the other way.
 | `curves` | Single curves the source picked. Closing them is up to you. |
 | `faces` | Faces of the body instead of a sketch. |
 
+## Bodies and `shape.step`
+
+Each entry of `bodies` has `shape_items`, which says which items of `shape.step` are that body. The
+STEP writer makes one `MANIFOLD_SOLID_BREP`, `BREP_WITH_VOIDS`, or `SHELL_BASED_SURFACE_MODEL` for
+each region of a body and names it after the body, so we match by name. We never match by order
+alone.
+
+```json
+{"id": "…", "kind": "solid", "name": "Lid",
+ "shape_items": {"state": "found", "items": [{"entity": "#176", "type": "MANIFOLD_SOLID_BREP"}]}}
+```
+
+| `shape_items.state` | Meaning |
+|---|---|
+| `found` | `items` has each item of the file that is this body, in file order. `entity` is its number in the file, such as `#176`, and `type` is its STEP type. More than one item means the writer split the body. A body that the source moved is placed by the file's own mapping, and the item is still this one. |
+| `left_out` | The writer made no solid or surface model for this body, so it isn't in the file. |
+| `not_stated` | We can't show which item it is. `reason` says why. |
+
+A body is `found` when:
+
+- it is the only body, and then every solid or surface model of the file is its, or
+- there are several bodies and its name is not empty, is plain ASCII, and no other body has it,
+  and the file has an item with that name.
+
+`left_out` needs the same, and then a file with no such item and no unnamed item that could stand
+in for one. `not_stated` covers a body without a name, a name that another body has too, a
+name with characters other than printable ASCII, a wire or mixed body (the writer also makes
+unnamed items for those), and a body that could be one of the unnamed items of the file, such as a
+surface written as a geometric set. It is also `not_stated` when there is no `shape.step`.
+
+`items` lists solids and surface models only. Wire and point items are never in it.
+
 ## Notes
 
 `notes` lists what was assumed, approximated, or left out while the file was read:
@@ -358,7 +390,5 @@ A thread on a hole says `not_described`. Assemblies aren't handed over yet.
 
 ## Questions for module authors
 
-1. Is one body per id enough for you, or do you need to know which solid in `shape.step` belongs to
-   which entry in `bodies`?
-2. For a chamfer with two different sizes: which face does your program measure the first one on?
-3. Which of the missing steps should come first?
+1. For a chamfer with two different sizes: which face does your program measure the first one on?
+2. Which of the missing steps should come first?

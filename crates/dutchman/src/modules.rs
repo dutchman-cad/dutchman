@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::module_list::{self, InstallArgs, ListArgs, RemoveArgs};
+use crate::module_shape;
 use dutchman_core::design_history::handover;
 use dutchman_core::module_check::{self, Checked, Verdict};
 use dutchman_core::module_host::{self, Outcome, Written};
@@ -575,7 +576,7 @@ pub fn export(input: &Path, out: &Path) -> Result<Value, String> {
     prepare(out)?;
     let mut report = Report::default();
     let model = read_design(format, input, &mut report)?;
-    let history = handover::history(&model.ir, format.id(), &model.name, &report);
+    let mut history = handover::history(&model.ir, format.id(), &model.name, &report);
     let steps = history.get("steps").and_then(Value::as_array);
     let unread = steps
         .into_iter()
@@ -593,10 +594,12 @@ pub fn export(input: &Path, out: &Path) -> Result<Value, String> {
     // The shape is the module's check and its fallback, but a file of sketches has none.
     match dutchman_solidcraft::restate_step(&model, &mut report) {
         Ok(step) => {
+            module_shape::describe_bodies(&mut history, Some(&step));
             write(&out.join(SHAPE), step.as_bytes())?;
             set(&mut manifest, "shape", json!(SHAPE));
         }
         Err(err) => {
+            module_shape::describe_bodies(&mut history, None);
             set(&mut manifest, "shape", Value::Null);
             set(&mut manifest, "shape_missing", json!(err.to_string()));
         }

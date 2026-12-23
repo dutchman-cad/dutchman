@@ -101,7 +101,36 @@ fn the_examples_in_the_docs_are_what_the_command_writes() {
         alike(name, &manifest, &expected);
         let shape = std::fs::read_to_string(dir.path().join("out/shape.step")).unwrap();
         assert!(shape.starts_with("ISO-10303-21;"), "{name}");
+        assert_the_items_are_in_the_file(&history, &shape);
     }
+}
+
+/// Every body that says where it is in `shape.step` is right about the entity and its type.
+/// Returns how many items were checked.
+fn assert_the_items_are_in_the_file(history: &Value, shape: &str) -> usize {
+    let mut checked = 0;
+    for body in history["bodies"].as_array().unwrap() {
+        let row = &body["shape_items"];
+        assert!(row["state"].is_string(), "{body}");
+        for item in row["items"].as_array().into_iter().flatten() {
+            let entity = item["entity"].as_str().unwrap();
+            let kind = item["type"].as_str().unwrap();
+            assert!(shape.contains(&format!("\n{entity} = {kind}(")), "{item}");
+            checked += 1;
+        }
+    }
+    checked
+}
+
+#[test]
+fn a_body_says_which_solid_of_the_shape_it_is() {
+    let _integration_test = crate::parallel_test();
+    let (dir, history) = history("inventor_parameter_expressions.ipt");
+    let shape = std::fs::read_to_string(dir.path().join("out/shape.step")).unwrap();
+    assert_eq!(assert_the_items_are_in_the_file(&history, &shape), 1);
+    let row = &history["bodies"][0]["shape_items"];
+    assert_eq!(row["state"], "found");
+    assert_eq!(row["items"][0]["type"], "MANIFOLD_SOLID_BREP");
 }
 
 #[cfg(feature = "freecad")]
