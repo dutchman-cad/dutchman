@@ -23,6 +23,18 @@ fn boolean_options_cannot_disappear() {
     }
 }
 #[test]
+fn only_recorded_dependencies_are_no_boolean_option() {
+    let ids = json!({"onshape:dependency_feature_ids":{"kind":"list","value":[]}});
+    let op = |arena: &str| {
+        let mut op = json!({"kind":"combine","value":{"tools_after":"kept","op":{"kind":"cut"},
+            "native_options":{},"source_settings":{}}});
+        op["value"][arena] = ids.clone();
+        normalize(&op)
+    };
+    assert!(op("source_settings").is_ok());
+    assert!(op("native_options").is_err());
+}
+#[test]
 fn unresolved_motion_is_refused() {
     assert!(motion(&json!({"steps":[]})).is_err());
     assert!(motion(&json!({"steps":[{"kind":"scale","value":{}}]})).is_err());
@@ -146,6 +158,38 @@ fn boolean_projection_keeps_both_produced_operands() {
     }
     plan.positions.insert("tool-maker".into(), 3);
     assert!(combine_selection(Some(&pick("test:model:body#tool")), "f", &plan).is_err());
+}
+
+#[test]
+fn a_combine_body_of_the_input_state_without_a_stored_result_keeps_that_state() {
+    let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let pick = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "resolved":[{"kind":"body","value":"test:model:body#import"}]}]}});
+    for feature in ["test:design:feature#3", "onshape:design:feature#3"] {
+        let mut plan = Plan::new(&d).unwrap();
+        plan.positions.insert(feature.into(), 2);
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":feature,"bodies":["test:model:body#import"]})];
+        let (selection, dependencies) = combine_selection(Some(&pick), feature, &plan).unwrap();
+        assert_eq!(
+            selection,
+            json!({"kind":"historical","value":{"state":"input","bodies":["test:model:body#import"]}})
+        );
+        assert!(dependencies.is_empty());
+        // An earlier stored result names the body for Onshape; the others keep the state.
+        plan.positions.insert("maker".into(), 0);
+        plan.result_topologies = vec![
+            json!({"output_of":"maker","members":[{"kind":"body","id":"test:model:body#import"}]}),
+        ];
+        let (selection, _) = combine_selection(Some(&pick), feature, &plan).unwrap();
+        let expected = if feature.starts_with("onshape:") {
+            "generated"
+        } else {
+            "historical"
+        };
+        assert_eq!(selection["kind"], expected);
+    }
 }
 
 #[test]

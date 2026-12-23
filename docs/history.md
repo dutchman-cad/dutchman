@@ -408,7 +408,8 @@ and bounds, so the final comparison cannot always catch a wrong pick. An edge in
 candidate still maps and is proven as usual.
 
 Fusion keeps each fillet and chamfer set's own flags beside its CADIR groups (`fillet:sets`,
-`chamfer:sets`). A set whose tangent chain is off becomes a blend of only its listed edges
+`chamfer:sets`). Other sources state the same in CADIR, as a selection rule with propagation off. A
+set whose tangent chain is off becomes a blend of only its listed edges
 (`tangent_chain: false`, SolidCraft 0.40 or newer), since SolidCraft would otherwise run the blend on
 along tangent edges the source leaves sharp; only groups that agree on it fold into one blend. A
 curvature-continuous fillet set stops the history there instead of becoming a circular fillet, as do

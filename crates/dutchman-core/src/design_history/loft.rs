@@ -327,7 +327,7 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     if value
         .get("source_settings")
         .and_then(Value::as_object)
-        .is_some_and(|m| !m.is_empty())
+        .is_some_and(|m| m.keys().any(|key| !super::json::records_dependencies(key)))
     {
         return Err("loft native options are not supported yet".into());
     }

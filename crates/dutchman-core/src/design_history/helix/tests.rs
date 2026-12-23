@@ -50,6 +50,15 @@ fn projects_source_operands_and_leaves_an_option_map_unread() {
 }
 
 #[test]
+fn recorded_dependencies_do_not_stop_a_helix() {
+    let mut doc = document("pitch_height", "left");
+    let plain = operand(&doc).unwrap();
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"onshape:dependency_feature_ids":{"kind":"list","value":[]}});
+    assert_eq!(operand(&doc).unwrap(), plain);
+}
+
+#[test]
 fn source_settings_and_malformed_option_maps_stay_refused() {
     let mut doc = document("pitch_height", "left");
     let operation = &mut doc["design"]["features"][1]["definition"]["operation"]["value"];

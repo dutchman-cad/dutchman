@@ -722,8 +722,8 @@ fn decode_onshape(
     );
     let reason = match routed {
         Ok(model) => {
-            // Partial rollback boundaries cannot establish historical producer identity.
-            // Keep the established reader until the codec can state that evidence.
+            // cadmpeg keeps an assembly's subassemblies nested. The in-tree reader does not, so
+            // an assembly goes there only when its rollback evidence is incomplete.
             let incomplete = report.losses().iter().any(|loss| {
                 matches!(
                     loss.code.as_deref(),
@@ -731,7 +731,7 @@ fn decode_onshape(
                         | Some("onshape/history.not-supported")
                 )
             });
-            if !incomplete {
+            if !incomplete || !crate::onshape::is_assembly(bytes) {
                 return Ok(model);
             }
             // The file states no rollback position: that holds whichever reader is used. The
@@ -1126,6 +1126,9 @@ fn decode_native(
         note.code.to_string().rsplit('/').next() != Some("body.construction")
             || !retained.contains(&note.message)
     }));
+    if format == Format::OnshapeBundle {
+        preserve_onshape_refusals(&mut ir, report)?;
+    }
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
@@ -2722,6 +2725,141 @@ fn refuse_validation_features(
     Ok(candidate)
 }
 
+/// How many losses of `report` with `code` name `subject` and may be about a step the codec
+/// states as typed. Not counted: one the codec charges only for a step it keeps native.
+fn open_losses(report: &Report, subject: &str, code: Option<&str>) -> usize {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| {
+            loss.code.as_deref() == code
+                && loss
+                    .detail
+                    .rsplit_once("; subject: ")
+                    .is_some_and(|(_, named)| named == subject)
+                && !loss
+                    .detail
+                    .contains("; the design states the stored parameters that have a value")
+        })
+        .count()
+}
+
+/// The rows of `rows` that a loss about `subject` refuses. An identity names one step. A
+/// display name can name several: the steps the codec already keeps native are then the ones
+/// meant, unless `open`, the number of losses like this one, is more than they account for.
+/// Otherwise each of them may be meant.
+fn refused_rows(
+    rows: &[serde_json::Value],
+    subject: &str,
+    code: Option<&str>,
+    open: usize,
+) -> Vec<usize> {
+    let text = |row: &serde_json::Value, key: &str| {
+        row.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let kind = |row: &serde_json::Value| {
+        row.pointer("/definition/operation/kind")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let matching = |found: &dyn Fn(&serde_json::Value) -> bool| -> Vec<usize> {
+        rows.iter()
+            .enumerate()
+            .filter(|(_, row)| found(row))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let identified = matching(&|row| {
+        text(row, "id").is_some_and(|id| crate::design_history::names_step(&id, subject))
+            || text(row, "native_ref").as_deref() == Some(subject)
+    });
+    if !identified.is_empty() {
+        return identified;
+    }
+    let mut named = matching(&|row| text(row, "name").as_deref() == Some(subject));
+    if named.len() > 1 {
+        let kinds: Vec<Option<String>> = named
+            .iter()
+            .map(|index| rows.get(*index).and_then(kind))
+            .collect();
+        let of = |wanted: &str| -> Vec<usize> {
+            named
+                .iter()
+                .zip(&kinds)
+                .filter(|(_, kind)| kind.as_deref() == Some(wanted))
+                .map(|(index, _)| *index)
+                .collect()
+        };
+        let meant = if code == Some("onshape/history.hole-default-assumed") {
+            of("hole")
+        } else {
+            of("native")
+        };
+        let settled = code == Some("onshape/history.hole-default-assumed") || open <= meant.len();
+        if settled && !meant.is_empty() {
+            named = meant;
+        }
+    }
+    named
+}
+
+/// Preserve codec admission evidence when model-history views are rebuilt later
+/// without the original decode report. The operation and decoded values stay intact.
+fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Result<(), Error> {
+    let mut features = serde_json::to_value(&ir.design.features)
+        .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
+    if let Some(rows) = features.as_array_mut() {
+        for loss in report.losses() {
+            let refusal = match loss.code.as_deref() {
+                Some("onshape/history.not-supported" | "onshape/history.hole-default-assumed") => Some(loss.detail.clone()),
+                // The reader kept the first record of the two. A repeat with the same content
+                // leaves no doubt about the step.
+                Some("onshape/record.malformed")
+                    if loss
+                        .detail
+                        .starts_with("a feature repeats an earlier feature id with different content") =>
+                {
+                    Some("its feature identity is ambiguous because the reader found repeated records".to_owned())
+                }
+                _ => None,
+            };
+            let (Some(reason), Some((_, subject))) =
+                (refusal, loss.detail.rsplit_once("; subject: "))
+            else {
+                continue;
+            };
+            let code = loss.code.as_deref();
+            let open = open_losses(report, subject, code);
+            for index in refused_rows(rows, subject, code, open) {
+                let Some(row) = rows.get_mut(index) else {
+                    continue;
+                };
+                // A through bore may retain an unresolved thread-depth control.
+                // Its absent bottom angle does not affect the material cut.
+                if loss.code.as_deref() == Some("onshape/history.hole-default-assumed")
+                    && row
+                        .pointer("/definition/operation/value/extent/kind")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("through_all")
+                {
+                    continue;
+                }
+                if let Some(settings) = row
+                    .pointer_mut("/definition/operation/value/source_settings")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    settings.insert("dutchman:projection_refusal".into(), serde_json::json!({"kind":"text","value":{"kind":"literal","value":reason}}));
+                }
+            }
+        }
+    }
+    ir.design.features = serde_json::from_value(features)
+        .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
+    Ok(())
+}
+
 fn validation_diagnostics(
     attributed: &[AttributedValidation<'_>],
     report: &mut Report,
@@ -3254,6 +3392,64 @@ mod tests {
     }
 
     #[cfg(feature = "onshape")]
+    #[test]
+    fn a_loss_that_names_two_steps_refuses_the_one_it_is_about() {
+        let row = |id: &str, name: &str, kind: &str| serde_json::json!({"id":id,"name":name,"definition":{"operation":{"kind":kind}}});
+        let rows = [
+            row("onshape:design:feature#A", "Fillet", "fillet"),
+            row("onshape:design:feature#B", "Fillet", "native"),
+            row("onshape:design:feature#C", "Bore", "extrude"),
+            row("onshape:design:feature#D", "Bore", "hole"),
+            row("onshape:design:feature#E", "Rib", "extrude"),
+            row("onshape:design:feature#F", "Rib", "extrude"),
+        ];
+        let refused = "onshape/history.not-supported";
+        let assumed = "onshape/history.hole-default-assumed";
+        for (subject, code, expected) in [
+            ("Fillet", refused, vec![1]),
+            ("Bore", assumed, vec![3]),
+            ("C", refused, vec![2]),
+            ("Rib", refused, vec![4, 5]),
+            ("Absent", refused, vec![]),
+        ] {
+            assert_eq!(
+                refused_rows(&rows, subject, Some(code), 1),
+                expected,
+                "{subject}"
+            );
+        }
+    }
+
+    #[cfg(feature = "onshape")]
+    #[test]
+    fn losses_of_two_steps_of_one_name_refuse_the_typed_step_too() {
+        let step = |id: &str, kind: &str| serde_json::json!({"id":id,"name":"Fillet","definition":{"operation":{"kind":kind}}});
+        let rows = [
+            step("onshape:design:feature#A", "fillet"),
+            step("onshape:design:feature#B", "native"),
+        ];
+        let code = "onshape/history.not-supported";
+        let refused = |details: &[&str]| {
+            let mut report = Report::default();
+            for detail in details {
+                report.push_coded(
+                    crate::Severity::Degraded,
+                    "history",
+                    code,
+                    format!("{detail}; subject: Fillet"),
+                );
+            }
+            let open = super::open_losses(&report, "Fillet", Some(code));
+            refused_rows(&rows, "Fillet", Some(code), open)
+        };
+        let control = "its control is not supported yet; kept STEP geometry";
+        let native = "its form is not supported yet; the design states the stored parameters \
+                      that have a value";
+        assert_eq!(refused(&[control]), [1]);
+        assert_eq!(refused(&[control, native]), [1]);
+        assert_eq!(refused(&[control, control]), [0, 1]);
+    }
+
     #[test]
     fn onshape_source_step_keeps_exact_root_bytes_and_ignores_references() {
         let step = b"ISO-10303-21;\r\n/* synthetic source */\r\nEND-ISO-10303-21;\r\n";

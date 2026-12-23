@@ -170,7 +170,7 @@ fn a_refused_feature_stays_a_native_row_in_the_design_layer() {
 }
 
 #[test]
-fn incomplete_history_keeps_typed_source_and_the_established_conversion_view() {
+fn incomplete_history_keeps_the_codec_conversion_view() {
     let bytes = fixture("unsupported");
     let mut codec_report = Report::default();
     let codec = dutchman_core::read_onshape_codec(
@@ -182,7 +182,7 @@ fn incomplete_history_keeps_typed_source_and_the_established_conversion_view() {
     let (model, _) = read(&bytes);
     let model = model.unwrap();
     assert_eq!(model.ir.design, codec.ir.design);
-    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(read_by_codec(&model));
     assert!(cadmpeg_ir::validate_neutral(&model.ir).unwrap().is_ok());
 }
 
@@ -207,7 +207,7 @@ fn a_malformed_bundle_is_not_a_refusal() {
 }
 
 #[test]
-fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
+fn onshape_partial_boundary_keeps_codec_history_and_reasons_once() {
     let bytes = fixture("plate-fillet");
     let path = std::path::Path::new("synthetic.onshape-bundle");
     let mut codec_report = Report::default();
@@ -220,12 +220,15 @@ fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
         .iter()
         .any(|loss| { loss.code.as_deref() == Some("onshape/history.rollback-unread") }));
     let (result, report) = read(&bytes);
-    result.unwrap();
-    for loss in codec_report
-        .losses()
-        .iter()
-        .filter(|loss| loss.code.as_deref() == Some("onshape/history.rollback-unread"))
-    {
+    let model = result.unwrap();
+    assert!(!model.ir.design.features.is_empty());
+    assert!(read_by_codec(&model));
+    assert!(in_tree_note(&report).is_none());
+    for loss in codec_report.losses().iter().filter(|loss| {
+        loss.code.as_deref().is_some_and(|code| {
+            code.starts_with("onshape/history.") && code != "onshape/history.not-supported"
+        })
+    }) {
         assert_eq!(
             report
                 .losses()
@@ -241,8 +244,12 @@ fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
 
 /// The features a conversion maps, by name: the model rows of the JSON view.
 fn mapped_features(model: &Model) -> Vec<String> {
-    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let mut rows = wire["model"]["features"].as_array().unwrap().clone();
+    let mut report = Report::default();
+    let Some((projection, _)) = dutchman_core::design_history::project(&model.ir, &mut report)
+    else {
+        return Vec::new();
+    };
+    let mut rows = projection["features"].as_array().unwrap().clone();
     rows.sort_by_key(|row| row["ordinal"].as_u64());
     rows.iter()
         .map(|row| row["name"].as_str().unwrap().to_owned())
@@ -250,11 +257,11 @@ fn mapped_features(model: &Model) -> Vec<String> {
 }
 
 #[test]
-fn a_cut_history_stops_there_when_dutchmans_own_onshape_reader_made_it() {
+fn a_cut_history_stops_there_on_the_codec_route() {
     use dutchman_core::parts;
     let (result, _) = read(&fixture("plate-fillet"));
     let model = result.unwrap();
-    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(read_by_codec(&model));
     let whole = mapped_features(&model);
     assert_eq!(whole.len(), 3, "{whole:?}");
     assert_eq!(parts::history_length(&model), whole.len());

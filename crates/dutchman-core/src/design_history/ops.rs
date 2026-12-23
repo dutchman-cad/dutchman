@@ -238,6 +238,9 @@ pub(super) fn project(
                 .ok_or("its native record class is missing")?;
             Err(format!("InventorClass:{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"))
         }
+        Some("native") if text(payload(operation), "kind") == Some("onshape:assignVariable") => {
+            parameter_step(feature, plan)
+        }
         // Report the typed kind, never the editable feature name.
         Some("native") => Err(super::json::kind_reason(
             "the source states only its own kind",
@@ -291,6 +294,53 @@ pub(super) fn project(
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
     }
+}
+
+/// Variable assignments carry their meaning in the parameter arena, not native options.
+fn parameter_step(feature: &str, plan: &Plan) -> Projection {
+    let scope = plan
+        .order
+        .scopes
+        .iter()
+        .find(|scope| scope.members.iter().any(|id| id == feature))
+        .ok_or("the variable assignment has no ordered design scope")?;
+    let position = scope
+        .members
+        .iter()
+        .position(|id| id == feature)
+        .and_then(|position| u64::try_from(position).ok());
+    let parameters: Vec<_> = super::json::rows(&plan.design, "parameters")
+        .filter(|row| text(row, "scope") == Some(scope.definition.as_str()))
+        .collect();
+    let assigned: Vec<_> = parameters
+        .iter()
+        .copied()
+        .filter(|row| {
+            row.pointer("/owner/kind").and_then(Value::as_str) == Some("feature")
+                && row.pointer("/owner/value").and_then(Value::as_str) == Some(feature)
+                || row.get("owner").is_none_or(Value::is_null)
+                    && position.is_some()
+                    && row.get("position").and_then(Value::as_u64) == position
+        })
+        .collect();
+    if assigned.is_empty() {
+        return Err("this variable assignment has no decoded design parameter at its history position; keep the original geometry".into());
+    }
+    for row in assigned {
+        let name = text(row, "name").ok_or("this variable assignment has no parameter name")?;
+        if parameters
+            .iter()
+            .filter(|other| text(other, "name") == Some(name))
+            .count()
+            > 1
+        {
+            return Err("position-scoped variable reassignment is not supported yet: SolidCraft's parameter table has one value per name; keep the original geometry".into());
+        }
+        if row.pointer("/definition/kind").and_then(Value::as_str) != Some("expression") {
+            return Err("this variable assignment has no decoded parameter expression; keep the original geometry".into());
+        }
+    }
+    Ok((json!({"kind":"tree_node","value":{}}), Vec::new()))
 }
 
 /// What a placement states beyond the occurrence it names, each refused by name.
@@ -1386,7 +1436,101 @@ fn revolve(
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
     row.insert("op".to_owned(), json!(required_op(output)?));
+    if let Some(producer) = plan.axis_producers.get(feature) {
+        dependencies.retain(|id| id != producer);
+        dependencies.insert(0, producer.clone());
+    }
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
+}
+
+/// Recover provenance only for one input line and a witnessed creation transition.
+/// A resolved absolute axis alone does not name whichever feature preceded it.
+pub(super) fn input_axis_producer(feature: &str, plan: &Plan, states: &[Value]) -> Option<String> {
+    if !feature.starts_with("onshape:") {
+        return None;
+    }
+    let operation = plan
+        .features
+        .get(feature)?
+        .pointer("/definition/operation")?;
+    if kind(operation) != Some("revolve") {
+        return None;
+    }
+    let axis = operation.pointer("/value/axis")?;
+    if !axis.get("inputs")?.as_array()?.is_empty() {
+        return None;
+    }
+    let origin = vector(axis.pointer("/resolved/origin")?)?;
+    let direction = vector(axis.pointer("/resolved/direction")?)?;
+    let norm = direction.iter().map(|x| x * x).sum::<f64>();
+    if norm <= 1e-20 || !norm.is_finite() {
+        return None;
+    }
+    let on_axis = |point: &Value| -> Option<bool> {
+        let point = vector(point)?;
+        let delta: Vec<_> = point.iter().zip(origin).map(|(p, o)| p - o).collect();
+        let t = delta.iter().zip(direction).map(|(p, d)| p * d).sum::<f64>() / norm;
+        Some(
+            delta
+                .iter()
+                .zip(direction)
+                .all(|(p, d)| (p - t * d).abs() <= 1e-7),
+        )
+    };
+    let input = states
+        .iter()
+        .find(|s| text(s, "input_of") == Some(feature))?;
+    let matches: Vec<_> = input
+        .get("edge_geometry")?
+        .as_array()?
+        .iter()
+        .filter(|edge| text(edge, "curve_kind") == Some("line"))
+        .filter(|edge| {
+            edge.get("start").and_then(&on_axis) == Some(true)
+                && edge.get("end").and_then(&on_axis) == Some(true)
+        })
+        .collect();
+    let [edge] = matches.as_slice() else {
+        return None;
+    };
+    let edge_id = edge.get("edge")?;
+    let before = *plan.positions.get(feature)?;
+    let mut absent = None;
+    for state in states {
+        let position = *plan.positions.get(text(state, "input_of")?)?;
+        if position > before {
+            continue;
+        }
+        let present = state.get("edges")?.as_array()?.contains(edge_id);
+        if !present {
+            absent = Some(position);
+        } else {
+            let start = absent?;
+            let candidates: Vec<_> = plan
+                .order
+                .members
+                .iter()
+                .skip(start)
+                .take(position.checked_sub(start)?)
+                .filter(|id| {
+                    plan.features.get(*id).is_some_and(|f| {
+                        !super::timeline::independent_group_feature(f)
+                            && f.pointer("/definition/operation/kind")
+                                .and_then(Value::as_str)
+                                != Some("datum")
+                    })
+                })
+                .collect();
+            let [producer] = candidates.as_slice() else {
+                return None;
+            };
+            if plan.order.refusals.contains_key(*producer) {
+                return None;
+            }
+            return Some((*producer).clone());
+        }
+    }
+    None
 }
 
 /// Every blend container uses the same corner semantics, including controls, sets,
@@ -1494,7 +1638,7 @@ fn blend(
                 refuse_blend_stated(kind, section, &["size", "weight", "profile"], &[])?;
                 if section
                     .get("profile")
-                    .is_some_and(|v| super::json::kind(v) != Some("circular"))
+                    .is_some_and(|v| !v.is_null() && super::json::kind(v) != Some("circular"))
                 {
                     return Err("its blend profile is not supported yet".into());
                 }
@@ -1505,7 +1649,20 @@ fn blend(
                 }
                 section.get("size").ok_or("its blend size is missing")?
             } else {
-                refuse_blend_stated(kind, set, &["edges", "size", "flip", "reference"], &[])?;
+                refuse_blend_stated(
+                    kind,
+                    set,
+                    &["edges", "size", "flip", "reference", "measure"],
+                    &[],
+                )?;
+                if set
+                    .get("measure")
+                    .is_some_and(|measure| super::json::kind(measure) != Some("offset_faces"))
+                {
+                    return Err(
+                        "chamfer measurements other than face offsets are not supported yet".into(),
+                    );
+                }
                 if set.get("reference").is_some() {
                     return Err("its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face".into());
                 }
@@ -1602,6 +1759,9 @@ fn blend(
             Some(edges) => edges,
             None => blend_edges(edges, feature, topologies)?,
         };
+        if lists_only_its_picks(group.get("edges")) {
+            row.insert("tangent_chain".to_owned(), json!(false));
+        }
         row.insert("edges".to_owned(), edges);
         let key = if kind == "fillet" { "radius" } else { "spec" };
         let dimension = group
@@ -1785,6 +1945,23 @@ fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
         return Err(EMPTY.to_owned());
     }
     Ok(picks)
+}
+
+/// Whether the source states that the blend stops at its picks: a rule whose every term has
+/// propagation off. SolidCraft otherwise runs a blend on along tangent edges.
+fn lists_only_its_picks(selection: Option<&Value>) -> bool {
+    selection
+        .filter(|selection| {
+            selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule")
+        })
+        .and_then(|selection| selection.pointer("/picks/value/terms"))
+        .and_then(Value::as_array)
+        .is_some_and(|terms| {
+            !terms.is_empty()
+                && terms.iter().all(|term| {
+                    term.pointer("/propagation/kind").and_then(Value::as_str) == Some("off")
+                })
+        })
 }
 
 /// The seeds of a rule that states no result, where they are the whole selection.
@@ -2012,6 +2189,13 @@ pub(super) fn resolve_blend_edge<'a>(
         return Err(refusal.into());
     }
     let target = pick.get("target").ok_or(refusal)?;
+    // An Onshape native id alone proves membership, not an unambiguous producer.
+    if kind(target) == Some("native")
+        && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape")
+        && target.pointer("/value/within/kind").and_then(Value::as_str) != Some("feature")
+    {
+        return Err("its native edge has no proved producing feature".into());
+    }
     let resolved = pick.get("resolved").and_then(Value::as_array);
     if let Some(rows) = resolved {
         if rows.len() > 256 {
@@ -2329,6 +2513,48 @@ mod blend_tests {
     }
 
     #[test]
+    fn all_body_boolean_targets_preserve_the_operation() {
+        for op in ["join", "cut", "intersect"] {
+            let output = json!({"boolean":{"kind":"apply",
+                "op":{"kind":op},"targets":{"kind":"all"}}});
+            assert_eq!(required_op(&output).unwrap(), op);
+        }
+        let output = json!({"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected"}}});
+        assert!(required_op(&output).is_err());
+    }
+
+    #[test]
+    fn chamfer_offset_measure_preserves_face_distances() {
+        use cadmpeg_ir::design::ops::dressup::ChamferMeasure;
+        let chamfer = |measure: Option<ChamferMeasure>| {
+            let mut operation = json!({"sets":[{
+                "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+                "size":{"kind":"distance","value":{"kind":"literal","value":0.4}}
+            }]});
+            if let Some(measure) = measure {
+                operation["sets"][0]["measure"] = serde_json::to_value(measure).unwrap();
+            }
+            blend(
+                "chamfer",
+                &operation,
+                "f",
+                &[],
+                false,
+                &Binder::new(&Value::Null),
+            )
+        };
+        for measure in [None, Some(ChamferMeasure::OffsetFaces)] {
+            let (row, _) = chamfer(measure).unwrap();
+            assert_eq!(
+                row["value"]["groups"][0]["spec"],
+                json!({"kind":"distance","distance":0.4})
+            );
+        }
+        assert!(chamfer(Some(ChamferMeasure::AlongFaces)).is_err());
+    }
+
+    #[test]
     fn unread_input_edges_keep_the_chamfer_and_its_dimensions() {
         let operation = json!({"sets":[{
             "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
@@ -2532,6 +2758,56 @@ mod blend_tests {
         let mut scoped = selection;
         scoped["picks"]["value"][0]["domain"] = json!({});
         assert!(blend_edges(&scoped, "blend", &[]).is_err());
+    }
+
+    #[test]
+    fn a_blend_with_propagation_off_stops_at_its_listed_edges() {
+        let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
+        let seed = json!({"target":{"kind":"edge","value":"edge"}});
+        let rule = |propagations: &[Value]| {
+            let terms: Vec<Value> = propagations
+                .iter()
+                .map(|value| json!({"rule":{"kind":"explicit"},"seeds":[seed],"propagation":value}))
+                .collect();
+            json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":terms,"excluded":[]}}})
+        };
+        let off = json!({"kind":"off"});
+        let connected = json!({"kind":"connected","value":{}});
+        let named = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[seed]}});
+        for (edges, listed) in [
+            (rule(std::slice::from_ref(&off)), Some(false)),
+            (rule(std::slice::from_ref(&connected)), None),
+            (rule(&[off, connected]), None),
+            (named, None),
+        ] {
+            for (kind, set) in [
+                (
+                    "fillet",
+                    json!({"kind":"edges","edges":edges,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":2.0}}},"hold":[null,null]}),
+                ),
+                (
+                    "chamfer",
+                    json!({"edges":edges,"size":{"kind":"distance","value":{"kind":"literal","value":2.0}}}),
+                ),
+            ] {
+                let (row, _) = blend(
+                    kind,
+                    &json!({"sets":[set]}),
+                    "blend",
+                    std::slice::from_ref(&state),
+                    false,
+                    &Binder::new(&Value::Null),
+                )
+                .unwrap();
+                assert_eq!(
+                    row["value"]["groups"][0]
+                        .get("tangent_chain")
+                        .and_then(Value::as_bool),
+                    listed,
+                    "{kind}: {edges}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2759,6 +3035,33 @@ mod blend_tests {
             .unwrap();
             assert_eq!(mapped, row);
         }
+        // Optional section fields can be explicit nulls on the design wire.
+        // Absence of a profile must retain the ordinary circular fillet.
+        let mut nullable = operation.clone();
+        nullable["sets"][0]["section"]["profile"] = Value::Null;
+        let (mapped, _) = blend(
+            "fillet",
+            &nullable,
+            "blend",
+            std::slice::from_ref(&state),
+            false,
+            &Binder::new(&Value::Null),
+        )
+        .unwrap();
+        assert_eq!(mapped, row);
+        nullable["sets"][0]["section"]["profile"] = json!({"kind":"conic"});
+        assert_eq!(
+            blend(
+                "fillet",
+                &nullable,
+                "blend",
+                std::slice::from_ref(&state),
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap_err(),
+            "its blend profile is not supported yet"
+        );
         // Legacy groups have a separate stated-field gate from typed sets.
         let mut legacy = json!({"groups":[{
             "edges":operation["sets"][0]["edges"],

@@ -2351,9 +2351,12 @@ fn assert_face_sketch_refused(model: &dutchman_core::Model, report: &dutchman_co
         "native"
     );
     assert!(model.source_step.is_some());
-    assert!(report.losses().iter().any(|loss| loss.subject == "Sketch"
-        && loss.code.as_deref() == Some("onshape/history.not-supported")
-        && loss.detail.contains("kept the final STEP geometry")));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("Sketch")
+            && loss.code.as_deref() == Some("onshape/history.not-supported")
+            && loss.detail.contains("kept the final STEP geometry")));
 }
 
 /// Answers each endpoint from the fixtures, so a document of any size can be fetched.

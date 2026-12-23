@@ -57,8 +57,8 @@ revolution extents into the shared history mapper. Finite, symmetric, two-sided,
 through-all extrusion extents retain their source limits and Boolean (protrusion or
 cutout). Equal two-sided revolutions rebuild as symmetric sweeps; two sides covering
 one full turn rebuild as a full turn. Unequal partial revolutions retain a named
-refusal. Through-all revolutions report that material-search termination is not
-supported yet. Missing profiles, axes, directions, or limits are never inferred
+refusal. Through-all revolutions rebuild as one full turn. Through-next, to-first,
+and to-last revolutions report that material-search termination is not supported yet. Missing profiles, axes, directions, or limits are never inferred
 from the final geometry; Dutchman keeps the original geometry when replay is refused.
 This does not add native Solid Edge decoding or establish STEP agreement for real parts.
 

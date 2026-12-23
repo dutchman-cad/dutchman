@@ -704,6 +704,7 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
 /// bound, so the projected row can name them.
 pub(super) struct Binder<'a> {
     design: &'a Value,
+    evaluated: BTreeMap<String, resolve::Evaluation>,
     used: RefCell<BTreeSet<String>>,
 }
 
@@ -711,6 +712,7 @@ impl<'a> Binder<'a> {
     pub(super) fn new(design: &'a Value) -> Self {
         Self {
             design,
+            evaluated: resolve::resolve_expressions(design),
             used: RefCell::new(BTreeSet::new()),
         }
     }
@@ -719,6 +721,14 @@ impl<'a> Binder<'a> {
     pub(super) fn number(&self, dimension: &Value) -> Result<f64, String> {
         if self.design.is_null() {
             return super::json::number(dimension);
+        }
+        if let Some((evaluation, negated)) = self.evaluation(dimension) {
+            self.used.borrow_mut().insert(evaluation.name.clone());
+            return Ok(if negated {
+                -evaluation.value
+            } else {
+                evaluation.value
+            });
         }
         match bound(self.design, dimension)? {
             None => super::json::number(dimension),
@@ -729,6 +739,27 @@ impl<'a> Binder<'a> {
         }
     }
 
+    /// The evaluated number a dimension binds, and whether the dimension negates it.
+    fn evaluation(&self, dimension: &Value) -> Option<(&resolve::Evaluation, bool)> {
+        let negated = match kind(dimension) {
+            Some("parameter") => false,
+            Some("negated") => true,
+            _ => return None,
+        };
+        let evaluation = self.evaluated.get(payload(dimension).as_str()?)?;
+        Some((evaluation, negated))
+    }
+
+    /// Evaluated bindings used by this feature, before `take` clears them.
+    pub(super) fn evaluated(&self) -> Vec<String> {
+        let used = self.used.borrow();
+        let names: BTreeSet<&String> = self.evaluated.values().map(|found| &found.name).collect();
+        used.iter()
+            .filter(|name| names.contains(name))
+            .cloned()
+            .collect()
+    }
+
     /// The names of the parameters bound since the last call, in name order.
     pub(super) fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.used.borrow_mut())
@@ -736,6 +767,8 @@ impl<'a> Binder<'a> {
             .collect()
     }
 }
+
+mod resolve;
 
 #[cfg(test)]
 mod tests;
