@@ -7,6 +7,7 @@ use super::sketch::{dot, number, unit, v3};
 use super::{name, Context};
 
 mod open_join;
+mod planes;
 
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
@@ -163,10 +164,43 @@ fn map_ends(
         .ok_or("its sketch is not an earlier mapped sketch")?;
     // Each half of a split extrude maps on its own, with its own region.
     let forward = forward(definition.get("direction"), sketch.normal)?;
-    if split_extent(definition, forward)
-        && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
+    let unfit = if surface || thin.is_some() || face_profile || spatial_profile {
+        Some("for a surface, thin wall, face, or spatial profile")
+    } else if cuts_a_region(definition) {
+        Some("for a cut or join that reaches past its profile")
+    } else if !matches!(
+        definition.pointer("/start/kind").and_then(Value::as_str),
+        None | Some("profile_plane")
+    ) {
+        Some("with a start away from its sketch")
+    } else {
+        None
+    };
+    let slanted = planes::extent(
+        definition.get("extent"),
+        &planes::Base {
+            normal: sketch.normal,
+            forward,
+            unfit,
+        },
+        ctx.target_version,
+        || {
+            super::profile::sweep_samples(reference, ctx)
+                .or_else(|| super::profile::sweep_enclosure(reference, ctx))
+        },
+    )?;
     {
-        return map_split(feature, definition, ctx, preceding);
+        // An extrude between slanted planes stays one feature.
+        let definition = if slanted.is_some() {
+            &Value::Null
+        } else {
+            definition
+        };
+        if split_extent(definition, forward)
+            && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
+        {
+            return map_split(feature, definition, ctx, preceding);
+        }
     }
     let mut sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let mut outside_proof = false;
@@ -349,13 +383,17 @@ fn map_ends(
         }
     }
     let definition = &reduced_definition;
-    let mut extent = extent(
-        feature,
-        definition.get("extent"),
-        forward,
-        ctx,
-        sketch.normal,
-    )?;
+    let between_planes = slanted.is_some();
+    let mut extent = match slanted {
+        Some(extent) => extent,
+        None => extent(
+            feature,
+            definition.get("extent"),
+            forward,
+            ctx,
+            sketch.normal,
+        )?,
+    };
     if face_profile
         && (extent.contains_key("to")
             || extent.contains_key(PLANE_END)
@@ -519,7 +557,7 @@ fn map_ends(
         }
         extent.insert("distance".to_owned(), json!(mm(length)));
     }
-    if let Some(target) = extent.get("to") {
+    if let Some(target) = extent.get("to").filter(|_| !between_planes) {
         // SolidCraft's To Object chooses a side from the point, whereas CADIR's
         // side is explicit. Do not silently reverse travel to reach the target.
         let height = |pick: &Value| -> Option<f64> {

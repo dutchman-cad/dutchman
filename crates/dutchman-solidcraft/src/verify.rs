@@ -804,6 +804,10 @@ pub enum VersionGate {
     /// section sketches. New work, so it starts at the default target, inside the support
     /// window; older targets keep the original geometry.
     ThinLoft,
+    /// Extrude From and To Object on construction planes at a slant to the sketch. SolidCraft has
+    /// had them since 0.52.0; the gate starts at the default target, which is inside the support
+    /// window.
+    SlantedPlaneExtent,
 }
 
 impl VersionGate {
@@ -843,7 +847,8 @@ impl VersionGate {
             Self::CornerJoin
             | Self::HoleBothSides
             | Self::MirroredPartCopy
-            | Self::ThinLoft => SolidCraftVersion::V0_60_0,
+            | Self::ThinLoft
+            | Self::SlantedPlaneExtent => SolidCraftVersion::V0_60_0,
         }
     }
 
