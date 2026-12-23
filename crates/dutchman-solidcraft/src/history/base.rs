@@ -1257,20 +1257,20 @@ pub(super) fn import_consumed(
 const TOOL_IMPORT: &str = "_tool_import";
 
 /// Says in `report` that the feature `fields`, written for the step `subject`, is the stored
-/// shape of a Combine tool, when it is one.
+/// shape of a Combine tool, when it is one, and gives back its id.
 pub(super) fn report_tool_import(
     fields: &mut serde_json::Map<String, Value>,
     subject: &str,
     report: &mut Report,
-) {
-    if fields.remove(TOOL_IMPORT).is_some() {
-        report.push_coded(
-            Severity::Degraded,
-            subject,
-            "history/combine-tool-imported",
-            "A tool body of this Combine was not built by the history: its stored shape was imported just before the Combine, and that shape can't be edited",
-        );
-    }
+) -> Option<u64> {
+    fields.remove(TOOL_IMPORT)?;
+    report.push_coded(
+        Severity::Degraded,
+        subject,
+        "history/combine-tool-imported",
+        "A tool body of this Combine was not built by the history: its stored shape was imported just before the Combine, and that shape can't be edited",
+    );
+    fields.get("id").and_then(Value::as_u64)
 }
 
 /// The names of the tools a Combine uses up, when a step outside this part made some of them:

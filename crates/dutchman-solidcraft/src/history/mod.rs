@@ -150,6 +150,8 @@ pub(crate) struct History {
     /// Newly mapped topological picks cannot replace the original after an inconclusive check.
     pub(crate) topological_replay_required: bool,
     pub(crate) native_loft_replay_required: bool,
+    /// The features that import the stored shape of a Combine tool.
+    pub(crate) tool_imports: BTreeSet<u64>,
     /// Source features that became SolidCraft features or needed none.
     pub(crate) mapped: usize,
     /// Of those, the ones that needed no feature: a component insert, a joint, a default plane.
@@ -1209,6 +1211,15 @@ enum Mapped {
 }
 
 impl History {
+    /// Whether the history holds the stored shape of a Combine tool. Only a replay that matches
+    /// the original shows that the shape stands in place, so no other history with one is shown.
+    pub(crate) fn imports_a_tool(&self) -> bool {
+        self.features
+            .iter()
+            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+            .any(|id| self.tool_imports.contains(&id))
+    }
+
     /// Names inferred from a STEP default select looks, but must not override
     /// the import's existing naming behavior or its automatic body numbering.
     pub(crate) fn preserve_import_names(&mut self) {
@@ -3610,7 +3621,11 @@ fn map_into(
                     }
                     let name = ctx.unique_name(&extra, history.features.iter());
                     if let Some(fields) = extra.as_object_mut() {
-                        base::report_tool_import(fields, &describe(feature), report);
+                        history.tool_imports.extend(base::report_tool_import(
+                            fields,
+                            &describe(feature),
+                            report,
+                        ));
                         fields.insert("name".to_owned(), Value::String(name));
                     }
                     history.features.push(extra);
@@ -10465,5 +10480,24 @@ mod end_face_chain_tests {
             reason.starts_with(BASE_FACE_UNPROVEN) && reason.ends_with(NO_RESULT_AFTER),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn a_history_with_an_imported_tool_is_shown_only_when_its_replay_matched() {
+        let writer =
+            crate::SolidCraftWriter::new().target_version(Some(crate::SolidCraftVersion::V0_69_0));
+        let mut history = History {
+            features: vec![json!({"id": 5, "type": "import"})],
+            replayed_bodies: Some(vec!["Body1".to_owned()]),
+            ..History::default()
+        };
+        assert!(writer.writes_rest_visibly(&history));
+        assert!(!writer.keep_unverified_history_hidden(&history));
+        history.tool_imports.insert(5);
+        assert!(!writer.writes_rest_visibly(&history));
+        assert!(writer.keep_unverified_history_hidden(&history));
+        // A history cut before the Combine holds the import no more.
+        history.features.clear();
+        assert!(!history.imports_a_tool());
     }
 }

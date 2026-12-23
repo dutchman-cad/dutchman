@@ -164,7 +164,9 @@ change, or a missing state stops the history, and the reason says which.
 When a Combine uses up a tool, the file can give the tool the id of the target, because that is
 the body left at the end. If the file names the two picks differently, the stored states tell
 them apart in the same way: the target is the body that changed and stayed, and the tool is the
-one that went. A Combine that picks one body as both its target and a tool stays refused.
+one that went. A Cut also needs the stored shapes: the result lies inside the box of the target
+as it was and is smaller than it, and does not fit a tool in the same way. A Cut that the shapes
+don't settle stays refused, as does a Combine that picks one body as both its target and a tool.
 
 A tool can come from a step of another component. When the stored states show the Combine using
 it up, it is imported just before the Combine, with the shape it had there. The rebuilt history

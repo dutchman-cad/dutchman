@@ -2075,8 +2075,10 @@ mod tests {
         // The report says once that the tool is a stored shape.
         let mut fields = import.as_object().unwrap().clone();
         let mut report = dutchman_core::Report::default();
-        super::super::base::report_tool_import(&mut fields, "feature", &mut report);
-        super::super::base::report_tool_import(&mut fields, "feature", &mut report);
+        let mut note =
+            || super::super::base::report_tool_import(&mut fields, "feature", &mut report);
+        assert_eq!(note(), import["id"].as_u64());
+        assert_eq!(note(), None);
         let [loss] = report.losses() else {
             panic!("{:?}", report.losses())
         };

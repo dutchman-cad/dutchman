@@ -7,7 +7,7 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 mod entries;
 mod touched;
-pub(super) use touched::reads_touched_bodies;
+pub(super) use touched::{measures_shapes, reads_touched_bodies};
 
 type Projection = Result<(Value, Vec<String>), String>;
 

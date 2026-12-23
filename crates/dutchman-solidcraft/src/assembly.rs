@@ -2061,6 +2061,8 @@ impl Builder<'_> {
                 self.report
                     .push(Severity::Degraded, HISTORY, format!("{file}: {why}"));
             }
+            // The replay of the whole history differed, so an imported tool is not shown.
+            unverified_hidden = history.stop.is_none() && history.imports_a_tool();
             check
         } else {
             match checked.unwrap_or(verify::Outcome::Unverified("not checked".to_owned())) {
