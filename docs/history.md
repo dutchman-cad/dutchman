@@ -1427,17 +1427,20 @@ complement. The rebuilt cut must agree with the stored result of the step. When 
 file stores no result there, the meeting point must lie outside the measured body
 before the cut. Otherwise the original geometry stays, with a reason.
 
-An open profile join uses no helper rectangle. It closes inside the material of one
-earlier extrude that is itself rebuilt. That extrude has a closed profile of lines, arcs,
-and circles, a straight fixed depth, no draft, and no thin wall. It runs parallel to the
-join and holds the join's whole depth. The open ends run on along their own direction
-until they are inside that material, and the closing edge is straight or on a line parallel
-to the chord of the profile. The whole closing edge must be inside the material, holes
-excluded; an edge on the boundary counts as inside. The closed region must lie on the
-stated side, except between two parallel lines. When a step in between can have removed
-material, the report says so. A join always needs the comparison with the stored result of
-the step or the final body, because the region it adds can also fill a hole or a gap that
-the profile spans. An open profile that makes a new body retains the original geometry.
+An open profile join uses no helper rectangle. It closes on the material that earlier rebuilt
+extrudes and cuts left. Those steps have closed profiles of lines, arcs, and circles, run
+parallel to the join, and have no draft and no thin wall. An extrude has a straight fixed depth,
+and a cut has a fixed depth or runs through everything. The material is taken in the order of
+the history at every height of the join, so the closing edge can lie on walls of several steps,
+including walls that a later cut made. When that material does not close the profile, the join
+closes inside one of those extrudes as it was made, which must hold the join's whole depth. The
+open ends run on along their own direction until they are inside the material, and the closing
+edge is straight or on a line parallel to the chord of the profile. The whole closing edge must
+be in the material or on its surface, holes excluded. The closed region must lie on the stated
+side, except between two parallel lines. When another step can have removed material, the
+report says so. A join always needs the comparison with the stored result of the step or the
+final body, because the region it adds can also fill a hole or a gap that the profile spans. An
+open profile that makes a new body retains the original geometry.
 
 A solid revolve of an open profile with a stated material side cuts or joins the same way,
 in the half plane of the axis that holds the profile. The axis bounds the region: an
