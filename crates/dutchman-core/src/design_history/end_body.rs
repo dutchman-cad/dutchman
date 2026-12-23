@@ -2,20 +2,32 @@
 //!
 //! SolidCraft ends an extrusion on one face, not on a body. The end is rebuilt when the stored body
 //! is the offset of the faces that one earlier step copies: a flat copy ends at its plane, and any
-//! other copy ends at its offset from those faces. Every other end at a body is refused.
+//! other copy ends at its offset from those faces. An end at a body that no offset made is rebuilt
+//! when the profile lies over one flat face of it only. Every other end at a body is refused.
 //!
 //! The same proof names the offset steps whose surface body the writer can build.
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
-use cadmpeg_ir::topology::BodyKind;
+use cadmpeg_ir::geometry::{CurveGeometry, SolvedCurveGeometry};
+use cadmpeg_ir::topology::{BodyKind, Face, Sense};
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 use super::json::{kind, payload, text, vector};
 use super::parameters::Binder;
+use super::sketch::Sketches;
 use super::Plan;
+
+mod flat_end;
+
+/// Why an end at a body cannot be rebuilt from an offset step.
+const NO_MAKER: &str =
+    "it ends at a surface body that no feature before it makes, so the end cannot be rebuilt";
+
+const FIXED_COPY: &str = "the surface body it ends at is a flat offset copy; the extrusion ends at the stored plane of that body and no longer follows the offset";
+const FIXED_FACE: &str = "the profile lies over one flat face of the surface body it ends at; the extrusion ends at the stored plane of that face and no longer follows the surface";
 
 /// Distance in millimeters below which two heights are the same.
 const SAME: f64 = 1e-6;
@@ -69,6 +81,8 @@ struct OffsetCopy {
 struct EndFace {
     id: String,
     carrier: Option<Carrier>,
+    /// The corners in order, when one loop of straight edges bounds the face.
+    corners: Option<Vec<[f64; 3]>>,
 }
 
 /// How an extrusion that ends at a surface body is rebuilt.
@@ -76,6 +90,8 @@ struct EndFace {
 enum End {
     /// At the plane of a flat copy.
     Plane(Flat),
+    /// At the plane of the one face of the body that the profile lies over.
+    Face(Flat),
     /// At `distance` from the faces the copy was made of. Each entry is a face of the end body and
     /// the surface that it is the offset of.
     Offset {
@@ -224,9 +240,7 @@ fn end_of(faces: &[EndFace], copies: &[OffsetCopy]) -> Result<End, &'static str>
     let mut fits = copies
         .iter()
         .filter_map(|copy| Some((sources(&faces, copy)?, copy.distance.abs())));
-    let (sources, distance) = fits.next().ok_or(
-        "it ends at a surface body that no feature before it makes, so the end cannot be rebuilt",
-    )?;
+    let (sources, distance) = fits.next().ok_or(NO_MAKER)?;
     if fits.next().is_some() {
         return Err("it ends at a surface body that more than one offset before it could make");
     }
@@ -319,8 +333,56 @@ fn sheet_faces(ir: &CadIr, id: &str) -> Option<Result<Vec<EndFace>, &'static str
                 .and_then(|surface| serde_json::to_value(&surface.geometry).ok())
                 .as_ref()
                 .and_then(carrier),
+            corners: corners(ir, face),
         })
         .collect()))
+}
+
+/// The corners of `face` in loop order, when one loop of straight edges bounds it.
+fn corners(ir: &CadIr, face: &Face) -> Option<Vec<[f64; 3]>> {
+    let geometry = &ir.geometry;
+    let mut loops = face.loops.boundary()?.iter();
+    let (Some(only), None) = (loops.next(), loops.next()) else {
+        return None;
+    };
+    let ring = geometry.loops.iter().find(|ring| &ring.id == only)?;
+    let edges: Vec<_> = ring
+        .coedges()
+        .iter()
+        .map(|id| {
+            let coedge = geometry.coedges.iter().find(|coedge| &coedge.id == id)?;
+            let edge = geometry.edges.iter().find(|edge| edge.id == coedge.edge)?;
+            let curve = geometry
+                .curves
+                .iter()
+                .find(|curve| Some(&curve.id) == edge.curve())?;
+            if !matches!(
+                curve.geometry,
+                CurveGeometry::Solved(SolvedCurveGeometry::Line(_))
+            ) {
+                return None;
+            }
+            Some(match coedge.sense {
+                Sense::Forward => (edge.start()?, edge.end()?),
+                Sense::Reversed => (edge.end()?, edge.start()?),
+            })
+        })
+        .collect::<Option<_>>()?;
+    let closed = edges
+        .iter()
+        .zip(edges.iter().cycle().skip(1))
+        .all(|((_, end), (start, _))| end == start);
+    if edges.len() < 3 || !closed {
+        return None;
+    }
+    edges
+        .iter()
+        .map(|(start, _)| {
+            let vertex = geometry.vertices.iter().find(|v| &v.id == *start)?;
+            let point = geometry.points.iter().find(|p| p.id == vertex.point)?;
+            vector(&serde_json::to_value(point.position()).ok()?)
+        })
+        .collect()
 }
 
 /// The offset steps among the construction steps whose surface body the writer can build, each
@@ -428,15 +490,31 @@ fn offset_rows(
         .collect()
 }
 
+/// Whether the faces under the profile can settle an end that the offset steps left as `made`:
+/// no step makes the body, or SolidCraft has no one face for an offset of several flat faces.
+fn by_profile(faces: &[EndFace], made: &Result<End, &str>) -> bool {
+    match made {
+        Err(why) => *why == NO_MAKER,
+        Ok(End::Offset { .. }) => faces.iter().all(|face| {
+            face.carrier
+                .as_ref()
+                .is_some_and(|carrier| matches!(carrier.surface, Surface::Plane(_)))
+        }),
+        Ok(_) => false,
+    }
+}
+
 /// Replaces each extrusion end at an offset copy by the plane of the copy or by its offset from the
-/// copied faces, and refuses the extrusions that end at another body. Returns the names of the
-/// extrusions that now end at a fixed plane.
+/// copied faces, and each end at another body by the plane of the one face the profile lies over,
+/// and refuses the rest. Returns the names of the extrusions that now end at a fixed plane, each
+/// with the note that says why.
 pub(super) fn resolve<'a>(
     ir: &CadIr,
     plan: &mut Plan<'a>,
     rewritten: &'a OnceCell<BTreeMap<String, Value>>,
-) -> Vec<String> {
+) -> Vec<(String, &'static str)> {
     let binder = Binder::new(plan.design);
+    let sketches = OnceCell::new();
     let mut changes = Vec::new();
     let mut refusals = Vec::new();
     for (id, feature) in &plan.features {
@@ -459,17 +537,25 @@ pub(super) fn resolve<'a>(
             let Some(faces) = sheet_faces(ir, body) else {
                 continue;
             };
-            match faces.and_then(|faces| end_of(&faces, &copies(plan, *position, &binder))) {
+            let end = faces.map_err(str::to_owned).and_then(|faces| {
+                let made = end_of(&faces, &copies(plan, *position, &binder));
+                if !by_profile(&faces, &made) {
+                    return made.map_err(str::to_owned);
+                }
+                let sketches = sketches.get_or_init(|| {
+                    Sketches::with_linked_planes(plan.design, &plan.linked_planes())
+                });
+                let sweep = flat_end::sweep(operation, side, id, plan, sketches)?;
+                flat_end::met(&faces, &sweep).map(End::Face)
+            });
+            match end {
                 Ok(end) => changes.push((id.clone(), side, end)),
                 Err(reason) => refusals.push((id.clone(), reason)),
             }
         }
     }
     for (id, reason) in refusals {
-        plan.order
-            .refusals
-            .entry(id)
-            .or_insert_with(|| reason.to_owned());
+        plan.order.refusals.entry(id).or_insert(reason);
     }
     let mut names = Vec::new();
     let mut records = BTreeMap::new();
@@ -485,13 +571,20 @@ pub(super) fn resolve<'a>(
         let Some(limit) = feature.pointer_mut(&pointer) else {
             continue;
         };
-        *limit = match end {
-            End::Plane(plane) => {
-                names.push(name);
-                let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
-                json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
+        let fixed = |plane: Flat| {
+            let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+            json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
                     "resolved": {"origin": xyz(plane.origin), "normal": xyz(plane.normal),
                         "x_axis": xyz(plane.x_axis)}}})
+        };
+        *limit = match end {
+            End::Plane(plane) => {
+                names.push((name, FIXED_COPY));
+                fixed(plane)
+            }
+            End::Face(plane) => {
+                names.push((name, FIXED_FACE));
+                fixed(plane)
             }
             End::Offset { faces, distance } => {
                 let faces: Vec<Value> = faces

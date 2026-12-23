@@ -71,9 +71,20 @@ offset of the faces that exactly one earlier step copies:
   SolidCraft 0.65 or newer. SolidCraft carries the offset surface on past the edges of the face,
   and refuses only a profile the surface never crosses.
 
-An end at a free-form or cone body, at a copy of several different faces, or at a body that no
-earlier offset makes is refused. SolidCraft ends an extrude on one face, not on a surface body,
-and nothing proves which single face the whole profile lies over.
+An end at a surface body that no earlier offset makes, or at an offset copy of several different
+flat faces, ends at the plane of one face of the body when the profile lies over that face only:
+
+- Every face of the body is flat and bounded by one loop of straight edges.
+- The whole profile sketch is closed lines, arcs and circles. Its convex hull reaches over exactly
+  one face, lies wholly within that face, and that face is convex. A face that the hull only
+  touches does not count. A face behind the extrusion does count.
+- That face lies wholly ahead of the other end, in the direction of the extrusion. The other end
+  is the sketch plane or a plane parallel to it.
+- The extrusion starts on the sketch plane and has no draft, thin wall or outside cut.
+
+The report says that the end no longer follows the surface. Every other end at a surface body is
+refused, and the reason names the condition that failed. SolidCraft ends an extrude on one face,
+not on a surface body, and Dutchman writes no end that splits the result by a surface.
 
 ## What maps
 
