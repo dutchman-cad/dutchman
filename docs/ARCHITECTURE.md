@@ -337,7 +337,7 @@ for this; every other step skips them, because comparing them takes minutes in a
 
 One projection serializes the design once and every reader borrows that copy. An evaluation is in it
 for what it evaluates only: the stored states of the whole history are read typed. The index over those states (`design_history/states.rs`) lists
-names, evaluations and the faces of the final geometry by id only. It is built once for each
+names, evaluations, and the faces of the final geometry by id only. It is built once for each
 projection and dropped with it.
 
 Curves that bound a selected trimmed sketch region stay solid (not

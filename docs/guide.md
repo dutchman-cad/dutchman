@@ -1891,9 +1891,9 @@ face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
 measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
 `history/profile-selection-confirmed`. On
 SolidCraft 0.52 and newer a face profile can also start at another face and end
-at a face or a parallel work plane. Older targets, and an object end after a
-starting face with an offset, retain `history/face-extrude-object` and the
-original geometry.
+at a face or a parallel work plane. Older targets keep the original geometry
+and report `history/face-extrude-object`. So does an object end after a starting
+face with an offset.
 
 Historical blend edges may match a complete, non-overlapping chain of straight rebuilt
 edges on one body, including source edges split across rebuilt faces. Fillets,

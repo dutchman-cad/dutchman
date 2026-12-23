@@ -342,8 +342,8 @@ feature's name: `design-history/projected` (Info) says the history was read from
 layer; `design-history/feature-not-projected` (Degraded) names a feature, or an operand of
 one, that is not projected yet, and the history stops there. An operand's refusal names the
 kind of step and, when it is safe to share, the setting: `this combine states mode (mutual),
-which is not projected yet`. Only `true`, `false` and the design layer's own keywords are
-shown; a name, ID, number or list is left out and only the operand is named.
+which is not projected yet`. Only `true`, `false`, and the design layer's own keywords are
+shown; a name, ID, number, or list is left out and only the operand is named.
 `design-history/not-projected`
 (Degraded) says the whole history is not projected yet (several scopes, a configuration, or
 a root that is not one timeline), so conversion keeps the final geometry.
@@ -3027,9 +3027,9 @@ that do not resolve to one body retain the named
 the same historical input face with zero offset uses its proven profile plane;
 the existing boundary and outward-normal replay checks still apply. On
 SolidCraft 0.52 and newer a face profile can also start at another face and end
-at a face or a parallel work plane. Older targets, and an object end after a
-starting face with an offset, retain `history/face-extrude-object` and the
-original geometry.
+at a face or a parallel work plane. Older targets keep the original geometry
+and report `history/face-extrude-object`. So does an object end after a starting
+face with an offset.
 
 Placed-parts package `models` entries accept an optional `format` string, defaulting
 to `step`; supported embedded alternatives are `sldprt` and `sat`. Modules advertise
