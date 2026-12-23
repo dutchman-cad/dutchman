@@ -17,6 +17,7 @@ pub mod compare;
 mod container;
 mod document;
 pub mod drawing;
+mod edge_gaps;
 mod empty_bodies;
 mod evaluator;
 mod linked;

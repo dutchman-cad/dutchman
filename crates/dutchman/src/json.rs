@@ -772,6 +772,16 @@ pub fn ensure_reason(report: &mut Value) {
     let unplaced = unplaced_message(report);
     let missing = missing_links_message(report);
     let geometry = missing_geometry_message(report);
+    let edges = edge_gap_message(report);
+    let code = if geometry.is_some() {
+        "missing_geometry"
+    } else {
+        "edges_off_faces"
+    };
+    let geometry = [geometry, edges]
+        .into_iter()
+        .flatten()
+        .reduce(|said, more| format!("{said} {more}"));
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -819,7 +829,7 @@ pub fn ensure_reason(report: &mut Value) {
         if let Some(message) = geometry {
             fields.insert(
                 "reason".into(),
-                json!({"stage": "write", "kind": "incomplete", "code": "missing_geometry",
+                json!({"stage": "write", "kind": "incomplete", "code": code,
                        "message": message}),
             );
             return;
@@ -1020,6 +1030,26 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             json!({"message": message, "parts": parts}),
         );
     }
+    if !report.edge_gaps().is_empty() {
+        let bodies: Vec<Value> = report
+            .edge_gaps()
+            .iter()
+            .map(|gap| {
+                json!({
+                    "name": gap.name,
+                    "message": gap.message(),
+                    "edges": gap.edges,
+                    "largest_mm": gap.largest_mm,
+                    "partial": gap.needs_a_look,
+                })
+            })
+            .collect();
+        let mut field = json!({"bodies": bodies});
+        if let Some(message) = report.edge_gap_message() {
+            field["message"] = json!(message);
+        }
+        out.insert("edge_gaps".to_owned(), field);
+    }
     if let Some(reason) = report.incomplete_message() {
         out.insert(
             "verification".to_owned(),
@@ -1117,12 +1147,25 @@ pub fn missing_geometry_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why a written design is incomplete: parts without a place, or missing geometry.
+/// The bodies whose edges lie far off their faces, in words.
+pub fn edge_gap_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/edge_gaps/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Why a written design is incomplete: parts without a place, missing geometry, or edges far
+/// off their faces.
 pub fn incomplete_message(report: &Value) -> Option<String> {
-    let said: Vec<String> = [unplaced_message(report), missing_geometry_message(report)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let said: Vec<String> = [
+        unplaced_message(report),
+        missing_geometry_message(report),
+        edge_gap_message(report),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
 
@@ -2264,6 +2307,12 @@ mod tests {
                 from: dutchman_core::ShapeSource::DisplayMesh,
             }],
         });
+        report.record_edge_gaps(vec![dutchman_core::EdgeGap {
+            name: "Test".into(),
+            edges: 3,
+            largest_mm: 0.36,
+            needs_a_look: true,
+        }]);
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
         full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
@@ -2368,6 +2417,37 @@ mod tests {
             }),
             "Add a changelog row for {documented_schema} in docs/json.md"
         );
+    }
+
+    #[test]
+    fn edges_off_their_faces_are_partial_only_when_large() {
+        let gap = |largest_mm, needs_a_look| dutchman_core::EdgeGap {
+            name: "Cover".into(),
+            edges: 4,
+            largest_mm,
+            needs_a_look,
+        };
+        let converted = |gap| {
+            let mut report = Report::default();
+            report.record_edge_gaps(vec![gap]);
+            Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report))
+        };
+        let noted = converted(gap(0.05, false));
+        assert_eq!(noted["ok"], true);
+        assert!(noted["edge_gaps"].get("message").is_none());
+        assert!(incomplete_message(&noted).is_none());
+
+        let mut partial = converted(gap(0.36, true));
+        ensure_reason(&mut partial);
+        assert_eq!(partial["ok"], false);
+        assert_eq!(partial["verification"]["status"], "partial");
+        assert_eq!(partial["reason"]["code"], "edges_off_faces");
+        assert_eq!(
+            partial["reason"]["message"],
+            partial["edge_gaps"]["message"]
+        );
+        let text = crate::present::outcome(&partial);
+        assert_eq!(text.matches("lie up to 0.36 mm off").count(), 1, "{text}");
     }
 
     #[test]

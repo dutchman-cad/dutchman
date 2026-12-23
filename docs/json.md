@@ -1149,6 +1149,15 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
 | `losses[].summary` | string | Plain display summary. | For every loss. |
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
+| `edge_gaps` | object | Bodies whose edges lie off their faces in the written design; see [Edges off their faces](#edges-off-their-faces). | When a gap is 0.01 mm or more. |
+| `edge_gaps.bodies` | array of objects | One entry per body name, largest distance first. | With `edge_gaps`. |
+| `edge_gaps.bodies[]` | object | One body with such edges. | For each affected body. |
+| `edge_gaps.bodies[].edges` | unsigned integer | Edges that lie off their faces. | For each affected body. |
+| `edge_gaps.bodies[].largest_mm` | number | The largest distance, in millimeters, as SolidCraft measured it. | For each affected body. |
+| `edge_gaps.bodies[].message` | string | The sentence about this body. | For each affected body. |
+| `edge_gaps.bodies[].name` | string | The body's name. | For each affected body. |
+| `edge_gaps.bodies[].partial` | boolean | Whether this gap makes the result partial. | For each affected body. |
+| `edge_gaps.message` | string | The sentences for the bodies that need a look. | When a gap makes the result partial. |
 | `missing_geometry` | object | Faces or bodies of the source that the written design lacks, and solids with another volume than in the source; see [Missing geometry](#missing-geometry). | When the result lacks source geometry or a volume differs. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
@@ -3491,6 +3500,23 @@ older than the part, so by itself it never makes this comparison fail.
 Faces and edges that we couldn't read always give a loss with their count, with the code
 `geometry/faces-not-read` or `geometry/edges-not-read`, even when the opened result is
 complete.
+
+### Edges off their faces
+
+SolidCraft measures how far a body's edges lie from its faces' surfaces when it reads imported
+geometry. The surfaces may be slightly wrong where they do, although every face is there.
+`edge_gaps` states the measured distance; the tolerance the source file states plays no part.
+
+| Largest distance | Result |
+| --- | --- |
+| Under 0.01 mm | Nothing is said. |
+| 0.01 mm or more | An informational loss with the code `geometry/edges-off-faces`, and `edge_gaps`. |
+| Over 0.1 mm and over 0.2% of the body's box diagonal | `ok` is `false`, `verification.status` is `partial`, and the exit code is 3. |
+
+The `reason` code is `edges_off_faces`, or `missing_geometry` when faces or bodies are also
+missing; its `message` then has both sentences. Where a design's feature lists only its first
+warnings, the CLI reads that STEP import again for the whole list. A host that runs SolidCraft
+itself, such as the plugin, reads only the warnings listed.
 
 ### Volume compared with the source
 

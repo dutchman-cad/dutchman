@@ -310,6 +310,8 @@ pub struct Report {
     completeness: Option<Completeness>,
     /// Parts whose written geometry lacks something the source has, one entry per part.
     missing_geometry: Vec<MissingGeometry>,
+    /// Bodies whose edges lie off their faces; see [`Report::record_edge_gaps`].
+    pub(crate) edge_gaps: Vec<crate::EdgeGap>,
     /// The check the writer gave, before anything missing made it partial.
     written_check: Option<Check>,
     joints: std::collections::BTreeMap<String, u64>,
@@ -1420,6 +1422,7 @@ impl Report {
     pub fn append(&mut self, other: Report) {
         self.missing_geometry
             .extend(other.missing_geometry.iter().cloned());
+        self.edge_gaps.extend(other.edge_gaps.iter().cloned());
         self.released_meshes
             .extend(other.released_meshes.iter().cloned());
         self.refused_commands
@@ -1487,6 +1490,17 @@ impl Report {
             self.missing_geometry.push(MissingGeometry {
                 name,
                 ..missing.clone()
+            });
+        }
+        for gap in &other.edge_gaps {
+            let name = if gap.name == prefix || gap.name.is_empty() {
+                prefix.to_owned()
+            } else {
+                format!("{prefix}: {}", gap.name)
+            };
+            self.edge_gaps.push(crate::EdgeGap {
+                name,
+                ..gap.clone()
             });
         }
         self.refused_commands
@@ -1582,7 +1596,7 @@ impl Report {
 
     /// Makes the outcome's check say what is missing now: partial while something is, and the
     /// writer's own check otherwise.
-    fn refresh_check(&mut self) {
+    pub(crate) fn refresh_check(&mut self) {
         let message = self.incomplete_message();
         if let (Some(outcome), Some(written)) = (&mut self.outcome, &self.written_check) {
             outcome.check = message.map_or_else(|| written.clone(), Check::Partial);
@@ -1597,12 +1611,16 @@ impl Report {
             .as_ref()
             .and_then(Completeness::unplaced_message);
         let geometry = self.missing_geometry_message();
-        if unplaced.is_none() && geometry.is_none() {
+        let edges = self.edge_gap_message();
+        if unplaced.is_none() && geometry.is_none() && edges.is_none() {
             return None;
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, geometry].into_iter().flatten().collect();
+        let said: Vec<String> = [links, unplaced, geometry, edges]
+            .into_iter()
+            .flatten()
+            .collect();
         Some(said.join(" "))
     }
 

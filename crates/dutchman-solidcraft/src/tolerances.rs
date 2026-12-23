@@ -47,6 +47,18 @@ pub(crate) const NO_VOLUME_MM3: f64 = 1e-6;
 /// to make or to see.
 pub(crate) const NO_CAVITY_MM: f64 = 1e-3;
 
+/// How far, in millimeters, edges must lie off their faces before the report mentions it:
+/// smaller gaps are ordinary modeling tolerance in the files converted.
+pub(crate) const EDGE_GAP_NOTE_MM: f64 = 0.01;
+
+/// How far, in millimeters, edges must lie off their faces before a body needs a look: a gap
+/// this large can be seen and measured on the part.
+pub(crate) const EDGE_GAP_PARTIAL_MM: f64 = 0.1;
+
+/// The share of a body's box diagonal such a gap must also pass, so the same distance on a
+/// large body, where it changes little, stays a note.
+pub(crate) const EDGE_GAP_PARTIAL_DIAGONAL: f64 = 2e-3;
+
 /// Fillet and chamfer input-edge proof: how far apart two positions may be, in millimeters.
 pub(crate) const EDGE_POSITION_MM: f64 = 1e-6;
 
@@ -192,6 +204,14 @@ mod tests {
         assert_eq!(STORED_SAMPLED, (1.0, 0.02));
         assert_eq!(NO_VOLUME_MM3, 1e-6);
         assert_eq!(NO_CAVITY_MM, 1e-3);
+        assert_eq!(
+            (
+                EDGE_GAP_NOTE_MM,
+                EDGE_GAP_PARTIAL_MM,
+                EDGE_GAP_PARTIAL_DIAGONAL
+            ),
+            (0.01, 0.1, 2e-3)
+        );
         assert_eq!(
             (EDGE_POSITION_MM, EDGE_DIRECTION, EDGE_BLAME_MM),
             (1e-6, 1e-6, 0.01)

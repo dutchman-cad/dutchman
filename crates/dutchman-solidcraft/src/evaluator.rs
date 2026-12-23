@@ -34,6 +34,13 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
         self.evaluate(design, timeout, label)
     }
 
+    /// Every warning SolidCraft gives for reading the STEP file `step`. A feature of a design
+    /// keeps only the first few of them. `None` when the host can't list them.
+    fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
+        let _ = (step, timeout, label);
+        None
+    }
+
     /// Open the archive and execute ordered engine commands, returning one raw result
     /// per command, including failures. The writer requests timeline.roll_to,
     /// document.inspect, model.edges and model.faces, plus inspect.measure for closed
@@ -114,6 +121,11 @@ impl SolidCraftEvaluator for CliEvaluator {
             return Ok(result);
         }
         self.evaluate(design, timeout, label)
+    }
+
+    fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
+        let dir = crate::verify::scratch_folder(&self.path).ok()?;
+        crate::verify::step_warnings(&self.path, timeout, dir.path(), label, step)
     }
 
     fn run(
@@ -338,6 +350,11 @@ impl SolidCraftEvaluator for Budgeted {
             .measure(design, self.remaining(timeout)?, label)
     }
 
+    fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
+        self.evaluator
+            .import_warnings(step, self.remaining(timeout).ok()?, label)
+    }
+
     fn run(
         &self,
         design: &[u8],
@@ -548,6 +565,10 @@ impl SolidCraftEvaluator for Reusing {
         self.answer(design, timeout, label, true)
     }
 
+    fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
+        self.evaluator.import_warnings(step, timeout, label)
+    }
+
     fn run(
         &self,
         design: &[u8],
@@ -717,6 +738,9 @@ impl SolidCraftEvaluator for Proof {
             self.evaluator.measure(design, Duration::MAX, label)
         })
     }
+    fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
+        self.evaluator.import_warnings(step, timeout, label)
+    }
     fn run(
         &self,
         design: &[u8],
@@ -747,6 +771,10 @@ impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         self.work.charge()?;
         self.evaluator.measure(design, timeout, label)
+    }
+    fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
+        self.work.charge().ok()?;
+        self.evaluator.import_warnings(step, timeout, label)
     }
     fn run(
         &self,
