@@ -535,7 +535,7 @@ fn standalone_helix_names_missing_operands_and_never_becomes_a_solid() {
     curve_op["definition"]["value"]["shape"]["value"]["law"]["value"]["turns"] =
         json!({"kind":"literal","value":2.0});
     assert!(validate_curve(&curve_op, &binder).is_ok());
-    assert_eq!(curve(&curve_op).unwrap().0["kind"], "tree_node");
+    assert_eq!(super::curve(&curve_op).unwrap().0["kind"], "tree_node");
 }
 
 #[test]
@@ -598,7 +598,8 @@ fn a_helix_path_and_sweep_share_the_existing_coil_projection() {
 
 #[test]
 fn an_unused_unresolved_helix_is_reference_geometry() {
-    let (row, dependencies) = curve(&json!({"definition":{"kind":"helix","value":{}}})).unwrap();
+    let (row, dependencies) =
+        super::curve(&json!({"definition":{"kind":"helix","value":{}}})).unwrap();
     assert_eq!(row["kind"], "tree_node");
     assert!(dependencies.is_empty());
 }
