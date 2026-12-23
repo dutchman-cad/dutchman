@@ -26,6 +26,7 @@ mod linked_copy;
 mod linked_copy_tests;
 mod mesh;
 mod missing;
+mod missing_face;
 mod opening;
 mod openscad;
 mod output_links;
@@ -1935,6 +1936,8 @@ impl SolidCraftWriter {
         // Where the replay still differs after a blend took its listed edges only, and nothing
         // names the step, the history stops at that blend.
         let mut before_listed: Option<Unlisted> = None;
+        // The face of the source that SolidCraft did not find when it refused a step.
+        let mut missing_face = None;
         if let Some(why) = why {
             let error = why
                 .strip_prefix("replay differs (")
@@ -1942,6 +1945,7 @@ impl SolidCraftWriter {
                 .unwrap_or(&why);
             let whole = mapping.result.as_ref().is_ok_and(|h| h.stop.is_none());
             let error = &self.listed_only_reason(model, mapping, error);
+            missing_face = missing_face_of(mapping, error);
             // An original that opens as an open shell is no proof against a replay.
             let open = verify::original_is_open(error);
             let identified =
@@ -2192,6 +2196,32 @@ impl SolidCraftWriter {
                                 .all(|body| body.center.is_some() && body.size.is_some())
                         });
                     let whole = measured && verify::whole_shape_matches(stored, bodies.as_deref());
+                    // Every step before a missing face replayed, and none was found to differ.
+                    // The face itself still shows that the body is not the source's.
+                    let finding = missing_face.take().filter(|_| !whole).and_then(|missing| {
+                        let walk = walked.as_ref()?;
+                        let bodies = bodies.as_ref()?.len();
+                        missing.judge(history, &walk.confirmed, &walk.agreed, bodies)
+                    });
+                    match finding {
+                        Some(missing_face::Finding::Differs(source, reason)) => {
+                            report.push_coded(
+                                Severity::Degraded,
+                                model.name.as_str(),
+                                "history/body-mismatch",
+                                &reason,
+                            );
+                            history::shorten(mapping, source, reason);
+                            continue;
+                        }
+                        Some(missing_face::Finding::Doubtful(reason)) => report.push_coded(
+                            Severity::Degraded,
+                            model.name.as_str(),
+                            "history/checkpoint-unverified",
+                            &reason,
+                        ),
+                        None => {}
+                    }
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material. Where something may, it
@@ -2354,6 +2384,7 @@ impl SolidCraftWriter {
                     finished = None;
                     fewer_bodies = false;
                     let why = self.listed_only_reason(model, mapping, &why);
+                    missing_face = missing_face_of(mapping, &why);
                     if !self.retry_listed_only(model, mapping, &why, report, &mut before_listed)
                         && !self.stop_replay(mapping, &why, report)
                         && !self.stop_at_listed(mapping, &mut before_listed, report)
@@ -2395,6 +2426,12 @@ impl SolidCraftWriter {
             .iter()
             .zip(&agreements)
             .filter(|(_, agreement)| matches!(agreement, Agreement::Matches { shape: true }))
+            .map(|((_, row), _)| *row)
+            .collect();
+        walk.agreed = steps
+            .iter()
+            .zip(&agreements)
+            .filter(|(_, agreement)| agreement.agrees())
             .map(|((_, row), _)| *row)
             .collect();
         walk.holes_proven = steps
@@ -4195,6 +4232,8 @@ struct StateWalk {
     confirmed: history::Confirmed,
     /// Those of them, or others, whose stored state also proves that no hole was filled.
     holes_proven: history::Confirmed,
+    /// The source rows after which something was compared and nothing conflicted.
+    agreed: history::Confirmed,
     /// The source rows whose step differs from a stored state that may be short of the step's
     /// last changes, and how. Such a difference confirms nothing.
     unsure: Vec<(usize, String)>,
@@ -4259,6 +4298,11 @@ fn result_proof(
         Some(Err(why)) => Err(why),
         None => Err("no recorded result body at this step".to_owned()),
     }
+}
+
+/// The face of the source that SolidCraft did not find, when `why` refuses a step for one.
+fn missing_face_of(mapping: &history::Mapping, why: &str) -> Option<missing_face::MissingFace> {
+    missing_face::read(mapping.result.as_ref().ok()?, &mapping.features, why)
 }
 
 /// The name of the feature with this id, for a reason.

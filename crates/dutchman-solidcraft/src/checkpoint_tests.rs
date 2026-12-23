@@ -1090,6 +1090,7 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
         stop: None,
         confirmed: [10, 13].into(),
         holes_proven: Default::default(),
+        agreed: Default::default(),
         unsure: vec![(12, "Mirror".to_owned()), (13, "Cut off".to_owned())],
     };
     for (walk, end, confirmed) in [
@@ -1103,6 +1104,78 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
         assert_eq!(compared.confirmed, confirmed.into_iter().collect());
         let unsure: &[&str] = if walk.is_some() { &["Mirror"] } else { &[] };
         assert_eq!(compared.unsure, unsure);
+    }
+}
+
+/// Answers with one cube, or with a refusal while the design still moves a face.
+#[derive(Debug)]
+struct NoFace;
+impl SolidCraftEvaluator for NoFace {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let moves = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "offset_face");
+        let timeline = if moves {
+            json!([{"name": "Synthetic shift", "error": "no face at [2, 3, 10]"}])
+        } else {
+            json!([])
+        };
+        Ok(
+            json!({"timeline": timeline, "bodies": [{"volume_mm3": 1000.0, "faces": 6,
+            "center_of_mass": [5, 5, 5], "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}]}),
+        )
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands are needed".into())
+    }
+}
+
+#[test]
+fn a_face_missing_from_the_rebuilt_body_gives_up_the_steps_nothing_confirmed() {
+    // Without a stored volume the last edit agrees in place only, which used to keep it.
+    for (volume, kept) in [(None, &[1, 2, 3][..]), (Some(1000.0), &[1, 2, 3, 4][..])] {
+        let (model, step, mut history) = stated_fixture();
+        set_volume(&mut history, 2, volume);
+        history.features.push(
+            json!({"id": 5, "type": "offset_face", "name": "Synthetic shift",
+            "faces": [[2.0, 3.0, 10.0]], "distance": "1 mm"}),
+        );
+        history.sources.insert(5, 3);
+        history.next_id = 6;
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(NoFace))
+            .target_version(Some(SolidCraftVersion::default()));
+        let mut mapping = history::map(&model, &mut Report::default(), writer.resolved_version());
+        mapping.features = ["extrude", "extrude", "extrude", "move_face"]
+            .map(missing_face::tests::row)
+            .to_vec();
+        mapping.result = Ok(history);
+        let mut report = Report::default();
+        let check = writer
+            .partial(&model, &mut mapping, &step, None, &mut report, None, None)
+            .unwrap();
+        assert!(matches!(check, Check::Partial(_)), "{check:?}");
+        let left: Vec<u64> = mapping
+            .result
+            .unwrap()
+            .features
+            .iter()
+            .filter_map(|feature| feature["id"].as_u64())
+            .collect();
+        assert_eq!(left, kept, "{volume:?}");
+        let losses = format!("{:?}", report.losses());
+        assert_eq!(
+            losses.contains(
+                "Synthetic edit 4: body differs from the source after this feature: it has no face"
+            ),
+            volume.is_none(),
+            "{losses}"
+        );
     }
 }
 

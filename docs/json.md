@@ -3070,6 +3070,11 @@ too. Otherwise that step stays, marked `body_unchecked`, and the reason states t
 A join, cut, intersection, or hole that changes nothing in the replay, while the states before
 and after it show a changed body, stops the history at that step with the same loss. Its reason
 says `changes nothing in the rebuilt design, but in the source it changes a body's volume`.
+When SolidCraft refuses to move or delete a face because the rebuilt body has none where the
+source has it, the steps before it that were not confirmed are given up too, with the same loss.
+Its reason says `it has no face where the source has the one that` the refused step uses. Where the
+rebuilt design has several bodies there, or nothing could be compared, the steps stay and the loss
+is `history/checkpoint-unverified`, with a reason that says the body `may differ from the source`.
 An unchecked step stops nothing by itself.
 When only the whole replay differs, the history stops after the last step that was confirmed.
 The conservative removal boundary does not identify the step that caused the difference.

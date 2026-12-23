@@ -310,6 +310,15 @@ both volumes, the history stops at that step, and the reason gives the two volum
 also hold that body as it was before the step. A step that changes nothing in the source either
 stays. Nothing is said where either state is missing or the body's volume isn't known in both.
 
+A step that moves or deletes faces is written with a point on each face, taken from the shape the
+source stores right before the step. When SolidCraft finds no face at such a point (within
+0.001 mm of the written one), the rebuilt body is not the source's, even if no measure above told
+them apart. When the last step before is confirmed, only the refused step and those after it are
+given up. Otherwise the history stops after the last confirmed step, if the replay has one body
+there and that body agrees with the stored state in what could be compared. With several bodies, or
+with nothing compared, the face may have been looked for on the wrong body or in the wrong place:
+the steps stay, and a warning names the ones that could not be confirmed.
+
 The stored states of a design are measured once, the first time a partial history or an
 unresolved profile needs them. A history that maps and matches without them doesn't measure them.
 

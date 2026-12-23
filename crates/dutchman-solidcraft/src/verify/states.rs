@@ -39,7 +39,7 @@ pub(crate) enum Agreement {
 
 impl Agreement {
     /// Whether anything was compared and nothing conflicts.
-    fn agrees(&self) -> bool {
+    pub(crate) fn agrees(&self) -> bool {
         matches!(self, Self::Compatible | Self::Matches { .. })
     }
 }
