@@ -214,6 +214,7 @@ pub use report::{
     Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
     HISTORY_CUT,
 };
+pub use report::{NO_STORED_SOLID, UNPROVEN_STORED_STATE};
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
 /// type recognition in the core, so writers need only handle the neutral helper role.

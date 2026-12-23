@@ -1831,6 +1831,10 @@ impl Builder<'_> {
             }
         };
         let partial = history.stop.is_some();
+        // Not where the part stays as its import.
+        if !(partial && history::base::only_stored(&history)) {
+            crate::step_check::note_uncompared(&mapping.features, part, &mut part_report);
+        }
         self.report.append_prefixed(part_report, &file);
         if partial && history::base::only_stored(&history) {
             // Nothing in it could be edited: the visible Import already is the part.

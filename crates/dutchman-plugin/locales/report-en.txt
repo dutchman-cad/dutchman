@@ -7,6 +7,7 @@ Which part of a sketch a feature uses could not be matched with the source, so t
 Some of the file's internal attributes have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
 Dutchman worked out which part of a sketch a feature uses and the result matched the source; check it if the shape looks wrong.
 Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.
+Some kept features were not compared with the solids the file stores after each step, so compare them with your source before you edit them.
 SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept instead.
 Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
 Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.

@@ -1210,7 +1210,10 @@ impl SolidCraftWriter {
             .features
             .iter()
             .enumerate()
-            .filter(|(_, feature)| feature.shape_check == Some(dutchman_core::ShapeCheck::Equal))
+            .filter(|(_, feature)| {
+                feature.status == FeatureStatus::Mapped
+                    && feature.shape_check == Some(dutchman_core::ShapeCheck::Equal)
+            })
             .map(|(row, _)| row)
             .collect();
         let check =
@@ -3042,6 +3045,9 @@ impl SolidCraftWriter {
                 );
             } else if let Ok(history) = &mapping.result {
                 output_links::history(&mut outcome.features, history, 0);
+            }
+            if outcome.mode != Mode::Import {
+                step_check::note_uncompared(&outcome.features, model, report);
             }
             (bytes, outcome)
         };

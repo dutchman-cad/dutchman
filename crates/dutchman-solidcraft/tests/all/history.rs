@@ -14,7 +14,9 @@ use crate::common;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use dutchman_core::{Check, FeatureStatus, Mode, Model, Report, Severity, ShapeCheck, Writer};
+use dutchman_core::{
+    Check, FeatureStatus, Mode, Model, Report, Severity, ShapeCheck, Writer, NO_STORED_SOLID,
+};
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -28360,13 +28362,30 @@ fn each_step_is_compared_with_the_solid_stored_after_it() {
         }
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    let checks = |wrong| {
+    // The third edit stores no state at all.
+    model.ir.design.evaluations.retain(|evaluation| {
+        !matches!(&evaluation.of,
+            cadmpeg_ir::design::refs::Evaluated::State(cadmpeg_ir::design::refs::Position::After(
+                cadmpeg_ir::design::refs::Member::Feature(feature),
+            )) if feature.as_str() == "f3d:model:feature#22")
+    });
+    // Only a SolidWorks state is known to hold every body.
+    let unnamed = model.ir.source.clone();
+    model.ir.source = serde_json::from_value(
+        json!({"identity": {"kind": "unclassified", "format": "sldprt"}, "attributes": {}}),
+    )
+    .unwrap();
+    let checks_of = |model: &Model, wrong| {
         let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RolledSteps {
             wrong,
             inner: RecordedEvaluator::default(),
         }));
-        let (_, report) = convert(&model, &writer);
-        report
+        let (_, report) = convert(model, &writer);
+        let noted = report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("history/steps-not-compared"));
+        let rows = report
             .outcome()
             .unwrap()
             .features
@@ -28383,19 +28402,21 @@ fn each_step_is_compared_with_the_solid_stored_after_it() {
                     row.reason.clone().unwrap_or_default(),
                 )
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (rows, noted)
     };
-    let equal = checks(None);
+    let (equal, noted) = checks_of(&model, None);
+    assert!(noted);
     assert_eq!(
         equal.iter().map(|row| row.1).collect::<Vec<_>>(),
         [
             Some(ShapeCheck::Equal),
             Some(ShapeCheck::Equal),
-            Some(ShapeCheck::NotCompared)
+            Some(ShapeCheck::NotCompared(NO_STORED_SOLID))
         ],
         "{equal:?}"
     );
-    let different = checks(Some(1));
+    let different = checks_of(&model, Some(1)).0;
     assert_eq!(
         (different[0].0, different[0].1),
         (FeatureStatus::Mapped, Some(ShapeCheck::Equal)),
@@ -28411,6 +28432,28 @@ fn each_step_is_compared_with_the_solid_stored_after_it() {
         "{different:?}"
     );
     assert_eq!(different[2].0, FeatureStatus::Blocked, "{different:?}");
+    // A state of another kind of file, or one named by a source record, may not hold every
+    // body: the same wrong step stops nothing.
+    let mut other = model.clone();
+    other.ir.source = unnamed;
+    let mut named = model.clone();
+    for evaluation in &mut named.ir.design.evaluations {
+        evaluation.native_ref =
+            cadmpeg_ir::native::native_record_id("test:native:state#1".to_owned());
+    }
+    for unproven in [other, named] {
+        let rows = checks_of(&unproven, Some(1)).0;
+        for row in &rows[..2] {
+            assert!(
+                matches!(row.1, Some(ShapeCheck::NotCompared(why)) if why.contains("not proven")),
+                "{rows:?}"
+            );
+        }
+        assert!(
+            rows.iter().all(|row| row.0 == FeatureStatus::Mapped),
+            "{rows:?}"
+        );
+    }
     // Without SolidCraft nothing is rebuilt, so nothing is compared or dropped.
     let (_, report) = convert(
         &model,
@@ -28424,6 +28467,219 @@ fn each_step_is_compared_with_the_solid_stored_after_it() {
                 && row.shape_check != Some(ShapeCheck::Differs)),
         "{features:?}"
     );
+}
+
+/// The records of the example cube, and a copy of it 30 mm along X with sides of `side`.
+fn two_cube_records(side: f64) -> Value {
+    fn ids(records: &Value) -> std::collections::BTreeSet<String> {
+        records
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|record| record["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+    /// Renames the copy's records, scales its 10 mm lengths to `side`, and moves it.
+    fn copy(value: &mut Value, ids: &std::collections::BTreeSet<String>, side: f64) {
+        match value {
+            Value::String(text) if ids.contains(text.as_str()) => text.push_str("_copy"),
+            Value::Number(number) if number.as_f64() == Some(10.0) => *value = json!(side),
+            Value::Array(items) => items.iter_mut().for_each(|item| copy(item, ids, side)),
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    copy(field, ids, side);
+                    // The points that place the cube's vertices, lines, and planes.
+                    if key == "position" || key == "origin" {
+                        if let Some(x) = field.get("x").and_then(Value::as_f64) {
+                            field["x"] = json!(x + 30.0);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+    let mut records = serde_json::to_value(&cube.geometry).unwrap();
+    let mut second = records.clone();
+    copy(&mut second, &ids(&records), side);
+    for (arena, rows) in records.as_object_mut().unwrap() {
+        if let Some(rows) = rows.as_array_mut() {
+            rows.extend(second[arena.as_str()].as_array().unwrap().iter().cloned());
+            rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        }
+    }
+    records
+}
+
+/// Stores `records` as the SolidWorks solid after `feature`, in the active configuration.
+fn store_solid(model: &mut Model, feature: &str, records: &Value) {
+    use cadmpeg_ir::design::evaluation::Evaluation;
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let scope = &model.ir.design.scopes[0];
+    let after = Evaluated::State(Position::After(Member::Feature(
+        serde_json::from_value(json!(feature)).unwrap(),
+    )));
+    let owners: serde_json::Map<String, Value> = records["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| {
+            (
+                body["id"].as_str().unwrap().to_owned(),
+                json!(scope.definition),
+            )
+        })
+        .collect();
+    let mut evaluation = json!({
+        "id": format!("test:design:evaluation#{}", model.ir.design.evaluations.len()),
+        "scope": scope.definition,
+        "of": after,
+        "status": "current",
+        "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+            "names": [], "owners": owners, "members": {}, "instance_bodies": [], "poses": []}},
+    });
+    if let Some(configuration) = &scope.active_configuration {
+        evaluation["configuration"] = json!(configuration);
+    }
+    let evaluation: Evaluation = serde_json::from_value(evaluation).unwrap();
+    model.ir.design.evaluations.retain(|old| old.of != after);
+    model.ir.design.evaluations.push(evaluation);
+}
+
+/// Answers every rollback with the two cubes as they were: the cut reached neither.
+#[derive(Debug, Default)]
+struct UncutCubes(RecordedEvaluator);
+
+impl dutchman_solidcraft::SolidCraftEvaluator for UncutCubes {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        self.0.evaluate(design, timeout, label)
+    }
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if label != "steps" {
+            return self.0.run(design, commands, timeout, label);
+        }
+        let cube = |x: f64| {
+            json!({"volume_mm3": 1000.0, "area_mm2": 600.0,
+                "bbox": {"min": [x, 0, 0], "max": [x + 10.0, 10, 10]}})
+        };
+        Ok((0..commands.len() / 2)
+            .flat_map(|_| {
+                [
+                    json!({"ok": true}),
+                    json!({"bodies": [cube(0.0), cube(30.0)]}),
+                ]
+            })
+            .collect())
+    }
+}
+
+/// An extrusion, a cut, and a later cut, with the SolidWorks solids after the first two: two
+/// cubes, of which the cut leaves the second with sides of `after_cut`.
+fn two_cubes_and_a_cut(after_cut: f64) -> Model {
+    let mut model = partial_history_model();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let template = feature_row(&mut wire, "f3d:model:feature#4").clone();
+    let rows = wire["model"]["features"].as_array_mut().unwrap();
+    rows.retain(|row| row["id"] != "f3d:model:feature#5" && row["id"] != "f3d:model:feature#4");
+    for (n, name) in ["Cubes", "Misplaced cut", "Later cut"].iter().enumerate() {
+        let mut row = template.clone();
+        row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+        row["ordinal"] = json!(n + 1);
+        row["name"] = json!(name);
+        if n > 0 {
+            row["definition"]["value"]["value"]["op"] = json!("cut");
+        }
+        rows.push(row);
+    }
+    for row in rows.iter_mut() {
+        if row["id"] == "f3d:model:feature#2" || row["id"] == "f3d:model:feature#3" {
+            row["ordinal"] = json!(row["ordinal"].as_u64().unwrap() + 5);
+        }
+    }
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir.source = serde_json::from_value(
+        json!({"identity": {"kind": "unclassified", "format": "sldprt"}, "attributes": {}}),
+    )
+    .unwrap();
+    model.ir.design.evaluations.clear();
+    store_solid(&mut model, "f3d:model:feature#20", &two_cube_records(10.0));
+    store_solid(
+        &mut model,
+        "f3d:model:feature#21",
+        &two_cube_records(after_cut),
+    );
+    model
+}
+
+#[test]
+fn a_cut_that_changes_nothing_but_did_in_the_source_ends_the_history_there() {
+    let _integration_test = crate::parallel_test();
+    let rows = |after_cut| {
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(UncutCubes::default()));
+        let (_, report) = convert(&two_cubes_and_a_cut(after_cut), &writer);
+        report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.name.as_deref(),
+                    Some("Cubes" | "Misplaced cut" | "Later cut")
+                )
+            })
+            .map(|row| {
+                (
+                    row.status,
+                    row.shape_check,
+                    row.reason.clone().unwrap_or_default(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // The source's cut takes too little for the comparison of that step alone to see.
+    let wrong = rows(9.9998);
+    assert_eq!(
+        (wrong[0].0, wrong[0].1),
+        (FeatureStatus::Mapped, Some(ShapeCheck::Equal)),
+        "{wrong:?}"
+    );
+    assert_eq!(
+        (wrong[1].0, wrong[1].1),
+        (FeatureStatus::Blocked, Some(ShapeCheck::Differs)),
+        "{wrong:?}"
+    );
+    assert!(
+        wrong[1]
+            .2
+            .starts_with("this step changed nothing here but did in the source"),
+        "{wrong:?}"
+    );
+    assert_eq!(wrong[2].0, FeatureStatus::Blocked, "{wrong:?}");
+    // A cut that takes nothing in the source either goes on.
+    let empty = rows(10.0);
+    assert!(
+        empty.iter().all(|row| row.0 == FeatureStatus::Mapped),
+        "{empty:?}"
+    );
+    assert_eq!(empty[1].1, Some(ShapeCheck::Equal), "{empty:?}");
 }
 
 /// The recorded evaluator, except for the replay of the history through "Checkpoint edit 2":

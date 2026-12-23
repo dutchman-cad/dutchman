@@ -941,6 +941,7 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history.features[].profile_unverified` | Whether the selected profile lacks independent verification. |
 | `history.features[].body_unchecked` | Whether the body this feature leaves was not confirmed against the original. |
 | `history.features[].shape_check` | `equal`, `differs`, or `not_compared` with the solid the source stores after this feature. |
+| `history.features[].shape_check_reason` | Why the feature was not compared. |
 | `history.features[].reapplied` | Whether this feature was reapplied. |
 | `history.features[].final_body` | Whether this feature represents the final body. |
 | `history.features[].source` | Project that refused the feature. |
