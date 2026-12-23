@@ -1163,6 +1163,38 @@ fn pattern_result_inventory_uses_its_exact_state_even_for_existing_bodies() {
         .is_none());
 }
 
+#[test]
+fn a_projection_copies_the_design_once_and_no_stored_geometry() {
+    use crate::design_history::{project, project_design, DESIGN_COPIES};
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    assert!(ir.design.evaluations.iter().all(|e| e.content.is_some()));
+    let full = serde_json::to_value(&ir.design).unwrap();
+
+    DESIGN_COPIES.with(|copies| copies.set(0));
+    let mut report = crate::Report::default();
+    let (rows, written) = project(&ir, &mut report).unwrap();
+    assert_eq!(DESIGN_COPIES.with(std::cell::Cell::get), 1);
+
+    // The feature still reads its input faces, and the rows and the report are the ones a
+    // copy of the whole design gives.
+    assert_eq!(
+        rows["feature_input_topologies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    let mut full_report = crate::Report::default();
+    assert_eq!(
+        project_design(&ir, &full, &mut full_report).unwrap(),
+        (rows, written)
+    );
+    assert_eq!(
+        format!("{:?}", report.losses()),
+        format!("{:?}", full_report.losses())
+    );
+}
+
 /// The cube, then a second extrusion that `op` combines with the bodies `picks` name.
 fn combined(op: &str, picks: &Value, evaluations: impl FnOnce(&Value) -> Vec<Value>) -> CadIr {
     let ir = history(|earlier, _| evaluations(earlier));
@@ -1230,7 +1262,7 @@ fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
     };
     let several = refusal(&first, both);
     assert!(
-        several.contains("named by 1 features and its input holds 2 bodies"),
+        several.contains("named by a feature that made 2 bodies"),
         "{several}"
     );
     let own = refusal(&itself, Value::clone);
@@ -1773,6 +1805,14 @@ fn the_history_readers_get_no_stored_records_of_an_evaluation() {
     assert_eq!(read, stated);
 }
 
+/// The input row of `feature` as the written design states it: without what proves a shell's
+/// side.
+fn written_input(ir: &CadIr, feature: &str) -> Option<Value> {
+    let mut row = input_topology(ir, feature)?;
+    row.as_object_mut()?.remove("shell_complete");
+    Some(row)
+}
+
 /// What the reads since the last call did.
 fn work() -> super::StateWork {
     super::STATE_WORK.take()
@@ -1934,7 +1974,8 @@ fn a_projection_composes_and_samples_each_state_of_a_long_history_once() {
         let inputs = implicit_inputs(&rows);
         for row in [inputs[0], inputs[70], inputs[inputs.len() - 1]] {
             let id = row["input_of"].as_str().unwrap();
-            assert_eq!(input_topology(&ir, id).as_ref(), Some(row), "{stored:?}");
+            let row = crate::state_parts::whole(&rows, row);
+            assert_eq!(written_input(&ir, id).as_ref(), Some(&*row), "{stored:?}");
         }
         // Each blend has the two positions it pins, one of them named twice.
         let pinned: Vec<&Value> = rows["feature_input_topologies"]
@@ -1968,7 +2009,11 @@ fn a_projection_composes_and_samples_each_state_of_a_long_history_once() {
 fn a_missing_state_ends_the_states_built_on_it_and_is_not_tried_again() {
     // The state after step 40 is stated without content.
     let mut ir = long_history(Stored::Forward);
-    ir.design.evaluations[39].content = None;
+    for evaluation in &mut ir.design.evaluations {
+        if evaluation.id.as_str() == "test:design:evaluation#40" {
+            evaluation.content = None;
+        }
+    }
     work();
     let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
     let done = work();
@@ -1979,7 +2024,8 @@ fn a_missing_state_ends_the_states_built_on_it_and_is_not_tried_again() {
     let inputs = implicit_inputs(&rows);
     let last = inputs[inputs.len() - 1];
     assert_eq!(last["input_of"], feature_id(41));
-    assert_eq!(Some(last), input_topology(&ir, &feature_id(41)).as_ref());
+    let last = crate::state_parts::whole(&rows, last);
+    assert_eq!(Some(&*last), written_input(&ir, &feature_id(41)).as_ref());
 
     // The first state builds on a position the design does not have: composing it fails, once.
     let mut wire = serde_json::to_value(&long_history(Stored::Forward)).unwrap();
@@ -2665,7 +2711,7 @@ fn loft_between_nested_rings(change: impl FnOnce(&mut Value)) -> Result<Value, S
         json!({"form": {"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named",
             "value": [{"target": {"kind": "native", "value": {"within": {"kind": "sketch",
                 "value": sketch_id(n)}}},
-                "native": {"codec": "test", "value": {"kind": "integer", "value": 7}}}]}}})
+                "native": {"codec": "test", "value": {"kind": "integers", "value": [7]}}}]}}})
     };
     let sketch_step = |n: u32| {
         feature(
@@ -3078,7 +3124,7 @@ fn steps_on_an_unchanged_body_share_the_entries_of_their_input_rows() {
     let mut held = None;
     for row in rows {
         let feature = row["input_of"].as_str().unwrap();
-        let sampled = input_topology(&ir, feature).unwrap();
+        let sampled = written_input(&ir, feature).unwrap();
         // A reader sees the row as it was sampled.
         assert_eq!(*crate::state_parts::whole(&model, row), sampled);
         let entries: usize = [
@@ -3262,7 +3308,13 @@ fn the_pass_marks_a_corner_whose_step_changes_the_stored_body() {
 fn a_window_ends_at_the_next_state_that_resolves() {
     let mut ir = long_history(Stored::Whole);
     // The states after steps 3 to 6 build on a position the design does not have.
-    for evaluation in &mut ir.design.evaluations[2..6] {
+    let unresolved = [3, 4, 5, 6].map(|n| format!("test:design:evaluation#{n}"));
+    for evaluation in ir
+        .design
+        .evaluations
+        .iter_mut()
+        .filter(|evaluation| unresolved.iter().any(|id| id == evaluation.id.as_str()))
+    {
         evaluation.content.as_mut().unwrap().base =
             serde_json::from_value(json!({"kind":"current","value":
                 {"kind":"after","value":{"kind":"feature","value":feature_id(999)}}}))
@@ -3281,4 +3333,185 @@ fn a_window_ends_at_the_next_state_that_resolves() {
         let unknown = at == 0 || (3..=6).contains(&at);
         assert_eq!(window.bodies.is_empty(), !unknown, "{at}");
     }
+}
+
+/// A state right after the first step holding the final cube proves it stood there as the
+/// design ends; one point elsewhere, or another body, proves nothing.
+#[test]
+fn a_body_stands_as_final_only_when_every_record_matches() {
+    for (moved, renamed, expected) in [
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let ir = history(|earlier, _| {
+            let mut records = earlier.clone();
+            if !renamed {
+                let text = serde_json::to_string(earlier).unwrap();
+                records =
+                    serde_json::from_str(&text.replace("synthetic:earlier:", "synthetic:cube:"))
+                        .unwrap();
+            }
+            if moved {
+                records["points"][0]["position"] = records["points"][1]["position"].clone();
+            }
+            vec![state(1, 1, &records)]
+        });
+        let index = super::StateIndex::new(&ir);
+        assert_eq!(
+            index.stands_as_final(&feature_id(1), &["synthetic:cube:body#0"]),
+            expected,
+            "moved {moved}, renamed {renamed}"
+        );
+        assert!(!index.stands_as_final(&feature_id(2), &["synthetic:cube:body#0"]));
+        assert!(!index.stands_as_final(&feature_id(1), &[]));
+    }
+}
+
+#[test]
+fn the_bodies_each_step_changes_are_found_from_states_composed_at_most_twice() {
+    let steps: Vec<String> = (1..=STEPS).map(feature_id).collect();
+    let mut expected = None;
+    for stored in [Stored::Whole, Stored::Forward, Stored::Backward] {
+        let ir: crate::ModelIr = long_history(stored).into();
+        work();
+        let reasons = crate::assembly::unclaimed_steps(&ir, &steps);
+        let done = work();
+        assert!(done.composed.len() > super::KEPT_STATES, "{stored:?}");
+        // Once for what each step made, and once for where a sketch of another part lies.
+        assert!(done.composed.values().all(|n| *n <= 2), "{stored:?}");
+        assert_eq!(
+            *expected.get_or_insert_with(|| reasons.clone()),
+            reasons,
+            "{stored:?}"
+        );
+    }
+}
+
+#[test]
+fn large_states_make_room_by_their_records() {
+    let ir = long_history(Stored::Whole);
+    let mut index = super::StateIndex::new(&ir);
+    let size = index
+        .resolve(&ir.design.evaluations[0])
+        .unwrap()
+        .held_records();
+    assert!(size > 0);
+    index.record_room = size * 6;
+    for evaluation in &ir.design.evaluations[1..20] {
+        index.resolve(evaluation).unwrap();
+    }
+    assert_eq!(index.resolved.borrow().len(), 6);
+    // The states on both sides of a step stay whatever their size.
+    index.record_room = 0;
+    for evaluation in &ir.design.evaluations[20..30] {
+        index.resolve(evaluation).unwrap();
+    }
+    assert_eq!(index.resolved.borrow().len(), super::FEWEST_KEPT_STATES);
+}
+
+/// The records of `earlier` renamed to `name` and placed `x` along X.
+fn placed_copy(earlier: &Value, name: &str, x: f64) -> Value {
+    let mut copy: Value = serde_json::from_str(
+        &earlier
+            .to_string()
+            .replace("synthetic:earlier:", &format!("synthetic:{name}:")),
+    )
+    .unwrap();
+    copy["bodies"][0]["transform"] = json!([
+        [1.0, 0.0, 0.0, x],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    copy
+}
+
+fn joined(first: &Value, second: &Value) -> Value {
+    let mut all = first.clone();
+    for (arena, rows) in second.as_object().unwrap() {
+        all[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(rows.as_array().unwrap().clone());
+    }
+    all
+}
+
+#[test]
+fn the_pieces_of_a_body_are_what_the_next_state_adds() {
+    let body = "synthetic:earlier:body#0";
+    let pieces = |ir: &CadIr| super::StateIndex::new(ir).pieces_of(&feature_id(2), body);
+    let split = history(|earlier, _| {
+        let after = joined(
+            &placed_copy(earlier, "left", -20.0),
+            &placed_copy(earlier, "right", 20.0),
+        );
+        vec![state(1, 1, earlier), state(2, 2, &after)]
+    });
+    let found = pieces(&split).unwrap();
+    let ids: Vec<&str> = found.iter().map(|piece| piece.id.as_str()).collect();
+    assert_eq!(ids, ["synthetic:left:body#0", "synthetic:right:body#0"]);
+    for piece in &found {
+        assert_eq!(piece.vertices.len(), 8);
+        assert_eq!(piece.flat_faces.len(), 6);
+    }
+    // Each piece is placed by its own transform.
+    assert!(found[0].vertices.iter().all(|at| at[0] < 0.0));
+    assert!(found[1].vertices.iter().all(|at| at[0] > 0.0));
+    assert!(found[1].flat_faces.iter().all(|(at, _)| at[0] > 0.0));
+
+    // Another body that stays as it is does not matter; one that changes does.
+    for (changed, reason) in [(false, None), (true, Some("another body changes"))] {
+        let ir = history(|earlier, _| {
+            let other = placed_copy(earlier, "other", 50.0);
+            let piece = placed_copy(earlier, "left", 0.0);
+            let after = if changed {
+                piece
+            } else {
+                joined(&piece, &other)
+            };
+            vec![state(1, 1, &joined(earlier, &other)), state(2, 2, &after)]
+        });
+        match reason {
+            None => assert_eq!(pieces(&ir).unwrap().len(), 1),
+            Some(reason) => assert!(pieces(&ir).unwrap_err().contains(reason)),
+        }
+    }
+}
+
+#[test]
+fn a_missing_or_unchanged_result_shows_no_pieces() {
+    let body = "synthetic:earlier:body#0";
+    for (case, reason) in [
+        (0, "does not store the bodies"),
+        (1, "still holds the whole body"),
+        (2, "holds no piece"),
+        (3, "does not store the bodies"),
+        (4, "does not store the bodies"),
+    ] {
+        let ir = history(|earlier, nothing| {
+            let before = state(1, 1, earlier);
+            match case {
+                0 => vec![before],
+                1 => vec![before, state(2, 2, earlier)],
+                2 => vec![before, state(2, 2, nothing)],
+                // Two results for one step decide nothing.
+                3 => vec![before, state(2, 2, nothing), state(3, 2, earlier)],
+                _ => {
+                    let mut after = state(2, 2, &placed_copy(earlier, "left", 0.0));
+                    after["status"] = json!("stale");
+                    vec![before, after]
+                }
+            }
+        });
+        let why = super::StateIndex::new(&ir)
+            .pieces_of(&feature_id(2), body)
+            .unwrap_err();
+        assert!(why.contains(reason), "case {case}: {why}");
+    }
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let why = super::StateIndex::new(&ir)
+        .pieces_of(&feature_id(2), "synthetic:absent:body#0")
+        .unwrap_err();
+    assert!(why.contains("not in the state before"), "{why}");
 }

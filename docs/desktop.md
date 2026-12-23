@@ -229,7 +229,9 @@ Pressing Convert starts the conversion at once; there is no memory dialog. The e
 file row and box comes from the file's size and can be far off either way, so it never
 refuses or delays a conversion. Dutchman measures memory while it converts and stops with a
 clear message if the computer really runs out. When the estimate was above free memory, the
-result card's **memory** Info note says so. **Stop** starts no further file and ends the
+result card's **memory** Info note says so. On x86-64 Linux, memory a finished step no longer
+needs goes back to the computer while the conversion runs; other systems use their own memory
+management. **Stop** starts no further file and ends the
 isolated converter and its children promptly; it reads **Stopping…** until then, and that file shows
 **Not started**. Preset descriptions appear on hover or keyboard
 focus in the preset selector. The **Convert and check history even if memory is low** control
@@ -940,7 +942,7 @@ The GUI screenshot workflow covers the Dutchman Sync first-screen explanation an
 post-conversion offer in English and German at 1280×800, in Day and Night themes.
 Its artifacts include side-by-side language comparisons for checking text fit.
 
-Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.70. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.69 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.70. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](guide.md#with-a-solidcraft-older-than-069). In the desktop app, choose **Match installed SolidCraft (0.69 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
 
 Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
 (**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.

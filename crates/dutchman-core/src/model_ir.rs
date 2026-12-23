@@ -3,9 +3,10 @@
 //! Projecting the design layer reads the whole history, which takes a large share of a big
 //! assembly's conversion. The rows and their messages are therefore kept beside the document
 //! they came from and handed to every later reader. They cannot go stale: the document is
-//! reachable for writing only through `DerefMut`, and that drops them first.
+//! reachable for writing only through `DerefMut`, and that drops them first. Only the display
+//! records, which the projection does not read, can be released without that.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -106,12 +107,16 @@ struct Kept {
     rows: Rows,
     /// Whether the projection gave no rows. Known once it ran, and kept when its rows go.
     empty: Option<bool>,
+    changed: Option<Arc<ChangedBodies>>,
 }
+
+/// The bodies the stored states of a document show each step to change, by step.
+pub(crate) type ChangedBodies = BTreeMap<String, BTreeSet<String>>;
 
 /// A CADIR document and the history rows projected from it.
 ///
 /// It reads as the document it holds. Every mutable access drops the kept rows, so rows that
-/// are there always belong to the document as it is.
+/// are there always belong to the document as it is. Releasing display records keeps them.
 pub struct ModelIr {
     document: CadIr,
     kept: Mutex<Kept>,
@@ -170,9 +175,35 @@ impl ModelIr {
         Arc::try_unwrap(history).unwrap_or_else(|shared| (*shared).clone())
     }
 
+    /// Keeps the bodies the stored states show each step to change. Finding them composes every
+    /// state of the history.
+    pub(crate) fn keep_changed_bodies(&self, changed: &ChangedBodies) {
+        self.kept().changed = Some(Arc::new(changed.clone()));
+    }
+
+    /// What [`ModelIr::keep_changed_bodies`] kept of the document as it is.
+    pub(crate) fn changed_bodies(&self) -> Option<Arc<ChangedBodies>> {
+        self.kept().changed.clone()
+    }
+
     /// Drops the kept rows, for a model that is set aside while others are read.
     pub(crate) fn release_history(&self) {
         self.kept().rows = Rows::None;
+    }
+
+    /// Drops the display meshes. The projection reads the design layer, which states a mesh by
+    /// its id only, so the kept rows stay.
+    pub(crate) fn release_meshes(&mut self) {
+        self.document.model.tessellations = Vec::new();
+    }
+
+    /// Keeps the appearance bindings that `keep` accepts. The projection reads none of them, so
+    /// the kept rows stay.
+    pub(crate) fn retain_appearance_bindings(
+        &mut self,
+        keep: impl FnMut(&cadmpeg_ir::appearance::AppearanceBinding) -> bool,
+    ) {
+        self.document.model.appearance_bindings.retain(keep);
     }
 
     /// Whether the design layer projects no history at all.

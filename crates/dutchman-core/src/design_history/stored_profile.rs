@@ -200,6 +200,7 @@ fn read<'a>(
     let span = operation
         .get("span")
         .filter(|span| kind(span) == Some("between") && known(span, &["kind", "start", "end"]))?;
+    let span = &*super::extent::settle_zero_side(span, binder);
     let (start, end) = (span.get("start")?, span.get("end")?);
     // The end away from the plane says which side the extrude runs to; two such ends say
     // nothing about where the material starts.

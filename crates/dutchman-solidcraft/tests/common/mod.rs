@@ -236,3 +236,65 @@ pub fn design_fixture(mut wire: Value) -> cadmpeg_ir::CadIr {
     }
     dutchman_core::ir_wire::from_value(wire).unwrap()
 }
+
+/// `model` with a second modeling timeline: a copy of its extrude, on its own copy of the
+/// profile sketch. With `consumer`, the copy joins the first extrude's result, which crosses
+/// the timelines.
+pub fn with_second_timeline(model: Model, consumer: bool) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let primary = wire["design"]["containers"][0]["value"]["id"].clone();
+    let mut pad = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| {
+            f.pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("extrude")
+        })
+        .unwrap()
+        .clone();
+    let first_pad = pad["id"].clone();
+    // Give the independent pad its own profile identities and owner.
+    let sketch = wire["design"]["sketches"][0]["id"].as_str().unwrap();
+    let stem = sketch.split('#').next().unwrap().to_owned();
+    let copy = |value: &Value| -> Value {
+        serde_json::from_str(&value.to_string().replace(&stem, "synthetic:zother:sketch")).unwrap()
+    };
+    let other = "synthetic:zother:feature#1";
+    for arena in ["sketches", "sketch_entities", "sketch_constraints"] {
+        let Some(rows) = wire["design"][arena].as_array() else {
+            continue;
+        };
+        let mut copied: Vec<Value> = rows.iter().map(copy).collect();
+        for row in &mut copied {
+            if arena == "sketches" {
+                row["owner"] = json!(other);
+            }
+        }
+        wire["design"][arena].as_array_mut().unwrap().extend(copied);
+    }
+    pad = copy(&pad);
+    pad["id"] = json!(other);
+    pad["name"] = json!("Other pad");
+    if consumer {
+        pad["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+            "kind":"apply", "op":{"kind":"join"},
+            "targets":{"kind":"selected", "at":{"kind":"input"},
+                "picks":{"kind":"named", "value":[{"target":{"kind":"feature_result",
+                    "value":first_pad}}]}}});
+    }
+    wire["design"]["features"].as_array_mut().unwrap().push(pad);
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+        "kind":"ordered", "value":{"id":"synthetic:zother:container#1", "kind":"body",
+        "members":[{"kind":"feature","value":other}],
+        "folders":[],"rollback":{"kind":"end"}}}));
+    wire["design"]["scopes"][0]["roots"] = json!([primary, "synthetic:zother:container#1"]);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    }
+}

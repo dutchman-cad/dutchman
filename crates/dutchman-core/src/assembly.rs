@@ -515,7 +515,7 @@ pub(crate) fn release_solidworks_display(model: &mut Model, report: &mut Report)
             crate::names::saw_stored(coordinates.name.as_str(), report);
         }
     }
-    model.ir.model.tessellations = Vec::new();
+    model.ir.release_meshes();
     for binding in &model.ir.model.appearance_bindings {
         if (binding.target.path.is_some() || binding.target.state.is_some())
             && matches!(
@@ -530,7 +530,7 @@ pub(crate) fn release_solidworks_display(model: &mut Model, report: &mut Report)
             );
         }
     }
-    model.ir.model.appearance_bindings.retain(|binding| {
+    model.ir.retain_appearance_bindings(|binding| {
         !matches!(
             binding.target.entity,
             cadmpeg_ir::appearance::AppearanceTarget::Tessellation(_)
@@ -1691,6 +1691,9 @@ fn local_components_in_document(
         None
     };
     // After the last slice: the design's own bodies are sliced just above.
+    if let Some(states) = slices.read_states() {
+        model.ir.keep_changed_bodies(&states.feature_bodies);
+    }
     note_refused_histories(
         slices.refused.lock().map(|r| r.clone()).unwrap_or_default(),
         &tree.component_names,
@@ -5217,10 +5220,28 @@ fn slice(
                         })
                 })
     };
+    // A step of a component without bodies, elsewhere than this part, that the stored states show
+    // to change a body: they alone say where it was made, not the outputs it records.
+    let unproven = |row: &Value| {
+        definition.is_some()
+            && !beside(row)
+            && product_definition(row, &root_definitions).is_none()
+            && feature_owner(row).is_some_and(|owner| {
+                Some(owner.as_str()) != definition && bodiless.contains(owner.as_str())
+            })
+            && row
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| state_index?.feature_bodies.get(id))
+                .is_some_and(|changed| !changed.is_empty())
+    };
     // Explicit ownership takes precedence over output links from older files.
     let foreign = |row: &Value| {
         if adopted(row) {
             return false;
+        }
+        if unproven(row) {
+            return true;
         }
         if let Some(owner) = product_definition(row, &root_definitions) {
             return Some(owner) != definition;
@@ -5475,7 +5496,15 @@ fn slice(
             let Some(builders) = binders.get(sketch) else {
                 continue;
             };
-            if builders.iter().any(|id| keep.contains_key(id)) {
+            // A sketch whose steps were made where the part's body is not drawn now has to move,
+            // even when the walk above has already reached the step that builds it.
+            let elsewhere = shown
+                .get(sketch)
+                .is_some_and(|by| by.is_none_or(|by| !poses::close(&by, &IDENTITY)));
+            if builders.iter().any(|id| {
+                keep.contains_key(id)
+                    && (!elsewhere || rows.get(*id).is_some_and(|entry| owned(entry.row)))
+            }) {
                 continue;
             }
             let mut owners = BTreeSet::new();
@@ -5916,8 +5945,11 @@ pub(crate) fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
 }
 
 /// Why no part holds each of `steps`: what their stored states show of the bodies they change.
-pub fn unclaimed_steps(ir: &cadmpeg_ir::CadIr, steps: &[String]) -> BTreeMap<String, &'static str> {
-    let index = stored_states::Index::new(ir).ok();
+pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String, &'static str> {
+    let changed_bodies = ir.changed_bodies().or_else(|| {
+        let index = stored_states::Index::new(ir).ok()?;
+        Some(std::sync::Arc::new(index.feature_bodies))
+    });
     let mut owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for part in &ir.model.product_definitions {
         for body in &part.bodies {
@@ -5930,9 +5962,9 @@ pub fn unclaimed_steps(ir: &cadmpeg_ir::CadIr, steps: &[String]) -> BTreeMap<Str
     steps
         .iter()
         .map(|step| {
-            let changed = index
+            let changed = changed_bodies
                 .as_ref()
-                .and_then(|index| index.feature_bodies.get(step))
+                .and_then(|changed| changed.get(step))
                 .filter(|bodies| !bodies.is_empty());
             let reason = match changed {
                 None => "no stored state shows which body it changes, so it is in no part",
@@ -7719,7 +7751,9 @@ mod tests {
         };
         let split = json!({"kind": "split", "value": {
             "mode": {"kind": "by_tools",
-                "targets": pick(json!({"kind": "body", "value": "synthetic:cube:body#0"})),
+                "targets": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                    {"target": {"kind": "native", "value": {}},
+                        "resolved": [{"kind": "body", "value": "synthetic:cube:body#0"}]}]}},
                 "tools": {"kind": "plane", "inputs": [{
                     "role": {"subject": "whole", "relation": {"kind": "coincident"}},
                     "reference": {"kind": "picks", "value": pick(
@@ -7877,7 +7911,8 @@ mod tests {
                 line["definition"] = json!({"kind": "defined", "value": {
                     "form": {"kind": "derived", "value": {"mode": {"kind": "project"},
                         "source": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
-                            {"target": {"kind": "body", "value": "synthetic:copy:body#copy"}}]}}}},
+                            {"target": {"kind": "native", "value": {}}, "resolved": [
+                                {"kind": "body", "value": "synthetic:copy:body#copy"}]}]}}}},
                     "solved": solved}});
             }
             let (model, _) = with_layout_sketch(0);
@@ -7901,7 +7936,7 @@ mod tests {
     }
 
     #[test]
-    fn a_parts_own_sketch_that_is_not_read_names_why() {
+    fn a_parts_step_that_takes_unwritten_letters_names_why() {
         use crate::design_history::tests as design;
         let (sketch, mut entities) = design::square_sketch(1, 3);
         entities.push(design::sketch_text(9, 1));
@@ -7933,10 +7968,22 @@ mod tests {
         );
         let (wire, _) = block_of(&model);
         assert!(row_of(&wire["design"]["sketches"], &design::sketch_id(1)).is_some());
-        let label = &row_of(&wire["model"]["features"], &design::feature_id(3)).unwrap()
+        let block = &row_of(&wire["model"]["features"], &design::feature_id(1)).unwrap()
             ["definition"]["value"];
-        let reason = label["value"]["projection_reason"].as_str().unwrap();
-        assert!(reason.contains("defined by a text"), "{reason}");
+        let reason = block["value"]["projection_reason"].as_str().unwrap();
+        assert!(
+            reason.contains("the letters of the sketch text"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn the_bodies_each_step_changes_are_kept_until_the_document_changes() {
+        let mut model = with_components(true);
+        local_assembly(&model).unwrap().unwrap();
+        assert!(model.ir.changed_bodies().is_some());
+        model.ir.model.appearances.clear();
+        assert!(model.ir.changed_bodies().is_none());
     }
 
     #[test]
@@ -7989,7 +8036,7 @@ mod tests {
                 }]);
             }
             let ir = crate::test_products::read(&wire);
-            unclaimed_steps(&ir, std::slice::from_ref(&step))[&step]
+            unclaimed_steps(&ir.into(), std::slice::from_ref(&step))[&step]
         };
         let (one, two) = ("synthetic:step:body#1", "synthetic:step:body#2");
         assert!(reason(&[], &[one]).contains("no stored state"));
@@ -8132,7 +8179,7 @@ mod tests {
     }
 
     /// [`root_timeline_part`], with the whole design placed a second time when `second` is given:
-    /// that many millimetres apart is the part's component inside the second one.
+    /// that many millimeters apart is the part's component inside the second one.
     fn root_timeline_part_placed(
         moved: bool,
         mixed: bool,
@@ -8414,10 +8461,13 @@ mod tests {
             .sketches
             .iter()
             .any(|s| s.id.as_str() == design::sketch_id(1)));
-        for (moved, stored) in [(true, true), (false, false)] {
-            let part = root_timeline_part(moved, false, stored, false);
-            assert!(!feature_ids(&part).contains(&design::feature_id(1)));
-        }
+        // A component moved since: the stored faces show the sketch where the body still is.
+        let part = root_timeline_part(true, false, true, false);
+        assert_eq!(refusal(&part, &design::feature_id(1)), None);
+        assert_eq!(feature_ids(&part), feature_ids(&explicit));
+        // Without stored states nothing shows where the step was made.
+        let part = root_timeline_part(false, false, false, false);
+        assert!(!feature_ids(&part).contains(&design::feature_id(1)));
         // The first step also built a body outside the part, whose second step needs the body
         // it left: the part names it and stops there, rather than building on another shape.
         let part = root_timeline_part(false, true, true, false);
@@ -8447,10 +8497,21 @@ mod tests {
             assert!(plane(&twice).is_some());
             assert_eq!(plane(&twice), plane(&once));
         }
-        // The two insertions hold the component in different places, so neither says where its
-        // steps are.
+        // The two insertions hold the component in different places. The stored faces still show
+        // where each sketch is in the component's own coordinates.
         let apart = root_timeline_part_placed(false, false, true, false, Some(8.0));
-        assert!(!feature_ids(&apart).contains(&design::feature_id(1)));
+        assert_eq!(feature_ids(&apart), feature_ids(&once));
+        for number in [1, 2] {
+            let plane = |part: &Model| {
+                part.ir
+                    .design
+                    .sketches
+                    .iter()
+                    .find(|sketch| sketch.id.as_str() == design::sketch_id(number))
+                    .map(|sketch| serde_json::to_value(&sketch.plane).unwrap())
+            };
+            assert_eq!(plane(&apart), plane(&once));
+        }
     }
 
     /// Why the slice `part` holds `step` as a refused step, when it does.
@@ -10189,12 +10250,82 @@ mod tests {
             assert_eq!(assembly.placements.len(), 1);
             assert_eq!(assembly.placements[0].transform[0][3], 25.0);
             assert!(assembly.parts[0].ir.geometry.bodies.is_empty());
+            let empty = crate::parts::empty_parts(&model);
+            assert_eq!(empty.len(), 1);
+            assert_eq!(empty[0].cause, crate::parts::EmptyCause::UnresolvedLink);
             assert!(!assembly.completeness().is_complete());
             assert!(report
                 .losses()
                 .iter()
                 .any(|loss| loss.detail.contains("linked") || loss.detail.contains("referenced")));
         }
+    }
+
+    /// A part with no solid says why: its shape is a mesh, it is a link to a design the file
+    /// does not hold, or the file names nothing for it.
+    #[test]
+    fn an_empty_part_is_named_with_the_reason_it_has_no_bodies() {
+        use crate::parts::{empty_parts, EmptyCause};
+        use cadmpeg_ir::math::Point3;
+        use cadmpeg_ir::tessellation::{Meshed, Tessellation, TessellationId, TessellationMesh};
+
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        for (key, name) in [(2, "Scan"), (3, "Bare")] {
+            wire["model"]["product_definitions"]
+                .as_array_mut()
+                .unwrap()
+                .push(
+                    json!({"id": format!("f3d:model:component#{name}"), "kind": "part",
+                    "label": name, "bom_properties": {}, "bodies": []}),
+                );
+            wire["model"]["occurrences"].as_array_mut().unwrap().push(json!({
+                "id": format!("f3d:model:occurrence#{key}"),
+                "prototype": {"kind": "local", "definition": format!("f3d:model:component#{name}")},
+                "parent": root(), "ordinal": key,
+                "transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+                "scale": [1.0, 1.0, 1.0],
+            }));
+        }
+        let mut ir = crate::test_products::read(&wire);
+        let scan = ir
+            .model
+            .product_definitions
+            .iter()
+            .find(|definition| definition.id.as_str().ends_with("#Scan"))
+            .unwrap()
+            .id
+            .clone();
+        let point = |x: f64, y: f64| Point3 { x, y, z: 0.0 };
+        let mesh = TessellationMesh::List {
+            vertices: vec![point(0.0, 0.0), point(4.0, 0.0), point(0.0, 4.0)],
+            triangles: vec![[0, 1, 2]],
+        };
+        ir.model.tessellations.push(
+            Tessellation::new(
+                TessellationId::mint("f3d:model:tessellation#1").unwrap(),
+                mesh,
+                Vec::new(),
+            )
+            .unwrap()
+            .with_of(Meshed::definition(scan)),
+        );
+        let mut model = Model {
+            ir: ir.into(),
+            ..model
+        };
+        model.assembly = local_assembly(&model).unwrap();
+        let found: Vec<_> = empty_parts(&model)
+            .into_iter()
+            .map(|part| (part.number, part.name, part.cause))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (2, "Scan".to_owned(), EmptyCause::MeshOnly),
+                (3, "Bare".to_owned(), EmptyCause::Unstated),
+            ]
+        );
     }
 
     #[test]

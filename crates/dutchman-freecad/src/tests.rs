@@ -221,7 +221,8 @@ fn a_tapered_helix_is_left_out_and_named() {
         .unwrap()
         .features
         .iter()
-        .find(|feature| feature.kind == "helical_sweep")
+        // Named by the source: a refused step may be listed as `native`, not by its operation.
+        .find(|feature| feature.name.as_deref() == Some("Solid"))
         .unwrap();
     assert_ne!(helix.status, FeatureStatus::Mapped);
     assert!(helix.reason.is_some());
@@ -1775,4 +1776,29 @@ fn an_unreadable_quantity_stops_the_partial_history_there() {
         reason.contains("the quantity \"abs(Missing)\" is not supported yet"),
         "{reason}"
     );
+}
+
+#[test]
+fn a_second_modeling_timeline_is_never_a_full_history() {
+    for consumer in [false, true] {
+        let model = common::with_second_timeline(model("pad"), consumer);
+        let (_, report) = written(&model, FreeCadWriter::new());
+        let outcome = report.outcome().unwrap();
+        let why = if consumer {
+            "cross-root modeling order"
+        } else {
+            "multiple modeling timelines"
+        };
+        assert_ne!(outcome.mode, Mode::History, "{consumer}");
+        assert!(
+            matches!(&outcome.check, Check::Partial(stop) | Check::Flattened(stop)
+                if stop.contains("Other pad") && stop.contains(why)),
+            "{consumer}: {:?}",
+            outcome.check
+        );
+        assert!(outcome
+            .features
+            .iter()
+            .any(|f| f.status == FeatureStatus::Blocked));
+    }
 }
