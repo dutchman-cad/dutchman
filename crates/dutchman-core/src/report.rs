@@ -1449,7 +1449,11 @@ impl Report {
                 loss.severity == Severity::Dropped
                     && matches!(
                         loss.code.as_deref(),
-                        Some("body.check-failed" | "body.voids-not-closed")
+                        Some(
+                            "body.check-failed"
+                                | "body.voids-not-closed"
+                                | "body.number-out-of-range"
+                        )
                     )
             })
             .count();

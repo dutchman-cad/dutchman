@@ -252,17 +252,30 @@ pub(crate) fn void_bodies(
 /// Prepare a single consistent source for geometry, history and replay. Successful designs
 /// retain their original model. The second plan must preserve every remaining void.
 pub(crate) fn recover_voids(model: &Model, report: &mut Report) -> Option<Model> {
+    each_part(model, report, &|part, _, report| {
+        recover_part_voids(part, report)
+    })
+}
+
+/// `model` with `recover` applied to it and to every part it places, at any depth; `None` when
+/// that changes nothing. `recover` is told whether an assembly places the part.
+fn each_part(
+    model: &Model,
+    report: &mut Report,
+    recover: &dyn Fn(&Model, bool, &mut Report) -> Option<Model>,
+) -> Option<Model> {
     fn visit(
         model: &Model,
         report: &mut Report,
         depth: usize,
         budget: &mut usize,
+        recover: &dyn Fn(&Model, bool, &mut Report) -> Option<Model>,
     ) -> Option<Model> {
         *budget = budget.checked_sub(1)?;
         if depth >= dutchman_core::MAX_DEPTH {
             return None;
         }
-        let mut reduced = recover_part_voids(model, report);
+        let mut reduced = recover(model, depth > 0, report);
         if let Some(assembly) = &model.assembly {
             for (index, part) in assembly
                 .parts
@@ -270,7 +283,7 @@ pub(crate) fn recover_voids(model: &Model, report: &mut Report) -> Option<Model>
                 .take(dutchman_core::MAX_PARTS)
                 .enumerate()
             {
-                if let Some(part) = visit(part, report, depth + 1, budget) {
+                if let Some(part) = visit(part, report, depth + 1, budget, recover) {
                     let target = reduced.get_or_insert_with(|| model.clone());
                     if let Some(slot) = target
                         .assembly
@@ -285,7 +298,221 @@ pub(crate) fn recover_voids(model: &Model, report: &mut Report) -> Option<Model>
         reduced
     }
     let mut budget = dutchman_core::MAX_PARTS;
-    visit(model, report, 0, &mut budget)
+    visit(model, report, 0, &mut budget, recover)
+}
+
+/// The loss code of a body left out because SolidCraft can't hold one of its numbers.
+const NUMBER_OUT_OF_RANGE: &str = "body.number-out-of-range";
+
+/// `model` without the bodies whose STEP text has a number SolidCraft can't hold, each named in
+/// `report`; `None` when no such body is found or nothing else is left to write. Only for a
+/// design the container refused for such a number: finding the bodies restates each part.
+pub(crate) fn recover_numbers(model: &Model, report: &mut Report) -> Option<Model> {
+    let mut notes = Report::default();
+    // The writer leaves out bodies with a lost void before it restates anything.
+    let voids = recover_voids(model, &mut notes);
+    let model = voids.as_ref().unwrap_or(model);
+    // An assembly written as one part has its own bodies restated, not its parts'.
+    let flat = crate::flattened_assembly(model).is_some();
+    let reduced = if flat {
+        recover_part_numbers(model, false, &mut notes)?
+    } else {
+        each_part(model, &mut notes, &|part, placed, report| {
+            // An assembly's bodies are written with its parts.
+            part.assembly
+                .is_none()
+                .then(|| recover_part_numbers(part, placed, report))
+                .flatten()
+        })?
+    };
+    if let (false, Some(assembly)) = (flat, &reduced.assembly) {
+        // Leaving out all there is would write an empty design instead of the refusal.
+        if !crate::any_part(assembly) {
+            return None;
+        }
+    }
+    report.append(notes);
+    Some(reduced)
+}
+
+/// The STEP text of `model` as an import stores it, checked for numbers SolidCraft can't hold:
+/// `None` when it has no text to check.
+fn numbers_fit(model: &Model) -> Option<bool> {
+    let text = guarded(model, &mut Report::default(), usize::MAX, false).ok()?;
+    Some(crate::container::validate_step_numbers(text.as_bytes()).is_ok())
+}
+
+/// The bodies of `ids` whose own STEP text has a number SolidCraft can't hold, found by halving
+/// so that one bad body among many takes few restatements. When a group is refused but no body
+/// in it is refused alone, the number can't be told apart from its bodies: all are named.
+fn number_bodies(model: &Model, ids: &[&str], found: &mut std::collections::BTreeSet<String>) {
+    let fits = dutchman_core::with_bodies(model, ids, model.name.clone())
+        .ok()
+        .and_then(|part| numbers_fit(&part));
+    // Without text (a body with no face, say) a single body is not known to be at fault, but
+    // it must not hide the others of its group.
+    if fits == Some(true) || (fits.is_none() && ids.len() < 2) {
+        return;
+    }
+    if ids.len() < 2 {
+        found.extend(ids.iter().map(|id| (*id).to_owned()));
+        return;
+    }
+    let before = found.len();
+    let (left, right) = ids.split_at(ids.len() / 2);
+    number_bodies(model, left, found);
+    number_bodies(model, right, found);
+    if fits == Some(false) && found.len() == before {
+        found.extend(ids.iter().map(|id| (*id).to_owned()));
+    }
+}
+
+fn recover_part_numbers(model: &Model, placed: bool, report: &mut Report) -> Option<Model> {
+    if model.ir.geometry.bodies.is_empty() {
+        return None;
+    }
+    // A STEP input is stored as it is, so its own text decides. When none of the bodies read
+    // from it has such a number, no body is to blame and the refusal stands.
+    let fits = match &model.source_step {
+        Some(text) => Some(crate::container::validate_step_numbers(text.as_bytes()).is_ok()),
+        None => numbers_fit(model),
+    };
+    if fits != Some(false) {
+        return None;
+    }
+    let ids: Vec<&str> = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .collect();
+    let mut omitted = std::collections::BTreeSet::new();
+    number_bodies(model, &ids, &mut omitted);
+    if omitted.is_empty() {
+        return None;
+    }
+    let mut history = Report::default();
+    let reduced = without_bodies(model, &omitted, placed, &mut history)
+        .filter(|reduced| numbers_fit(reduced) == Some(true));
+    let reduced = match reduced {
+        Some(reduced) => {
+            report.append(history);
+            reduced
+        }
+        // Nothing of the part can be written. An assembly keeps its component, empty, so what
+        // is placed in or joined to it still holds.
+        None if placed => {
+            omitted.extend(ids.iter().map(|id| (*id).to_owned()));
+            let mut reduced = model.clone();
+            reduced.ir.geometry = Default::default();
+            for definition in &mut reduced.ir.model.product_definitions {
+                definition.bodies.clear();
+            }
+            reduced.ir.design = Default::default();
+            reduced.configuration_geometry = Default::default();
+            reduced.source_step = None;
+            reduced
+        }
+        None => return None,
+    };
+    if model.source_step.is_some() {
+        report.push_at(
+            Stage::Write,
+            Severity::Info,
+            crate::GEOMETRY,
+            "the STEP file is restated, not passed on as it is, because a body is left out",
+        );
+    }
+    for body in model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| omitted.contains(body.id.as_str()))
+    {
+        let name = body.name.as_deref().unwrap_or(body.id.as_str());
+        let part = model
+            .ir
+            .model
+            .product_definitions
+            .iter()
+            .find(|part| part.bodies.contains(&body.id))
+            // Only a name people see; an internal id helps no one.
+            .and_then(|part| part.label.as_deref().or(part.source_name.as_deref()))
+            .or(placed.then_some(model.name.as_str()))
+            .filter(|part| !part.is_empty());
+        let name = part.map_or_else(|| name.to_owned(), |part| format!("{name} in part {part}"));
+        report.saw(&name);
+        report.push_coded_at(
+            Stage::Project,
+            Severity::Dropped,
+            format!("body {name}"),
+            NUMBER_OUT_OF_RANGE,
+            "left out: a number in its geometry is not finite or is over 1e9, more than a design can hold; not supported yet",
+        );
+    }
+    Some(reduced)
+}
+
+/// `model` without the `omitted` bodies and whatever refers to them. Its history is kept only
+/// when the rest of it doesn't depend on them.
+fn without_bodies(
+    model: &Model,
+    omitted: &std::collections::BTreeSet<String>,
+    placed: bool,
+    report: &mut Report,
+) -> Option<Model> {
+    let kept: Vec<&str> = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .filter(|id| !omitted.contains(*id))
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    let owners = dutchman_core::body_owners(&model.ir);
+    let mut reduced = match owners
+        .as_ref()
+        .and_then(|owners| omit(model, owners, omitted))
+    {
+        Some(reduced) => reduced,
+        // Too large to tell what belongs to which body: keep the geometry the others reach.
+        None => {
+            let mut reduced = dutchman_core::with_bodies(model, &kept, model.name.clone()).ok()?;
+            reduced.assembly = model.assembly.clone();
+            reduced.merge_bodies = model.merge_bodies;
+            // No history was kept; the design it came from may have had one.
+            if !model.ir.design.features.is_empty() {
+                history_lost(omitted.len(), report);
+            }
+            reduced.ir.design = Default::default();
+            return Some(reduced);
+        }
+    };
+    reduced.source_step = None;
+    let steps = owners
+        .as_ref()
+        .and_then(|owners| omitted_steps(model, owners, omitted));
+    // Every left-out body must have a step known to make it, or that step would stay. The parts
+    // of an assembly are mapped without the losses of the whole design, so such a step could
+    // not be told to stay out there.
+    let steps = steps.filter(|steps| {
+        !placed
+            && omitted
+                .iter()
+                .all(|body| steps.values().any(|made| made.contains(body)))
+    });
+    if let Some(steps) = steps {
+        report_omitted_steps(&steps, report);
+    } else if !reduced.ir.design.features.is_empty() {
+        reduced.ir.design = Default::default();
+        history_lost(omitted.len(), report);
+    }
+    Some(reduced)
 }
 
 fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
@@ -303,15 +530,7 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
     }
     let omitted = void_bodies(&model.ir, &probe.report().losses);
     let owners = dutchman_core::body_owners(&model.ir)?;
-    let mut reduced = model.clone();
-    dutchman_core::omit_bodies(&mut reduced.ir, &owners, &omitted);
-    // A retained configuration snapshot must not reintroduce the omitted source bodies.
-    for snapshot in reduced.configuration_geometry.values_mut() {
-        let snapshot = std::sync::Arc::make_mut(snapshot);
-        let snapshot_owners = dutchman_core::body_owners(snapshot)?;
-        dutchman_core::omit_bodies(snapshot, &snapshot_owners, &omitted);
-        snapshot.design = Default::default();
-    }
+    let mut reduced = omit(model, &owners, &omitted)?;
     if !reduced
         .ir
         .geometry
@@ -330,82 +549,11 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
     {
         return None;
     }
-    // Retain history only when every output names a final body and retained features
-    // have no references into omitted geometry. Unknown intermediate states take the
-    // geometry-only path rather than guessing independence.
-    let final_ids: std::collections::BTreeSet<_> = model
-        .ir
-        .geometry
-        .bodies
-        .iter()
-        .map(|body| body.id.as_str())
-        .collect();
-    let projected = dutchman_core::design_history::project(&model.ir, &mut Report::default());
-    let features = projected
-        .as_ref()
-        .and_then(|(rows, _)| rows.get("features"))
-        .and_then(serde_json::Value::as_array);
-    let outputs = |feature: &serde_json::Value| -> Vec<String> {
-        feature
-            .get("outputs")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .collect()
-    };
-    let omitted_features: std::collections::BTreeSet<_> = features
-        .into_iter()
-        .flatten()
-        .filter(|feature| outputs(feature).iter().any(|id| omitted.contains(id)))
-        .filter_map(|feature| feature.get("id").and_then(serde_json::Value::as_str))
-        .collect();
-    let independent = model.ir.design.features.len() <= 10_000
-        && !model
-            .ir
-            .design
-            .evaluations
-            .iter()
-            .any(|state| state.content.is_some())
-        && features.is_some_and(|features| {
-            features.iter().all(|feature| {
-                let outputs = outputs(feature);
-                if outputs.iter().any(|id| !final_ids.contains(id.as_str())) {
-                    return false;
-                }
-                let gone = outputs
-                    .iter()
-                    .filter(|id| omitted.contains(id.as_str()))
-                    .count();
-                if gone > 0 && gone != outputs.len() {
-                    return false;
-                }
-                let text = feature.to_string();
-                text.len() <= 1_000_000
-                    && !text.contains("unresolved")
-                    && !text.split('"').any(|id| {
-                        (gone == 0 && omitted_features.contains(id))
-                            || owners.get(id).is_some_and(|bodies| {
-                                bodies
-                                    .iter()
-                                    .any(|body| omitted.contains(body) != (gone > 0))
-                            })
-                    })
-            })
-        });
-    if independent {
-        for id in omitted_features {
-            report.push_coded(
-                Severity::Dropped,
-                id.to_owned(),
-                "history/omitted-solid",
-                "it makes a solid that is left out",
-            );
-        }
+    if let Some(steps) = omitted_steps(model, &owners, &omitted) {
+        report_omitted_steps(&steps, report);
     } else if !reduced.ir.design.features.is_empty() {
         reduced.ir.design = Default::default();
-        report.push(Severity::Degraded, "history", "written without history: one solid is left out, and we can't tell which features depend on it");
+        history_lost(1, report);
     }
     for body in model
         .ir
@@ -434,6 +582,132 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
         report.push_coded_at(Stage::Project, Severity::Dropped, format!("body {name} in part {part}"), "body.voids-not-closed", "left out because STEP cannot preserve its solid/void relationship as closed shells; not supported yet");
     }
     Some(reduced)
+}
+
+/// `model` with the geometry only the `omitted` bodies use left out, in the retained
+/// configurations too.
+fn omit(
+    model: &Model,
+    owners: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    omitted: &std::collections::BTreeSet<String>,
+) -> Option<Model> {
+    let mut reduced = model.clone();
+    dutchman_core::omit_bodies(&mut reduced.ir, owners, omitted);
+    // A retained configuration snapshot must not reintroduce the omitted source bodies.
+    for snapshot in reduced.configuration_geometry.values_mut() {
+        let snapshot = std::sync::Arc::make_mut(snapshot);
+        let snapshot_owners = dutchman_core::body_owners(snapshot)?;
+        dutchman_core::omit_bodies(snapshot, &snapshot_owners, omitted);
+        snapshot.design = Default::default();
+    }
+    Some(reduced)
+}
+
+/// The steps that make only `omitted` bodies, each with those bodies, when the other steps don't depend on them;
+/// `None` when the history can't be kept.
+///
+/// Retain history only when every output names a final body and retained features
+/// have no references into omitted geometry. Unknown intermediate states take the
+/// geometry-only path rather than guessing independence.
+fn omitted_steps(
+    model: &Model,
+    owners: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    omitted: &std::collections::BTreeSet<String>,
+) -> Option<std::collections::BTreeMap<String, Vec<String>>> {
+    let final_ids: std::collections::BTreeSet<_> = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .collect();
+    let projected = dutchman_core::design_history::project(&model.ir, &mut Report::default());
+    let features = projected
+        .as_ref()
+        .and_then(|(rows, _)| rows.get("features"))
+        .and_then(serde_json::Value::as_array);
+    let outputs = |feature: &serde_json::Value| -> Vec<String> {
+        feature
+            .get("outputs")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let omitted_features: std::collections::BTreeMap<_, _> = features
+        .into_iter()
+        .flatten()
+        .filter_map(|feature| {
+            let made = outputs(feature);
+            let id = feature.get("id").and_then(serde_json::Value::as_str)?;
+            made.iter()
+                .any(|id| omitted.contains(id))
+                .then(|| (id.to_owned(), made))
+        })
+        .collect();
+    let independent = model.ir.design.features.len() <= 10_000
+        && !model
+            .ir
+            .design
+            .evaluations
+            .iter()
+            .any(|state| state.content.is_some())
+        && features.is_some_and(|features| {
+            features.iter().all(|feature| {
+                let outputs = outputs(feature);
+                if outputs.iter().any(|id| !final_ids.contains(id.as_str())) {
+                    return false;
+                }
+                let gone = outputs
+                    .iter()
+                    .filter(|id| omitted.contains(id.as_str()))
+                    .count();
+                if gone > 0 && gone != outputs.len() {
+                    return false;
+                }
+                let text = feature.to_string();
+                text.len() <= 1_000_000
+                    && !text.contains("unresolved")
+                    && !text.split('"').any(|id| {
+                        (gone == 0 && omitted_features.contains_key(id))
+                            || owners.get(id).is_some_and(|bodies| {
+                                bodies
+                                    .iter()
+                                    .any(|body| omitted.contains(body) != (gone > 0))
+                            })
+                    })
+            })
+        });
+    independent.then_some(omitted_features)
+}
+
+fn report_omitted_steps(
+    steps: &std::collections::BTreeMap<String, Vec<String>>,
+    report: &mut Report,
+) {
+    for id in steps.keys() {
+        report.push_coded(
+            Severity::Dropped,
+            id.clone(),
+            "history/omitted-solid",
+            "it makes a solid that is left out",
+        );
+    }
+}
+
+fn history_lost(bodies: usize, report: &mut Report) {
+    let (solids, them) = if bodies == 1 {
+        ("one solid is".to_owned(), "it")
+    } else {
+        (format!("{bodies} solids are"), "them")
+    };
+    report.push(
+        Severity::Degraded,
+        "history",
+        format!("written without history: {solids} left out, and we can't tell which features depend on {them}"),
+    );
 }
 
 fn is_solidworks_part(model: &Model) -> bool {
@@ -1083,6 +1357,254 @@ mod tests {
             .iter()
             .any(|feature| feature.name.as_deref() == Some("Good solid")
                 && feature.status == dutchman_core::FeatureStatus::Mapped));
+    }
+
+    /// `model` with one point of its body `at` moved to 1e12, and its bodies named.
+    fn with_far_point(mut model: Model, at: usize) -> Model {
+        for (index, body) in model.ir.geometry.bodies.iter_mut().enumerate() {
+            let name = if index == at {
+                "Far plate"
+            } else {
+                "Near plate"
+            };
+            body.name = Some(name.to_owned());
+        }
+        let body = model.ir.geometry.bodies[at].id.to_string();
+        let owners = dutchman_core::body_owners(&model.ir).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let point = wire["geometry"]["points"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|point| {
+                owners
+                    .get(point["id"].as_str().unwrap())
+                    .is_some_and(|bodies| bodies.contains(&body))
+            })
+            .unwrap();
+        point["position"]["x"] = serde_json::json!(1e12);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        model
+    }
+
+    fn write(model: &Model) -> (Result<Vec<u8>, Error>, Report) {
+        use dutchman_core::Writer;
+        let mut report = Report::default();
+        let mut bytes = Vec::new();
+        let result = crate::SolidCraftWriter::new()
+            .verification(crate::Verification::Off)
+            .write(model, &mut bytes, &mut report);
+        (result.map(|()| bytes), report)
+    }
+
+    /// The document of a written design and its STEP payloads, after checking that every
+    /// payload, component, and occurrence the document refers to is in the file.
+    fn contents(bytes: &[u8]) -> (serde_json::Value, Vec<String>) {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_reader(zip.by_name("document.json").unwrap()).unwrap();
+        let rows = |key: &str| doc[key].as_array().cloned().unwrap_or_default();
+        let components: Vec<_> = rows("components")
+            .iter()
+            .map(|row| row["id"].clone())
+            .collect();
+        for row in rows("occurrences") {
+            assert!(components.contains(&row["component"]), "{row}");
+        }
+        let mut payloads = Vec::new();
+        for feature in rows("features") {
+            if let Some(component) = feature["component"].as_u64().filter(|id| *id != 0) {
+                assert!(components.contains(&component.into()), "{feature}");
+            }
+            if let Some(blob) = feature["step_blob"].as_str() {
+                let mut text = String::new();
+                zip.by_name(blob)
+                    .unwrap()
+                    .read_to_string(&mut text)
+                    .unwrap();
+                payloads.push(text);
+            }
+        }
+        (doc, payloads)
+    }
+
+    fn out_of_range(report: &Report) -> Vec<&str> {
+        report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some(NUMBER_OUT_OF_RANGE))
+            .map(|loss| {
+                assert_eq!(loss.severity, Severity::Dropped);
+                assert_eq!(loss.stage, Stage::Project);
+                loss.subject.as_str()
+            })
+            .collect()
+    }
+
+    fn assert_partial(report: &Report) {
+        assert!(matches!(
+            report.outcome().map(|outcome| &outcome.check),
+            Some(dutchman_core::Check::Partial(why)) if why.contains("1 solid is left out")
+        ));
+    }
+
+    fn solids(payloads: &[String]) -> usize {
+        payloads
+            .iter()
+            .map(|text| text.matches("MANIFOLD_SOLID_BREP(").count())
+            .sum()
+    }
+
+    #[test]
+    fn a_body_with_a_number_out_of_range_costs_only_itself() {
+        for at in [0, 1] {
+            let (bytes, report) = write(&with_far_point(two_cubes(), at));
+            let (doc, payloads) = contents(&bytes.unwrap());
+            assert_eq!(solids(&payloads), 1);
+            assert!(!doc.to_string().contains("Far plate"));
+            let named = out_of_range(&report);
+            assert_eq!(named.len(), 1);
+            assert!(named[0].starts_with("body Far plate"), "{named:?}");
+            assert_partial(&report);
+        }
+    }
+
+    #[test]
+    fn a_design_with_only_an_out_of_range_body_keeps_its_refusal() {
+        let (result, report) = write(&with_far_point(crate::testing::cube(), 0));
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            Error::Encode("cannot save the design: numeric-range guard in STEP geometry; reduce the geometry to supported finite lengths".to_owned())
+                .to_string()
+        );
+        assert!(out_of_range(&report).is_empty());
+    }
+
+    #[test]
+    fn two_bodies_in_range_are_both_written() {
+        let model = two_cubes();
+        assert!(recover_numbers(&model, &mut Report::default()).is_none());
+        let expected = restate(&model, &mut Report::default()).unwrap();
+        let (bytes, report) = write(&model);
+        let (_, payloads) = contents(&bytes.unwrap());
+        assert_eq!(solids(&payloads), solids(&[expected]));
+        assert_eq!(solids(&payloads), 2);
+        assert!(out_of_range(&report).is_empty());
+        assert_eq!(report.missing_geometry_message(), None);
+    }
+
+    #[test]
+    fn a_step_input_is_restated_without_its_out_of_range_body() {
+        let mut model = with_far_point(two_cubes(), 1);
+        model.source_step = Some(restate(&model, &mut Report::default()).unwrap());
+        let (bytes, report) = write(&model);
+        let (_, payloads) = contents(&bytes.unwrap());
+        assert_eq!(solids(&payloads), 1);
+        assert_eq!(out_of_range(&report).len(), 1);
+        assert_partial(&report);
+    }
+
+    #[test]
+    fn steps_that_use_an_out_of_range_body_leave_no_reference_to_it() {
+        let imported = |bodies: &[&str]| {
+            serde_json::json!({"kind":"stored","value":{
+                "bodies":bodies, "tessellations":[], "origin":{"kind":"imported"},
+                "native_options":{}, "source_settings":{}}})
+        };
+        let model = with_far_point(two_cubes(), 1);
+        let near = model.ir.geometry.bodies[0].id.to_string();
+        let far = model.ir.geometry.bodies[1].id.to_string();
+        // One step per body: the good body's step stays. One step for both: no step can.
+        for (steps, kept) in [
+            (vec![vec![far.as_str()], vec![near.as_str()]], true),
+            (vec![vec![near.as_str(), far.as_str()]], false),
+        ] {
+            let features = steps
+                .iter()
+                .zip(1..)
+                .map(|(bodies, key)| {
+                    crate::testing::design_feature(key, &format!("Step {key}"), imported(bodies))
+                })
+                .collect();
+            let model = crate::testing::designed(model.clone(), features, Vec::new(), Vec::new());
+            let (bytes, report) = write(&model);
+            let (doc, payloads) = contents(&bytes.unwrap());
+            assert!(solids(&payloads) >= 1);
+            assert!(payloads
+                .iter()
+                .all(|text| text.matches("MANIFOLD_SOLID_BREP(").count() == 1));
+            assert!(!doc.to_string().contains(&far));
+            assert!(!doc.to_string().contains("Far plate"));
+            assert_eq!(out_of_range(&report).len(), 1);
+            assert_partial(&report);
+            let losses = report.losses();
+            assert_eq!(
+                losses
+                    .iter()
+                    .any(|loss| loss.code.as_deref() == Some("history/omitted-solid")),
+                kept
+            );
+            assert_eq!(
+                losses
+                    .iter()
+                    .any(|loss| loss.detail.starts_with("written without history")),
+                !kept
+            );
+        }
+    }
+
+    #[test]
+    fn an_assembly_keeps_its_other_parts_and_every_placement() {
+        let far = Model {
+            name: "Far part".into(),
+            ..with_far_point(crate::testing::cube(), 0)
+        };
+        let placements: Vec<_> = [0, 1, 0]
+            .into_iter()
+            .enumerate()
+            .map(|(index, part)| dutchman_core::Placement {
+                unproven: false,
+                name: Some(format!("Occurrence {index}")),
+                part,
+                transform: [
+                    [1.0, 0.0, 0.0, index as f64 * 10.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                ],
+                hidden: false,
+            })
+            .collect();
+        let assembly = |parts: Vec<Model>| {
+            let mut root = crate::testing::cube();
+            root.ir = cadmpeg_ir::CadIr::empty();
+            root.assembly = Some(dutchman_core::Assembly {
+                own_part: None,
+                parts,
+                definitions: vec![],
+                identities: vec![],
+                placements: placements.clone(),
+                joints: vec![],
+                left_out: vec![],
+                held: vec![],
+                joint_notes: vec![],
+                stored_placements: vec![],
+            });
+            root
+        };
+        let (bytes, report) = write(&assembly(vec![crate::testing::cube(), far.clone()]));
+        let (doc, payloads) = contents(&bytes.unwrap());
+        assert_eq!(solids(&payloads), 1);
+        assert_eq!(doc["occurrences"].as_array().unwrap().len(), 3);
+        let named = out_of_range(&report);
+        assert_eq!(named.len(), 1);
+        assert!(named[0].starts_with("body Far plate in part "), "{named:?}");
+        assert_partial(&report);
+        // With nothing left to write, the refusal stands.
+        let (result, _) = write(&assembly(vec![far.clone(), far]));
+        assert!(crate::container::is_step_number_refusal(
+            &result.unwrap_err()
+        ));
     }
 
     #[test]

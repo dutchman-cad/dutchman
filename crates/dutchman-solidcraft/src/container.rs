@@ -409,9 +409,17 @@ pub(crate) fn validate_numbers(value: &Value, path: &str, kind: &str) -> Result<
     Ok(())
 }
 
+/// What a STEP payload with a number SolidCraft cannot hold is refused with.
+const STEP_NUMBERS: &str = "cannot save the design: numeric-range guard in STEP geometry; reduce the geometry to supported finite lengths";
+
+/// Whether `error` is the refusal of a STEP payload for one of its numbers.
+pub(crate) fn is_step_number_refusal(error: &Error) -> bool {
+    matches!(error, Error::Encode(reason) if reason == STEP_NUMBERS)
+}
+
 // STEP strings and entity references are not measurements. Check the remaining
 // numeric tokens before embedding a payload from the geometry encoder.
-fn validate_step_numbers(bytes: &[u8]) -> Result<(), Error> {
+pub(crate) fn validate_step_numbers(bytes: &[u8]) -> Result<(), Error> {
     let text = std::str::from_utf8(bytes).map_err(encode)?;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -446,7 +454,7 @@ fn validate_step_numbers(bytes: &[u8]) -> Result<(), Error> {
                 .parse::<f64>()
                 .is_ok_and(|n| !n.is_finite() || n.abs() > 1e9)
             {
-                return Err(Error::Encode("cannot save the design: numeric-range guard in STEP geometry; reduce the geometry to supported finite lengths".to_owned()));
+                return Err(Error::Encode(STEP_NUMBERS.to_owned()));
             }
         }
     }
