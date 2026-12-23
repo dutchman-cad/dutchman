@@ -418,10 +418,13 @@ diagnostic evidence, not proof that the other candidates failed the same check.
 Face extrusions on imported bases require a matching source result after the input
 face is proved. Earlier extrusions are checked against the stored result after that
 feature, with the same body measurements and surface tolerance as the final check.
-Without a stored result, Dutchman keeps the final imported shape and reports
-`the source states no result after this feature`. Unavailable checks and measured
-mismatches also keep the final imported shape. Surface checks cover up to eight bodies;
-larger states remain refused.
+Without a stored result, a run of face extrusions on one imported base is judged by the
+last one's result, when that is the last feature that builds; otherwise Dutchman keeps the
+final imported shape and reports `the source states no result after this feature`. Where
+the source records the face at the opposite end of an identical profile, the extrusion
+starts from the end that the next feature's face or the final shape confirms. Unavailable
+checks and measured mismatches also keep the final imported shape. Surface checks cover up
+to eight bodies; larger states remain refused.
 
 Reading a design has a memory limit of its own: half of the memory free on the computer, at
 least 4 GiB and at most 32 GiB. A design that needs more stops with a message naming the limit

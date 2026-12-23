@@ -364,8 +364,15 @@ proved input face. Matching a boundary and its outward side cannot establish tha
 the historical base and the final body use the same frame. The writer checks a
 single-body result at the final body-building feature, including surface distance;
 a missing or differing result refuses the extrusion and retains the imported final
-shape. Intermediate face extrusions on imported bases are not supported yet when
-that result cannot be proved.
+shape. An earlier extrusion is checked against the result the source stores after it.
+Without a stored result, a run of face extrusions on one imported base is judged by the
+last one's result; any other such extrusion is not supported yet, because its own result
+cannot be proved.
+
+The source can record the extruded face at the opposite end of an identical profile, as on a
+bar. The writer then starts the extrusion from the end that puts its far end on the next
+feature's face or, for the last one, from the end whose result matches the source. A face with
+a hole is extruded with the hole open.
 
 A component that cadmpeg names no bodies for does not stop the design from being written as
 components, as long as cadmpeg attributes bodies to at least one component. It stays as a

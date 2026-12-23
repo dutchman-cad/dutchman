@@ -53,6 +53,10 @@ pub(super) const RESULT_SAMPLES: &str = "_extrude_result_samples";
 /// Internal marker consumed into the mapping report, never written to SolidCraft.
 pub(super) const AXIAL_NOTE: &str = "_axial_end_note";
 
+/// How far a face extrude on an imported base joins along the face's outward normal, while the
+/// history is proven: a blind one-sided join in the profile normal's direction.
+pub(super) const BASE_FACE_LENGTH: &str = "_base_face_length";
+
 /// A work plane or point end after earlier geometry, until the start height turns it into a
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
@@ -1145,6 +1149,9 @@ fn map_ends(
     {
         if let Some(fields) = out.as_object_mut() {
             fields.insert(BASE_FACE_RESULT.to_owned(), Value::Bool(true));
+            if let Some(length) = blind_join_length(definition, &extent, operation, forward) {
+                fields.insert(BASE_FACE_LENGTH.to_owned(), json!(length));
+            }
         }
     }
     // A later step can name a face of this body that the source stores no model for.
@@ -1357,6 +1364,33 @@ fn named_step_targets(
         .map_err(|reason| format!("its target bodies could not be mapped: {reason}"))
 }
 
+/// The length of a blind one-sided join that runs from the profile's own plane along the profile
+/// normal without a draft.
+fn blind_join_length(
+    definition: &Value,
+    extent: &Map<String, Value>,
+    operation: &str,
+    forward: bool,
+) -> Option<f64> {
+    if operation != "join"
+        || !forward
+        || extent.contains_key("taper")
+        || extent.contains_key("draft")
+        || extent.contains_key("start_offset")
+        || extent.contains_key("from")
+    {
+        return None;
+    }
+    let side = definition.pointer("/extent/side")?;
+    if definition.pointer("/extent/kind")?.as_str()? != "one_sided"
+        || side.pointer("/termination/kind")?.as_str()? != "blind"
+        || number(side.get("draft")).is_some_and(|draft| draft != 0.0)
+    {
+        return None;
+    }
+    number(side.pointer("/termination/length")).filter(|length| *length > 0.0)
+}
+
 /// Only split cases the single-feature writer previously refused. Keep all existing
 /// one-feature extents byte-for-byte unchanged.
 fn split_extent(definition: &Value, forward: bool) -> bool {
@@ -1458,6 +1492,12 @@ fn map_split(
             .insert("op".to_owned(), json!("join"));
     }
     let mut b = map(feature, &second, ctx, preceding)?;
+    // Neither side alone says where the feature ends.
+    for half in [&mut a, &mut b] {
+        if let Some(fields) = half.as_object_mut() {
+            fields.remove(BASE_FACE_LENGTH);
+        }
+    }
     // Each half's region is checked, and enlarged when needed, against its own input body,
     // so the halves of such a cut never share one.
     if let Some(fields) = b.as_object_mut().filter(|_| !cuts_a_region(definition)) {
@@ -3074,6 +3114,29 @@ mod tests {
             Some(json!({"name": "#ff8000", "color": [255, 128, 0], "opacity": 0.25}))
         );
         assert_eq!(look(&json!({"r": 2.0, "g": 0.5, "b": 0.0})), None);
+    }
+
+    #[test]
+    fn only_a_plain_blind_join_says_where_a_face_extrude_ends() {
+        let definition = json!({"extent": {"kind": "one_sided", "side": {
+            "termination": {"kind": "blind", "length": 5.0}
+        }}});
+        let extent = |value: Value| value.as_object().cloned().unwrap();
+        let plain = extent(json!({"distance": "5 mm"}));
+        assert_eq!(
+            blind_join_length(&definition, &plain, "join", true),
+            Some(5.0)
+        );
+        assert_eq!(blind_join_length(&definition, &plain, "cut", true), None);
+        assert_eq!(blind_join_length(&definition, &plain, "join", false), None);
+        for key in ["start_offset", "from", "taper"] {
+            let other = extent(json!({"distance": "5 mm", key: "1 mm"}));
+            assert_eq!(
+                blind_join_length(&definition, &other, "join", true),
+                None,
+                "{key}"
+            );
+        }
     }
 
     #[test]

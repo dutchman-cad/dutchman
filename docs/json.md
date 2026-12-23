@@ -572,12 +572,18 @@ source's stored state after it is the body before later features changed it.
 A base feature written with its own body as the source keeps it (a history body) is compared
 like any other feature.
 
-Face extrusions on imported bases require a matching source result after the input face
-is proved: the design's final shape for the last body-building feature, otherwise the
-result the source stores after that feature. A missing result, an unavailable check, or a
-measured mismatch keeps the final imported shape and reports
+Face extrusions on imported bases require a matching source result after the input
+face is proved. Earlier extrusions are checked against the stored result after that
+feature, with the same body measurements and surface tolerance as the final check.
+Without a stored result, a run of face extrusions on one imported base is judged by the
+last one's result, when that is the last feature that builds; otherwise Dutchman keeps the
+final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`,
-followed by the measured difference or `the source states no result after this feature`.
+followed by the measured difference or `the source states no result after this feature`. Where
+the source records the face at the opposite end of an identical profile, the extrusion
+starts from the end that the next feature's face or the final shape confirms. Unavailable
+checks and measured mismatches also keep the final imported shape. Surface checks cover up
+to eight bodies; larger states remain refused.
 
 A mapped Split can emit an extra Import for its consumed history body; `history.features`
 still has one outcome per source feature. Unsupported splitting faces name the missing input
