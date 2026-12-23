@@ -36603,6 +36603,52 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
 }
 
 #[test]
+fn a_corner_read_as_unchanged_stays_marked_when_no_body_was_compared() {
+    let _integration_test = crate::parallel_test();
+    let model = reversed_offset_then_unread();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let bend = wire["design"]["features"][0]["id"].clone();
+    let corner = design_feature(
+        3,
+        "Corner1",
+        json!({"kind":"sheet_metal","value":{
+            "kind":{"kind":"unchanged_corner","value":{"bend":bend}},
+            "native_options":{},"source_settings":{}}}),
+    );
+    let member = json!({"kind":"feature","value":corner["id"]});
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(corner);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, member);
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    };
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::PartialHistory);
+    let row = outcome
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Corner1"))
+        .unwrap();
+    assert_eq!(row.status, dutchman_core::FeatureStatus::NotNeeded);
+    assert!(row.body_unchecked, "{row:?}");
+    assert!(
+        history_line(&report).contains("1 sheet-metal corner was read as changing no shape"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
 fn resolved_inventor_work_plane_start_and_end_verify_in_solidcraft() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
