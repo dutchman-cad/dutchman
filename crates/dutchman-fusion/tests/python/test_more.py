@@ -399,7 +399,7 @@ A, B, C = [0, 0, 0], [1, 0, 0], [2, 0, 0]
 class Keys(Case):
     def test_every_handler_refuses_an_unknown_key(self):
         kinds = sorted(HANDLERS)
-        self.assertEqual(len(kinds), 16)
+        self.assertEqual(len(kinds), 17)
         for kind in kinds:
             with self.subTest(kind):
                 self.refused(kind, 'field "surprise"', surprise=False)
@@ -707,8 +707,6 @@ class Pattern(Case):
         self.refused('pattern', 'placements', features=['Boss'], pattern=grid(), placements=[[1]])
         self.refused('pattern', 'copy_at_end1', features=['Boss'],
                      pattern=grid(copy_at_end1=True))
-        self.refused('pattern', 'even quantity', features=['Boss'],
-                     pattern=grid(count1='4', alignment='center'))
         self.refused('pattern', 'not found', features=['Nothing'], pattern=grid())
 
     def test_wrong_places_are_refused(self):
@@ -1106,13 +1104,9 @@ class PathPattern(Case):
             run(self.ctx, 'pattern', **row)
             self.assertIn('Body1 (3)', self.ctx.bodies)
 
-    def test_curved_path_with_the_original_elsewhere_is_refused(self):
-        self.ctx.add_body('Body1', center=(0, 10, 0))
-        self.path(ARC, lambda inp: self.turned(False))
-        row = self.row(spacing=QUARTER, from_seed=True)
-        self.refused('pattern', 'along a curved path', **row)
-        row.update(features=[], bodies=['Body1'])
-        self.refused('pattern', 'not at its start', **row)
+    def test_features_along_a_curve_need_their_place(self):
+        self.path(ARC, lambda inp: [])
+        self.refused('pattern', 'cannot be told', **self.row(spacing=QUARTER))
 
     def test_copies_past_the_end_of_an_arc_are_refused(self):
         self.ctx.add_body('Body1', center=(10, 0, 0))
@@ -1120,6 +1114,83 @@ class PathPattern(Case):
         row = self.row(spacing='30')
         row.update(features=[], bodies=['Body1'])
         self.refused('pattern', 'past the end', **row)
+
+
+class VariableEdges(Case):
+    def test_each_edge_starts_at_its_end_nearest_the_start(self):
+        self.ctx.edges = {tuple(A): Edge('a'), tuple(B): Edge('b')}
+        for point, start, end in ((A, (20, 15, 0), (20, 15, 10)), (B, (-20, -15, 10),
+                                                                   (-20, -15, 0))):
+            edge = self.ctx.edges[tuple(point)]
+            edge.startVertex = NS(geometry=cm(start))
+            edge.endVertex = NS(geometry=cm(end))
+            edge.tangentiallyConnectedEdges = [edge]
+        run(self.ctx, 'fillet', edges=[A, B], radius='1 mm',
+            style={'type': 'variable', 'radius2': '4 mm', 'start': [20, 15, 0]})
+        sets = self.ctx.features.filletFeatures.inputs[0].edgeSetInputs
+        made = sets.named('addVariableRadiusEdgeSet')
+        self.assertEqual([(c[1][1], c[2][1]) for c in made],
+                         [('1 mm', '4 mm'), ('4 mm', '1 mm')])
+
+
+class SolidCraftPlaces(Case):
+    """Copy places that SolidCraft 0.69.1 measured for the same settings."""
+
+    def along(self, curves, points, shapes, places, row, **seed):
+        self.ctx.add_sketch(3, curves=curves, shapes=shapes,
+                            points=[{'id': str(i), 'pos': list(p)} for i, p in enumerate(points)])
+        made = self.ctx.features.pathPatternFeatures
+        made.make = lambda f, i: f.__dict__.update(patternElements=elements(
+            *[shift(*place) for place in places]))
+        run(self.ctx, 'pattern', pattern=dict(type='path', path_sketch=3, **row), **seed)
+        return made
+
+    def test_bodies_round_a_corner(self):
+        self.ctx.add_body('Body1')
+        self.ctx.makes(self.ctx.features.pathPatternFeatures,
+                       Body(center=(15, 0, 0)), Body(center=(30, 0, 0)), Body(center=(30, 15, 0)))
+        made = self.ctx.features.pathPatternFeatures
+        before = made.make
+
+        def make(feature, inp):
+            before(feature, inp)
+            feature.__dict__['patternElements'] = elements(
+                shift(0), shift(15), shift(30), shift(30, 15))
+        made.make = make
+        self.ctx.add_sketch(3, curves=[NS(entityToken='c1'), NS(entityToken='c2')],
+                            points=[{'id': str(i), 'pos': p} for i, p in
+                                    enumerate([[0, 0], [30, 0], [30, 30]])],
+                            shapes=[{'id': 'c1', 'type': 'line', 'a': 0, 'b': 1},
+                                    {'id': 'c2', 'type': 'line', 'a': 1, 'b': 2}])
+        run(self.ctx, 'pattern', bodies=['Body1'], body_names=['B2', 'B3', 'B4'],
+            pattern=dict(type='path', path_sketch=3, path=['c1', 'c2'], count='4', spacing='15'))
+        self.assertIn('B4', self.ctx.bodies)
+
+    def test_features_along_an_arc_from_where_they_sit(self):
+        for seed, count, spacing, centers in (
+                ((30, 0), '4', '12', [(27.6318, 11.6826), (20.9012, 21.5207),
+                                      (10.8707, 27.9612)]),
+                ((21.2132, 21.2132), '3', '10', [(13.1047, 26.9864), (3.5536, 29.7888)])):
+            with self.subTest(seed):
+                self.setUp()
+                box = NS(minPoint=cm((seed[0] - 2, seed[1] - 2, 0)),
+                         maxPoint=cm((seed[0] + 2, seed[1] + 2, 3)))
+                self.ctx.names['Pin'] = NS(faces=[NS(boundingBox=box)])
+                places = [(0, 0)] + [(x - seed[0], y - seed[1]) for x, y in centers]
+                self.along([NS(entityToken='c1')], ((30, 0), (0, 30), (0, 0)), ARC, places,
+                           dict(path=['c1'], count=count, spacing=spacing), features=['Pin'])
+
+    def test_an_even_centered_quantity(self):
+        made = self.ctx.features.rectangularPatternFeatures
+        made.make = lambda f, i: f.__dict__.update(patternElements=elements(
+            shift(0), shift(8), shift(-8), shift(16), shift(-16)))
+        self.ctx.names['Pin'] = 'pin'
+        feature = run(self.ctx, 'pattern', features=['Pin'], pattern=dict(
+            type='rectangular', dir1=[1, 0, 0], count1='4', spacing1='8', alignment='center'))
+        self.assertEqual(made.inputs[-1].args[2], ('V', '(4) + 1', ''))
+        suppressed = [e.transform(0, 0, 0)[0] for e in feature.patternElements
+                      if e.__dict__.get('isSuppressed')]
+        self.assertEqual([round(x * 10) for x in suppressed], [-16])
 
 
 class Findings(Case):
@@ -1211,9 +1282,6 @@ class IgnoredKeys(Case):
 
 
 class Thread(Case):
-    def test_no_handler_is_registered_for_coil(self):
-        self.assertNotIn('coil', HANDLERS)
-
     def cylinder(self, outward):
         face = Face((outward, 0, 0), geometry=NS(surfaceType='cylinder', origin=Point(0, 0, 0),
                                                  axis=Point(0, 0, 1)))
@@ -1230,13 +1298,17 @@ class Thread(Case):
         self.assertEqual((inp.isModeled, inp.isFullLength, inp.threadLength[1]),
                          (False, False, '8 mm'))
 
+    def test_modeled_thread(self):
+        self.cylinder(1)
+        run(self.ctx, 'thread', face=[5, 0, 0], designation='M10x1.5', modeled=True)
+        self.assertTrue(self.ctx.features.threadFeatures.inputs[0].isModeled)
+
     def test_unified_internal_thread(self):
         self.cylinder(-1)
         run(self.ctx, 'thread', face=[5, 0, 0], designation='1/4-20 UNC', form='unified')
         self.assertEqual(self.ctx.features.threadFeatures.info[0::3], (True, '2B'))
 
     def test_refusals(self):
-        self.refused('thread', 'modeled', face=A, designation='M3', modeled=True)
         self.refused('thread', 'from its face', face=A)
 
 

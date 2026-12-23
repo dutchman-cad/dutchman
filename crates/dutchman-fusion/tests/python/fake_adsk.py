@@ -46,6 +46,10 @@ class World:
         self.made_parameters = []  # user parameters, in order
         self.empty_import = False  # an import that reports success and adds nothing
         self.stuck = False  # nothing can be deleted
+        # What a thin wall on each of Fusion's two sides holds. Which is inside is not known,
+        # only that they differ.
+        self.thin_volumes = {'side1': 0.03, 'side2': 0.01}
+        self.start_heights = []  # mm, the starting cap of each next extrude from a face
 
     def compute(self, expression):
         """What Fusion makes of an expression, in cm and radians."""
@@ -599,7 +603,19 @@ class PlaneInput(Strict):
 
     def setByThreePoints(self, a, b, c):
         WORLD.log('setByThreePoints')
-        self.made = ((0, 0, 0), (1, 0, 0), (0, 1, 0), Vector3D.create(0, 0, 1))
+        # The points are drawn on the XY plane's sketch, so their places are model places.
+        first, second, third = [(p.geometry.x, p.geometry.y, p.geometry.z) for p in (a, b, c)]
+
+        def unit_of(v):
+            size = math.sqrt(sum(value * value for value in v))
+            return tuple(value / size for value in v)
+
+        def cross_of(u, v):
+            return (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+
+        x = unit_of([second[i] - first[i] for i in range(3)])
+        n = unit_of(cross_of(x, [third[i] - first[i] for i in range(3)]))
+        self.made = (first, x, cross_of(n, x), Vector3D.create(*n))
         return True
 
 
@@ -684,14 +700,16 @@ class BoundingBox(Strict):
 
 class Body(Strict):
     """A solid. It reports the world's volume, area, box, and face count."""
-    _fields = ('name', 'entityToken', 'isValid', 'isSolid', 'isLightBulbOn', 'com', 'outside')
+    _fields = ('name', 'entityToken', 'isValid', 'isSolid', 'isLightBulbOn', 'com', 'outside',
+               'own_volume', 'coil', 'wire')
 
     def _measure(self, name):
         value = WORLD.measures[name]
         return value(self) if callable(value) else value
 
     def getPhysicalProperties(self, accuracy):
-        return PhysicalProperties(volume=self._measure('volume'), area=self._measure('area'),
+        volume = self._measure('volume') if self.own_volume is None else self.own_volume
+        return PhysicalProperties(volume=volume, area=self._measure('area'),
                                   centerOfMass=Point3D.create(*self.com))
 
     @property
@@ -717,9 +735,13 @@ class Body(Strict):
 
     @property
     def edges(self):
+        if self.wire is not None:
+            return Items(items=[self.wire.edge()])
         return [edge_of(self)] if self._picked() else []
 
     def pointContainment(self, point):
+        if self.coil is not None:
+            return 'inside' if self.coil(point) else 'outside'
         return 'outside' if self.outside else 'inside'
 
 
@@ -768,7 +790,7 @@ class SurfaceEvaluator(Strict):
 
 
 class Cylinder(Strict):
-    _fields = ('surfaceType', 'origin', 'axis')
+    _fields = ('surfaceType', 'origin', 'axis', 'normal')
 
 
 class Face(Strict):
@@ -822,7 +844,7 @@ class Element(Strict):
 
 
 class Feature(Deletable):
-    _fields = ('name', 'healthState', 'bodies', 'patternElements', 'faces')
+    _fields = ('name', 'healthState', 'bodies', 'patternElements', 'faces', 'startFaces')
 
 
 class Input(Strict):
@@ -864,6 +886,7 @@ class ExtrudeInput(Input):
         return 'setSymmetricExtent' not in WORLD.reject
 
     def setThinExtrude(self, location, thickness):
+        self.thin = location
         self.take(thickness)
         WORLD.log('setThinExtrude', location, thickness.text)
         return True
@@ -1081,7 +1104,7 @@ class Features(Strict):
     def _feature(self, bodies=()):
         """A new timeline feature that owns `bodies`; deleting it removes them."""
         root = self.design.rootComponent
-        made = Feature(healthState=0, bodies=list(bodies))
+        made = Feature(healthState=0, bodies=Bodies(bodies))
         root.bRepBodies.extend(made.bodies)
         self.design.timeline.add(made)
 
@@ -1103,7 +1126,207 @@ class Features(Strict):
         if self.kind in ('extrude', 'revolve', 'loft', 'sweep'):
             if spec.operation == 'new' or not root.bRepBodies:
                 new = [body()]
-        return self._feature(new)
+        made = self._feature(new)
+        if self.kind == 'extrude':
+            for one in new:
+                if spec.thin in WORLD.thin_volumes:
+                    one.own_volume = WORLD.thin_volumes[spec.thin]
+            if WORLD.start_heights:
+                point = Point3D.create(0, 0, WORLD.start_heights.pop(0) / 10)
+                made.startFaces = Items(items=[Face(pointOnFace=point)])
+        if self.kind == 'sweep' and isinstance(getattr(spec.path[1].item(0), 'evaluator', None),
+                                               HelixEvaluator):
+            for one in new:
+                swept_coil(one, spec.profile, spec.path[1].item(0).evaluator.wire)
+        return made
+
+
+# --- a helix wire and a profile swept along it ---------------------------------------------
+
+def minus(a, b):
+    return tuple(x - y for x, y in zip(a, b))
+
+
+def inner(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def outer(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def normal_of(v):
+    size = math.sqrt(inner(v, v))
+    return tuple(x / size for x in v)
+
+
+def xyz(p):
+    return (p.x, p.y, p.z)
+
+
+class Wire:
+    """A helix, in cm: `pitch` along `axis` per turn, right-handed when `hand` is 1."""
+
+    def __init__(self, origin, axis, start, pitch, turns):
+        self.origin, self.axis, self.start = xyz(origin), normal_of(xyz(axis)), xyz(start)
+        self.pitch, self.turns, self.hand = pitch, turns, 1
+
+    def radial(self):
+        out = minus(self.start, self.origin)
+        return minus(out, tuple(a * inner(out, self.axis) for a in self.axis))
+
+    def point(self, turn):
+        out = self.radial()
+        side = outer(self.axis, out)
+        angle = 2 * math.pi * turn * self.hand
+        rise = inner(minus(self.start, self.origin), self.axis) + self.pitch * turn
+        return tuple(self.origin[i] + out[i] * math.cos(angle) + side[i] * math.sin(angle)
+                     + self.axis[i] * rise for i in range(3))
+
+    def edge(self):
+        return Edge(evaluator=HelixEvaluator(wire=self), entityToken=WORLD.token(),
+                    faces=[], tangentiallyConnectedEdges=[])
+
+
+class HelixEvaluator(Strict):
+    _fields = ('wire',)
+
+    def getParameterExtents(self):
+        return True, 0.0, self.wire.turns
+
+    def getPointAtParameter(self, turn):
+        return True, Point3D.create(*self.wire.point(turn))
+
+    def getParameterAtPoint(self, point):
+        return False, None
+
+
+class Matrix3D(Strict):
+    _fields = ('cells',)
+
+    @staticmethod
+    def create():
+        return Matrix3D(cells=[[float(i == j) for j in range(4)] for i in range(4)])
+
+    def setCell(self, row, column, value):
+        self.cells[row][column] = value
+        return True
+
+    def apply(self, point, shift=True):
+        return tuple(sum(self.cells[i][j] * point[j] for j in range(3))
+                     + (self.cells[i][3] if shift else 0) for i in range(3))
+
+
+class TemporaryBRepManager(Strict):
+    @staticmethod
+    def get():
+        return TemporaryBRepManager()
+
+    def createHelixWire(self, origin, axis, start, pitch, turns, taper):
+        assert taper == 0 and pitch > 0
+        WORLD.log('createHelixWire', pitch, turns)
+        return HelixBody(wire=Wire(origin, axis, start, pitch, turns))
+
+    def transform(self, body, matrix):
+        wire = body.wire
+        c = [matrix.apply(column, False) for column in ((1, 0, 0), (0, 1, 0), (0, 0, 1))]
+        wire.origin, wire.start = matrix.apply(wire.origin), matrix.apply(wire.start)
+        wire.axis = matrix.apply(wire.axis, False)
+        if inner(c[0], outer(c[1], c[2])) < 0:
+            wire.hand = -wire.hand
+        return True
+
+
+class HelixBody(Strict):
+    _fields = ('wire',)
+
+    @property
+    def edges(self):
+        return Items(items=[self.wire.edge()])
+
+
+class Bodies(list):
+    def item(self, index):
+        return self[index]
+
+    def add(self, temporary, base):
+        assert base.editing
+        made = body()
+        made.isSolid, made.wire = False, temporary.wire
+        self.append(made)
+        return made
+
+
+class BaseFeature(Feature):
+    _fields = ('editing',)
+
+    def startEdit(self):
+        self.editing = True
+        return True
+
+    def finishEdit(self):
+        self.editing = False
+        return True
+
+
+class BaseFeatures(Features):
+    def add(self):
+        WORLD.log('baseFeatures.add')
+        made = BaseFeature(healthState=0, bodies=[])
+        self.design.timeline.add(made)
+        return made
+
+
+def swept_coil(solid, profile, wire):
+    """The solid a profile in a plane through the axis makes when it follows the helix: its
+    volume, and whether a point is in it."""
+    out = normal_of(wire.radial())
+    loop = profile.profileLoops[0].profileCurves
+
+    def meridian(point):
+        away = minus(point, wire.origin)
+        rise = inner(away, wire.axis)
+        flat = minus(away, tuple(a * rise for a in wire.axis))
+        return inner(flat, out), rise
+
+    def placed(curve, p):
+        point = xyz(curve.sketchEntity.sketch.sketchToModelSpace(p))
+        assert abs(inner(minus(point, wire.origin), outer(wire.axis, out))) < 1e-7
+        return meridian(point)
+
+    first = loop[0].sketchEntity
+    if first.radius is not None:
+        centre = placed(loop[0], first.centerSketchPoint.geometry)
+        area, radius = math.pi * first.radius ** 2, centre[0]
+
+        def within(u, v):
+            return math.hypot(u - centre[0], v - centre[1]) < first.radius
+    else:
+        corners = [placed(c, c.sketchEntity.startSketchPoint.geometry) for c in loop]
+        sides = list(zip(corners, corners[1:] + corners[:1]))
+        twice = sum(a[0] * b[1] - b[0] * a[1] for a, b in sides)
+        area = abs(twice) / 2
+        radius = sum((a[0] + b[0]) * (a[0] * b[1] - b[0] * a[1]) for a, b in sides) / (3 * twice)
+
+        def within(u, v):
+            found = False
+            for (au, av), (bu, bv) in sides:
+                if (av > v) != (bv > v) and u < au + (v - av) * (bu - au) / (bv - av):
+                    found = not found
+            return found
+
+    def contains(point):
+        away = minus(xyz(point), wire.origin)
+        rise = inner(away, wire.axis)
+        flat = minus(away, tuple(a * rise for a in wire.axis))
+        u = math.sqrt(inner(flat, flat))
+        angle = math.atan2(inner(flat, outer(wire.axis, out)), inner(flat, out))
+        part = angle * wire.hand / (2 * math.pi) % 1.0
+        return any(within(u, rise - wire.pitch * (part + k))
+                   for k in range(-1, int(wire.turns) + 2) if 0 <= part + k <= wire.turns)
+
+    solid.own_volume = area * 2 * math.pi * radius * wire.turns
+    solid.coil = contains
 
 
 class ExtrudeFeatures(Features):
@@ -1342,6 +1565,7 @@ class ThreadFeatures(Features):
 
 
 FEATURES = {
+    'baseFeatures': ('base', BaseFeatures),
     'extrudeFeatures': ('extrude', ExtrudeFeatures),
     'revolveFeatures': ('revolve', RevolveFeatures),
     'combineFeatures': ('combine', CombineFeatures),
@@ -1420,7 +1644,7 @@ class Design(Strict):
 def make_design():
     design = Design(unitsManager=UnitsManager(), timeline=Timeline(entries=[]),
                     userParameters=UserParameters(added=[]))
-    root = Component(bRepBodies=[], allOccurrences=[],
+    root = Component(bRepBodies=Bodies(), allOccurrences=[],
                      modelParameters=Items(items=[]))
     root.xYConstructionPlane = plane((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))
     # Fusion's XZ sketches run x along +X and y along -Z, with the plane's normal +Y.
@@ -1532,7 +1756,9 @@ def install():
     fusion.SweepOrientationTypes = constants(ParallelOrientationType='parallel')
     fusion.SurfaceContinuityTypes = constants(CurvatureSurfaceContinuityType='curvature')
     fusion.ChamferCornerTypes = constants(MiterChamferCornerType='miter')
-    core.SurfaceTypes = constants(CylinderSurfaceType='cylinder')
+    core.SurfaceTypes = constants(CylinderSurfaceType='cylinder', PlaneSurfaceType='plane')
+    core.Matrix3D = Matrix3D
+    fusion.TemporaryBRepManager = TemporaryBRepManager
     core.Curve3DTypes = constants(Line3DCurveType='line')
     fusion.DistanceUnits = constants(MillimeterDistanceUnits='mm')
     fusion.CalculationAccuracy = constants(VeryHighCalculationAccuracy='very high')
@@ -1545,7 +1771,7 @@ def install():
         AlignedDimensionOrientation='aligned')
     fusion.ExtentDirections = constants(
         PositiveExtentDirection='positive', NegativeExtentDirection='negative')
-    fusion.ThinExtrudeWallLocation = constants(Center='center')
+    fusion.ThinExtrudeWallLocation = constants(Center='center', Side1='side1', Side2='side2')
     fusion.DistanceExtentDefinition = made('distance')
     fusion.ThroughAllExtentDefinition = made('through_all')
     fusion.ToEntityExtentDefinition = made('to')

@@ -760,6 +760,7 @@ class Ctx:
         self.expected = {}  # Fusion text -> (value as Fusion holds it, plain number)
         self.names_bound = False
         self.notes = []
+        self.helpers = set()  # bodies a step is built from, which are not the design's
         self.body_number = 0
         self.uncertain = set()  # body names that may belong to another piece
 
@@ -1184,7 +1185,8 @@ class Ctx:
         # A handler that named a body itself has already recorded it.
         known = {body.entityToken for body in self.bodies.values()}
         new = [body for body in self.root.bRepBodies
-               if body.entityToken not in before and body.entityToken not in known]
+               if body.entityToken not in before and body.entityToken not in known
+               and body.entityToken not in self.helpers]
         given = list(row.get('body_names') or row.get('requested_body_names') or [])
         given = [name for name in given if name not in self.bodies]
         added = []
@@ -1239,11 +1241,57 @@ def sketch_point(ctx, info, uv):
     return info.sketch.modelToSketchSpace(ctx.point(info.model(uv)))
 
 
+def handle_unit(points, periodic, i):
+    """SolidCraft's length of a tangent handle per unit of the curve's derivative."""
+    count = len(points) - 1 if periodic else len(points)
+    before = None
+    if i > 0:
+        before = math.dist(points[i - 1], points[i])
+    elif periodic and count > 0:
+        before = math.dist(points[count - 1], points[count])
+    after = math.dist(points[i], points[i + 1]) if i + 1 < len(points) else None
+    found = [chord for chord in (before, after) if chord is not None]
+    return max(sum(found) / len(found) / 3 if found else 1.0, 1e-9)
+
+
+def handle_poles(points, handles, periodic):
+    """The control points and knots of the cubic SolidCraft draws through `points` with tangent
+    handles (crates/sketch/src/curves.rs), as one curve."""
+    count = len(points) - 1 if periodic else len(points)
+    if len(points) < 2 or len(handles) != count:
+        raise Unsupported('the spline tangent handles do not match its points')
+    slopes = []
+    for i, handle in enumerate(handles):
+        one, two = (handle, points[i]) if periodic or i + 1 < len(points) else (points[i], handle)
+        size = handle_unit(points, periodic, i)
+        slopes.append([(one[k] - two[k]) / size for k in (0, 1)])
+    spans = count if periodic else len(points) - 1
+    poles = [list(points[0])]
+    for i in range(spans):
+        start, end = points[i], points[i + 1]
+        third = max(math.dist(start, end), 1e-9) / 3
+        first, last = slopes[i], slopes[0 if i + 1 == count else i + 1]
+        poles.append([start[k] + first[k] * third for k in (0, 1)])
+        poles.append([end[k] - last[k] * third for k in (0, 1)])
+        poles.append(list(end))
+    knots = [0.0] + [float(k) for k in range(spans + 1) for _ in range(3)] + [float(spans)]
+    return poles, knots
+
+
 def spline(ctx, info, curve, position):
     curves = info.sketch.sketchCurves
     indices = curve['pts']
-    if curve.get('handles'):
-        raise Unsupported('splines with tangent handles are not supported yet')
+    if curve.get('handles') and not curve.get('control'):
+        saved = info.row['sketch']['points']
+        poles, knots = handle_poles([saved[i]['pos'] for i in indices],
+                                    [saved[i]['pos'] for i in curve['handles']],
+                                    bool(curve.get('periodic')))
+        # unverified: NurbsCurve3D and sketchFixedSplines.addByNurbsCurve
+        geometry = ctx.adsk.core.NurbsCurve3D.createNonRational(
+            [sketch_point(ctx, info, pole) for pole in poles], 3, knots, False)
+        made = curves.sketchFixedSplines.addByNurbsCurve(geometry)
+        ctx.notes.append('a spline with tangent handles keeps its shape, not its handles')
+        return made, [(indices[0], made.startSketchPoint), (indices[-1], made.endSketchPoint)]
     if not curve.get('control'):
         made = curves.sketchFittedSplines.add(ctx.collection([position(i) for i in indices]))
         if curve.get('periodic'):
@@ -1646,10 +1694,10 @@ def inside(segments, x, y):
     return result
 
 
-def profile_segments(profile, outer_only=False):
+def profile_segments(profile, outer_only=False, inner_only=False):
     segments = []
     for loop in profile.profileLoops:
-        if outer_only and not loop.isOuter:
+        if (outer_only and not loop.isOuter) or (inner_only and loop.isOuter):
             continue
         for curve in loop.profileCurves:
             evaluator = curve.geometry.evaluator
@@ -1779,6 +1827,29 @@ def region_for_loop(ctx, info, candidates, wanted):
     return found
 
 
+def material_regions(candidates):
+    """SolidCraft's default pick: the regions inside an even number of the other regions'
+    holes (crates/doc/src/profile_refs.rs)."""
+    seen = {}
+    for _, loops in candidates:
+        for name in outer_ids(loops):
+            seen[name] = seen.get(name, 0) + 1
+    # SolidCraft also leaves out a gap that several shapes close off between them. Such a
+    # region shares curves with the shapes around it.
+    if len(candidates) > 2 and any(count > 1 for count in seen.values()):
+        raise Unsupported('which regions between crossing or touching shapes are solid '
+                          'cannot be told')
+    holes = [profile_segments(pair[0], inner_only=True) for pair in candidates]
+    found = []
+    for index, pair in enumerate(candidates):
+        x, y = interior(profile_segments(pair[0]))
+        around = sum(1 for other, segments in enumerate(holes)
+                     if other != index and segments and inside(segments, x, y))
+        if around % 2 == 0:
+            found.append(pair)
+    return found
+
+
 def select_profiles(ctx, info, selection):
     """The Fusion profiles a row's selection names."""
     candidates = own_profiles(info)
@@ -1806,8 +1877,8 @@ def select_profiles(ctx, info, selection):
             chosen.append(matches[0])
     elif kind == 'points':
         chosen = [profile_at(ctx, info, candidates, uv) for uv in selection['points']]
-    elif kind == 'drawn_material' and len(drawn) == 1:
-        chosen = drawn
+    elif kind == 'drawn_material':
+        chosen = drawn if len(drawn) == 1 else material_regions(drawn)
     elif kind == 'indices' and len(candidates) == 1 and selection.get('indices') == [0]:
         chosen = candidates
     else:
@@ -1837,7 +1908,50 @@ def negated(ctx, expr, unit_name):
 EXTENT_KEYS = {'distance', 'convention', 'direction', 'distance2', 'start_offset', 'through_all',
                'through_all_to_corner', 'through_all_by_direction', 'taper', 'taper2', 'to',
                'to_offset', 'from', 'through_all2', 'to2', 'to_offset2', 'to_snapped_face',
-               'one_sided_direction', 'corner'}
+               'one_sided_direction', 'corner', 'to_body_apart'}
+
+
+def closed_loop(info, curves):
+    """Whether the named sketch curves make exactly one closed loop."""
+    chosen = [c for c in info.row['sketch']['curves'] if c['id'] in curves]
+    if len(chosen) == 1 and (chosen[0]['type'] in ('circle', 'ellipse')
+                             or chosen[0].get('periodic')):
+        return True
+    ends, links = {}, []
+    for curve in chosen:
+        if curve['type'] == 'line' or curve['type'] == 'arc':
+            pair = (curve['a'], curve['b'])
+        elif curve['type'] == 'spline' and not curve.get('periodic'):
+            pair = (curve['pts'][0], curve['pts'][-1])
+        else:
+            return False
+        points = info.row['sketch']['points']
+        pair = tuple(tuple(round(v, 4) for v in points[i]['pos']) for i in pair)
+        links.append(pair)
+        for end in pair:
+            ends[end] = ends.get(end, 0) + 1
+    if not links or any(count != 2 for count in ends.values()):
+        return False
+    reached = set(links[0])
+    for _ in links:
+        for one, two in links:
+            if one in reached or two in reached:
+                reached.update((one, two))
+    return len(reached) == len(ends)
+
+
+def made_volume(ctx, feature):
+    accuracy = ctx.adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy
+    return sum(body.getPhysicalProperties(accuracy).volume for body in feature.bodies)
+
+
+def start_height(ctx, info, feature):
+    """How far the flat starting cap of an extrude is from the sketch plane, in mm."""
+    faces = feature.startFaces  # unverified: ExtrudeFeature.startFaces
+    if not faces.count:
+        return None
+    point = faces.item(0).pointOnFace  # unverified: BRepFace.pointOnFace
+    return dot(sub(scale(vector_list(point), 10), info.origin), info.normal)
 
 
 def step_extrude(ctx, row):
@@ -1848,10 +1962,15 @@ def step_extrude(ctx, row):
     only(extent, EXTENT_KEYS, 'extrude extent')
     info = sketch_of(ctx, row)
     thin = row.get('thin')
+    side_of_wall = 'center'
     if thin:
         only(thin, {'curves', 'thickness', 'side', 'whole_curves'}, 'thin wall')
-        if thin.get('side', 'center') != 'center':
-            raise Unsupported('a thin wall on one side of its curves is not supported yet')
+        side_of_wall = thin.get('side', 'center')
+        if side_of_wall not in ('center', 'inside', 'outside'):
+            raise Unsupported('a "%s" thin wall is not supported yet' % side_of_wall)
+        if side_of_wall != 'center' and not closed_loop(info, thin['curves']):
+            raise Unsupported('a thin wall on one side of curves that are not one closed loop '
+                              'is not supported yet')
         chosen = [entity for entity, name in info.entities if name in thin['curves']]
         if len(chosen) != len(thin['curves']) or not chosen:
             raise Unsupported('the thin wall curves were not found')
@@ -1859,11 +1978,13 @@ def step_extrude(ctx, row):
     else:
         profile = select_profiles(ctx, info, row.get('profiles') or {'type': 'all'})
     features = ctx.root.features.extrudeFeatures
-    spec = features.createInput(profile, ctx.operation(row))
 
     direction = extent.get('direction') or 'positive'
     if direction not in ('positive', 'negative', 'symmetric'):
         raise Unsupported('this extrude direction is not supported yet')
+    # SolidCraft reads a second distance as two sides, the first one along the normal.
+    if direction == 'symmetric' and 'distance2' in extent and 'to' not in extent:
+        direction = 'positive'
     distance = extent.get('distance', '0 mm')
     two = 'distance2' in extent or bool(extent.get('through_all2')) or 'to2' in extent
     if extent.get('taper') and extent.get('corner'):
@@ -1906,6 +2027,30 @@ def step_extrude(ctx, row):
         return fusion.DistanceExtentDefinition.create(value)
 
     way = -1 if direction == 'negative' else 1
+    # Where the start moves along the normal when both saved ends lie on one side of it.
+    moved_start, length, length2 = None, distance, extent.get('distance2')
+    entered = ('distance2' in extent and 'to' not in extent and 'to2' not in extent
+               and not extent.get('through_all') and not extent.get('through_all2'))
+    if entered:
+        # The ends along the direction: the first distance one way, the second the other.
+        one = ctx.number(distance, 'mm')
+        two_back = ctx.number(extent['distance2'], 'mm')
+        if min(one, two_back) <= 1e-9:
+            if extent.get('taper') or extent.get('taper2'):
+                raise Unsupported('a taper on two sides whose ends lie on one side of the start '
+                                  'is not supported yet')
+            ends = sorted([(one, ctx.value_source(distance, 'mm')),
+                           (-two_back, '-(%s)' % ctx.value_source(extent['distance2'], 'mm'))],
+                          key=lambda end: end[0])
+            (low, low_source), (high, high_source) = ends
+            if high - low <= 1e-9:
+                raise Unsupported('the extrude has no length')
+            if low < -1e-9 and high > 1e-9:
+                length, length2 = high_source, '-(%s)' % low_source
+            else:
+                two, entered = False, False
+                length = '(%s) - (%s)' % (high_source, low_source)
+                moved_start = low_source if way > 0 else '-(%s)' % low_source
 
     def first_side():
         """1 or -1: the side of the sketch the first end is on, along the row's normal."""
@@ -1920,69 +2065,126 @@ def step_extrude(ctx, row):
                 except Unsupported:
                     kept = 0.0
             return -way if kept < 0 else way
-        return -way if ctx.number(distance, 'mm') < 0 else way
+        return -way if ctx.number(length, 'mm') < 0 else way
 
     def fusion_side(sign):
         return -sign if info.flip else sign
 
-    if direction == 'symmetric' and 'to' not in extent:
-        if two:
-            raise Unsupported('a symmetric extrude with these ends is not supported yet')
-        if extent.get('through_all'):
-            ok = spec.setTwoSidesExtent(fusion.ThroughAllExtentDefinition.create(),
-                                        fusion.ThroughAllExtentDefinition.create(),
-                                        taper('taper'), taper('taper'))
+    def build_ends(spec):
+        if direction == 'symmetric' and 'to' not in extent:
+            if two:
+                raise Unsupported('a symmetric extrude with these ends is not supported yet')
+            if extent.get('through_all'):
+                ok = spec.setTwoSidesExtent(fusion.ThroughAllExtentDefinition.create(),
+                                            fusion.ThroughAllExtentDefinition.create(),
+                                            taper('taper'), taper('taper'))
+            else:
+                ok = spec.setSymmetricExtent(ctx.value(length, 'mm'),
+                                             extent.get('convention') == 'total_distance',
+                                             taper('taper'))
+        elif two:
+            first = first_side()
+            if 'to2' in extent:
+                second = toward('to2', 'to_offset2')
+            elif extent.get('through_all2') or 'to' in extent or extent.get('through_all'):
+                second = -first
+            else:
+                second = -way
+            if (not entered and 'distance2' in extent and 'to2' not in extent
+                    and not extent.get('through_all2')
+                    and ctx.number(extent['distance2'], 'mm') < 0):
+                raise Unsupported('two sides with a negative distance are not supported yet')
+            if first == second:
+                raise Unsupported('two sides that end on one side are not supported yet')
+            one = side(length, 'through_all', 'to', 'to_offset')
+            other = side(length2, 'through_all2', 'to2', 'to_offset2')
+            tapers = [taper('taper'), taper('taper2')]
+            if fusion_side(first) < 0:
+                one, other = other, one
+                tapers.reverse()
+            ok = spec.setTwoSidesExtent(one, other, *tapers)
         else:
-            ok = spec.setSymmetricExtent(ctx.value(distance, 'mm'),
-                                         extent.get('convention') == 'total_distance',
-                                         taper('taper'))
-    elif two:
-        entered = 'to' not in extent and not extent.get('through_all')
-        if entered and ctx.number(distance, 'mm') < 0:
-            raise Unsupported('two sides with a negative distance are not supported yet')
-        first = first_side()
-        if 'to2' in extent:
-            second = toward('to2', 'to_offset2')
-        elif extent.get('through_all2') or not entered:
-            second = -first
-        else:
-            second = -way
-        if 'distance2' in extent and 'to2' not in extent and not extent.get('through_all2') \
-                and ctx.number(extent['distance2'], 'mm') < 0:
-            raise Unsupported('two sides with a negative distance are not supported yet')
-        if first == second:
-            raise Unsupported('two sides that end on one side are not supported yet')
-        one = side(distance, 'through_all', 'to', 'to_offset')
-        other = side(extent.get('distance2'), 'through_all2', 'to2', 'to_offset2')
-        tapers = [taper('taper'), taper('taper2')]
-        if fusion_side(first) < 0:
-            one, other = other, one
-            tapers.reverse()
-        ok = spec.setTwoSidesExtent(one, other, *tapers)
-    else:
-        sides = fusion.ExtentDirections
-        sign = first_side()
-        ok = spec.setOneSideExtent(side(distance, 'through_all', 'to', 'to_offset'),
-                                   sides.NegativeExtentDirection if fusion_side(sign) < 0
-                                   else sides.PositiveExtentDirection, taper('taper'))
-    if not ok:
-        raise Unsupported('Fusion did not accept the extrude ends')
+            sides = fusion.ExtentDirections
+            sign = first_side()
+            ok = spec.setOneSideExtent(side(length, 'through_all', 'to', 'to_offset'),
+                                       sides.NegativeExtentDirection if fusion_side(sign) < 0
+                                       else sides.PositiveExtentDirection, taper('taper'))
+        if not ok:
+            raise Unsupported('Fusion did not accept the extrude ends')
 
-    start = extent.get('start_offset')
-    if 'from' in extent:
-        if start and ctx.number(start, 'mm') != 0:
-            raise Unsupported('an offset from a starting face is not supported yet')
-        spec.startExtent = fusion.FromEntityStartDefinition.create(
-            ctx.face_at(extent['from']), ctx.value('0 mm', 'mm'))
-    elif start and ctx.number(start, 'mm') != 0:
-        spec.startExtent = fusion.OffsetStartDefinition.create(
-            negated(ctx, start, 'mm') if info.flip else ctx.value(start, 'mm'))
-    if thin:
-        if not spec.setThinExtrude(fusion.ThinExtrudeWallLocation.Center,
-                                   ctx.value(thin['thickness'], 'mm')):
+    offset = extent.get('start_offset')
+    if moved_start:
+        offset = ('(%s) + (%s)' % (ctx.value_source(offset, 'mm'), moved_start) if offset
+                  else moved_start)
+    moved = bool(offset) and ctx.number(offset, 'mm') != 0
+    if 'from' in extent and (moved or moved_start):
+        face = ctx.face_at(extent['from'])
+        # unverified: SurfaceTypes.PlaneSurfaceType and Plane.normal
+        if face.geometry.surfaceType != ctx.adsk.core.SurfaceTypes.PlaneSurfaceType \
+                or abs(dot(vector_list(face.geometry.normal), info.normal)) < 0.999999:
+            raise Unsupported('an offset from a slanted or curved starting face is not '
+                              'supported yet')
+
+    def build(operation, wall, sign):
+        spec = features.createInput(profile, operation)
+        build_ends(spec)
+        if 'from' in extent:
+            amount = '0 mm'
+            if moved:
+                amount = offset if sign > 0 else '-(%s)' % ctx.value_source(offset, 'mm')
+            spec.startExtent = fusion.FromEntityStartDefinition.create(
+                ctx.face_at(extent['from']), ctx.value(amount, 'mm'))
+        elif moved:
+            spec.startExtent = fusion.OffsetStartDefinition.create(
+                negated(ctx, offset, 'mm') if info.flip else ctx.value(offset, 'mm'))
+        if thin and not spec.setThinExtrude(wall, ctx.value(thin['thickness'], 'mm')):
             raise Unsupported('Fusion did not accept the thin wall')
-    limit(ctx, row, spec)
-    return features.add(spec)
+        # A trial built as a new body takes no target bodies.
+        if operation == ctx.operation(row):
+            limit(ctx, row, spec)
+        return spec
+
+    wall, sign = None, -1 if info.flip else 1
+    if thin:
+        wall = fusion.ThinExtrudeWallLocation.Center
+    if side_of_wall != 'center':
+        # Which of Fusion's two sides is inside is unverified. Of a closed loop, the wall
+        # inside holds less than the wall outside, so both are built and measured.
+        made = []
+        for wall in (fusion.ThinExtrudeWallLocation.Side1,  # unverified
+                     fusion.ThinExtrudeWallLocation.Side2):  # unverified
+            probe = features.add(build(fusion.FeatureOperations.NewBodyFeatureOperation,
+                                       wall, sign))
+            made.append((made_volume(ctx, probe), wall))
+            if not probe.deleteMe():
+                raise Unsupported('a trial of the thin wall could not be removed')
+        low, high = sorted(made, key=lambda one: one[0])
+        if not high[0] - low[0] > 1e-9 * high[0]:
+            raise Unsupported('which side of the thin wall is inside cannot be told')
+        wall = low[1] if side_of_wall == 'inside' else high[1]
+    if not ('from' in extent and moved):
+        made = features.add(build(ctx.operation(row), wall, sign))
+    else:
+        # The sign of an offset from a face is unverified, so the start of the result decides.
+        wanted = height(extent['from']) + ctx.number(offset, 'mm')
+        for way_off in (sign, -sign):
+            made = features.add(build(ctx.operation(row), wall, way_off))
+            found = start_height(ctx, info, made)
+            if found is not None and abs(found - wanted) < 1e-3:
+                break
+            if not made.deleteMe():
+                raise Unsupported('a trial of the starting face could not be removed')
+        else:
+            raise Unsupported('the extrude does not start at the saved offset from its face')
+    if row.get('operation') == 'join' and 'to' in extent and not extent.get('to_body_apart') \
+            and (row.get('targets') or row.get('participants')):
+        # Unset, SolidCraft also joins the body the extrude runs to.
+        body = ctx.face_at(extent['to']).body  # unverified: BRepFace.body
+        limited = ctx.participants(row)
+        if limited and body.entityToken not in [one.entityToken for one in limited]:
+            raise Unsupported('a join that also takes the body it runs to, beside named '
+                              'targets, is not supported yet')
+    return made
 
 
 def axis_direction(entity):

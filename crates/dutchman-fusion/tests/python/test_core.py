@@ -238,13 +238,13 @@ class Extrudes(Run):
         stop = self.stopped(self.rows({'to': [0, 0, 9], 'direction': 'positive'}))
         self.assertIn('0 faces', stop['why'])
 
-    def test_thin_wall_about_its_center_only(self):
+    def test_thin_wall_about_its_center(self):
         thin = {'curves': ['c1'], 'thickness': '1 mm'}
         self.built(self.rows(thin=thin))
         self.assertEqual(self.world.named('setThinExtrude'), [('center', '1 mm')])
         self.world, self.core = load()
-        stop = self.stopped(self.rows(thin=dict(thin, side='inside')))
-        self.assertIn('one side', stop['why'])
+        stop = self.stopped(self.rows(thin=dict(thin, side='two_sides')))
+        self.assertIn('two_sides', stop['why'])
 
     def test_unknown_settings_are_refused_by_name(self):
         for rows in (self.rows(twist='1 deg'),

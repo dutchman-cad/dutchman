@@ -193,7 +193,8 @@ def _more_profiles(ctx, sketch_id, selection):
 
 
 def _more_path(ctx, curves):
-    # Features.createPath without chaining takes exactly the listed curves.
+    # Features.createPath without chaining takes exactly the listed curves (unverified for
+    # several of them).
     return ctx.root.features.createPath(ctx.collection(curves), False)
 
 
@@ -272,22 +273,24 @@ def step_fillet(ctx, row):
     elif kind == 'variable':
         _more_walk('variable fillet', style, ('type', 'radius2', 'start'),
                    {'mid': ([],), 'smooth': (False,)})
-        if len(edges) != 1:
-            raise Unsupported('a variable fillet of several picked edges is not supported yet')
-        edge = edges[0]
-        # tangentiallyConnectedEdges is unverified.
-        if chain and len(list(edge.tangentiallyConnectedEdges)) > 1:
-            raise Unsupported('a variable fillet along a tangent chain is not supported yet')
-        ends = [_more_mm(edge.startVertex.geometry), _more_mm(edge.endVertex.geometry)]
-        at_start = [_more_close(end, style['start']) for end in ends]
-        if at_start.count(True) != 1:
-            raise Unsupported('the start of the variable radius is not one end of the edge')
-        first, last = row['radius'], style['radius2']
-        if at_start[1]:
-            first, last = last, first
-        _more_ok(sets.addVariableRadiusEdgeSet(
-            ctx.collection(edges), ctx.value(first, 'mm'), ctx.value(last, 'mm'),
-            chain))
+        for edge in edges:
+            # tangentiallyConnectedEdges is unverified.
+            if chain and len(list(edge.tangentiallyConnectedEdges)) > 1:
+                raise Unsupported('a variable fillet along a tangent chain is not supported yet')
+            # "radius" is at the end of each edge nearest "start".
+            start = _more_numbers(ctx, style['start'], 'mm')
+            away = [math.sqrt(sum((end[i] - start[i]) ** 2 for i in range(3)))
+                    for end in (_more_mm(edge.startVertex.geometry),
+                                _more_mm(edge.endVertex.geometry))]
+            if abs(away[0] - away[1]) < 1e-3:
+                raise Unsupported('which end of an edge the variable radius starts at cannot '
+                                  'be told')
+            first, last = row['radius'], style['radius2']
+            if away[1] < away[0]:
+                first, last = last, first
+            _more_ok(sets.addVariableRadiusEdgeSet(
+                ctx.collection([edge]), ctx.value(first, 'mm'), ctx.value(last, 'mm'),
+                chain))
     else:
         raise Unsupported('a "%s" fillet is not supported yet' % kind)
     return _more_add(ctx, features, inp)
@@ -948,9 +951,13 @@ def _more_rectangular(ctx, row, layout):
                        if total > 1 else spacing)
         alignment = layout.get('alignment' if number == '1' else 'alignment2', 'right')
         reversed_ = layout.get('reversed' if number == '1' else 'reversed2', False)
-        if alignment == 'center' and total % 2 == 0:
-            raise Unsupported('a centered pattern with an even quantity is not supported yet')
-        directions.append((_more_unit(direction), total, count, spacing, alignment, reversed_))
+        # SolidCraft puts one more copy of an even centered quantity ahead than behind.
+        # Fusion's symmetric pattern is even-handed, so it gets one more and drops the last.
+        extra = 1 if alignment == 'center' and total % 2 == 0 else 0
+        if extra:
+            count = '(%s) + 1' % _more_source(ctx, count)
+        directions.append((_more_unit(direction), total + extra, count, spacing, alignment,
+                           reversed_, total))
     first = directions[0]
     second = directions[1] if len(directions) == 2 else None
     rows = second[1] if second else 1
@@ -964,7 +971,10 @@ def _more_rectangular(ctx, row, layout):
                         * _more_multiplier(second[4], j, second[5]))
                 move = _more_add3(move, second[0], step)
             expected[(i, j)] = [_more_add3(p, move) for p in _MORE_PROBES]
-    skipped = _more_skips(layout.get('skip') or [], first[1], rows)
+    wanted_rows = second[6] if second else 1
+    skipped = _more_skips(layout.get('skip') or [], first[6], wanted_rows)
+    dropped = [(i, j) for i in range(first[1]) for j in range(rows)
+               if i >= first[6] or j >= wanted_rows]
     features = ctx.root.features.rectangularPatternFeatures
     spacing_type = ctx.adsk.fusion.PatternDistanceType.SpacingPatternDistanceType
 
@@ -1002,9 +1012,9 @@ def _more_rectangular(ctx, row, layout):
         feature = _more_add(ctx, features, inp)
         matched = _more_match(ctx, feature, expected)
         if matched is not None:
-            _more_suppress(matched, skipped)
+            _more_suppress(matched, skipped + dropped)
             images = [None if (i, j) in skipped else _more_rigid(expected[(i, j)])
-                      for i in range(first[1]) for j in range(rows) if (i, j) != (0, 0)]
+                      for i in range(first[6]) for j in range(wanted_rows) if (i, j) != (0, 0)]
             return _more_healthy(ctx, feature), images
         feature.deleteMe()
     raise Unsupported('the pattern copies do not land at the saved places')
@@ -1022,31 +1032,40 @@ def _more_circular(ctx, row, layout):
     reversed_ = layout.get('reversed', False)
     full = abs(abs(total) - 360) < 1e-9
     step = total / count if full else (total / (count - 1) if count > 1 else 0.0)
+    # Around a full circle every alignment fills the same places.
+    centered = alignment == 'center' and not full
+    extra = 1 if centered and count % 2 == 0 else 0
+    if extra and abs(step) * count >= 360 - 1e-9:
+        raise Unsupported('a centered pattern with an even quantity over this angle is not '
+                          'supported yet')
     expected = {}
-    for i in range(count):
+    for i in range(count + extra):
         angle = math.radians(step * _more_multiplier(alignment, i, reversed_))
         expected[(i, 0)] = [_more_turn(p, origin, axis, angle) for p in _MORE_PROBES]
     skipped = _more_skips(layout.get('skip') or [], count, 1)
-    # Around a full circle every alignment fills the same places.
-    centered = alignment == 'center' and not full
-    if centered and count % 2 == 0:
-        raise Unsupported('a centered pattern with an even quantity is not supported yet')
+    dropped = [(count, 0)] if extra else []
+    quantity, sweep = layout['count'], layout['angle']
+    if extra:
+        quantity = '(%s) + 1' % _more_source(ctx, quantity)
+        sweep = '(%s) * (%s) / ((%s) - 1)' % (_more_source(ctx, sweep),
+                                              _more_source(ctx, layout['count']),
+                                              _more_source(ctx, layout['count']))
     features = ctx.root.features.circularPatternFeatures
     for halve in ((False, True) if centered else (False,)):
         entity, sign = _more_axis(ctx, origin, axis)
         if not centered and (not full and alignment == 'left') != bool(reversed_):
             sign = -sign
-        angle = layout['angle'] if sign > 0 else _more_negated(ctx, layout['angle'])
+        angle = sweep if sign > 0 else _more_negated(ctx, sweep)
         if halve:
             angle = '(%s) / 2' % _more_source(ctx, angle)
         inp = features.createInput(ctx.collection(_more_entities(ctx, row)), entity)
-        inp.quantity = ctx.value(layout['count'], '')
+        inp.quantity = ctx.value(quantity, '')
         inp.totalAngle = ctx.value(angle, 'deg')
         inp.isSymmetric = centered
         feature = _more_add(ctx, features, inp)
         matched = _more_match(ctx, feature, expected)
         if matched is not None:
-            _more_suppress(matched, skipped)
+            _more_suppress(matched, skipped + dropped)
             images = [None if (i, 0) in skipped else _more_rigid(expected[(i, 0)])
                       for i in range(1, count)]
             return _more_healthy(ctx, feature), images
@@ -1054,82 +1073,214 @@ def _more_circular(ctx, row, layout):
     raise Unsupported('the pattern copies do not land at the saved places')
 
 
+def _more_segment_ends(segment):
+    return segment[1], segment[2]
+
+
+def _more_reversed(segment):
+    if segment[0] == 'line':
+        return ('line', segment[2], segment[1])
+    return ('arc', segment[2], segment[1], segment[3], segment[4], not segment[5])
+
+
+def _more_chain(segments):
+    """The segments in the direction of travel. As SolidCraft does, the first runs toward the
+    second, and each next one starts where the one before ended."""
+    segments = list(segments)
+
+    def meets(point, segment):
+        return any(_more_close(point, end, 1e-4) for end in _more_segment_ends(segment))
+
+    if len(segments) > 1:
+        first, last = _more_segment_ends(segments[0])
+        if meets(first, segments[1]) and not meets(last, segments[1]):
+            segments[0] = _more_reversed(segments[0])
+    for i in range(1, len(segments)):
+        end = segments[i - 1][2]
+        if not meets(end, segments[i]):
+            raise Unsupported('the path curves are not listed end to end')
+        if _more_close(segments[i][2], end, 1e-4):
+            segments[i] = _more_reversed(segments[i])
+    if len(segments) > 1 and _more_close(segments[0][1], segments[-1][2], 1e-4):
+        raise Unsupported('a path pattern around a closed chain is not supported yet')
+    return segments
+
+
+def _more_arc(segment):
+    """The radius, the unit start direction, the turn axis, and the angle of an arc segment."""
+    _, a, b, center, normal, backward = segment
+    radial = _more_add3(a, center, -1.0)
+    end = _more_add3(b, center, -1.0)
+    axis = tuple(-c for c in normal) if backward else tuple(normal)
+    angle = math.atan2(_more_dot(_more_cross(radial, end), axis),
+                       _more_dot(radial, end)) % (2 * math.pi)
+    return math.sqrt(_more_dot(radial, radial)), radial, axis, angle
+
+
+def _more_length(segment):
+    if segment[0] == 'line':
+        delta = _more_add3(segment[2], segment[1], -1.0)
+        return math.sqrt(_more_dot(delta, delta))
+    radius, _, _, angle = _more_arc(segment)
+    return radius * angle
+
+
+def _more_station(segments, distance):
+    """The point and the unit tangent `distance` mm along the chain. Past either end it runs
+    on straight."""
+    total = sum(_more_length(s) for s in segments)
+    past = distance - min(max(distance, 0.0), total)
+    left = distance - past
+    for index, segment in enumerate(segments):
+        length = _more_length(segment)
+        if left <= length + 1e-9 or index + 1 == len(segments):
+            break
+        left -= length
+    if segment[0] == 'line':
+        tangent = _more_unit(_more_add3(segment[2], segment[1], -1.0))
+        point = _more_add3(segment[1], tangent, left)
+    else:
+        radius, radial, axis, _ = _more_arc(segment)
+        point = _more_turn(segment[1], segment[3], axis, left / radius)
+        tangent = _more_unit(_more_cross(axis, _more_add3(point, segment[3], -1.0)))
+    return _more_add3(point, tangent, past), tangent
+
+
+def _more_nearest(segments, point):
+    """How far along the chain the place nearest `point` is."""
+    best, before = None, 0.0
+    for segment in segments:
+        length = _more_length(segment)
+        if segment[0] == 'line':
+            tangent = _more_unit(_more_add3(segment[2], segment[1], -1.0))
+            found = [min(max(_more_dot(_more_add3(point, segment[1], -1.0), tangent), 0.0),
+                         length)]
+        else:
+            radius, radial, axis, angle = _more_arc(segment)
+            out = _more_add3(point, segment[3], -1.0)
+            turned = math.atan2(_more_dot(_more_cross(radial, out), axis),
+                                _more_dot(radial, out)) % (2 * math.pi)
+            found = [turned * radius] if turned <= angle else [0.0, length]
+        for along in found:
+            gap = _more_add3(_more_station([segment], along)[0], point, -1.0)
+            gap = _more_dot(gap, gap)
+            if best is None or gap < best[0] - 1e-9:
+                best = (gap, before + along)
+        before += length
+    return best[1]
+
+
 def _more_path_curve(ctx, layout):
-    """The path as (entity, shape): one straight line, or one arc of a sketch."""
+    """The path as (entities, segments, normal): lines, or a sketch's lines and arcs."""
     if layout.get('path_body') is not None:
-        points = layout['path_edges']
-        if len(points) != 1:
-            raise Unsupported('a path pattern along several edges is not supported yet')
-        edge = ctx.edge_at(points[0])
-        if edge.geometry.curveType != ctx.adsk.core.Curve3DTypes.Line3DCurveType:  # unverified
-            raise Unsupported('a path pattern along a curved edge is not supported yet')
-        ends = [_more_mm(edge.startVertex.geometry), _more_mm(edge.endVertex.geometry)]
-        # The path starts at the end nearest the picked point.
-        near = [math.sqrt(sum((e[i] - points[0][i]) ** 2 for i in range(3))) for e in ends]
+        points = [_more_numbers(ctx, point, 'mm') for point in layout['path_edges']]
+        if not points:
+            raise Unsupported('a path has no curves')
+        edges, segments = [], []
+        for point in points:
+            edge = ctx.edge_at(point)
+            if edge.geometry.curveType != ctx.adsk.core.Curve3DTypes.Line3DCurveType:  # unverified
+                raise Unsupported('a path pattern along a curved edge is not supported yet')
+            edges.append(edge)
+            segments.append(('line', _more_mm(edge.startVertex.geometry),
+                             _more_mm(edge.endVertex.geometry)))
+        # The path starts at the end nearest the first picked point.
+        if len(segments) == 1:
+            near = [math.sqrt(sum((e[i] - points[0][i]) ** 2 for i in range(3)))
+                    for e in _more_segment_ends(segments[0])]
+            if abs(near[0] - near[1]) < 1e-3:
+                raise Unsupported('which end of its edge the path starts at cannot be told')
+            if near[1] < near[0]:
+                segments = [_more_reversed(segments[0])]
+            return edges, segments, None
+        segments = _more_chain(segments)
+        near = [math.sqrt(sum((e[i] - points[0][i]) ** 2 for i in range(3)))
+                for e in (segments[0][1], segments[-1][2])]
         if abs(near[0] - near[1]) < 1e-3:
-            raise Unsupported('which end of its edge the path starts at cannot be told')
+            raise Unsupported('which end of its edges the path starts at cannot be told')
         if near[1] < near[0]:
-            ends.reverse()
-        return edge, ('line', ends[0], ends[1])
-    entries = layout['path']
-    if len(entries) != 1:
-        raise Unsupported('a path pattern along several curves is not supported yet')
-    sketch_id, curve_id = layout.get('path_sketch'), entries[0]
-    if not isinstance(curve_id, str):
-        _more_walk('path entry', entries[0], ('sketch', 'curve'))
-        sketch_id, curve_id = entries[0]['sketch'], entries[0]['curve']
-    entity = _more_sketch_curve(ctx, sketch_id, curve_id)
-    info, data = _more_sketch(ctx, sketch_id)
-    curve = [c for c in data['curves'] if c['id'] == curve_id][0]
+            segments = [_more_reversed(s) for s in reversed(segments)]
+        directions = [_more_unit(_more_add3(s[2], s[1], -1.0)) for s in segments]
+        normals = [_more_cross(directions[0], d) for d in directions[1:]]
+        normals = [_more_unit(n) for n in normals if _more_dot(n, n) > 1e-12]
+        if any(abs(_more_dot(normals[0], d)) > 1e-6 for d in directions if normals):
+            normals = []
+        return edges, segments, normals[0] if normals else None
+    entities, segments, planes = [], [], []
+    for entry in layout['path']:
+        sketch_id, curve_id = layout.get('path_sketch'), entry
+        if not isinstance(curve_id, str):
+            _more_walk('path entry', entry, ('sketch', 'curve'))
+            sketch_id, curve_id = entry['sketch'], entry['curve']
+        entities.append(_more_sketch_curve(ctx, sketch_id, curve_id))
+        info, data = _more_sketch(ctx, sketch_id)
+        curve = [c for c in data['curves'] if c['id'] == curve_id][0]
 
-    def at(key):
-        return tuple(info.model(data['points'][curve[key]]['pos']))
+        def at(key):
+            return tuple(info.model(data['points'][curve[key]]['pos']))
 
-    if curve['type'] == 'line':
-        return entity, ('line', at('a'), at('b'))
-    if curve['type'] == 'arc':
-        return entity, ('arc', at('a'), at('b'), at('c'), tuple(info.normal))
-    raise Unsupported('a path pattern along this kind of curve is not supported yet')
+        if curve['type'] == 'line':
+            segments.append(('line', at('a'), at('b')))
+        elif curve['type'] == 'arc':
+            segments.append(('arc', at('a'), at('b'), at('c'), tuple(info.normal), False))
+        else:
+            raise Unsupported('a path pattern along this kind of curve is not supported yet')
+        planes.append(tuple(info.normal))
+    if not segments:
+        raise Unsupported('a path has no curves')
+    return entities, _more_chain(segments), planes[0]
+
+
+def _more_seed_center(ctx, row):
+    """The middle of the box round what is repeated, which places it along the path."""
+    if row.get('bodies'):
+        boxes = [ctx.body(name).preciseBoundingBox for name in row['bodies']]
+        ends = [(_more_mm(b.minPoint), _more_mm(b.maxPoint)) for b in boxes]
+        return tuple(sum(low[i] + high[i] for low, high in ends) / (2 * len(ends))
+                     for i in range(3))
+    # Feature.faces and their boxes are unverified here.
+    boxes = [face.boundingBox for reference in row.get('features') or []
+             for face in getattr(_more_seed(ctx, reference), 'faces', None) or []]
+    if not boxes:
+        raise Unsupported('where the repeated features are cannot be told')
+    low = [min(_more_mm(b.minPoint)[i] for b in boxes) for i in range(3)]
+    high = [max(_more_mm(b.maxPoint)[i] for b in boxes) for i in range(3)]
+    return tuple((low[i] + high[i]) / 2 for i in range(3))
 
 
 def _more_path_motions(ctx, row, layout, shape, count, step):
     """Where SolidCraft puts each copy along the path."""
-    flip = layout.get('flip', False)
-    if shape[0] == 'line':
+    segments, normal = shape
+    if layout.get('flip', False):
+        segments = [_more_reversed(s) for s in reversed(segments)]
+    if len(segments) == 1 and segments[0][0] == 'line':
         # A straight path looks the same from every start, so "from_seed" moves nothing, and it
         # turns no copy, so neither do "orient" and "follow_frame".
-        direction = _more_unit(_more_add3(shape[2], shape[1], -1.0))
-        if flip:
-            direction = tuple(-c for c in direction)
+        direction = _more_unit(_more_add3(segments[0][2], segments[0][1], -1.0))
         return [lambda p, i=i: _more_add3(p, direction, step * i) for i in range(1, count)]
-    _, first, last, center, normal = shape
-    start = last if flip else first
-    # Along a curve the copies depend on where the original sits, and only the start is certain.
-    if row.get('features'):
-        raise Unsupported('repeating features along a curved path is not supported yet')
-    if layout.get('from_seed'):
-        boxes = [ctx.body(name).preciseBoundingBox for name in row['bodies']]
-        seed = tuple(sum(_more_mm(b.minPoint)[i] + _more_mm(b.maxPoint)[i] for b in boxes)
-                     / (2 * len(boxes)) for i in range(3))
-        if not _more_close(seed, start):
-            raise Unsupported('a curved path whose original is not at its start is not '
-                              'supported yet')
-    radial = _more_add3(first, center, -1.0)
-    radius = math.sqrt(_more_dot(radial, radial))
-    end = _more_add3(last, center, -1.0)
-    sweep = math.atan2(_more_dot(_more_cross(radial, end), normal),
-                       _more_dot(radial, end)) % (2 * math.pi)
-    if step < 0 or step * (count - 1) > radius * sweep + 1e-3:
-        raise Unsupported('the copies run past the end of the path')
-    sign = -1.0 if flip else 1.0
-    # On one arc, "follow_frame" and the older turn about the sketch normal are the same motion.
+    # Copies of features, and of bodies with "from_seed", are measured from where they sit.
+    measured = bool(layout.get('from_seed')) or not row.get('bodies')
+    start = _more_nearest(segments, _more_seed_center(ctx, row)) if measured else 0.0
+    if not measured:
+        total = sum(_more_length(s) for s in segments)
+        last = step * (count - 1)
+        if last > total + 1e-3 or last < -1e-3:
+            raise Unsupported('the copies run past the end of the path')
+    orient = layout.get('orient', False)
+    if orient and normal is None:
+        raise Unsupported('copies turning along a path outside one plane are not supported yet')
+    p0, t0 = _more_station(segments, start)
     motions = []
     for i in range(1, count):
-        angle = sign * step * i / radius
-        if layout.get('orient'):
-            motions.append(lambda p, a=angle: _more_turn(p, center, normal, a))
+        point, tangent = _more_station(segments, start + step * i)
+        move = _more_add3(point, p0, -1.0)
+        if orient:
+            # In one plane, "follow_frame" and the older turn about the normal are one motion.
+            angle = math.atan2(_more_dot(_more_cross(t0, tangent), normal),
+                               _more_dot(t0, tangent))
+            motions.append(lambda p, a=angle, m=move: _more_add3(
+                _more_turn(p, p0, normal, a), m))
         else:
-            move = _more_add3(_more_turn(start, center, normal, angle), start, -1.0)
             motions.append(lambda p, m=move: _more_add3(p, m))
     return motions
 
@@ -1144,7 +1295,8 @@ def _more_along_path(ctx, row, layout):
     spacing = ctx.number(layout['spacing'], 'mm')
     extent = bool(layout.get('extent'))
     step = (spacing / (count - 1) if count > 1 else 0.0) if extent else spacing
-    entity, shape = _more_path_curve(ctx, layout)
+    entities, segments, normal = _more_path_curve(ctx, layout)
+    shape = (segments, normal)
     motions = _more_path_motions(ctx, row, layout, shape, count, step)
     expected = {0: list(_MORE_PROBES)}
     for i, motion in enumerate(motions, 1):
@@ -1157,7 +1309,7 @@ def _more_along_path(ctx, row, layout):
     # are tried and the places of the copies decide.
     for flipped in (False, True):
         inp = features.createInput(
-            ctx.collection(_more_entities(ctx, row)), _more_path(ctx, [entity]),
+            ctx.collection(_more_entities(ctx, row)), _more_path(ctx, entities),
             ctx.value(layout['count'], ''), ctx.value(layout['spacing'], 'mm'), distance_type)
         inp.isFlipDirection = flipped
         inp.isOrientationAlongPath = bool(layout.get('orient', False))
@@ -1495,14 +1647,15 @@ def _more_internal(ctx, face, point):
 @_more_checked('thread', ('face', 'designation', 'length', 'offset', 'class', 'hand', 'form',
                           'body', 'additional_faces', 'continuous_flanks', 'old_auto_size',
                           'face_as_drawn', 'series_from_designation', 'single_face_selection',
-                          'cone_tip', 'start_on_face'),
-               {'modeled': (False,), 'from': (None,), 'up_to': (None,), 'starts': (1,),
+                          'cone_tip', 'start_on_face', 'modeled'),
+               {'from': (None,), 'up_to': (None,), 'starts': (1,),
                 'ease_out': (None,),
                 'to_bottom': (False,), 'tip': ('none',), 'chamfer_angle': (None,),
                 'chamfer_depth': (None,), 'clearance': (None,), 'target_bodies': ([],)})
 def step_thread(ctx, row):
-    # This thread is cosmetic. "cone_tip", "start_on_face", "continuous_flanks", "old_auto_size",
-    # and "face_as_drawn" shape only a modeled groove. "series_from_designation" and
+    # "cone_tip", "start_on_face", "continuous_flanks", "old_auto_size", and "face_as_drawn"
+    # shape only a modeled groove. Fusion cuts its own, so the check of the result decides
+    # whether it is the same one. "series_from_designation" and
     # "single_face_selection" say how SolidCraft reads the row again when it is edited, and "body"
     # only narrows the face picks.
     designation = row.get('designation')
@@ -1536,7 +1689,7 @@ def step_thread(ctx, row):
     if not info:
         raise Unsupported('Fusion has no thread %s of class %s' % (designation, thread_class))
     inp = features.createInput(ctx.collection(faces), info)
-    inp.isModeled = False
+    inp.isModeled = bool(row.get('modeled'))
     if hasattr(info, 'isRightHanded'):
         info.isRightHanded = right
     else:
@@ -1549,8 +1702,173 @@ def step_thread(ctx, row):
     return _more_add(ctx, features, inp)
 
 
+# A coil. Fusion's CoilFeatures can list and read coils but has no call that makes one, so the
+# section is swept along a helix wire, as SolidCraft's screw motion makes it.
+
+def _more_coil_section(section, radius, size):
+    """The section's corners (across the diameter, along the axis) and depth, none for a circle
+    (crates/doc/src/eval.rs)."""
+    half = size / 2
+    if section == 'circular':
+        return None, size
+    if section == 'square':
+        return [(radius - half, -half), (radius + half, -half), (radius + half, half),
+                (radius - half, half)], size
+    if section == 'triangle':
+        depth = size * math.sqrt(3) / 2
+        return [(radius - depth / 2, 0.0), (radius + depth / 2, -half),
+                (radius + depth / 2, half)], depth
+    raise Unsupported('a "%s" coil section is not supported yet' % section)
+
+
+def _more_coil_plan(section, size, radius, turns):
+    """The volume (mm3) of the coil, and section places just inside and just outside it."""
+    corners, _ = _more_coil_section(section, radius, size)
+    if corners is None:
+        area, middle = math.pi * size * size / 4, (radius, 0.0)
+        rim = [(radius + size / 2 * x, size / 2 * y)
+               for x, y in ((1, 0), (0, 1), (-1, 0), (0, -1))]
+    else:
+        rim = corners
+        middle = tuple(sum(c[i] for c in corners) / len(corners) for i in range(2))
+        pairs = list(zip(corners, corners[1:] + corners[:1]))
+        area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in pairs)) / 2
+    # A screw motion of a section in the axis plane sweeps its area round its middle's circle.
+    volume = area * 2 * math.pi * middle[0] * turns
+    places = [tuple(middle[i] + (corner[i] - middle[i]) * size_ for i in range(2))
+              for corner in rim for size_ in (0.96, 1.04)]
+    return volume, places
+
+
+def _more_coil_wire(ctx, base, axis, start, pitch, turns, left):
+    """A hidden body holding the helix from `start` about `axis`."""
+    core, fusion = ctx.adsk.core, ctx.adsk.fusion
+    manager = fusion.TemporaryBRepManager.get()
+    heading = core.Vector3D.create(*axis)
+    wire = manager.createHelixWire(ctx.point(list(base)), heading, ctx.point(list(start)),
+                                   pitch / 10, turns, 0)
+    if not wire:
+        raise Unsupported('Fusion did not make the helix')
+
+    def turning():
+        """1 when the helix turns counterclockwise seen from the tip of its axis."""
+        evaluator = wire.edges.item(0).evaluator
+        ok, low, high = evaluator.getParameterExtents()
+        ok, quarter = evaluator.getPointAtParameter(low + (high - low) / (4 * turns))
+        first = _more_add3(start, base, -1.0)
+        second = _more_add3(_more_mm(quarter), base, -1.0)
+        return 1 if _more_dot(_more_cross(first, second), axis) > 0 else -1
+
+    wanted = -1 if left else 1
+    if turning() != wanted:
+        # createHelixWire makes right-handed helices. A mirror in the plane of the axis and the
+        # start keeps both and turns the helix the other way.
+        normal = _more_unit(_more_cross(axis, _more_add3(start, base, -1.0)))
+        mirror = core.Matrix3D.create()
+        about = [c / 10 for c in base]
+        for i in range(3):
+            for j in range(3):
+                mirror.setCell(i, j, (1 if i == j else 0) - 2 * normal[i] * normal[j])
+            mirror.setCell(i, 3, 2 * normal[i] * _more_dot(normal, about))
+        if not manager.transform(wire, mirror) or turning() != wanted:
+            raise Unsupported('the helix could not be made to turn the saved way')
+    holder = ctx.root.features.baseFeatures.add()
+    holder.startEdit()
+    body = ctx.root.bRepBodies.add(wire, holder)
+    holder.finishEdit()
+    body.isLightBulbOn = False
+    ctx.helpers.add(body.entityToken)
+    return body
+
+
+@_more_checked('coil', ('base', 'axis', 'axis_ref', 'diameter', 'pitch', 'turns', 'section',
+                        'section_size', 'position', 'start_angle', 'clockwise', 'reversed',
+                        'operation', 'targets'),
+               {'sketch': (None,), 'profiles': ({'type': 'all'},), 'end_cut': ('axial',),
+                'target_features': ([],)})
+def step_coil(ctx, row):
+    if row.get('diameter') is None or row.get('section_size') is None:
+        raise Unsupported('a coil without its own diameter and section size is not supported yet')
+    if row.get('axis_ref') is not None:
+        base, axis = ctx.axis_line(row['axis_ref'])
+    else:
+        base = _more_numbers(ctx, row['base'], 'mm')
+        axis = _more_numbers(ctx, row.get('axis') or [0, 0, 1], '')
+    k = _more_unit(axis)
+    if row.get('reversed'):
+        k = tuple(-c for c in k)
+    diameter, size = ctx.number(row['diameter'], 'mm'), ctx.number(row['section_size'], 'mm')
+    pitch, turns = ctx.number(row['pitch'], 'mm'), ctx.number(row['turns'], '')
+    if not (diameter > 0 and size > 0 and turns > 0 and abs(pitch) > 0):
+        raise Unsupported('the coil diameter, section size, pitch, and turns are not all positive')
+    section = row.get('section') or 'circular'
+    depth = _more_coil_section(section, 0.0, size)[1]
+    radius = diameter / 2 + (row.get('position') or 0) * depth / 2
+    if radius <= depth / 2:
+        raise Unsupported('the section reaches the coil\'s axis')
+    x0 = (1.0, 0.0, 0.0)
+    if math.sqrt(_more_dot(_more_cross(k, x0), _more_cross(k, x0))) <= 1e-6:
+        raise Unsupported('a coil about the X axis is not supported yet')
+    x0 = _more_unit(_more_add3(x0, k, -_more_dot(k, x0)))
+    angle = math.radians(ctx.number(row['start_angle'], 'deg')) if row.get('start_angle') else 0.0
+    x = _more_add3(tuple(c * math.cos(angle) for c in x0), _more_cross(k, x0), math.sin(angle))
+    left = bool(row.get('clockwise'))
+    turn_axis = tuple(-c for c in k) if left else k
+    volume, places = _more_coil_plan(section, size, radius, turns)
+
+    info = helper_sketch(ctx, row, custom(list(base), list(x), list(k)))
+    curves = info.sketch.sketchCurves
+    corners = _more_coil_section(section, radius, size)[0]
+    if corners is None:
+        curves.sketchCircles.addByCenterRadius(sketch_point(ctx, info, [radius, 0.0]), size / 20)
+    else:
+        # Each line starts at the end of the one before, so the outline closes.
+        made = [sketch_point(ctx, info, list(corner)) for corner in corners]
+        lines = [curves.sketchLines.addByTwoPoints(made[0], made[1])]
+        for point in made[2:]:
+            lines.append(curves.sketchLines.addByTwoPoints(lines[-1].endSketchPoint, point))
+        curves.sketchLines.addByTwoPoints(lines[-1].endSketchPoint, lines[0].startSketchPoint)
+    profile = only_profile(info)
+    wire = _more_coil_wire(ctx, base, k, _more_add3(base, x, radius), pitch, turns, left)
+    features = ctx.root.features.sweepFeatures
+    fusion = ctx.adsk.fusion
+
+    def sweep(operation):
+        inp = features.createInput(profile, _more_path(ctx, [wire.edges.item(0)]), operation)
+        if (operation != fusion.FeatureOperations.NewBodyFeatureOperation
+                and _more_participants(ctx, row) is not None):
+            inp.participantBodies = _more_participants(ctx, row)  # unverified on sweeps
+        return _more_add(ctx, features, inp)
+
+    # Which way Fusion holds the section along a helix is unverified for square and triangular
+    # ones, so the coil is built on its own first, then its size and section places are read.
+    trial = sweep(fusion.FeatureOperations.NewBodyFeatureOperation)
+    body = trial.bodies.item(0)
+    accuracy = fusion.CalculationAccuracy.VeryHighCalculationAccuracy
+    found = body.getPhysicalProperties(accuracy).volume * 1000
+    if abs(found - volume) > 1e-4 * volume:
+        raise Unsupported('the swept coil does not have the coil\'s volume')
+    # BRepBody.pointContainment is unverified.
+    outside = fusion.PointContainment.PointOutsidePointContainment
+    within = fusion.PointContainment.PointInsidePointContainment
+    for turn in (0.01, turns / 2, turns - 0.01):
+        for index, (u, v) in enumerate(places):
+            spot = _more_add3(_more_add3(base, x, u), k, v)
+            spot = _more_turn(spot, base, turn_axis, 2 * math.pi * turn)
+            spot = _more_add3(spot, k, pitch * turn)
+            # Places alternate: just inside the section, then just outside it.
+            if body.pointContainment(ctx.point(list(spot))) != (outside if index % 2 else within):
+                raise Unsupported('the swept coil does not keep its section the saved way')
+    ctx.notes.append('the coil "%s" is built from numbers, not from its parameters'
+                     % (row.get('name') or 'coil'))
+    if (row.get('operation') or 'new_body') == 'new_body':
+        return trial
+    if not trial.deleteMe():
+        raise Unsupported('a trial of the coil could not be removed')
+    return sweep(ctx.operation(row))
+
+
 # The converter reads these lines to know which steps the script builds, so keep one per line.
-# There is no coil: Fusion's CoilFeatures can list and read coils but has no call that makes one.
 HANDLERS['fillet'] = step_fillet
 HANDLERS['chamfer'] = step_chamfer
 HANDLERS['shell'] = step_shell
@@ -1567,3 +1885,4 @@ HANDLERS['split_face'] = step_split_face
 HANDLERS['loft'] = step_loft
 HANDLERS['sweep'] = step_sweep
 HANDLERS['thread'] = step_thread
+HANDLERS['coil'] = step_coil
