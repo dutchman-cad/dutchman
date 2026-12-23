@@ -719,7 +719,8 @@ is currently 0.61–0.70; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 sweeps report the missing SolidCraft cone-angle/radial-growth option. Flat spirals map to
-equation-curve sweeps on SolidCraft 0.69 or newer.
+equation-curve sweeps on SolidCraft 0.69 or newer; a long one takes a chain of splines, kept
+only when the replay matches.
 
 Hole history keeps chamfered entries and tapped holes (the bore and an ISO metric thread
 label); thread details it can't keep are `Degraded` losses. Unsupported hole forms,

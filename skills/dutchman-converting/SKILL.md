@@ -970,7 +970,8 @@ preserving the original geometry. Feature parameter
 bindings drive dimensions when available; otherwise their resolved values are kept.
 Conical helices remain blocked because SolidCraft's coil has no cone-angle or
 radial-growth option. Flat spirals map to equation-curve sweeps for targets 0.69 or newer;
-one that needs more than a spline's 500 points stays blocked. Check replay verification as for other mapped history.
+a long one becomes a chain of up to 40 splines of 500 points, kept only when the replay
+matches, and a longer one stays blocked. Check replay verification as for other mapped history.
 
 When cadmpeg's model fails its checks, Dutchman retries after removing history, sketches,
 parameters and associated design records, including parameter links on joints. A successful

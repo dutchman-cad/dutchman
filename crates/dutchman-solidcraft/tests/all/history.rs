@@ -4296,6 +4296,84 @@ fn helical_turn_parameters_drive_the_replayed_coil() {
     );
 }
 
+/// A flat spiral of six turns with a round section 2 mm across: too long for one spline.
+fn long_spiral_history() -> Model {
+    let mut model = helical_history(|d| {
+        d["op"] = json!("new_body");
+        d["construction"]["law"] = json!("pitch_turns_angle");
+        d["construction"]["turns"] = json!(6.0);
+        d["construction"]["travel"] = json!({"kind": "radial"});
+        d["construction"]["axis_direction"] = json!({"x": 0.0, "y": 0.0, "z": 1.0});
+    });
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    m["sketches"][0]["placement"]["frame"]["normal"] = json!({"x": 0.0, "y": -1.0, "z": 0.0});
+    for parameter in m["parameters"].as_array_mut().unwrap() {
+        if parameter["name"] == "Turns" {
+            parameter["expression"] = json!("6");
+            parameter["value"] = json!({"kind": "real", "value": 6.0});
+        }
+    }
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_long_spiral_sweeps_along_a_chain_of_splines() {
+    let _integration_test = crate::parallel_test();
+    let model = long_spiral_history();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0)),
+    );
+    let features = document["features"].as_array().unwrap();
+    let sweep = features
+        .iter()
+        .find(|feature| feature["type"] == "sweep")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    let path = features
+        .iter()
+        .find(|feature| feature["id"] == sweep["path_sketch"])
+        .unwrap();
+    let curves = path["sketch"]["curves"].as_array().unwrap();
+    assert!(curves.len() > 1);
+    assert_eq!(sweep["path"].as_array().unwrap().len(), curves.len());
+    assert!(curves
+        .iter()
+        .all(|curve| curve["pts"].as_array().unwrap().len() <= 500));
+    assert!(history_line(&report).contains("kept hidden beside the original"));
+
+    let Some(cli) = solidcraft() else { return };
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_69_0 {
+        eprintln!("skipped: spiral sweeps need SolidCraft 0.69 or newer");
+        return;
+    }
+    // A section square to a flat path fills its area times the path's length, and one turns
+    // parameter drives every spline of the chain.
+    let bytes = written(&model).0;
+    for turns in [6.0, 3.0] {
+        let edited = with_param(&bytes, "Turns", &turns.to_string());
+        let bodies = hidden_replay_bodies(&cli, &edited);
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        let growth = 5.0 / std::f64::consts::TAU;
+        let steps = 100_000;
+        let step = std::f64::consts::TAU * turns / f64::from(steps);
+        let length: f64 = (0..steps)
+            .map(|i| (10.0 + growth * step * (f64::from(i) + 0.5)).hypot(growth) * step)
+            .sum();
+        let volume = bodies[0]["volume_mm3"].as_f64().unwrap();
+        let expected = std::f64::consts::PI * length;
+        assert!(
+            (volume / expected - 1.0).abs() < 1e-3,
+            "{turns} turns: {volume}, not {expected}"
+        );
+    }
+}
+
 #[test]
 fn helical_handedness_and_reversal_replay_on_the_correct_side_of_the_axis() {
     let _integration_test = crate::parallel_test();
