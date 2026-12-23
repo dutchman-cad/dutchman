@@ -90,8 +90,8 @@ fn the_examples_in_the_docs_are_what_the_command_writes() {
         let (dir, history) = history(name);
         alike(
             name,
-            &history,
-            &read(&docs.join(folder).join("history.json")),
+            &unnumbered(&history),
+            &unnumbered(&read(&docs.join(folder).join("history.json"))),
         );
         let mut manifest = read(&dir.path().join("out/manifest.json"));
         let mut expected = read(&docs.join(folder).join("manifest.json"));
@@ -103,6 +103,22 @@ fn the_examples_in_the_docs_are_what_the_command_writes() {
         assert!(shape.starts_with("ISO-10303-21;"), "{name}");
         assert_the_items_are_in_the_file(&history, &shape);
     }
+}
+
+/// The history without the entity numbers of `shape.step`. The writer counts them anew when it
+/// changes, so the numbers in the docs are an example.
+fn unnumbered(history: &Value) -> Value {
+    let mut history = history.clone();
+    for body in history["bodies"].as_array_mut().into_iter().flatten() {
+        for item in body["shape_items"]["items"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            item["entity"] = Value::Null;
+        }
+    }
+    history
 }
 
 /// Every body that says where it is in `shape.step` is right about the entity and its type.

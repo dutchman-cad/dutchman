@@ -16,6 +16,8 @@ mod assembly;
 /// The schema name of the folder's manifest.
 pub const HANDOVER: &str = "dutchman.handover/1";
 
+const NO_OPENSCAD: &str = "handing an OpenSCAD script to a module is not supported yet.";
+
 /// The file names in the folder.
 const MANIFEST: &str = "manifest.json";
 const HISTORY: &str = "history.json";
@@ -576,7 +578,7 @@ fn read_design(
         );
     }
     if model.assembly.is_none() && model.openscad.is_some() {
-        return Err("handing an OpenSCAD script to a module is not supported yet.".to_owned());
+        return Err(NO_OPENSCAD.to_owned());
     }
     Ok(model)
 }

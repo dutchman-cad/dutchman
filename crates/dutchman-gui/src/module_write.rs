@@ -203,7 +203,6 @@ impl Env {
 struct Plan {
     design: PathBuf,
     module: String,
-    writes: Vec<String>,
 }
 
 /// Where the chosen file stands.
@@ -453,7 +452,6 @@ impl Panel {
         self.stage = Stage::Picking(Plan {
             design: design.clone(),
             module: writer.name,
-            writes: writer.writes.clone(),
         });
         let (env, sender, ctx) = (Arc::clone(&self.env), self.sender.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -1210,7 +1208,7 @@ mod tests {
     #[test]
     fn with_no_writing_module_nothing_is_shown_and_nothing_is_started() {
         let rig = rig(Vec::new());
-        let mut harness = window(&rig, Locale::En);
+        let harness = window(&rig, Locale::En);
         assert!(harness
             .query_by_label(i18n::text(Locale::En, Text::ModuleWriteHeading))
             .is_none());
@@ -1223,7 +1221,7 @@ mod tests {
     fn a_record_that_does_not_say_what_a_module_writes_gets_one_quiet_line() {
         let rig = rig(Vec::new());
         *rig.fake.unknown.lock().unwrap() = vec!["workpiece".into()];
-        let mut harness = window(&rig, Locale::En);
+        let harness = window(&rig, Locale::En);
         let line = i18n::format(
             Locale::En,
             Text::ModuleWriteUnknown,
@@ -1642,7 +1640,7 @@ mod tests {
     #[test]
     fn the_card_has_german_text() {
         let rig = rig(vec![writer()]);
-        let mut harness = window(&rig, Locale::De);
+        let harness = window(&rig, Locale::De);
         harness.get_by_label(i18n::text(Locale::De, Text::ModuleWriteHeading));
         assert_ne!(
             i18n::text(Locale::De, Text::ModuleWriteHeading),

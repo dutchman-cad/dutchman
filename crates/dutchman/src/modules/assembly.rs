@@ -260,7 +260,9 @@ fn hand_part(
     // A part read from a file of its own has its own history. One cut out of the assembly's file
     // shares the whole design's.
     let owned = !part.ir.fragment;
-    let done = if share.parts == 0 {
+    let done = if part.assembly.is_none() && part.openscad.is_some() {
+        Err(super::NO_OPENSCAD.to_owned())
+    } else if share.parts == 0 {
         Err(format!(
             "the export is limited to {MAX_PARTS} part folders, and this one is over it"
         ))

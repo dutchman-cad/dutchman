@@ -1776,7 +1776,7 @@ fn a_withdrawn_module_is_named_with_its_reason_and_never_updated() {
     let list = parse(&index(vec![with(
         entry_of(&w2),
         "withdrawn",
-        json!("it ate files"),
+        json!({"reason": "it ate files"}),
     )]))
     .unwrap();
     let world = updates_world(&[&w2]);
@@ -2030,9 +2030,11 @@ fn an_update_whose_record_cannot_be_saved_leaves_the_old_program() {
         std::fs::create_dir(&records).unwrap();
         Ok(module_info(name, "1.1.0", 1))
     });
-    let plan = ready(&list, "widget", &modules, false);
+    // Forced, so the lost record isn't what stops it.
+    let mut plan = ready(&list, "widget", &modules, false);
+    plan.replaces_other = true;
     let why = install(&world, &plan, &modules).unwrap_err();
-    assert!(why.contains("record"), "{why}");
+    assert!(why.contains("save our record"), "{why}");
     assert_eq!(
         std::fs::read(modules.join(program_file("widget"))).unwrap(),
         w1.program

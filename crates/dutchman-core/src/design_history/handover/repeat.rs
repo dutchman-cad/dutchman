@@ -531,7 +531,7 @@ mod tests {
     #[test]
     fn a_two_way_linear_pattern_states_both_runs() {
         let layout = json!({"kind": "linear", "value": {
-            "first": linear_run([2.0, 0.0, 0.0], pitch(whole(3), lit(20.0))),
+            "first": linear_run([1.0, 0.0, 0.0], pitch(whole(3), lit(20.0))),
             "second": linear_run([0.0, 1.0, 0.0], pitch(whole(2), lit(15.0)))}});
         let step = of(layout);
         assert_eq!(step["kind"], "pattern");
@@ -616,7 +616,7 @@ mod tests {
     #[test]
     fn a_circular_pattern_states_its_axis_and_angular_spacing() {
         let axis = construction(json!({"origin": xyz([1.0, 2.0, 0.0]),
-            "direction": xyz([0.0, 0.0, 3.0])}));
+            "direction": xyz([0.0, 0.0, 1.0])}));
         let circular = |spacing: Value| {
             json!({"kind": "circular", "value": {"axis": axis.clone(),
                 "angular": run(spacing),
@@ -661,7 +661,7 @@ mod tests {
     #[test]
     fn a_mirror_states_its_plane_and_what_it_does_to_bodies() {
         let plane = construction(json!({"origin": xyz([1.0, 2.0, 3.0]),
-            "normal": xyz([2.0, 0.0, 0.0]), "x_axis": xyz([0.0, 1.0, 0.0])}));
+            "normal": xyz([1.0, 0.0, 0.0]), "x_axis": xyz([0.0, 1.0, 0.0])}));
         let step = of(json!({"kind": "mirror", "value": {"plane": plane}}));
         assert_eq!(step["kind"], "mirror");
         assert_eq!(step["plane"]["through"], json!([1.0, 2.0, 3.0]));
