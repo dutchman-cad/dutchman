@@ -657,11 +657,11 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
     ))
 }
 
-// SolidWorks supplies the sketch's own model-space origin, even when it
-// coincides with a datum anchor. The Fusion correction would erase its
-// in-plane offset and move a helix section onto the axis.
+// SolidWorks and Solid Edge supply the sketch's own model-space origin, even when
+// it coincides with a datum anchor. The Fusion correction would erase its
+// in-plane offset and move the profile.
 fn source_plane_origin(id: &str, plane: Value, frame: Frame, ctx: &Context) -> (Value, Frame) {
-    if id.starts_with("sldprt:") {
+    if id.starts_with("sldprt:") || id.starts_with("solidedge:") {
         (plane, frame)
     } else {
         at_projected_origin(plane, frame, ctx)
@@ -2004,7 +2004,7 @@ mod tests {
     }
 
     #[test]
-    fn solidworks_tilted_section_keeps_its_own_origin_at_a_datum_anchor() {
+    fn only_a_fusion_sketch_leaves_a_datum_anchor_for_the_projected_origin() {
         let model = json!({});
         let mut ctx = Context::new(&model);
         let normal = unit([0.0, 40.0, 3.0]).unwrap();
@@ -2019,6 +2019,7 @@ mod tests {
         );
         for (id, expected) in [
             ("sldprt:design:sketch#section", origin),
+            ("solidedge:model:sketch#section", origin),
             ("f3d:design:sketch#section", [0.0; 3]),
         ] {
             let frame = Frame {
