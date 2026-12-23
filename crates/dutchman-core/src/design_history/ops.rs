@@ -2709,6 +2709,8 @@ pub(super) fn extrude(
         } else {
             span
         };
+        // Such an end is a plane at a stored place; the step says so.
+        let stored_plane = std::cell::Cell::new(false);
         let (mut extent, against) = extent::extrude_between(
             span,
             binder,
@@ -2716,8 +2718,15 @@ pub(super) fn extrude(
                 extent::datum_plane(selection, plan)
                     .unwrap_or_else(|| extent::faces(Some(selection), feature, plan))
             },
-            |selection| extent::extended_plane(selection, feature, plan),
+            |selection| {
+                let plane = extent::extended_plane(selection, feature, plan);
+                stored_plane.set(stored_plane.get() || matches!(plane, Some(Ok(_))));
+                plane
+            },
         )?;
+        if stored_plane.get() {
+            row.insert("source_plane_limit".to_owned(), json!(true));
+        }
         extent::mark_unsettled_offsets(operation, &mut extent, binder)?;
         row.insert("extent".to_owned(), extent);
         if against {

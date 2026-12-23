@@ -962,6 +962,10 @@ fn an_extrude_ends_on_a_flat_face_whose_rim_is_a_whole_circle() {
     let end = &row["definition"]["value"]["value"]["extent"]["side"]["termination"];
     assert_eq!(end["kind"], "to_plane", "{losses}");
     assert_eq!(end["plane"]["origin"], at(13.0));
+    assert!(
+        losses.contains("design-history/plane-limit-fixed"),
+        "{losses}"
+    );
     // The same end on a curved face has no plane to stop at.
     let (row, losses) = run(
         &json!({"type": "CYLINDER", "origin": at(0.0), "axis": at(1.0),
