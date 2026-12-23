@@ -642,3 +642,262 @@ fn a_length_without_a_unit_or_a_value_is_marked() {
     assert!(!missing("size / 2", None));
     assert!(!missing("2", Some(50.8)));
 }
+
+#[test]
+fn fusion_member_stream_keys_resolve_without_crossing_members() {
+    let stream = "FusionAssetName[Active]/Design1/BulkStream.dat";
+    let members = [
+        ("11111111-1111-4111-8111-111111111111.f3d", 4.0),
+        ("22222222-2222-4222-8222-222222222222.f3d", 8.0),
+    ];
+    let id = |member: &str, embedded: bool, encoded: bool, record: u32| {
+        let namespace = if embedded {
+            "model".to_owned()
+        } else {
+            format!("{member}@model")
+        };
+        let colon = if encoded { "%3A" } else { ":" };
+        let stream = if embedded {
+            format!("f3d{colon}{member}@{stream}")
+        } else {
+            format!("f3d{colon}{stream}")
+        };
+        format!(
+            "f3d:{namespace}:parameter#{}:{stream}{record}",
+            stream.len()
+        )
+    };
+    for table_embedded in [false, true] {
+        let rows: Vec<_> = members
+            .iter()
+            .map(|(member, value)| {
+                let mut row = parameter(&id(member, table_embedded, false, 242), 0, None);
+                row["value"]["value"] = json!(value);
+                row
+            })
+            .collect();
+        let design = json!({"parameters": rows});
+        for (member, value) in members {
+            let reference = id(member, !table_embedded, true, 242);
+            let dimension = json!({"kind":"parameter", "value":reference});
+            assert_eq!(bound(&design, &dimension).unwrap().unwrap().value, value);
+            let missing = id(member, !table_embedded, true, 336);
+            assert_eq!(
+                bound(&design, &json!({"kind":"parameter","value":missing})),
+                Err(format!("dimension parameter {missing} is missing"))
+            );
+        }
+        let missing = id("absent.f3d", false, true, 242);
+        assert_eq!(
+            bound(&design, &json!({"kind":"parameter","value":missing})),
+            Err(format!("dimension parameter {missing} is missing"))
+        );
+    }
+}
+
+#[test]
+fn fusion_member_dimensions_bind_unprefixed_stream_table_keys() {
+    let members = [
+        ("11111111-1111-4111-8111-111111111111.f3d", 4.0),
+        ("22222222-2222-4222-8222-222222222222.f3d", 8.0),
+    ];
+    for asset in ["FusionAssetName", "FusionAssetName_2"] {
+        let stream = format!("{asset}[Active]/Design1/BulkStream.dat");
+        let table_id = |member: &str, record| {
+            format!(
+                "f3d:{member}@model:parameter#{}:{stream}{record}",
+                stream.len()
+            )
+        };
+        let reference = |member: &str, record| {
+            let encoded = format!("f3d%3A{stream}");
+            format!(
+                "f3d:{member}@model:parameter#{}:{encoded}{record}",
+                encoded.len()
+            )
+        };
+        let rows: Vec<_> = members
+            .iter()
+            .map(|(member, value)| {
+                let mut row = parameter(&table_id(member, 17), 0, None);
+                row["value"]["value"] = json!(value);
+                row
+            })
+            .collect();
+        let design = json!({"parameters":rows});
+        for (member, value) in members {
+            let key = reference(member, 17);
+            assert_eq!(
+                bound(&design, &json!({"kind":"parameter","value":key}))
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                value
+            );
+            let missing = reference(member, 18);
+            assert_eq!(
+                bound(&design, &json!({"kind":"parameter","value":missing})),
+                Err(format!("dimension parameter {missing} is missing"))
+            );
+        }
+        let missing = reference("absent.f3d", 17);
+        assert_eq!(
+            bound(&design, &json!({"kind":"parameter","value":missing})),
+            Err(format!("dimension parameter {missing} is missing"))
+        );
+    }
+}
+
+#[test]
+fn a_native_record_offset_is_not_read_as_a_parameter_record_number() {
+    let id = |record: u32| format!("f3d:model:parameter#16:f3d%3ADesign.dat{record}");
+    let mut row = scoped(&id(12), "root", Some(5.0));
+    // A native record is keyed by its byte offset, not by its record number.
+    row["native_ref"] = json!("f3d:Design.dat:design-parameter#707");
+    let wanted = id(707);
+    assert_eq!(
+        bound(
+            &json!({"parameters": [row]}),
+            &json!({"kind":"parameter","value":wanted})
+        ),
+        Err(format!("dimension parameter {wanted} is missing"))
+    );
+}
+
+#[test]
+fn a_stream_identity_may_omit_the_member_but_never_names_another() {
+    let alone = "f3d:model:parameter#16:f3d%3ADesign.dat707";
+    let left = "f3d:left@model:parameter#16:f3d%3ADesign.dat707";
+    let right = "f3d:right@model:parameter#16:f3d%3ADesign.dat707";
+    let value = |rows: &[&str], wanted: &str| {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|id| scoped(id, "root", Some(5.0)))
+            .collect();
+        bound(
+            &json!({"parameters": rows}),
+            &json!({"kind":"parameter","value":wanted}),
+        )
+        .map(|found| found.map(|found| found.value))
+    };
+    assert_eq!(value(&[left], alone), Ok(Some(5.0)));
+    assert_eq!(value(&[alone], left), Ok(Some(5.0)));
+    assert_eq!(
+        value(&[left, right], alone),
+        Err(format!("dimension parameter {alone} is ambiguous"))
+    );
+    assert_eq!(
+        value(&[right], left),
+        Err(format!("dimension parameter {left} is missing"))
+    );
+}
+
+#[test]
+fn a_name_qualified_by_its_owner_binds_that_owners_parameter() {
+    let owned = |id: &str, kind: &str, owner: &str, value: f64| {
+        let mut row = scoped(id, "part", Some(value));
+        row["owner"] = json!({"kind": kind, "value": owner});
+        row
+    };
+    let design = json!({
+        "features": [{"id":"a","name":"Pad"}],
+        "containers": [{"kind":"ordered","value":{"id":"b","name":"Group"}}],
+        "parameters": [owned("p1", "feature", "a", 2.0), owned("p2", "container", "b", 3.0)]});
+    for (name, value) in [("Pad:Depth", 2.0), ("Group:Depth", 3.0), ("b:Depth", 3.0)] {
+        let found = bound(&design, &json!({"kind":"parameter","value":name}));
+        assert_eq!(found.unwrap().unwrap().value, value, "{name}");
+    }
+}
+
+#[test]
+fn canonical_stream_lookup_keeps_exact_priority_and_refuses_conflicting_members() {
+    let key = "f3d:left@model:parameter#12:f3d%3AStream7";
+    let other = "f3d:right@model:parameter#6:Stream7";
+    let exact = scoped(key, "root", Some(2.0));
+    let alias = scoped("f3d:left@model:parameter#6:Stream7", "root", Some(4.0));
+    let dimension = json!({"kind":"parameter","value":key});
+    assert_eq!(
+        bound(&json!({"parameters":[exact,alias]}), &dimension)
+            .unwrap()
+            .unwrap()
+            .value,
+        2.0
+    );
+    assert!(bound(
+        &json!({"parameters":[scoped(other,"root",Some(8.0))]}),
+        &dimension
+    )
+    .unwrap_err()
+    .ends_with("is missing"));
+    assert!(fusion_parameter_key("f3d:left@model:parameter#18:f3d%3Aright@Stream7").is_none());
+}
+
+#[test]
+fn a_member_missing_beside_another_member_is_not_bound_to_an_unqualified_row() {
+    let missing = |rows: &[&str], wanted: &str| {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|id| scoped(id, "root", Some(5.0)))
+            .collect();
+        bound(
+            &json!({"parameters": rows}),
+            &json!({"kind":"parameter","value":wanted}),
+        )
+        .unwrap_err()
+    };
+    let alone = "f3d:model:parameter#16:f3d%3ADesign.dat707";
+    let right = "f3d:right@model:parameter#16:f3d%3ADesign.dat707";
+    let left = "f3d:left@model:parameter#16:f3d%3ADesign.dat707";
+    assert_eq!(
+        missing(&[alone, right], left),
+        format!("dimension parameter {left} is ambiguous")
+    );
+    // Identities without a stream key keep their members apart too.
+    let left = "f3d:left@model:parameter#9";
+    assert_eq!(
+        missing(&["f3d:right@model:parameter#9"], left),
+        format!("dimension parameter {left} is missing")
+    );
+    // An identity that contradicts itself names neither of its members.
+    let torn = "f3d:left@model:parameter#18:f3d%3Aright@Stream7";
+    assert_eq!(
+        missing(&["f3d:model:parameter#18:f3d%3Aright@Stream7"], torn),
+        format!("dimension parameter {torn} is missing")
+    );
+}
+
+#[test]
+fn a_member_may_be_omitted_across_stream_encodings() {
+    let encoded = "f3d:model:parameter#16:f3d%3ADesign.dat707";
+    let plain = "f3d:left@model:parameter#10:Design.dat707";
+    for (row, wanted) in [(plain, encoded), (encoded, plain)] {
+        let design = json!({"parameters": [scoped(row, "root", Some(5.0))]});
+        let found = bound(&design, &json!({"kind":"parameter","value":wanted}));
+        assert_eq!(found.unwrap().unwrap().value, 5.0, "{wanted}");
+    }
+}
+
+#[test]
+fn a_name_two_owners_share_is_refused() {
+    let owned = |id: &str, owner: Value| {
+        let mut row = scoped(id, "part", Some(2.0));
+        row["owner"] = owner;
+        row
+    };
+    let feature = |id: &str| json!({"kind":"feature","value":id});
+    let mut design = json!({
+        "features": [{"id":"a","name":"Pad"}, {"id":"b","name":"Pad"}],
+        "parameters": [owned("p1", feature("a")), owned("p2", feature("b"))]});
+    let pick = json!({"kind":"parameter","value":"Pad:Depth"});
+    assert_eq!(
+        bound(&design, &pick),
+        Err("dimension parameter Pad:Depth is ambiguous".into())
+    );
+    // An owner without a readable id never matches a feature without one.
+    design["features"] = json!([{"name":"Pad"}]);
+    design["parameters"] = json!([owned("p1", json!({"kind":"feature","value":1}))]);
+    assert_eq!(
+        bound(&design, &pick),
+        Err("dimension parameter Pad:Depth is missing".into())
+    );
+}

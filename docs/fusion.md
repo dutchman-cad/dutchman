@@ -1307,3 +1307,10 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+Feature dimensions find their parameter by its exact identity first, then by its member document
+and stream record, however the stream name is encoded. An identity that states no member matches
+the only parameter of that record; two different members never match. Failing that, a name matches,
+alone or qualified by its scope or owner (`Pad:Depth`), when exactly one parameter in the design
+answers to it. A missing or ambiguous reference stops the feature with a reason that names it.
+Sketch dimension constraints match exact parameter identities only.

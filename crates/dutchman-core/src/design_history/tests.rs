@@ -4141,3 +4141,47 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn dimension_parameter_lookup_preserves_member_qualifiers() {
+    let mut root = length_parameter(1, "RootDepth", Some(3.0));
+    root["scope"] = json!(SCOPE);
+    let mut left = length_parameter(2, "Depth", Some(5.0));
+    left["scope"] = json!("Assembly/Left");
+    let mut right = length_parameter(3, "Depth", Some(9.0));
+    right["scope"] = json!("Assembly/Right");
+    let design = json!({"parameters": [root, left, right]});
+    let resolve = |name: &str| {
+        super::parameters::bound(&design, &json!({"kind": "parameter", "value": name}))
+    };
+    assert_eq!(resolve("RootDepth").unwrap().unwrap().value, 3.0);
+    assert_eq!(resolve("Assembly/Left:Depth").unwrap().unwrap().value, 5.0);
+    assert_eq!(resolve("Assembly/Right:Depth").unwrap().unwrap().value, 9.0);
+    assert_eq!(resolve("Assembly/Left:Depth").unwrap().unwrap().value, 5.0);
+    assert_eq!(
+        resolve("Depth").unwrap_err(),
+        "dimension parameter Depth is ambiguous"
+    );
+    assert_eq!(
+        resolve("Assembly/Absent:Depth").unwrap_err(),
+        "dimension parameter Assembly/Absent:Depth is missing"
+    );
+    // A stable identity wins even when display names collide.
+    assert_eq!(
+        super::parameters::bound(&design, &bound(2))
+            .unwrap()
+            .unwrap()
+            .value,
+        5.0
+    );
+    assert_eq!(
+        super::parameters::bound(
+            &design,
+            &json!({"kind": "negated", "value": "Assembly/Right:Depth"})
+        )
+        .unwrap()
+        .unwrap()
+        .value,
+        -9.0
+    );
+}

@@ -603,6 +603,9 @@ has no input surface geometry means the thread annotation could not be placed sa
 see [Feature history](history.md#feature-by-feature). Check size edits on the editable body
 when the result also contains the original imported shape.
 
+A Fusion feature dimension whose parameter is missing, or that several parameters could answer
+to, stops with a reason that names it; see [Fusion](fusion.md).
+
 Clamped sketch splines with nonuniform spacing or repeated interior knots convert as chains
 of exact spline pieces, up to 200 pieces, instead of leaving out the sketch. Periodic
 splines are clamped first. Uniform splines stay one spline. Endpoints are shared, and
