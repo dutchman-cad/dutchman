@@ -2194,3 +2194,174 @@ fn a_wall_set_in_by_its_outer_radius_keeps_that_position() {
     .unwrap();
     assert_eq!(row["value"]["bend_position"], "outer_radius_inside");
 }
+
+/// A corner relief as the FreeCAD reader states it. The pinned cadmpeg has no such kind yet, so
+/// only the projection reads it.
+fn freecad_relief(edit: impl FnOnce(&mut Value)) -> Result<Value, String> {
+    let literal = |value: f64| json!({"kind":"literal","value":value});
+    let edge = |id: &str| selection(json!({"kind":"edge","value":id}));
+    let mut value = sheet(
+        "corner_relief",
+        json!({"corners":[[edge("test:geometry:edge#a"), edge("test:geometry:edge#b")]],
+            "relief":{"kind":"round","value":{"diameter":literal(8.0)}}}),
+    );
+    value["native_options"] = json!({
+        "fcstd:kfactor":{"kind":"real","value":literal(0.44)},
+        "fcstd:Size":{"kind":"length","value":literal(4.0)}});
+    edit(&mut value);
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),
+        "edges":["test:geometry:edge#a","test:geometry:edge#b"]}));
+    project(
+        &value,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .map(|(row, _)| row)
+}
+
+#[test]
+fn a_corner_relief_keeps_its_corner_shape_size_and_k_factor() {
+    let row = freecad_relief(|_| {}).unwrap();
+    assert_eq!(row["kind"], "sheet_metal_corner_relief");
+    let row = &row["value"];
+    assert_eq!(row["shape"], "round");
+    assert_eq!(row["size"], 8.0);
+    assert_eq!(row["source_size"], 4.0);
+    assert_eq!(row["neutral_factor"], 0.44);
+    assert_eq!(
+        row["read_sheet_options"],
+        json!(["fcstd:Size", "fcstd:kfactor"])
+    );
+    for (side, edge) in ["test:geometry:edge#a", "test:geometry:edge#b"]
+        .iter()
+        .enumerate()
+    {
+        let side = &row["corners"][0][side];
+        assert_eq!(side["kind"], "historical");
+        assert_eq!(side["value"]["state"], "before");
+        assert_eq!(side["value"]["edges"], json!([edge]));
+    }
+    let row = freecad_relief(|relief| {
+        relief["kind"]["value"]["relief"] =
+            json!({"kind":"square","value":{"width":{"kind":"literal","value":5.5}}});
+    })
+    .unwrap();
+    assert_eq!(row["value"]["shape"], "square");
+    assert_eq!(row["value"]["size"], 5.5);
+}
+
+#[test]
+fn a_corner_relief_names_what_it_cannot_carry() {
+    type Edit = fn(&mut Value);
+    let cases: [(Edit, &str); 7] = [
+        (
+            |relief| relief["kind"]["value"]["relief"] = json!({"kind":"tear"}),
+            "a tear corner relief",
+        ),
+        (
+            |relief| relief["kind"]["value"]["relief"] = json!({"kind":"round","value":{}}),
+            "states no size",
+        ),
+        (
+            |relief| relief["kind"]["value"]["gap"] = json!({"kind":"literal","value":1.0}),
+            "gap",
+        ),
+        (
+            |relief| {
+                relief["native_options"]["fcstd:XOffset"] =
+                    json!({"kind":"length","value":{"kind":"literal","value":1.0}});
+            },
+            "fcstd:XOffset",
+        ),
+        (
+            |relief| {
+                relief["source_settings"]["fcstd:other"] = json!({"kind":"text","value":"x"});
+            },
+            "source_settings",
+        ),
+        (
+            |relief| relief["kind"]["value"]["corners"] = json!([]),
+            "one to four corners",
+        ),
+        (
+            |relief| {
+                relief["kind"]["value"]["corners"][0][1]["picks"]["value"][0]["target"]["value"] =
+                    json!("test:geometry:edge#elsewhere");
+            },
+            "an edge of its relieved corner",
+        ),
+    ];
+    for (edit, reason) in cases {
+        let why = freecad_relief(edit).unwrap_err();
+        assert!(why.contains(reason), "{reason}: {why}");
+    }
+}
+
+/// `design` with its flat pattern in a root timeline of its own, beside the timeline it unfolds.
+fn design_with_a_separate_flat_pattern() -> Value {
+    let mut d = design();
+    let flat = d["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .pop()
+        .unwrap();
+    d["containers"].as_array_mut().unwrap().push(
+        json!({"kind":"ordered","value":{"id":"flat","kind":"timeline",
+            "members":[flat],"rollback":{"kind":"end"}}}),
+    );
+    d["scopes"][0]["roots"] = json!(["root", "flat"]);
+    d["features"][1]["definition"]["operation"]["value"] = freecad_flat_pattern();
+    d
+}
+
+fn freecad_flat_pattern() -> Value {
+    let mut value = sheet(
+        "flat_pattern",
+        json!({"fixed":{"at":{"kind":"pinned","value":{"kind":"after","value":{
+                "kind":"feature","value":feature_id(1)}}},
+            "picks":{"kind":"named","value":[
+                {"target":{"kind":"face","value":"test:geometry:face#1"}}]}}}),
+    );
+    value["native_options"] =
+        json!({"fcstd:KFactor":{"kind":"real","value":{"kind":"literal","value":0.44}}});
+    value
+}
+
+#[test]
+fn a_flat_pattern_beside_the_folded_part_stops_no_history() {
+    let d = design_with_a_separate_flat_pattern();
+    let plan = Plan::new(&d).unwrap();
+    assert!(plan.order.refusals.is_empty(), "{:?}", plan.order.refusals);
+    assert_eq!(plan.order.members, [feature_id(1), feature_id(2)]);
+    let run = |value: &Value, d: &Value| {
+        project(
+            value,
+            &feature_id(2),
+            &Plan::new(d).unwrap(),
+            &Sketches::new(d),
+            &Binder::new(&Value::Null),
+        )
+    };
+    let (row, dependencies) = run(&freecad_flat_pattern(), &d).unwrap();
+    assert_eq!(row["kind"], "native");
+    assert_eq!(row["value"]["kind"], "FlatPattern");
+    assert_eq!(
+        row["value"]["separate_flat_pattern"]["neutral_factor"],
+        0.44
+    );
+    assert!(dependencies.is_empty());
+    // Inside the body's own timeline a later step could build on it: it keeps its refusal.
+    let why = run(&freecad_flat_pattern(), &design()).unwrap_err();
+    assert!(why.contains("fcstd:KFactor"), "{why}");
+    let mut other = freecad_flat_pattern();
+    other["native_options"]["fcstd:GenerateBendCuts"] =
+        json!({"kind":"bool","value":{"kind":"literal","value":true}});
+    assert!(run(&other, &d)
+        .unwrap_err()
+        .contains("fcstd:GenerateBendCuts"));
+}

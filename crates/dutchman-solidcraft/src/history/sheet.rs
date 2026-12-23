@@ -1569,11 +1569,10 @@ fn wall(
 /// Whether two picked edges end at one point, where their walls meet.
 fn corners(picks: &[Pick]) -> bool {
     picks.iter().enumerate().any(|(index, pick)| {
-        let (a, b) = pick.ends;
-        picks.iter().skip(index + 1).any(|other| {
-            let (c, d) = other.ends;
-            near(a, c) || near(a, d) || near(b, c) || near(b, d)
-        })
+        picks
+            .iter()
+            .skip(index + 1)
+            .any(|other| corners_at(pick, other))
     })
 }
 
@@ -1595,6 +1594,342 @@ fn check_corners(picks: &[Pick], miter: bool, angle: f64, position: &str) -> Res
         return Err("walls mitered at a corner are not supported yet unless they stand at 90 degrees inside the sheet's edges".to_owned());
     }
     Ok(())
+}
+
+/// Writes a corner relief on the wall step it follows: SolidCraft cuts the relief of a corner
+/// with the walls that meet there, centred where the centre lines of the two developed bends
+/// cross, as the source's is. Returns the id of that SolidCraft feature.
+///
+/// The shape and the size were measured in SolidCraft 0.60 and 0.70 at a corner of two mitered
+/// walls at 90 degrees. Anything else is refused, and the walls stay as they are.
+pub(super) fn corner_relief(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &mut [Value],
+    report: &mut Report,
+) -> Result<u64, String> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err(
+            "a sheet-metal corner relief is not supported yet for SolidCraft older than 0.60"
+                .to_owned(),
+        );
+    }
+    let index = preceding
+        .iter()
+        .rposition(|f| f.get("type").and_then(Value::as_str) != Some("sketch"))
+        .filter(|index| {
+            preceding
+                .get(*index)
+                .and_then(|f| f.get("type"))
+                .and_then(Value::as_str)
+                == Some("sheet_flange")
+        })
+        .ok_or("a corner relief that does not come right after the walls it relieves is not supported yet")?;
+    let written = preceding
+        .get(index)
+        .ok_or("the walls of its relieved corner are missing")?;
+    if written.get("corner_relief").is_some() {
+        return Err("a second corner relief on the same walls is not supported yet: SolidCraft has one for all the corners of a wall step".to_owned());
+    }
+    let id = written
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or("the walls of its relieved corner are missing")?;
+    let wall = ctx
+        .feature_ids
+        .iter()
+        .find(|(_, output)| **output == id)
+        .and_then(|(source, _)| ctx.row("features", source))
+        .filter(|wall| super::operation_kind(wall) == Some("sheet_metal_edge_flange"))
+        .ok_or("the walls of its relieved corner are missing")?;
+    let stated = super::operation(wall);
+    let relief = CornerCut::read(definition)?;
+    let base = base_edges(ctx, preceding.get(..index).unwrap_or_default(), false)?;
+    if (relief.k_factor - base.k_factor).abs() > 1e-9 {
+        return Err("its corner relief states another K-factor than its walls; this is not supported yet: SolidCraft centres the relief by the sheet's K-factor".to_owned());
+    }
+    let (walls_input, selected) =
+        selected_edges(wall, stated.get("edges").unwrap_or(&Value::Null), ctx)?;
+    let picks = prove_picks(&ctx.whole(walls_input), selected, &base)?;
+    let corners = relieved_corners(stated, &picks, &base, &relief)?;
+    let mut taken = Vec::new();
+    for sides in definition
+        .get("corners")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let side = |index: usize| -> Result<(V3, V3), String> {
+            let selection = sides
+                .get(index)
+                .ok_or("its relieved corner is not a pair of edges")?;
+            let (state, selected) = selected_edges(feature, selection, ctx)?;
+            edge_ends(&ctx.whole(state), selected)
+        };
+        let (first, second) = (side(0)?, side(1)?);
+        let corner = corners
+            .iter()
+            .position(|corner| corner.is_at(first, second))
+            .ok_or("its corner relief is not where the bends of the walls before it meet")?;
+        if taken.contains(&corner) {
+            return Err("its corner relief names one corner twice".to_owned());
+        }
+        taken.push(corner);
+    }
+    if taken.is_empty() || taken.len() != corners.len() {
+        return Err("a corner relief at only some of the corners its walls make is not supported yet: SolidCraft has one for all the corners of a wall step".to_owned());
+    }
+    let size = relief.expression(feature, ctx);
+    let fields = preceding
+        .get_mut(index)
+        .and_then(Value::as_object_mut)
+        .ok_or("the walls of its relieved corner are missing")?;
+    fields.insert("corner_relief_shape".to_owned(), json!(relief.shape));
+    fields.insert("corner_relief".to_owned(), json!(size));
+    // The rebuilt corner replaces the original only when the finished shapes agree.
+    ctx.topological_replay_required = true;
+    report.push(
+        Severity::Info,
+        super::describe(feature),
+        "written as the corner relief of the walls before it, because SolidCraft cuts a corner's relief with its walls; the sheet rule's K-factor places its centre",
+    );
+    Ok(id)
+}
+
+/// The cut of a corner relief.
+struct CornerCut {
+    /// SolidCraft's name of the shape.
+    shape: &'static str,
+    /// The diameter of a round relief, or the side of a square one, in mm.
+    size: f64,
+    /// The source's own size in mm: from the centre to the farthest point of the outline.
+    source_size: Option<f64>,
+    k_factor: f64,
+}
+
+impl CornerCut {
+    fn read(definition: &Value) -> Result<Self, String> {
+        Ok(CornerCut {
+            shape: match definition.get("shape").and_then(Value::as_str) {
+                Some("round") => "round",
+                Some("square") => "rectangular",
+                _ => return Err("its corner relief shape is not supported yet".to_owned()),
+            },
+            size: number(definition.get("size"))
+                .filter(|size| *size > 0.0)
+                .ok_or("its corner relief states no size")?,
+            source_size: number(definition.get("source_size")),
+            k_factor: number(definition.get("neutral_factor")).ok_or(
+                "its corner relief states no K-factor, which places its centre; this is not supported yet",
+            )?,
+        })
+    }
+
+    /// How far from the corner, along each bend line, the outline crosses that line: the centre
+    /// is half a developed bend (`half`) past both lines. `None` where it does not reach them.
+    fn reach(&self, half: f64) -> Option<f64> {
+        let radius = self.size / 2.0;
+        let along = if self.shape == "round" {
+            (radius * radius - half * half).sqrt()
+        } else {
+            radius
+        };
+        // Not a number where the circle stays short of the line.
+        Some(along - half).filter(|reach| *reach > 1e-6)
+    }
+
+    /// The size as SolidCraft takes it, following the source's size where a parameter holds it.
+    fn expression(&self, feature: &Value, ctx: &Context) -> String {
+        let (scale, factor) = if self.shape == "round" {
+            (2.0, "2")
+        } else {
+            (std::f64::consts::SQRT_2, "sqrt(2)")
+        };
+        self.source_size
+            .filter(|size| (size * scale - self.size).abs() <= 1e-9 * self.size.max(1.0))
+            .and_then(|size| ctx.bound_parameter(feature, size))
+            .map_or_else(
+                || format!("{} mm", self.size),
+                |name| format!("{name} * {factor}"),
+            )
+    }
+}
+
+/// A corner where the bends of two walls meet: the bend line of each, on both faces of the sheet.
+struct BendCorner {
+    faces: [[(V3, V3); 2]; 2],
+}
+
+impl BendCorner {
+    /// Whether two edges are this corner's bend lines, on one face of the sheet.
+    fn is_at(&self, first: (V3, V3), second: (V3, V3)) -> bool {
+        let same = |(a, b): (V3, V3), (c, d): (V3, V3)| {
+            (near(a, c) && near(b, d)) || (near(a, d) && near(b, c))
+        };
+        self.faces.iter().any(|[one, other]| {
+            (same(*one, first) && same(*other, second))
+                || (same(*one, second) && same(*other, first))
+        })
+    }
+}
+
+/// The corners the walls of `stated` make, when each is one the relief was measured at.
+fn relieved_corners(
+    stated: &Value,
+    picks: &[Pick],
+    base: &Base,
+    relief: &CornerCut,
+) -> Result<Vec<BendCorner>, String> {
+    let angle = number(stated.get("angle")).ok_or("its walls state no angle")?;
+    let right = (angle - std::f64::consts::FRAC_PI_2).abs() <= 1e-9;
+    let flush = matches!(
+        stated.get("bend_position").and_then(Value::as_str),
+        Some("inside" | "tangent_to_side")
+    );
+    let whole = stated.pointer("/width/kind").and_then(Value::as_str) == Some("full_edge");
+    if !right || !flush || !whole || stated.get("miter_gap").is_none() {
+        return Err("a corner relief is not supported yet unless its walls are mitered and stand at 90 degrees inside the sheet's edges".to_owned());
+    }
+    // A wall on another wall's end is measured from another sheet face.
+    if picks.iter().any(|pick| pick.face == 2) {
+        return Err("a corner relief of walls on other walls is not supported yet".to_owned());
+    }
+    let radius = number(stated.get("bend_radius"))
+        .filter(|radius| *radius > 0.0)
+        .ok_or("its walls state no bend radius")?;
+    let height = number(stated.pointer("/height/value")).ok_or("its walls state no height")?;
+    // The bend starts this far inside the sheet's edge.
+    let inset = radius + base.thickness;
+    let half = std::f64::consts::FRAC_PI_4 * (radius + relief.k_factor * base.thickness);
+    if relief.reach(half).is_none() {
+        return Err(
+            "a corner relief that does not reach the flat between its bends is not supported yet"
+                .to_owned(),
+        );
+    }
+    // The bend line of a pick, clear of the bends of the walls beside it.
+    let line = |pick: &Pick| {
+        let end = |at: V3| {
+            picks
+                .iter()
+                .filter(|other| near(other.ends.0, at) || near(other.ends.1, at))
+                .fold(at, |at, other| difference(at, scale(other.outward, inset)))
+        };
+        (end(pick.ends.0), end(pick.ends.1))
+    };
+    let mut corners = Vec::new();
+    for (index, one) in picks.iter().enumerate() {
+        for other in picks.iter().skip(index + 1) {
+            if !corners_at(one, other) {
+                continue;
+            }
+            let lines = [line(one), line(other)];
+            // The outline runs this far along a wall and up it from its bend.
+            let past = relief.size / 2.0 - half;
+            if lines.iter().any(|(a, b)| {
+                let along = difference(*b, *a);
+                past >= dot(along, along).sqrt()
+            }) || past >= height - inset
+            {
+                return Err(
+                    "a corner relief that reaches the far end of a wall is not supported yet"
+                        .to_owned(),
+                );
+            }
+            let through = scale(one.rise, base.thickness);
+            corners.push(BendCorner {
+                faces: [
+                    lines,
+                    lines.map(|(a, b)| (difference(a, through), difference(b, through))),
+                ],
+            });
+        }
+    }
+    Ok(corners)
+}
+
+/// Whether two picked edges end at one point.
+fn corners_at(one: &Pick, other: &Pick) -> bool {
+    let ((a, b), (c, d)) = (one.ends, other.ends);
+    near(a, c) || near(a, d) || near(b, c) || near(b, d)
+}
+
+/// The end points of the one straight edge selected in an input state.
+fn edge_ends(state: &Value, selected: &[Value]) -> Result<(V3, V3), String> {
+    let [edge] = selected else {
+        return Err("a side of its relieved corner is not one edge".to_owned());
+    };
+    let mut rows = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("edge") == Some(edge));
+    let row = rows
+        .next()
+        .ok_or("an edge of its relieved corner has no geometry")?;
+    if rows.next().is_some() {
+        return Err("an edge of its relieved corner has ambiguous geometry".to_owned());
+    }
+    let ends = v3(row.get("start"))
+        .zip(v3(row.get("end")))
+        .ok_or("an edge of its relieved corner has no end vertices")?;
+    let middle = v3(row.get("interior")).ok_or("an edge of its relieved corner has no midpoint")?;
+    // A curved edge between the same ends would pass elsewhere.
+    if !on_segment(middle, ends.0, ends.1) {
+        return Err("an edge of its relieved corner is not straight".to_owned());
+    }
+    Ok(ends)
+}
+
+/// Says why a flat pattern stored beside the folded part is not carried. SolidCraft works a flat
+/// pattern out from a sheet's own rule, so there is no step to write; `preceding` holds the
+/// folded history.
+pub(super) fn flat_pattern(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    preceding: &[Value],
+    report: &mut Report,
+) {
+    let Some(stated) = definition.get("separate_flat_pattern") else {
+        return;
+    };
+    let mut sheets = preceding
+        .iter()
+        .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"));
+    let (severity, detail) = match (sheets.next(), sheets.next()) {
+        (None, _) => (
+            Severity::Degraded,
+            "the flat pattern was not carried over: SolidCraft makes one only of a sheet metal body, and this part was rebuilt from other steps; the folded part does not need it".to_owned(),
+        ),
+        (Some(sheet), None) => {
+            let same = sheet
+                .get("rule")
+                .and_then(Value::as_str)
+                .and_then(|name| ctx.sheet_rules.iter().find(|rule| rule.name == name))
+                .map(|rule| rule.k_factor.unwrap_or(DEFAULT_K_FACTOR))
+                .zip(number(stated.get("neutral_factor")))
+                .is_some_and(|(rule, stated)| (rule - stated).abs() <= 1e-9);
+            if same {
+                (
+                    Severity::Info,
+                    "the flat pattern was not written as a step: SolidCraft makes its own from the sheet (Sheet Metal > Flat Pattern), and the sheet's rule has the same K-factor".to_owned(),
+                )
+            } else {
+                (
+                    Severity::Degraded,
+                    "the flat pattern was not carried over: SolidCraft makes its own from the sheet (Sheet Metal > Flat Pattern), and the sheet's rule has another K-factor, so its size can differ".to_owned(),
+                )
+            }
+        }
+        (Some(_), Some(_)) => (
+            Severity::Degraded,
+            "the flat pattern was not carried over: SolidCraft makes its own from each sheet (Sheet Metal > Flat Pattern) with the K-factor of that sheet's rule, so its size can differ".to_owned(),
+        ),
+    };
+    report.push(severity, super::describe(feature), detail);
 }
 
 /// The setbacks of a wall from the start and end of its edge as SolidCraft walks it (with the
@@ -4259,5 +4594,292 @@ mod stacked_tests {
             .unwrap_err()
             .contains("earlier features changed"));
         }
+    }
+}
+
+/// Corner reliefs on the walls of a 50 x 40 mm base sheet, 2 mm thick, bent at 1 mm inside.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod corner_relief_tests {
+    use super::super::sketch::{Curve, Mapped};
+    use super::*;
+
+    const TOP: f64 = 2.0;
+
+    fn row(id: &str, a: V3, b: V3) -> Value {
+        let point = |[x, y, z]: V3| json!({"x": x, "y": y, "z": z});
+        let along = difference(b, a);
+        let length = dot(along, along).sqrt();
+        json!({"edge": id, "start": point(a), "end": point(b),
+            "interior": point([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0]),
+            "tangent": point(scale(along, 1.0 / length))})
+    }
+
+    fn topology(id: &str, feature: &str, rows: &[Value]) -> Value {
+        let edges: Vec<&Value> = rows.iter().map(|row| &row["edge"]).collect();
+        json!({"id": id, "input_of": feature, "edges": edges, "edge_geometry": rows})
+    }
+
+    /// Mitered walls on the edges at x = 50 and y = 40, and at x = 0 too when `third`, and the
+    /// input state of a relief after them: the bend lines on both faces of the sheet.
+    fn model(third: bool, edit: impl FnOnce(&mut Value)) -> Value {
+        let left = if third { 3.0 } else { 0.0 };
+        let mut lines = Vec::new();
+        for (face, z) in [("top", TOP), ("bottom", 0.0)] {
+            lines.push(row(
+                &format!("{face}-right"),
+                [47.0, 0.0, z],
+                [47.0, 37.0, z],
+            ));
+            lines.push(row(
+                &format!("{face}-back"),
+                [47.0, 37.0, z],
+                [left, 37.0, z],
+            ));
+        }
+        lines.push(row("left", [3.0, 37.0, TOP], [3.0, 0.0, TOP]));
+        let mut selected = vec!["right", "back"];
+        if third {
+            selected.push("left");
+        }
+        let mut model = json!({
+            "features": [
+                {"id": "wall", "name": "Wall", "definition": {"kind": "operation", "value": {
+                    "kind": "sheet_metal_edge_flange", "value": {
+                        "edges": {"kind": "historical", "value": {"state": "plate", "edges": selected}},
+                        "height": {"kind": "distance", "value": 20.0},
+                        "angle": std::f64::consts::FRAC_PI_2, "width": {"kind": "full_edge"},
+                        "bend_position": "inside", "bend_radius": 1.0, "neutral_factor": 0.4,
+                        "miter_gap": 0.5}}}},
+            ],
+            "feature_input_topologies": [
+                topology("plate", "wall", &[
+                    row("right", [50.0, 0.0, TOP], [50.0, 40.0, TOP]),
+                    row("back", [50.0, 40.0, TOP], [0.0, 40.0, TOP]),
+                    row("left", [0.0, 40.0, TOP], [0.0, 0.0, TOP]),
+                ]),
+                topology("walls", "relief", &lines),
+            ],
+        });
+        edit(&mut model);
+        model
+    }
+
+    fn definition(first: &str, second: &str) -> Value {
+        let side = |edge: &str| json!({"kind": "historical", "value": {"state": "walls", "edges": [edge]}});
+        json!({"corners": [[side(first), side(second)]], "shape": "round", "size": 8.0,
+            "source_size": 4.0, "neutral_factor": 0.4})
+    }
+
+    /// The wall step after `definition` was written on it, or why it was not.
+    fn relieved(model: &Value, definition: &Value, later: Option<Value>) -> Result<Value, String> {
+        let mut ctx = Context::testing(model);
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        let line = |index: usize, a: usize, b: usize| {
+            Shape::Curve(Curve {
+                pieces: Vec::new(),
+                index,
+                id: format!("l{}", index + 1),
+                kind: "line",
+                start: Some(a),
+                end: Some(b),
+                center: None,
+            })
+        };
+        let corners = [[0.0, 0.0], [50.0, 0.0], [50.0, 40.0], [0.0, 40.0]];
+        ctx.sketches.insert(
+            "s".to_owned(),
+            Mapped {
+                feature: 1,
+                normal: [0.0, 0.0, 1.0],
+                origin: [0.0; 3],
+                x_dir: [1.0, 0.0, 0.0],
+                y_dir: [0.0, 1.0, 0.0],
+                point_displacement: 0.0,
+                points: corners
+                    .iter()
+                    .enumerate()
+                    .map(|(index, at)| (format!("p{index}"), *at))
+                    .collect(),
+                shapes: (0..4)
+                    .map(|index| (format!("e{index}"), line(index, index, (index + 1) % 4)))
+                    .collect(),
+            },
+        );
+        ctx.sheet_rules.push(SheetRule {
+            thickness: TOP,
+            thickness_expression: None,
+            radius: Some(1.0),
+            k_factor: Some(0.4),
+            relief_width: None,
+            relief_depth: None,
+            gap: None,
+            tear_corner: false,
+            name: "Sheet".to_owned(),
+        });
+        ctx.feature_ids.insert("wall".to_owned(), 3);
+        let mut preceding = vec![
+            json!({"id": 1, "type": "sketch", "sketch": {"curves": [{}, {}, {}, {}]}}),
+            json!({"id": 2, "type": "sheet_base", "sketch": 1, "profiles": {"type": "all"}, "rule": "Sheet"}),
+            json!({"id": 3, "type": "sheet_flange"}),
+        ];
+        let untouched = preceding[2].clone();
+        preceding.extend(later);
+        let mut report = Report::default();
+        let result = corner_relief(
+            &json!({"id": "relief", "name": "Relief"}),
+            definition,
+            &mut ctx,
+            &mut preceding,
+            &mut report,
+        );
+        match result {
+            Ok(id) => {
+                assert_eq!(id, 3);
+                assert!(ctx.topological_replay_required);
+                assert!(report.losses()[0].detail.contains("corner relief"));
+                Ok(preceding[2].clone())
+            }
+            Err(why) => {
+                assert_eq!(preceding[2], untouched, "a refusal leaves the walls alone");
+                assert!(!ctx.topological_replay_required);
+                Err(why)
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_relief_becomes_a_setting_of_its_walls() {
+        let model = model(false, |_| {});
+        // Either face of the sheet and either order of the edges name the same corner.
+        for (first, second) in [
+            ("top-right", "top-back"),
+            ("top-back", "top-right"),
+            ("bottom-back", "bottom-right"),
+        ] {
+            let wall = relieved(&model, &definition(first, second), None).unwrap();
+            assert_eq!(wall["corner_relief_shape"], "round");
+            assert_eq!(wall["corner_relief"], "8 mm");
+        }
+        let mut square = definition("top-right", "top-back");
+        square["shape"] = json!("square");
+        square["size"] = json!(5.5);
+        let sketch = json!({"id": 4, "type": "sketch"});
+        let wall = relieved(&model, &square, Some(sketch)).unwrap();
+        assert_eq!(wall["corner_relief_shape"], "rectangular");
+        assert_eq!(wall["corner_relief"], "5.5 mm");
+    }
+
+    #[test]
+    fn a_corner_relief_off_the_measured_corner_is_refused_by_name() {
+        let plain = model(false, |_| {});
+        let good = definition("top-right", "top-back");
+        let changed = |key: &str, value: Value| {
+            let mut definition = good.clone();
+            definition[key] = value;
+            definition
+        };
+        let hole = json!({"id": 4, "type": "hole"});
+        let cases = [
+            (relieved(&plain, &good, Some(hole)), "right after the walls"),
+            (
+                relieved(&plain, &changed("neutral_factor", json!(0.5)), None),
+                "another K-factor",
+            ),
+            (
+                relieved(&plain, &changed("neutral_factor", Value::Null), None),
+                "states no K-factor",
+            ),
+            (
+                relieved(&plain, &definition("top-right", "bottom-back"), None),
+                "where the bends",
+            ),
+            (
+                relieved(&plain, &definition("top-right", "left"), None),
+                "where the bends",
+            ),
+            (
+                relieved(&plain, &changed("size", json!(3.0)), None),
+                "does not reach the flat",
+            ),
+            (
+                relieved(&plain, &changed("size", json!(60.0)), None),
+                "far end of a wall",
+            ),
+            (
+                relieved(&plain, &changed("corners", json!([])), None),
+                "only some of the corners",
+            ),
+            (
+                relieved(&model(true, |_| {}), &good, None),
+                "only some of the corners",
+            ),
+            (
+                relieved(
+                    &model(false, |model| {
+                        model["features"][0]["definition"]["value"]["value"]["bend_position"] =
+                            json!("at_edge");
+                    }),
+                    &good,
+                    None,
+                ),
+                "mitered and stand at 90 degrees",
+            ),
+        ];
+        for (result, reason) in cases {
+            let why = result.unwrap_err();
+            assert!(why.contains(reason), "{reason}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_flat_pattern_beside_the_part_is_reported_and_not_written() {
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        ctx.sheet_rules.push(SheetRule {
+            thickness: TOP,
+            thickness_expression: None,
+            radius: None,
+            k_factor: Some(0.4),
+            relief_width: None,
+            relief_depth: None,
+            gap: None,
+            tear_corner: false,
+            name: "Sheet".to_owned(),
+        });
+        let sheet = json!({"id": 2, "type": "sheet_base", "rule": "Sheet"});
+        let block = json!({"id": 2, "type": "extrude"});
+        let own = |factor: f64| json!({"kind": "FlatPattern", "separate_flat_pattern": {"neutral_factor": factor}});
+        for (definition, before, severity, words) in [
+            (own(0.4), &sheet, Severity::Info, "the same K-factor"),
+            (own(0.5), &sheet, Severity::Degraded, "another K-factor"),
+            (
+                own(0.4),
+                &block,
+                Severity::Degraded,
+                "only of a sheet metal body",
+            ),
+        ] {
+            let mut report = Report::default();
+            flat_pattern(
+                &json!({"name": "Flat"}),
+                &definition,
+                &ctx,
+                std::slice::from_ref(before),
+                &mut report,
+            );
+            assert_eq!(report.losses()[0].severity, severity);
+            assert!(report.losses()[0].detail.contains(words), "{words}");
+        }
+        // Flat patterns of other sources keep their silent no-op.
+        let mut report = Report::default();
+        flat_pattern(
+            &json!({}),
+            &json!({"kind": "FlatPattern"}),
+            &ctx,
+            &[],
+            &mut report,
+        );
+        assert!(report.losses().is_empty());
     }
 }

@@ -54,7 +54,9 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
     let steps = steps(history);
     let mut found = BTreeMap::new();
     for (_, row) in &steps {
-        let Some(outcome) = features.get(*row) else {
+        // A later row written into this one's feature: the source stores that body after it.
+        let stored_after = history.completed.get(row).unwrap_or(row);
+        let Some(outcome) = features.get(*stored_after) else {
             continue;
         };
         let Some(source) = outcome.source_id.as_deref() else {

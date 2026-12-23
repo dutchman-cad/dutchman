@@ -947,6 +947,17 @@ with its own inside radius and unfolds by the rule of the sheet. The rebuilt sha
 original. A profile with an arc, one that only extends the sheet, and one attached to the end of
 another flange aren't supported yet.
 
+A round or square corner relief FreeCAD's add-on cut right after such mitered walls becomes the
+corner relief of the wall step, because SolidCraft cuts a corner's relief with its walls. The
+relief's own step is then counted as not needed, and a size driven by a parameter keeps it. The
+relief must name the bend lines of the corner, use the walls' K-factor, reach the flat between
+the bends, and relieve every corner those walls make, since SolidCraft has one relief for all of
+them. Any other relief stops the history there with its reason.
+
+A FreeCAD flat pattern lies beside the folded part, so it no longer stops the history of the part.
+It is not written as a step: SolidCraft makes its own flat pattern from a sheet's rule, and only of
+a sheet metal body. The report says which applies, and whether the K-factors agree.
+
 A bend that starts its outer radius inside the edge ("material inside" at an angle other than 90
 degrees) is written as an offset from the edge, a fixed number.
 
@@ -967,8 +978,8 @@ Dutchman doesn't read, or a fold of a base wall, is not supported yet.
 A drafted, object-ended, oblique, or closed-profile contour flange keeps
 the source geometry and reports the reason. A sheet rule that doesn't say which bend radius it
 gives is read as giving the inside radius, and a bend relief is left out where the bend runs over a
-whole edge. The report notes each such reading, and the rebuilt shape must match the original. Unfold/refold history and corner relief that
-changes geometry are not supported yet; sheet rules keep SolidCraft's defaults for relief
+whole edge. The report notes each such reading, and the rebuilt shape must match the original. Unfold/refold history and other corner
+relief that changes geometry are not supported yet; sheet rules keep SolidCraft's defaults for relief
 settings. The report names the first feature that stops the history; the original geometry
 is still converted.
 

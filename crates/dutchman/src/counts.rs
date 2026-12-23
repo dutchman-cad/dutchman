@@ -114,6 +114,7 @@ words!(Kind {
     SheetMetalBend => "sheet_metal_bend",
     SheetFold => "sheet_fold",
     SheetMetalContourFlange => "sheet_metal_contour_flange",
+    SheetMetalCornerRelief => "sheet_metal_corner_relief",
     SheetMetalUnfold => "sheet_metal_unfold",
     SheetMetalRefold => "sheet_metal_refold",
     SheetMetalBendLines => "sheet_metal_bend_lines",
