@@ -199,7 +199,8 @@ pub(crate) fn written(model: &Model, open: usize, report: &mut Report) {
 
 /// Records the part as SolidCraft opens it: what is missing, or that nothing is.
 pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
-    report.record_missing_geometry(judge(&Source::of(model), opened));
+    let found = judge(&Source::of(model), opened);
+    report.record_missing_geometry(crate::preview::compare(model, opened, found));
 }
 
 /// Records that SolidCraft did not open the part, so what was read is all there is to go by.
@@ -238,7 +239,7 @@ pub(crate) fn left_out(part: &Model, report: &mut Report) {
 
 /// Whether an assembly's parts need a look one by one: something is known to be missing, or
 /// the opened design has a body without a volume that is not one of its `sheets`, or fewer
-/// bodies than its distinct `parts` hold.
+/// bodies than its distinct `parts` hold, or a part's display mesh shows more than was read.
 pub(crate) fn parts_in_doubt(
     parts: &[&Model],
     sheets: usize,
@@ -253,6 +254,7 @@ pub(crate) fn parts_in_doubt(
         || opened.omitted
         || opened.bodies.saturating_sub(opened.with_volume) > sheets as u64
         || opened.bodies < bodies
+        || parts.iter().any(|part| crate::preview::in_doubt(part))
 }
 
 fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
@@ -309,6 +311,8 @@ mod tests {
             closed_without_volume: 0,
             faces: Some(faces),
             volume: 1000.0,
+            size: None,
+            area: None,
             omitted: false,
         }
     }

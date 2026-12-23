@@ -90,6 +90,19 @@ pub(crate) const CAP_AREA: (f64, f64) = (1.0, 0.03);
 /// Extrude end-cap proof: how far, in millimeters, a face's plane may be from the end plane.
 pub(crate) const CAP_PLANE_MM: f64 = 1e-4;
 
+/// Display mesh: the share of its own box diagonal by which a side of the mesh a source keeps
+/// for the screen may be longer than the written part's before geometry counts as missing, and
+/// at least [`POSITION_MIN_MM`]. The mesh lies on or inside the curves it follows, so a whole
+/// part is never clearly smaller; 1% leaves room for coarse screen meshes that step outside a
+/// hollow curve.
+pub(crate) const PREVIEW_SIZE_RELATIVE: f64 = 0.01;
+
+/// Display mesh: the share of its own area by which the mesh may exceed the written part's
+/// before geometry counts as missing. Chords make its area a little less than the exact one,
+/// so a whole part is never clearly below it; 2%, as for any curved face measured from a mesh
+/// ([`FACE_AREA_CURVED`]), covers SolidCraft measuring from a mesh of its own.
+pub(crate) const PREVIEW_AREA_RELATIVE: f64 = 0.02;
+
 /// The tolerances a history check uses, as report fields. Every number is a millimeter
 /// distance, a unitless share (a fraction of the size it applies to) or a radian angle, as
 /// its name says.
@@ -141,6 +154,12 @@ pub fn report() -> Value {
             "area_min_mm2": CAP_AREA.0,
             "area_relative": CAP_AREA.1,
             "plane_mm": CAP_PLANE_MM,
+        },
+        "preview": {
+            "size_min_mm": POSITION_MIN_MM,
+            "size_diagonal_relative": PREVIEW_SIZE_RELATIVE,
+            "area_relative": PREVIEW_AREA_RELATIVE,
+            "corner_mm": dutchman_core::PREVIEW_CORNER_MM,
         },
     })
 }
@@ -206,6 +225,8 @@ mod tests {
         assert_eq!(report["edge_proof"]["position_mm"], 1e-6);
         assert_eq!(report["face_proof"]["area_relative_curved"], 0.02);
         assert_eq!(report["cap_proof"]["area_relative"], 0.03);
+        assert_eq!(report["preview"]["size_diagonal_relative"], 0.01);
+        assert_eq!(report["preview"]["area_relative"], 0.02);
     }
 
     fn outcome(mode: Mode, check: Check) -> Outcome {

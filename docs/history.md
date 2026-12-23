@@ -156,6 +156,12 @@ none. For a single solid body with multiple regions, every imported region must 
 volume. There is no independent source measurement to compare with; SolidCraft's warnings
 also apply.
 
+**A part against the mesh its file keeps for the screen:** the part is incomplete when a side of
+the mesh's box is longer than the part's by more than 1% of the mesh's diagonal (at least
+0.01 mm), or when the mesh has over 2% more area. Only a smaller part counts. The mesh must go
+through most corners of the bodies that were read, within 0.01 mm, or it isn't compared. See
+[Missing geometry](json.md#missing-geometry).
+
 **Proofs against the source before a feature maps** (a failed proof leaves the feature out or
 refuses the choice rather than failing the replay):
 

@@ -188,6 +188,7 @@ fn level<'a>(
                     assembly: None,
                     source_step: None,
                     configuration_geometry: Default::default(),
+                    preview: None,
                     merge_bodies: false,
                     openscad: None,
                 });
@@ -213,6 +214,7 @@ fn level<'a>(
             assembly: inner,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
             merge_bodies: false,
             openscad: None,
         });

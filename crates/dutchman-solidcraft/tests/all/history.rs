@@ -46,6 +46,7 @@ fn cube_model(wire: &Value) -> Model {
         source_file: Some("cube.f3d".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: None,
@@ -7644,6 +7645,7 @@ fn assembly_of_histories() -> Model {
         source_file: Some(format!("{name}.ipt")),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         ..cube_with_history(10.0, first_profile(), None)
@@ -7667,6 +7669,7 @@ fn assembly_of_histories() -> Model {
         source_file: Some("pair.iam".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: Some(dutchman_core::Assembly {
@@ -12639,6 +12642,7 @@ fn cube_under(features: &[(&str, Value)]) -> Model {
         source_file: Some("cube.ipt".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: None,
@@ -12790,6 +12794,7 @@ fn parameters_alone() -> Model {
         source_file: Some("Parameters.f3d".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: None,
@@ -24328,6 +24333,7 @@ fn design_cube(features: Vec<Value>, sketches: &[(u32, u32)], rollback: Option<u
         source_step: None,
         assembly: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
     }

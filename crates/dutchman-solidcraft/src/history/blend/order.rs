@@ -522,6 +522,7 @@ mod tests {
             merge_bodies: false,
             openscad: None,
             configuration_geometry: Default::default(),
+            preview: None,
         };
         let model = json!({});
         let mut ctx = Context::testing(&model);
