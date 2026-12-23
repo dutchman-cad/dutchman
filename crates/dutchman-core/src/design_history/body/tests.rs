@@ -2103,3 +2103,97 @@ fn only_recorded_dependencies_are_no_boolean_option() {
     assert!(op("source_settings").is_ok());
     assert!(op("native_options").is_err());
 }
+
+fn unread_pick(id: u32) -> Value {
+    json!({"target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[id]}}})
+}
+
+/// A plan whose step `consumer` is `operation`, with `held` input bodies of which the states
+/// show `changed` changed and `gone` gone.
+fn touched_plan(operation: Value, held: &[&str], changed: &[&str], gone: &[&str]) -> Plan<'static> {
+    let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let mut plan = input_plan();
+    plan.input_topologies[0]["bodies"] = json!(held);
+    plan.features.insert(
+        "consumer".to_owned(),
+        Box::leak(Box::new(json!({"definition":{"operation":operation}}))),
+    );
+    plan.touched_bodies.insert(
+        "consumer".to_owned(),
+        Ok(crate::design_history::states::Touched {
+            held: owned(held),
+            changed: owned(changed),
+            gone: owned(gone),
+            made: false,
+        }),
+    );
+    plan
+}
+
+#[test]
+fn the_states_around_a_join_settle_the_targets_only_the_source_reads() {
+    let targets = named_picks(&[unread_pick(7), unread_pick(8)]);
+    let join = json!({"kind":"extrude","value":{"output":{"boolean":
+        {"kind":"apply","op":{"kind":"join"},"targets":targets}}}});
+    assert!(reads_touched_bodies(&join));
+    let held = ["a", "b", "c"];
+    let plan = touched_plan(join.clone(), &held, &["a"], &["c"]);
+    assert_eq!(
+        input_body_list(&targets, "consumer", &plan).unwrap(),
+        ["a", "c"]
+    );
+    // Three bodies changed for two picks: any two of them could be meant.
+    let plan = touched_plan(join.clone(), &held, &["a", "b"], &["c"]);
+    assert!(input_body_list(&targets, "consumer", &plan)
+        .unwrap_err()
+        .contains("where it picks 2"));
+    // A resolved pick of a body the step left alone is contradicted.
+    let mixed = named_picks(&[
+        json!({"target":{"kind":"body","value":"b"}}),
+        unread_pick(8),
+    ]);
+    let mut operation = join;
+    operation["value"]["output"]["boolean"]["targets"] = mixed.clone();
+    let plan = touched_plan(operation, &held, &["a"], &["c"]);
+    assert!(input_body_list(&mixed, "consumer", &plan)
+        .unwrap_err()
+        .contains("no change to a body"));
+}
+
+#[test]
+fn the_only_input_body_is_the_target_unless_the_step_made_another_beside_it() {
+    let targets = named_picks(&[unread_pick(7)]);
+    let join = json!({"kind":"extrude","value":{"output":{"boolean":
+        {"kind":"apply","op":{"kind":"join"},"targets":targets}}}});
+    let mut plan = touched_plan(join, &["a"], &[], &[]);
+    assert_eq!(input_bodies(&targets, "consumer", &plan).unwrap(), ["a"]);
+    if let Some(Ok(touched)) = plan.touched_bodies.get_mut("consumer") {
+        touched.made = true;
+    }
+    assert!(input_bodies(&targets, "consumer", &plan)
+        .unwrap_err()
+        .contains("a new body beside"));
+}
+
+#[test]
+fn a_combine_takes_the_changed_body_as_target_and_the_consumed_one_as_tool() {
+    let target = named_picks(&[unread_pick(7)]);
+    let tools = named_picks(&[unread_pick(8)]);
+    let combine = json!({"kind":"combine","value":{"target":target,"tools":tools,
+        "tools_after":"consumed"}});
+    assert!(reads_touched_bodies(&combine));
+    let held = ["a", "b", "c"];
+    let plan = touched_plan(combine.clone(), &held, &["b"], &["a"]);
+    assert_eq!(input_bodies(&target, "consumer", &plan).unwrap(), ["b"]);
+    assert_eq!(input_body_list(&tools, "consumer", &plan).unwrap(), ["a"]);
+    // Two bodies went for one tool, and two changed for one target.
+    for (changed, gone) in [
+        (["b"].as_slice(), ["a", "c"].as_slice()),
+        (["b", "c"].as_slice(), ["a"].as_slice()),
+    ] {
+        let plan = touched_plan(combine.clone(), &held, changed, gone);
+        assert!(input_bodies(&target, "consumer", &plan).is_err());
+        assert!(input_body_list(&tools, "consumer", &plan).is_err());
+    }
+}

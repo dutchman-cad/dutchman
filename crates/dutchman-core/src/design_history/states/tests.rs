@@ -200,6 +200,25 @@ fn a_step_that_only_takes_bodies_out_of_the_model_shows_which() {
 }
 
 #[test]
+fn the_current_model_is_the_state_after_the_last_step_of_a_part() {
+    let (ir, _, second) = second_body_after_a_sketch();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"].as_array_mut().unwrap().pop();
+    wire["design"]["scopes"][0]["current"] = json!([{
+        "at":{"kind":"after","value":{"kind":"feature","value":feature_id(4)}},
+        "bodies":["synthetic:cube:body#0"],"poses":[],"status":"current"}]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index.removed_bodies(&feature_id(4)),
+        Some(vec![second.clone()])
+    );
+    let touched = index.touched_bodies(&feature_id(4)).unwrap();
+    assert_eq!(touched.gone, [second]);
+    assert!(!touched.made);
+}
+
+#[test]
 fn a_body_the_state_before_a_feature_holds_and_after_it_does_not_is_consumed_by_it() {
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
     let consumed = consumed_by(&ir, &feature_id(2));
