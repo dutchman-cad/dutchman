@@ -244,7 +244,7 @@ fn face_row(
 
 /// A point inside a flat face: the middle of the widest stretch of the face on one of a few
 /// straight cuts across it. `None` when an edge cannot be followed.
-fn inside_flat(surface: &Value, edges: &[&Value]) -> Option<P3> {
+pub(super) fn inside_flat(surface: &Value, edges: &[&Value]) -> Option<P3> {
     let origin = field3(surface, "origin")?;
     let normal = field3(surface, "normal")?;
     let [nx, ny, nz] = normal.map(f64::abs);

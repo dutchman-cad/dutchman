@@ -203,6 +203,8 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
         }
         job.search.also.clone_from(&options.search);
         job.search.models_dir.clone_from(&options.models_dir);
+        job.search.with_module.clone_from(&options.with_module);
+        job.search.module_sha256.clone_from(&options.module_sha256);
         job.search.layers = options
             .file_layers
             .get(&job.input)
@@ -1040,6 +1042,8 @@ fn plan_with_zip_detection(
                     board_mask: Default::default(),
                     board_variant: None,
                     models_dir: None,
+                    with_module: None,
+                    module_sha256: None,
                 },
             });
         }

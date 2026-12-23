@@ -30,6 +30,7 @@ fn module_info(name: &str, version: &str, interface: u64) -> ModuleInfo {
         interface,
         reads: Vec::new(),
         writes: Vec::new(),
+        assemblies: false,
         author: None,
         homepage: None,
     }
@@ -502,6 +503,8 @@ fn found(name: &str, version: Option<&str>) -> Seen {
         version: version.map(|v| semver::Version::parse(v).unwrap()),
         path: PathBuf::from(format!("/modules/dutchman-{name}")),
         problem: version.is_none().then(|| "did not answer".to_owned()),
+        reads: None,
+        writes: None,
     }
 }
 
@@ -577,7 +580,10 @@ fn an_unreadable_record_means_nothing_was_recorded() {
         version: "1.0.0".into(),
         sha256: "a".repeat(64),
         repository: "https://github.com/acme/widget".into(),
+        author: None,
         time: iso_time(0),
+        reads: None,
+        writes: Some(vec!["wpc".into()]),
     };
     write_records(&modules, std::slice::from_ref(&record)).unwrap();
     assert_eq!(read_records(&modules), [record]);
@@ -1082,6 +1088,43 @@ fn installed_widget(modules: &Path) -> Module {
 }
 
 #[test]
+fn the_record_keeps_what_the_list_said_the_module_reads_and_writes() {
+    let (_dir, modules) = folder();
+    installed_widget(&modules);
+    let record = read_records(&modules).remove(0);
+    assert_eq!(record.writes, Some(vec!["step".to_owned()]));
+    assert_eq!(record.reads, Some(vec!["wdg".to_owned()]));
+    // The scan hands them on for a program that is still the one we installed.
+    let seen = found_in(&modules);
+    assert_eq!(seen[0].writes, Some(vec!["step".to_owned()]));
+    assert_eq!(seen[0].reads, Some(vec!["wdg".to_owned()]));
+    // A record made before this was kept, or with a list that is not allowed, knows nothing;
+    // an empty list is a statement that there are none.
+    let path = modules.join(INSTALLED_FILE);
+    let item = |extra: &str| {
+        format!(
+            r#"{{"schema":"dutchman.modules-installed/1","modules":[{{"name":"widget","version":"1.0.0","sha256":"a","repository":"r","time":"t"{extra}}}]}}"#
+        )
+    };
+    let some = |list: &[&str]| Some(list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+    for (extra, reads, writes) in [
+        ("", None, None),
+        (r#","reads":null,"writes":null"#, None, None),
+        (
+            r#","reads":[],"writes":["wpc","x.y"]"#,
+            some(&[]),
+            some(&["wpc", "x.y"]),
+        ),
+        (r#","writes":["WPC"]"#, None, None),
+        (r#","writes":"wpc""#, None, None),
+    ] {
+        std::fs::write(&path, item(extra)).unwrap();
+        let record = read_records(&modules).remove(0);
+        assert_eq!((record.reads, record.writes), (reads, writes), "{extra}");
+    }
+}
+
+#[test]
 fn a_program_we_installed_and_that_is_unchanged_is_removed_with_its_record() {
     let (_dir, modules) = folder();
     installed_widget(&modules);
@@ -1090,7 +1133,10 @@ fn a_program_we_installed_and_that_is_unchanged_is_removed_with_its_record() {
         version: "1.0.0".into(),
         sha256: "b".repeat(64),
         repository: "https://github.com/acme/gadget".into(),
+        author: Some("Acme".into()),
         time: iso_time(0),
+        reads: None,
+        writes: Some(vec!["wpc".into()]),
     };
     let mut records = read_records(&modules);
     records.push(other.clone());
@@ -1460,6 +1506,64 @@ fn what_is_installed_is_read_from_the_record_and_nothing_is_started() {
 }
 
 #[test]
+fn a_record_that_does_not_help_leaves_the_version_open() {
+    let (_dir, modules) = folder();
+    let m = module("widget", "1.2.0");
+    let world = world_serving(&[&m]);
+    world.answer("widget", "1.2.0", 1);
+    install(
+        &world,
+        &ready(&list_of(&[&m]), "widget", &modules, false),
+        &modules,
+    )
+    .unwrap();
+    let file = modules.join(INSTALLED_FILE);
+    let good: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let problem = |record: &[u8]| {
+        std::fs::write(&file, record).unwrap();
+        let found = found_in(&modules);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let widget = found.first().unwrap();
+        assert_eq!(widget.version, None);
+        widget.problem.clone().unwrap()
+    };
+    let mut odd = good.clone();
+    odd["modules"][0]["version"] = json!("newest");
+    assert!(problem(odd.to_string().as_bytes()).contains("not recorded"));
+    let mut other = good;
+    other["schema"] = json!("dutchman.modules-installed/99");
+    assert!(problem(other.to_string().as_bytes()).contains("did not install"));
+    assert!(problem(b"{ not json").contains("did not install"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_listed_and_an_unreadable_program_is_not_called_changed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, modules) = folder();
+    let m = module("widget", "1.2.0");
+    let world = world_serving(&[&m]);
+    world.answer("widget", "1.2.0", 1);
+    install(
+        &world,
+        &ready(&list_of(&[&m]), "widget", &modules, false),
+        &modules,
+    )
+    .unwrap();
+    let program = modules.join(program_file("widget"));
+    std::os::unix::fs::symlink(&program, modules.join(program_file("linked"))).unwrap();
+    assert_eq!(found_in(&modules).len(), 1);
+
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Someone who may read everything, such as root in a container, can't see this case.
+    if std::fs::File::open(&program).is_err() {
+        let found = found_in(&modules);
+        let problem = found.first().unwrap().problem.clone().unwrap();
+        assert!(problem.contains("could not check"), "{problem}");
+    }
+}
+
+#[test]
 fn the_starting_content_of_the_list_follows_its_own_rules() {
     let example = include_str!("../../../../packaging/module-list/example/example-module.json");
     let entry: Value = serde_json::from_str(example).unwrap();
@@ -1483,4 +1587,456 @@ fn the_starting_content_of_the_list_follows_its_own_rules() {
     let schema: Value = serde_json::from_str(documented).unwrap();
     assert_eq!(schema["title"], SCHEMA);
     assert!(schema["$defs"]["entry"]["properties"]["withdrawn"].is_object());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Updating
+
+fn install_module(modules: &Path, m: &Module) {
+    let world = world_serving(&[m]);
+    world.answer(&m.name, &m.version, 1);
+    install(
+        &world,
+        &ready(&list_of(&[m]), &m.name, modules, false),
+        modules,
+    )
+    .unwrap();
+}
+
+/// A world that serves these modules, whose programs all say they are 1.1.0.
+fn updates_world(modules: &[&Module]) -> Fake {
+    let world = world_serving(modules);
+    *world.info_fn.borrow_mut() = Box::new(|_, name| Ok(module_info(name, "1.1.0", 1)));
+    world
+}
+
+struct Ran {
+    result: Result<cli::Updates, String>,
+    shown: String,
+    asked: Vec<String>,
+}
+
+fn run_update(
+    list: &List,
+    world: &Fake,
+    modules: &Path,
+    names: &[&str],
+    yes: bool,
+    terminal: bool,
+    answers: &[&str],
+) -> Ran {
+    let mut answers = answers.iter();
+    let mut asked = Vec::new();
+    let mut shown = String::new();
+    let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    let result = cli::update_all(
+        world,
+        modules,
+        list,
+        Some(LINUX),
+        &names,
+        yes,
+        terminal,
+        &mut |question: &str| {
+            asked.push(question.to_owned());
+            answers.next().map(|a| (*a).to_owned())
+        },
+        &mut |text: &str| {
+            shown.push_str(text);
+            shown.push('\n');
+        },
+    );
+    Ran {
+        result,
+        shown,
+        asked,
+    }
+}
+
+fn recorded_version(modules: &Path, name: &str) -> String {
+    read_records(modules)
+        .into_iter()
+        .find(|record| record.name == name)
+        .unwrap()
+        .version
+}
+
+fn updated_names(done: &cli::Updates) -> Vec<&str> {
+    done.updated
+        .iter()
+        .map(|(_, installed)| installed.name.as_str())
+        .collect()
+}
+
+#[test]
+fn update_without_names_updates_every_module_with_a_newer_version() {
+    let (_dir, modules) = folder();
+    let (w1, g1) = (module("widget", "1.0.0"), module("gadget", "1.0.0"));
+    install_module(&modules, &w1);
+    install_module(&modules, &g1);
+    let w2 = module("widget", "1.1.0");
+    // gadget stays at 1.0.0 on the list: nothing to do for it.
+    let list = list_of(&[&w2, &g1]);
+    let world = updates_world(&[&w2]);
+    let ran = run_update(&list, &world, &modules, &[], true, false, &[]);
+    let done = ran.result.unwrap();
+    assert_eq!(updated_names(&done), ["widget"]);
+    assert!(done.failed.is_empty() && done.declined.is_empty());
+    assert!(ran.asked.is_empty(), "--yes asks nothing");
+    assert_eq!(recorded_version(&modules, "widget"), "1.1.0");
+    assert_eq!(recorded_version(&modules, "gadget"), "1.0.0");
+    // The table says what changes, and by whom.
+    for part in [
+        "Name",
+        "widget",
+        "1.0.0",
+        "1.1.0",
+        "Acme",
+        "https://github.com/acme/widget",
+    ] {
+        assert!(ran.shown.contains(part), "{part}: {}", ran.shown);
+    }
+    assert!(!ran.shown.contains("Warning"), "{}", ran.shown);
+}
+
+#[test]
+fn update_with_names_touches_only_those() {
+    let (_dir, modules) = folder();
+    let (w1, g1) = (module("widget", "1.0.0"), module("gadget", "1.0.0"));
+    install_module(&modules, &w1);
+    install_module(&modules, &g1);
+    let (w2, g2) = (module("widget", "1.1.0"), module("gadget", "1.1.0"));
+    let list = list_of(&[&w2, &g2]);
+    let world = updates_world(&[&w2, &g2]);
+    let ran = run_update(&list, &world, &modules, &["gadget"], true, false, &[]);
+    assert_eq!(updated_names(&ran.result.unwrap()), ["gadget"]);
+    assert_eq!(recorded_version(&modules, "widget"), "1.0.0");
+    assert_eq!(recorded_version(&modules, "gadget"), "1.1.0");
+}
+
+#[test]
+fn nothing_to_update_is_a_success_with_one_line_and_asks_nothing() {
+    let (_dir, modules) = folder();
+    let w1 = module("widget", "1.0.0");
+    install_module(&modules, &w1);
+    let list = list_of(&[&w1]);
+    let world = updates_world(&[]);
+    let ran = run_update(&list, &world, &modules, &[], false, false, &[]);
+    let done = ran.result.unwrap();
+    assert_eq!(cli::summary(&done), "Nothing to update.");
+    assert!(ran.asked.is_empty() && ran.shown.is_empty());
+    assert_eq!(world.gets.get(), 0);
+    let json = cli::update_json(&done, true, &cli::summary(&done));
+    assert_eq!(json["schema"], "dutchman.module-update/1");
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["updated"], json!([]));
+}
+
+#[test]
+fn one_that_fails_keeps_its_old_version_and_the_others_go_on() {
+    let (_dir, modules) = folder();
+    let (w1, g1) = (module("widget", "1.0.0"), module("gadget", "1.0.0"));
+    install_module(&modules, &w1);
+    install_module(&modules, &g1);
+    let (w2, g2) = (module("widget", "1.1.0"), module("gadget", "1.1.0"));
+    let list = list_of(&[&w2, &g2]);
+    // widget's download is not served: it fails; gadget's is fine.
+    let world = updates_world(&[&g2]);
+    let ran = run_update(&list, &world, &modules, &[], true, false, &[]);
+    let done = ran.result.unwrap();
+    assert_eq!(updated_names(&done), ["gadget"]);
+    assert_eq!(done.failed.len(), 1);
+    let failed = done.failed.first().unwrap();
+    assert_eq!(failed.name, "widget");
+    assert!(
+        failed.reason.contains("download failed"),
+        "{}",
+        failed.reason
+    );
+    assert_eq!(
+        std::fs::read(modules.join(program_file("widget"))).unwrap(),
+        w1.program
+    );
+    assert_eq!(recorded_version(&modules, "widget"), "1.0.0");
+    assert_eq!(recorded_version(&modules, "gadget"), "1.1.0");
+    let json = cli::update_json(&done, false, "1 of 2 modules could not be updated: widget.");
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["failed"][0]["name"], "widget");
+    assert_eq!(json["updated"][0]["name"], "gadget");
+    assert_eq!(json["updated"][0]["from"], "1.0.0");
+    assert_eq!(json["updated"][0]["to"], "1.1.0");
+}
+
+#[test]
+fn a_withdrawn_module_is_named_with_its_reason_and_never_updated() {
+    let (_dir, modules) = folder();
+    let w1 = module("widget", "1.0.0");
+    install_module(&modules, &w1);
+    let w2 = module("widget", "1.1.0");
+    let list = parse(&index(vec![with(
+        entry_of(&w2),
+        "withdrawn",
+        json!({"reason": "it ate files"}),
+    )]))
+    .unwrap();
+    let world = updates_world(&[&w2]);
+    for names in [&[][..], &["widget"][..]] {
+        let ran = run_update(&list, &world, &modules, names, true, false, &[]);
+        let done = ran.result.unwrap();
+        assert!(done.updated.is_empty() && done.failed.is_empty());
+        assert_eq!(done.withdrawn.first().unwrap().reason, "it ate files");
+        assert!(ran.shown.contains("it ate files"), "{}", ran.shown);
+        assert!(
+            ran.shown.contains("dutchman module remove widget"),
+            "{}",
+            ran.shown
+        );
+        let json = cli::update_json(&done, true, "Nothing to update.");
+        assert_eq!(
+            json["withdrawn"][0]["remove"],
+            "dutchman module remove widget"
+        );
+    }
+    assert_eq!(world.gets.get(), 0);
+    assert_eq!(recorded_version(&modules, "widget"), "1.0.0");
+}
+
+#[test]
+fn a_program_we_did_not_install_or_that_changed_is_never_touched() {
+    let (_dir, modules) = folder();
+    let w1 = module("widget", "1.0.0");
+    install_module(&modules, &w1);
+    // gadget is a program of the person's own.
+    std::fs::write(modules.join(program_file("gadget")), b"mine").unwrap();
+    // widget was edited by hand after we installed it.
+    std::fs::write(modules.join(program_file("widget")), b"edited").unwrap();
+    let (w2, g2) = (module("widget", "1.1.0"), module("gadget", "1.1.0"));
+    let list = list_of(&[&w2, &g2]);
+    let world = updates_world(&[&w2, &g2]);
+    // Without names they are left alone without a word.
+    let ran = run_update(&list, &world, &modules, &[], true, false, &[]);
+    let done = ran.result.unwrap();
+    assert!(done.updated.is_empty() && done.failed.is_empty());
+    assert_eq!(cli::summary(&done), "Nothing to update.");
+    // By name, each says why, and names `install --force`.
+    let ran = run_update(
+        &list,
+        &world,
+        &modules,
+        &["gadget", "widget"],
+        true,
+        false,
+        &[],
+    );
+    let done = ran.result.unwrap();
+    assert_eq!(done.failed.len(), 2);
+    assert!(done.failed.iter().all(|one| one.reason.contains("--force")));
+    assert_eq!(world.gets.get(), 0);
+    assert_eq!(
+        std::fs::read(modules.join(program_file("gadget"))).unwrap(),
+        b"mine"
+    );
+    assert_eq!(
+        std::fs::read(modules.join(program_file("widget"))).unwrap(),
+        b"edited"
+    );
+}
+
+#[test]
+fn a_name_that_is_not_installed_or_not_listed_fails_with_a_reason() {
+    let (_dir, modules) = folder();
+    let w1 = module("widget", "1.0.0");
+    install_module(&modules, &w1);
+    let list = list_of(&[&w1]);
+    let world = updates_world(&[]);
+    let ran = run_update(
+        &list,
+        &world,
+        &modules,
+        &["nothere", "electronics", "../x"],
+        true,
+        false,
+        &[],
+    );
+    let done = ran.result.unwrap();
+    assert_eq!(done.failed.len(), 3);
+    assert!(done
+        .failed
+        .iter()
+        .any(|one| one.reason.contains("not installed")));
+    assert!(done
+        .failed
+        .iter()
+        .any(|one| one.reason.contains("own updater")));
+}
+
+#[test]
+fn without_a_terminal_and_without_yes_nothing_changes() {
+    let (_dir, modules) = folder();
+    let w1 = module("widget", "1.0.0");
+    install_module(&modules, &w1);
+    let w2 = module("widget", "1.1.0");
+    let list = list_of(&[&w2]);
+    let world = updates_world(&[&w2]);
+    let ran = run_update(&list, &world, &modules, &[], false, false, &[]);
+    assert!(ran.result.unwrap_err().contains("--yes"));
+    assert_eq!(world.gets.get(), 0);
+    assert_eq!(recorded_version(&modules, "widget"), "1.0.0");
+}
+
+#[test]
+fn the_question_is_asked_once_for_all_and_the_default_is_no() {
+    let (_dir, modules) = folder();
+    let (w1, g1) = (module("widget", "1.0.0"), module("gadget", "1.0.0"));
+    install_module(&modules, &w1);
+    install_module(&modules, &g1);
+    let (w2, g2) = (module("widget", "1.1.0"), module("gadget", "1.1.0"));
+    let list = list_of(&[&w2, &g2]);
+    let world = updates_world(&[&w2, &g2]);
+    let ran = run_update(&list, &world, &modules, &[], false, true, &[""]);
+    let done = ran.result.unwrap();
+    assert_eq!(ran.asked.len(), 1);
+    assert!(ran.asked.first().unwrap().contains("2 modules"));
+    assert!(done.updated.is_empty());
+    assert_eq!(done.declined.len(), 2);
+    assert_eq!(cli::summary(&done), "Nothing was updated.");
+    assert_eq!(world.gets.get(), 0);
+    let ran = run_update(&list, &world, &modules, &[], false, true, &["yes"]);
+    assert_eq!(updated_names(&ran.result.unwrap()).len(), 2);
+}
+
+/// widget moved to another repository (and its release assets with it).
+fn moved(m: &Module, author: &str) -> (Value, String) {
+    let url = format!(
+        "https://github.com/mallory/widget/releases/download/v{}/{}",
+        m.version, m.file
+    );
+    let entry = with(
+        with(
+            entry_of(m),
+            "repository",
+            json!("https://github.com/mallory/widget"),
+        ),
+        "author",
+        json!(author),
+    );
+    (with_url(entry, &url), url)
+}
+
+#[test]
+fn a_changed_repository_or_author_is_shown_and_needs_its_own_yes() {
+    let (_dir, modules) = folder();
+    let w1 = module("widget", "1.0.0");
+    install_module(&modules, &w1);
+    assert_eq!(
+        read_records(&modules).first().unwrap().author.as_deref(),
+        Some("Acme")
+    );
+    let w2 = module("widget", "1.1.0");
+    let (entry, url) = moved(&w2, "Mallory");
+    let list = parse(&index(vec![entry])).unwrap();
+    let plan = ready(&list, "widget", &modules, false);
+    let changed = plan.changed.unwrap();
+    assert_eq!(
+        changed.repository.as_deref(),
+        Some("https://github.com/acme/widget")
+    );
+    assert_eq!(changed.author.as_deref(), Some("Acme"));
+
+    let world = updates_world(&[]);
+    world.serve(&url, w2.download.clone());
+
+    // --yes does not cover it, and without a terminal it is not updated.
+    let ran = run_update(&list, &world, &modules, &[], true, false, &[]);
+    let done = ran.result.unwrap();
+    assert!(done.updated.is_empty());
+    assert_eq!(done.failed.first().unwrap().name, "widget");
+    assert!(done.failed.first().unwrap().reason.contains("--yes"));
+    assert_eq!(world.gets.get(), 0);
+    assert_eq!(recorded_version(&modules, "widget"), "1.0.0");
+    // The table says what it was.
+    assert!(ran.shown.contains("(was https://github.com/acme/widget)"));
+    assert!(ran.shown.contains("Mallory (was Acme)"));
+    assert!(ran.shown.contains("repository of widget changed"));
+
+    // At a terminal --yes still asks, and no is the default.
+    let ran = run_update(&list, &world, &modules, &[], true, true, &[""]);
+    let done = ran.result.unwrap();
+    assert_eq!(ran.asked.len(), 1);
+    assert!(ran.asked.first().unwrap().contains("repository and author"));
+    assert_eq!(done.declined, ["widget"]);
+    assert_eq!(recorded_version(&modules, "widget"), "1.0.0");
+
+    // Its own yes updates it, and the record then names the new repository.
+    let ran = run_update(&list, &world, &modules, &[], true, true, &["y"]);
+    assert_eq!(updated_names(&ran.result.unwrap()), ["widget"]);
+    let record = read_records(&modules).remove(0);
+    assert_eq!(record.repository, "https://github.com/mallory/widget");
+    assert_eq!(record.author.as_deref(), Some("Mallory"));
+    assert!(ran.shown.contains("Updated widget from 1.0.0 to 1.1.0."));
+}
+
+#[test]
+fn a_record_without_an_author_does_not_claim_the_author_changed() {
+    let (_dir, modules) = folder();
+    let w1 = module("widget", "1.0.0");
+    install_module(&modules, &w1);
+    let mut records = read_records(&modules);
+    for record in &mut records {
+        record.author = None;
+    }
+    write_records(&modules, &records).unwrap();
+    let w2 = module("widget", "1.1.0");
+    let list = parse(&index(vec![with(
+        entry_of(&w2),
+        "author",
+        json!("Someone"),
+    )]))
+    .unwrap();
+    assert_eq!(ready(&list, "widget", &modules, false).changed, None);
+}
+
+#[test]
+fn a_mixed_run_asks_once_for_the_plain_ones_and_apart_for_the_changed_one() {
+    let (_dir, modules) = folder();
+    let (w1, g1) = (module("widget", "1.0.0"), module("gadget", "1.0.0"));
+    install_module(&modules, &w1);
+    install_module(&modules, &g1);
+    let (w2, g2) = (module("widget", "1.1.0"), module("gadget", "1.1.0"));
+    let (moved_entry, url) = moved(&w2, "Acme");
+    let list = parse(&index(vec![moved_entry, entry_of(&g2)])).unwrap();
+    let world = updates_world(&[&g2]);
+    world.serve(&url, w2.download.clone());
+    let ran = run_update(&list, &world, &modules, &[], false, true, &["y", "n"]);
+    let done = ran.result.unwrap();
+    assert_eq!(ran.asked.len(), 2);
+    assert_eq!(updated_names(&done), ["gadget"]);
+    assert_eq!(done.declined, ["widget"]);
+    assert!(ran.shown.contains("repository of widget changed"));
+}
+
+#[test]
+fn an_update_whose_record_cannot_be_saved_leaves_the_old_program() {
+    let (_dir, modules) = folder();
+    let w1 = module("widget", "1.0.0");
+    install_module(&modules, &w1);
+    let w2 = module("widget", "1.1.0");
+    let list = list_of(&[&w2]);
+    let world = updates_world(&[&w2]);
+    // The record file becomes unwritable while the new program is being checked.
+    let records = modules.join(INSTALLED_FILE);
+    *world.info_fn.borrow_mut() = Box::new(move |_, name| {
+        let _ = std::fs::remove_file(&records);
+        std::fs::create_dir(&records).unwrap();
+        Ok(module_info(name, "1.1.0", 1))
+    });
+    // Forced, so the lost record isn't what stops it.
+    let mut plan = ready(&list, "widget", &modules, false);
+    plan.replaces_other = true;
+    let why = install(&world, &plan, &modules).unwrap_err();
+    assert!(why.contains("save our record"), "{why}");
+    assert_eq!(
+        std::fs::read(modules.join(program_file("widget"))).unwrap(),
+        w1.program
+    );
 }

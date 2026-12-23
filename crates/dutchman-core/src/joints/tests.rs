@@ -1039,3 +1039,29 @@ fn a_rigid_group_member_that_cannot_be_found_or_told_apart_is_named() {
     let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
     assert_eq!(reasons(&result.rows), [several]);
 }
+
+#[test]
+fn export_says_what_a_description_of_the_joint_would_miss() {
+    let row = |feature: Value| {
+        let view = ReadView::from_test_document(document(vec![feature]));
+        read_for_export(&view, "assembly").rows[0].clone()
+    };
+    let slot = json!({"kind":"pin_slot","value":{"axis":"z","slide":"x"}});
+    let plain = row(feature("slot", joint(slot.clone())));
+    assert_eq!(plain["operands"]["value"]["kind"]["slide"], "x");
+    for key in ["suppression_unstated", "limits_unread", "rest_unread"] {
+        assert!(plain.get(key).is_none(), "{key}");
+    }
+    let mut unstated = feature("slot", joint(slot.clone()));
+    unstated.as_object_mut().unwrap().remove("suppressed");
+    let unstated = row(unstated);
+    assert_eq!(unstated["suppressed"], false);
+    assert_eq!(unstated["suppression_unstated"], true);
+    let mut limited = joint(slot);
+    for key in ["f3d:limit_minimum", "f3d:rest_value"] {
+        limited["native_options"][key] = json!({"value":{"kind":"literal","value":1.}});
+    }
+    let limited = row(feature("slot", limited));
+    assert_eq!(limited["limits_unread"], true);
+    assert_eq!(limited["rest_unread"], true);
+}

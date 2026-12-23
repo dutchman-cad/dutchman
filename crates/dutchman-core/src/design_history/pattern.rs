@@ -114,7 +114,7 @@ fn reverses(value: &Value) -> bool {
 }
 
 /// The seeds as the row states them, and the feature rows they read.
-fn seeds(
+pub(super) fn seeds(
     seeds: Option<&Value>,
     feature: &str,
     plan: &Plan,
@@ -723,7 +723,7 @@ fn resolved(construction: Option<&Value>, key: &str, what: &str) -> Result<[f64;
 
 /// Resolve only a complete, unmodified direction constraint. Cached results above
 /// remain authoritative; no final-body geometry is used to guess historical picks.
-fn stated_direction(construction: &Value) -> Option<[f64; 3]> {
+pub(super) fn stated_direction(construction: &Value) -> Option<[f64; 3]> {
     if !construction.get("after")?.as_array()?.is_empty()
         || construction.get("solution").is_some()
         || construction.get("mode").is_some()

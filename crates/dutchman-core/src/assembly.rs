@@ -19,6 +19,7 @@ mod position_smart;
 mod primitive_frame;
 pub(crate) mod products;
 mod profile_frame;
+pub(crate) mod recorded;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
@@ -29,6 +30,7 @@ pub use part_list::Parts;
 pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;
 pub(crate) use poses::flattened_completeness;
+pub use recorded::{JointRange, RecordedJoint, StatedJoint};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -84,6 +86,9 @@ pub struct Assembly {
     /// Why each joint the file records was left out or changed, for the writer to report: a
     /// writer that builds that joint some other way leaves its note out.
     pub joint_notes: Vec<JointNote>,
+    /// Every joint the file states, as it states it, also those not in `joints`. No writer
+    /// builds from it.
+    pub recorded_joints: Vec<RecordedJoint>,
     /// Selected source placements before joint solving; empty when not captured.
     pub stored_placements: Vec<Placement3x4>,
 }
@@ -919,6 +924,10 @@ pub(crate) fn resolve(
         left_out,
         held: Vec::new(),
         joint_notes: Vec::new(),
+        recorded_joints: recorded::unread_in(
+            &model.ir,
+            "the joints and mates of this format can't be read yet",
+        ),
         stored_placements: Vec::new(),
         identities,
         definitions: Vec::new(),
@@ -1673,7 +1682,9 @@ fn local_components_in_document(
     ordered.sort_by_key(|row| {
         row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
     });
-    let (joints, mut left_out) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
+    let connected = joint_sides(&ordered, &frame_paths, &frame_worlds, &inserted);
+    let recorded_joints = recorded::read(&ordered, &connected);
+    let (joints, mut left_out) = joints(&ordered, &connected, &frame_paths, &frame_worlds);
 
     let own_part = if !loose.is_empty() {
         parts.push(tree.sliced(Slice::Loose, &loose, model.name.clone())?);
@@ -1764,6 +1775,7 @@ fn local_components_in_document(
         left_out: tree.left_out,
         held,
         joint_notes: Vec::new(),
+        recorded_joints,
         stored_placements: Vec::new(),
         identities,
         definitions,
@@ -3515,13 +3527,13 @@ fn group_member(id: &str) -> Option<(&str, u64)> {
 }
 
 /// The joints that can be written between placed parts, and a note for each that cannot.
-/// `paths` gives where each occurrence is placed; `worlds`, its placement in the world as
-/// cadmpeg stores it.
+/// `connected` has the two sides of each row. `paths` gives where each occurrence is placed;
+/// `worlds`, its placement in the world as cadmpeg stores it.
 fn joints(
     rows: &[&Value],
+    connected: &[Result<Sides, String>],
     paths: &BTreeMap<&str, Located>,
     worlds: &BTreeMap<&str, Placement3x4>,
-    inserted: &BTreeMap<&str, &str>,
 ) -> (Vec<Joint>, Vec<JointNote>) {
     let mut joints: Vec<Joint> = Vec::new();
     // Whether each joint is in a copy of a component placed more than once, other than the
@@ -3530,7 +3542,8 @@ fn joints(
     let mut notes = Vec::new();
     let resolved: Vec<_> = rows
         .iter()
-        .map(|row| joint(row, paths, worlds, inserted))
+        .zip(connected)
+        .map(|(row, sides)| joint(row, sides.as_ref().map_err(Clone::clone)?, paths, worlds))
         .collect();
     let lifted = |changed: &Option<String>| {
         changed
@@ -3780,14 +3793,37 @@ fn mate_names(row: &Value) -> Option<String> {
 const WHOLE_COPY: &str =
     "it holds the whole copy of the component placed more than once that its part is in";
 
-/// One joint row as a joint, with a note when it is changed, and whether it is in a copy of a
-/// component placed more than once other than the first.
-fn joint(
+/// What a joint row joins: each side's occurrence, the joint's frame there, and the
+/// occurrence's own placement, both in the world.
+struct Sides {
+    /// Whether it holds its second side to the design itself.
+    grounded: bool,
+    a: Located,
+    a_frame: Placement3x4,
+    a_at: Placement3x4,
+    b: Located,
+    b_frame: Placement3x4,
+    b_at: Placement3x4,
+}
+
+/// The two sides of each joint row, or why they can't be told.
+fn joint_sides(
+    rows: &[&Value],
+    paths: &BTreeMap<&str, Located>,
+    worlds: &BTreeMap<&str, Placement3x4>,
+    inserted: &BTreeMap<&str, &str>,
+) -> Vec<Result<Sides, String>> {
+    rows.iter()
+        .map(|row| sides(row, paths, worlds, inserted))
+        .collect()
+}
+
+fn sides(
     row: &Value,
     paths: &BTreeMap<&str, Located>,
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
-) -> Result<(Joint, Option<String>, bool), String> {
+) -> Result<Sides, String> {
     if let Some(reason) = row.get("frame_projection_error").and_then(Value::as_str) {
         return Err(reason.to_owned());
     }
@@ -3796,43 +3832,23 @@ fn joint(
         let operand = operands
             .pointer("/value/connector/operand")
             .ok_or("it is malformed")?;
-        let (located, _, world) = side_path(operand, paths, worlds, inserted)?;
-        if located.path.is_empty() {
-            return Err("it joins a component to itself".to_owned());
-        }
-        // Grounding one copy would ground every copy of the component that holds it.
-        if located.shared.is_some() {
-            return Err("it grounds a component inside one placed more than once".to_owned());
-        }
-        // Grounding fixes the occurrence where it is stored. Use the same rigid joint to
-        // the design as a paired joint to the root, with frames that preserve its placement.
-        return Ok((
-            Joint {
-                conflicting: false,
-                as_built_group: false,
-                a: Vec::new(),
-                b: located.path,
-                frame_a: world,
-                frame_b: FACING,
-                flip: false,
-                suppressed: row
-                    .get("suppressed")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                motion: Motion::Rigid,
-            },
-            None,
-            false,
-        ));
+        let (b, _, world) = side_path(operand, paths, worlds, inserted)?;
+        return Ok(Sides {
+            grounded: true,
+            a: Located::default(),
+            a_frame: world,
+            a_at: IDENTITY,
+            b,
+            b_frame: world,
+            b_at: world,
+        });
     }
     if operands.get("kind").and_then(Value::as_str) != Some("pair") {
         return Err("its operands are not supported yet".to_owned());
     }
-    let operands = operands.get("value").unwrap_or(&Value::Null);
-    let kind = operands.get("kind").unwrap_or(&Value::Null);
     let side = |index: usize| -> Result<(Located, Placement3x4, Placement3x4), String> {
         let connector = operands
-            .pointer(&format!("/connectors/{index}"))
+            .pointer(&format!("/value/connectors/{index}"))
             .ok_or("it is malformed")?;
         let frame = connector
             .get("frame")
@@ -3848,7 +3864,59 @@ fn joint(
         // the operand names, inside that container. Both are kept in the world.
         Ok((located, compose(&container, &frame), side))
     };
-    let ((mut a, a_frame, mut a_at), (mut b, b_frame, mut b_at)) = (side(0)?, side(1)?);
+    let ((a, a_frame, a_at), (b, b_frame, b_at)) = (side(0)?, side(1)?);
+    Ok(Sides {
+        grounded: false,
+        a,
+        a_frame,
+        a_at,
+        b,
+        b_frame,
+        b_at,
+    })
+}
+
+/// One joint row as a joint, with a note when it is changed, and whether it is in a copy of a
+/// component placed more than once other than the first.
+fn joint(
+    row: &Value,
+    sides: &Sides,
+    paths: &BTreeMap<&str, Located>,
+    worlds: &BTreeMap<&str, Placement3x4>,
+) -> Result<(Joint, Option<String>, bool), String> {
+    if sides.grounded {
+        let located = &sides.b;
+        if located.path.is_empty() {
+            return Err("it joins a component to itself".to_owned());
+        }
+        // Grounding one copy would ground every copy of the component that holds it.
+        if located.shared.is_some() {
+            return Err("it grounds a component inside one placed more than once".to_owned());
+        }
+        // Grounding fixes the occurrence where it is stored. Use the same rigid joint to
+        // the design as a paired joint to the root, with frames that preserve its placement.
+        return Ok((
+            Joint {
+                conflicting: false,
+                as_built_group: false,
+                a: Vec::new(),
+                b: located.path.clone(),
+                frame_a: sides.b_at,
+                frame_b: FACING,
+                flip: false,
+                suppressed: row
+                    .get("suppressed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                motion: Motion::Rigid,
+            },
+            None,
+            false,
+        ));
+    }
+    let kind = row.pointer("/operands/value/kind").unwrap_or(&Value::Null);
+    let (mut a, a_frame, mut a_at) = (sides.a.clone(), sides.a_frame, sides.a_at);
+    let (mut b, b_frame, mut b_at) = (sides.b.clone(), sides.b_frame, sides.b_at);
     // A joint inside one copy of a component placed more than once is that component's own,
     // written through its first copy. A joint from inside a copy to something outside it
     // cannot hold that part alone, as every copy holds it: it holds the whole copy, which
@@ -4734,6 +4802,7 @@ impl<'a> Tree<'a> {
                 left_out: std::mem::replace(&mut self.left_out, outer_left_out),
                 held: Vec::new(),
                 joint_notes: Vec::new(),
+                recorded_joints: Vec::new(),
                 stored_placements: Vec::new(),
                 identities: inner_identities,
                 definitions: inner_definitions,
@@ -6565,6 +6634,7 @@ mod tests {
             left_out: assembly.left_out.clone(),
             held: Vec::new(),
             joint_notes: Vec::new(),
+            recorded_joints: Vec::new(),
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
@@ -10922,6 +10992,51 @@ mod tests {
         let (_, notes) = local_components(&model).unwrap().unwrap();
         let expected = "joint 1 (\"Rigid '1'\"): what it holds together can't be read yet";
         assert!(notes.iter().any(|note| note == expected), "{notes:?}");
+    }
+
+    #[test]
+    fn a_joint_that_is_not_written_is_still_recorded_with_its_frames() {
+        let row = joint(
+            1,
+            json!({"kind": "cylindrical"}),
+            connector_at(2, &[], at([0.0, 0.0, 5.0], 0.0)),
+            connector_at(1, &[], IDENTITY),
+        );
+        let model = with_joints(nested(false, None), json!([row]));
+        let (assembly, _) = local_components(&model).unwrap().unwrap();
+        assert!(assembly.joints.is_empty());
+        assert_eq!(assembly.recorded_joints.len(), 1);
+        let recorded = &assembly.recorded_joints[0];
+        assert_eq!(recorded.kind.as_deref(), Some("cylindrical"));
+        assert_eq!(recorded.suppressed, Some(false));
+        let stated = recorded.stated.as_ref().unwrap();
+        assert_eq!(stated.a, [0, 1]);
+        assert_eq!(stated.b, [0, 0]);
+        assert!(near(&stated.frame_a, &at([0.0, 0.0, 5.0], 0.0)));
+        assert!(near(&stated.frame_b, &IDENTITY));
+    }
+
+    #[test]
+    fn a_joint_in_the_second_copy_is_recorded_on_that_copy() {
+        // The writer leaves this joint out, as every copy holds the block.
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                placed(1, "frame", root(), 100.0),
+                placed(2, "block", inside(0), 30.0),
+                placed(3, "block", inside(1), 30.0),
+            ])),
+        );
+        let fixed = json!({"kind": "fixed"});
+        let model = with_joints(
+            model,
+            json!([joint(1, fixed, connector(None), connector(Some((3, &[]))))]),
+        );
+        let (assembly, _) = local_components(&model).unwrap().unwrap();
+        let stated = assembly.recorded_joints[0].stated.as_ref().unwrap();
+        assert!(stated.a.is_empty());
+        assert_eq!(stated.b, [1, 0]);
     }
 
     #[test]

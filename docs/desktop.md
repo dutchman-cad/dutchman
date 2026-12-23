@@ -718,6 +718,10 @@ security review. Nothing is downloaded until you agree. The question starts with
 button that opened it (or to its row when that button is gone). **Remove** asks once too. The
 download size is shown in MB.
 
+When the repository or the author of the module is not what it was when you installed it, the
+question for **Update** says so in a warning, with the old and the new one. The command line,
+`dutchman module update`, asks about that apart as well.
+
 Getting the list, installing, and removing run in the background, one at a time; the window keeps
 working and a second click does nothing until the first piece of work is done. Closing Settings
 or the app in the middle leaves no half-installed module: a program is checked, and then put in
@@ -728,6 +732,68 @@ button. Replacing or removing it needs `--force`, which the app doesn't offer, s
 the command instead. To replace one, run `dutchman module install NAME --force`. To remove one,
 run `dutchman module remove NAME --force`. An update to an installed module needs
 `--force` on the command line when we didn't install it. The Electronics module keeps its own updater, in **Updates**.
+
+### Convert a file with an installed module
+
+Dutchman doesn't read every type of file. When you add one it doesn't read, and you installed a
+[module that reads](modules.md#reading-with-a-community-module) that type with **Settings >
+Community modules**, a card under the list says which module can read the file, its version, and
+who made it, and that it is a program made by someone else. **Convert with NAME** converts the
+file as `dutchman convert FILE --with NAME` does.
+
+Nothing of the module is started before you press that button. What the card says comes from the
+record of what Dutchman installed, and only for a module whose program hasn't changed since. The
+program is checked again right before each time it is started. A file Dutchman reads itself never
+gets this card. When no installed module reads the type, the app says what it always said: the file
+isn't a supported design. That is also so for a module installed before the record kept what it
+reads, until you install it again.
+
+1. Choose the file (when several are waiting) and the module (when several read it).
+2. Press **Convert with NAME**. The design goes to the output folder. A design that is already
+   there is kept, and the new one gets the next free name, unless Dutchman made the old one from this
+   same file and it hasn't changed since.
+3. The card shows the time so far. **Cancel**, or **Stop** at the bottom, ends the module and keeps
+   nothing. Closing the app ends it too.
+4. The result card says which module and version read the file. A failure shows the reason the
+   module gave.
+
+The choice isn't remembered: every conversion needs its own press. For the same reason Dutchman
+Sync doesn't keep these designs up to date. **Remove** takes the file off the card. The card's text
+is in English and German, and its controls have labels for screen readers that name the file and
+the module.
+
+### Write a design for another program
+
+When you have a design listed under **1. Add your designs** and you installed a [module that
+writes](modules.md#modules-that-write) with **Settings > Community modules**, a card under the
+list offers **Write with NAME…**. It is not drawn when no installed module writes, or when none of
+the listed files is a design a module can be given (a folder, a ZIP, a link, a drawing). It uses the same steps as
+`dutchman module write`. To find a module that writes, open **Settings > Community modules**: each
+entry says which file types it reads and writes. Once one is installed, the card appears.
+
+What is offered comes from the record of what Dutchman installed, which names the file types a
+module writes. Looking at the record starts no module. A module is started only when you press the
+button, and only if it is still the program that was installed. For a module installed before the
+record kept this, one quiet line says we don't know what it writes and to update or reinstall it
+in **Settings > Community modules**.
+
+1. Choose the design (when several are listed) and the module (when several write).
+2. Press **Write with NAME…** and choose where to save in the window that opens. The name starts
+   as the design's name with the module's file type.
+3. A file that is already there is replaced only after you answer **Replace it** to a question
+   that starts on **Keep it**. Choosing the design itself is refused.
+4. The card shows the time so far, and **Cancel** stops the module and keeps nothing; a file that
+   was there is left as it was. Closing the app stops the module the same way. The module is
+   stopped as it is at its time limit.
+5. The result says what became of each step, as `module write` does: how many steps were mapped,
+   frozen, dropped, or not reported, how much of the history is in the file, the steps that are not
+   mapped with the module's reason, and its notes (the first 20 of each, and how many more). A
+   module that failed, or a file that could not be put in place, is reported as not written, with
+   the reason. Whatever the module said is shown without control characters and cut to 600
+   characters.
+
+The card's text is in English and German. Its controls have labels for screen readers that name
+the design and the module.
 
 ## Privacy
 

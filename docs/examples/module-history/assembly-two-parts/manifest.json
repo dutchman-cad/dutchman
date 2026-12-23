@@ -1,0 +1,29 @@
+{
+  "assembly": "assembly.json",
+  "dutchman": "0.0.0",
+  "history": "history.json",
+  "instances": {
+    "total": 4,
+    "unread": 1
+  },
+  "kind": "assembly",
+  "name": "frame",
+  "parts": {
+    "total": 2,
+    "unread": 1
+  },
+  "schema": "dutchman.handover/1",
+  "shape": null,
+  "shape_missing": "an assembly has no shape of its own here. Each part's folder has its own.",
+  "source": {
+    "format": "inventor_assembly"
+  },
+  "steps": {
+    "total": 0,
+    "unread": 0
+  },
+  "units": {
+    "angle": "rad",
+    "length": "mm"
+  }
+}

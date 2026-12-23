@@ -24,6 +24,8 @@
     "reason": {"type": "string", "description": "Why there are no steps. Only with state `none`."},
     "parameters": {"type": "array", "items": {"$ref": "#/$defs/parameter"}},
     "sketches": {"type": "array", "items": {"$ref": "#/$defs/sketch"}},
+    "sketches_3d": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/sketch_3d"}, "description": "The 3D sketches. Left out when the design has none."},
+    "sheet_rules": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/sheet_rule"}, "description": "The sheet-metal rules. Left out when the design has none."},
     "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
     "bodies": {"type": "array", "items": {"$ref": "#/$defs/body"}},
     "notes": {"type": "array", "items": {"$ref": "#/$defs/note"}}
@@ -88,8 +90,67 @@
         "id": {"$ref": "#/$defs/id"},
         "name": {"type": "string"},
         "kind": {"enum": ["solid", "surface", "wire", "mixed"]},
-        "step": {"$ref": "#/$defs/id"}
+        "step": {"$ref": "#/$defs/id"},
+        "shape_items": {"$ref": "#/$defs/shape_items"},
+        "color": {"$ref": "#/$defs/color"},
+        "face_colors": {
+          "description": "The faces with a color other than the body's. `face` names the face as picked faces are named.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["face", "color"],
+            "properties": {
+              "face": {"allOf": [{"$ref": "#/$defs/face"}, {"required": ["body", "point", "point_on"]}]},
+              "color": {"$ref": "#/$defs/color"}
+            }
+          }
+        },
+        "material": {"$ref": "#/$defs/material"},
+        "visible": {"description": "Whether the source shows the body. Absent when it doesn't say.", "type": "boolean"}
       }
+    },
+    "color": {
+      "description": "An sRGB color, each part from 0 to 1, and its opacity, where 1 is solid.",
+      "type": "object",
+      "required": ["rgb", "opacity"],
+      "properties": {
+        "rgb": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": 0, "maximum": 1}},
+        "opacity": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "material": {
+      "description": "What the body is made of, as the source states it. `density` is in g/cm3.",
+      "type": "object",
+      "anyOf": [{"required": ["name"]}, {"required": ["density"]}],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "density": {"type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "shape_items": {
+      "description": "Which items of shape.step are this body. `found`: these items, in file order, and a body the writer split has more than one. `left_out`: the writer made nothing for it. `not_stated`: we can't show it, and `reason` says why. Never a guess from the order of the items.",
+      "oneOf": [
+        {
+          "properties": {
+            "state": {"const": "found"},
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["entity", "type"],
+                "properties": {
+                  "entity": {"type": "string", "pattern": "^#[0-9]+$"},
+                  "type": {"enum": ["MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "SHELL_BASED_SURFACE_MODEL"]}
+                }
+              }
+            }
+          },
+          "required": ["state", "items"]
+        },
+        {"properties": {"state": {"enum": ["left_out", "not_stated"]}, "reason": {"type": "string"}}, "required": ["state", "reason"]}
+      ]
     },
     "sketch": {
       "type": "object",
@@ -101,6 +162,55 @@
         "plane": {"oneOf": [{"$ref": "#/$defs/frame"}, {"type": "null"}]},
         "curves": {"type": "array", "items": {"$ref": "#/$defs/sketch_curve"}},
         "constraints": {"type": "array", "items": {"$ref": "#/$defs/constraint"}}
+      }
+    },
+    "sketch_3d": {
+      "type": "object",
+      "required": ["id", "curves", "constraints"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string"},
+        "step": {"$ref": "#/$defs/id"},
+        "curves": {"type": "array", "items": {"$ref": "#/$defs/sketch_curve_3d"}},
+        "constraints": {"type": "array", "items": {"$ref": "#/$defs/constraint_3d"}}
+      }
+    },
+    "sketch_curve_3d": {
+      "type": "object",
+      "required": ["id", "construction", "kind"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "construction": {"type": ["boolean", "null"]},
+        "kind": {"type": "string"},
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "object", "required": ["curve", "as"], "properties": {"curve": {"$ref": "#/$defs/id"}, "as": {"enum": ["start", "end", "center"]}}}
+        },
+        "derived": {"const": "include"}
+      },
+      "oneOf": [
+        {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["at"]},
+        {"properties": {"kind": {"const": "line"}, "start": {"$ref": "#/$defs/vec3"}, "end": {"$ref": "#/$defs/vec3"}}, "required": ["start", "end"]},
+        {"properties": {"kind": {"const": "circle"}, "center": {"$ref": "#/$defs/vec3"}, "axis": {"$ref": "#/$defs/vec3"}, "x_axis": {"$ref": "#/$defs/vec3"}, "radius": {"type": "number"}}, "required": ["center", "axis", "radius"]},
+        {"properties": {"kind": {"const": "arc"}, "center": {"$ref": "#/$defs/vec3"}, "axis": {"$ref": "#/$defs/vec3"}, "x_axis": {"$ref": "#/$defs/vec3"}, "radius": {"type": "number"}, "from": {"type": "number"}, "to": {"type": "number"}}, "required": ["center", "axis", "x_axis", "radius", "from", "to"]},
+        {"allOf": [{"$ref": "#/$defs/spline"}, {"properties": {"poles": {"items": {"$ref": "#/$defs/vec3"}}}}]},
+        {"properties": {"kind": {"const": "unread"}, "source_kind": {"type": "string"}, "reason": {"type": "string"}}, "required": ["kind", "source_kind", "reason"]}
+      ]
+    },
+    "constraint_3d": {
+      "type": "object",
+      "required": ["id", "kind", "on"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string"},
+        "kind": {"enum": ["coincident", "parallel", "perpendicular", "collinear", "tangent", "length", "distance", "parallel_to_direction", "unread"]},
+        "on": {"type": "array", "items": {"type": "object", "required": ["curve"], "properties": {"curve": {"$ref": "#/$defs/id"}}}},
+        "direction": {"$ref": "#/$defs/vec3"},
+        "value": {"$ref": "#/$defs/dimension"},
+        "drives": {"type": "boolean"},
+        "active": {"const": false},
+        "source_kind": {"type": "string"}
       }
     },
     "sketch_curve": {
@@ -179,6 +289,7 @@
       "required": ["kind"],
       "oneOf": [
         {"properties": {"kind": {"const": "sketch"}, "sketch": {"$ref": "#/$defs/id"}}, "required": ["sketch"]},
+        {"properties": {"kind": {"const": "sketch_3d"}, "sketch": {"$ref": "#/$defs/id"}}, "required": ["sketch"]},
         {
           "properties": {
             "kind": {"const": "extrude"},
@@ -209,6 +320,36 @@
         },
         {
           "properties": {
+            "kind": {"const": "thin_extrude"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "direction": {"oneOf": [{"$ref": "#/$defs/vec3"}, {"type": "null"}]},
+            "start": {"$ref": "#/$defs/extrude_start"},
+            "first": {"$ref": "#/$defs/extrude_end"},
+            "second": {"$ref": "#/$defs/extrude_end"},
+            "symmetric": {"const": true},
+            "solid": {"type": "boolean"},
+            "holes_taper_with_outside": {"const": true},
+            "wall": {"$ref": "#/$defs/wall"},
+            "effect": {"$ref": "#/$defs/effect"}
+          },
+          "required": ["profile", "direction", "start", "first", "wall", "effect"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "thin_revolve"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "axis": {"$ref": "#/$defs/axis"},
+            "first": {"$ref": "#/$defs/turn"},
+            "second": {"$ref": "#/$defs/turn"},
+            "symmetric": {"const": true},
+            "solid": {"type": "boolean"},
+            "wall": {"$ref": "#/$defs/wall"},
+            "effect": {"$ref": "#/$defs/effect"}
+          },
+          "required": ["profile", "axis", "first", "wall", "effect"]
+        },
+        {
+          "properties": {
             "kind": {"enum": ["fillet", "chamfer"]},
             "sets": {
               "type": "array",
@@ -229,6 +370,40 @@
         },
         {
           "properties": {
+            "kind": {"const": "variable_fillet"},
+            "sets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["edges", "along_tangent_edges", "size"],
+                "properties": {
+                  "edges": {"type": "array", "items": {"$ref": "#/$defs/pick"}},
+                  "along_tangent_edges": {"type": "boolean"},
+                  "size": {"oneOf": [{"$ref": "#/$defs/blend_size"}, {"$ref": "#/$defs/variable_radius"}]},
+                  "flipped": {"type": "boolean"}
+                }
+              }
+            }
+          },
+          "required": ["sets"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "draft"},
+            "faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}},
+            "neutral": {
+              "type": "object",
+              "required": ["kind", "faces"],
+              "properties": {"kind": {"const": "plane"}, "faces": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/pick"}}}
+            },
+            "pull": {"$ref": "#/$defs/vec3"},
+            "angle": {"$ref": "#/$defs/dimension"}
+          },
+          "required": ["faces", "neutral", "pull", "angle"]
+        },
+        {
+          "properties": {
             "kind": {"const": "hole"},
             "places": {"type": "array", "items": {"type": "object", "required": ["at", "direction"], "properties": {"at": {"$ref": "#/$defs/vec3"}, "direction": {"$ref": "#/$defs/vec3"}}}},
             "start_faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}},
@@ -245,10 +420,20 @@
               {"properties": {"kind": {"const": "flat"}}, "required": ["kind"]},
               {"properties": {"kind": {"const": "cone"}, "angle": {"$ref": "#/$defs/dimension"}, "depth_includes_cone": {"type": "boolean"}}, "required": ["kind"]}
             ]},
-            "thread": {"const": "not_described"},
+            "thread": {"const": "not_described", "description": "There is a thread. `thread_spec` describes it. This text stays for readers from before that field."},
+            "thread_spec": {"$ref": "#/$defs/thread_spec"},
             "effect": {"$ref": "#/$defs/effect"}
           },
           "required": ["places", "end", "effect"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "thread"},
+            "faces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "thread_spec": {"$ref": "#/$defs/thread_spec"},
+            "source_options": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["faces", "thread_spec"]
         },
         {
           "properties": {
@@ -260,7 +445,139 @@
           },
           "required": ["thickness", "outward", "open_faces"]
         },
+        {
+          "properties": {
+            "kind": {"const": "pattern"},
+            "repeats": {"$ref": "#/$defs/repeats"},
+            "copies": {"enum": ["plain", "not_stated"], "description": "Only when `repeats` is steps. `plain`: each copy is the seed's result moved to its place, not rebuilt."},
+            "result": {"$ref": "#/$defs/repeat_result"},
+            "layout": {"$ref": "#/$defs/pattern_layout"},
+            "count_includes_original": {"const": true, "description": "Every count in `layout` includes the original, so a count of 3 makes 2 copies."},
+            "source_options": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["repeats", "result", "layout", "count_includes_original"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "mirror"},
+            "repeats": {"$ref": "#/$defs/repeats"},
+            "copies": {"enum": ["plain", "not_stated"]},
+            "result": {"$ref": "#/$defs/repeat_result"},
+            "plane": {
+              "type": "object",
+              "required": ["through", "normal"],
+              "properties": {"through": {"$ref": "#/$defs/vec3"}, "normal": {"$ref": "#/$defs/vec3"}}
+            },
+            "stitch_tolerance": {"$ref": "#/$defs/dimension", "description": "How closely the mirror joins the reflection to its original, when the source states it."}
+          },
+          "required": ["repeats", "result", "plane"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_base"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "normal": {"$ref": "#/$defs/vec3"},
+            "thickness": {"$ref": "#/$defs/dimension"},
+            "side": {"enum": ["along_normal", "against_normal", "symmetric"]},
+            "bend_radius": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+            "k_factor": {"type": ["number", "null"]},
+            "rule": {"$ref": "#/$defs/id"}
+          },
+          "required": ["profile", "normal", "thickness", "side", "bend_radius", "k_factor"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_edge_flange"},
+            "edges": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "height": {"$ref": "#/$defs/dimension"},
+            "height_from": {"enum": ["outer_sharp", "inner_sharp"]},
+            "angle": {"$ref": "#/$defs/dimension"},
+            "bend_radius": {"$ref": "#/$defs/dimension"},
+            "bend_position": {"enum": ["material_inside", "material_outside"]},
+            "thickness": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+            "k_factor": {"type": ["number", "null"]},
+            "rule": {"$ref": "#/$defs/id"}
+          },
+          "required": ["edges", "height", "height_from", "angle", "bend_radius", "bend_position", "thickness", "k_factor"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_attached_plate"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "normal": {"$ref": "#/$defs/vec3"},
+            "thickness": {"$ref": "#/$defs/dimension"},
+            "side": {"enum": ["along_normal", "against_normal", "symmetric"]},
+            "edges": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}}
+          },
+          "required": ["profile", "normal", "thickness", "side", "edges"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_bend"},
+            "plate": {"$ref": "#/$defs/id"},
+            "edges": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "inside_radius": {"$ref": "#/$defs/dimension"},
+            "relief": {"oneOf": [{"type": "null"}, {
+              "type": "object",
+              "required": ["form", "width", "depth", "minimum_remnant", "seam_gap"],
+              "properties": {
+                "form": {"type": "string"},
+                "width": {"$ref": "#/$defs/dimension"},
+                "depth": {"$ref": "#/$defs/dimension"},
+                "minimum_remnant": {"$ref": "#/$defs/dimension"},
+                "seam_gap": {"$ref": "#/$defs/dimension"}
+              }
+            }]},
+            "transition": {"oneOf": [{"type": "null"}, {
+              "type": "object",
+              "required": ["form", "radius"],
+              "properties": {"form": {"type": "string"}, "radius": {"$ref": "#/$defs/dimension"}}
+            }]}
+          },
+          "required": ["plate", "edges", "inside_radius", "relief", "transition"]
+        },
         {"properties": {"kind": {"const": "plane"}, "plane": {"$ref": "#/$defs/frame"}}, "required": ["plane"]},
+        {
+          "properties": {
+            "kind": {"const": "sheet_contour_flange"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "normal": {"$ref": "#/$defs/vec3"},
+            "direction": {"$ref": "#/$defs/vec3"},
+            "first": {"$ref": "#/$defs/extrude_end"},
+            "second": {"$ref": "#/$defs/extrude_end"},
+            "symmetric": {"const": true},
+            "thickness": {"$ref": "#/$defs/dimension"},
+            "side": {
+              "type": "object",
+              "required": ["side", "walk"],
+              "properties": {"side": {"enum": ["left", "right"]}, "walk": {"enum": ["as_listed", "not_stated"]}}
+            },
+            "bend_radius": {"$ref": "#/$defs/dimension"},
+            "k_factor": {"type": ["number", "null"]},
+            "rule": {"$ref": "#/$defs/id"}
+          },
+          "required": ["profile", "normal", "direction", "first", "thickness", "side", "bend_radius", "k_factor"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_corner"},
+            "bend": {"$ref": "#/$defs/id"},
+            "changes_shape": {"const": false}
+          },
+          "required": ["bend", "changes_shape"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_hem"},
+            "edges": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "form": {"$ref": "#/$defs/hem_form"},
+            "over": {"enum": ["face_of_picked_edge", "opposite_face", "not_stated"]},
+            "fold_position": {"enum": ["at_edge", "tangent_to_side", "not_stated"]},
+            "rule_bend_radius": {"$ref": "#/$defs/dimension", "description": "The bend radius of the rule, kept beside the hem. The hem's own fold comes from `form`."},
+            "rule": {"$ref": "#/$defs/id"}
+          },
+          "required": ["edges", "form", "over", "fold_position"]
+        },
         {"properties": {"kind": {"const": "axis"}, "axis": {"$ref": "#/$defs/axis"}}, "required": ["axis"]},
         {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["at"]},
         {
@@ -315,10 +632,321 @@
           },
           "required": ["center", "axis", "major_radius", "minor_radius", "effect"]
         },
+        {
+          "properties": {
+            "kind": {"const": "combine"},
+            "operation": {"enum": ["join", "cut", "intersect"]},
+            "target": {"$ref": "#/$defs/body_set"},
+            "tools": {"$ref": "#/$defs/body_set"},
+            "keep_tools": {"type": "boolean"}
+          },
+          "required": ["operation", "target", "tools", "keep_tools"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "split_body"},
+            "bodies": {"$ref": "#/$defs/body_set"},
+            "tool": {
+              "oneOf": [
+                {"properties": {"kind": {"const": "plane"}, "step": {"$ref": "#/$defs/id"}}, "required": ["kind", "step"]},
+                {"properties": {"kind": {"const": "bodies"}, "bodies": {"$ref": "#/$defs/body_set"}}, "required": ["kind", "bodies"]},
+                {"properties": {"kind": {"const": "faces"}, "faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}}}, "required": ["kind", "faces"]},
+                {"properties": {"kind": {"const": "sketch"}, "sketch": {"$ref": "#/$defs/id"}}, "required": ["kind", "sketch"]}
+              ]
+            },
+            "tool_extended": {"const": false},
+            "pieces_kept": {"const": "not_stated"}
+          },
+          "required": ["bodies", "tool", "tool_extended", "pieces_kept"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "move_bodies"},
+            "bodies": {"$ref": "#/$defs/body_set"},
+            "copy": {"type": "boolean"},
+            "copies": {"type": "integer", "minimum": 1},
+            "motion": {
+              "oneOf": [
+                {"properties": {"kind": {"const": "translate"}, "by": {"$ref": "#/$defs/vec3"}}, "required": ["kind", "by"]},
+                {"properties": {"kind": {"const": "rotate"}, "axis": {"$ref": "#/$defs/axis"}, "angle": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "axis", "angle"]}
+              ]
+            }
+          },
+          "required": ["bodies", "copy", "motion"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "delete_bodies"},
+            "bodies": {"$ref": "#/$defs/body_set"},
+            "removes": {"enum": ["selected", "all_unselected", "not_stated"]}
+          },
+          "required": ["bodies", "removes"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "move_faces"},
+            "faces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "motions": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/face_motion"}},
+            "source_options": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["kind", "faces", "motions"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "offset_faces"},
+            "sets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["faces", "distance"],
+                "properties": {
+                  "faces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+                  "distance": {"$ref": "#/$defs/dimension", "description": "Along each face's outward normal. Negative goes into the body."}
+                }
+              }
+            },
+            "source_options": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["kind", "sets"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "delete_faces"},
+            "faces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "gap": {
+              "oneOf": [
+                {"properties": {"kind": {"enum": ["left_open", "neighbors_extended", "not_stated"]}}, "required": ["kind"]},
+                {"properties": {"kind": {"const": "new_face"}, "tangent": {"type": ["boolean", "null"]}}, "required": ["kind", "tangent"]}
+              ]
+            },
+            "source_options": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["kind", "faces", "gap"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "replace_faces"},
+            "faces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "replacement": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "source_options": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["kind", "faces", "replacement"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "split_faces"},
+            "faces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "tool": {
+              "oneOf": [
+                {"properties": {"kind": {"const": "plane"}, "step": {"$ref": "#/$defs/id"}}, "required": ["kind", "step"]},
+                {"properties": {"kind": {"const": "bodies"}, "bodies": {"$ref": "#/$defs/body_set"}}, "required": ["kind", "bodies"]},
+                {"properties": {"kind": {"const": "faces"}, "faces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}}}, "required": ["kind", "faces"]},
+                {"properties": {"kind": {"const": "sketch"}, "sketch": {"$ref": "#/$defs/id"}}, "required": ["kind", "sketch"]},
+                {"properties": {"kind": {"const": "curves"}, "sketch": {"$ref": "#/$defs/id"}, "curves": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}}, "required": ["kind", "sketch", "curves"]}
+              ]
+            },
+            "tool_extended": {"type": "boolean"}
+          },
+          "required": ["kind", "faces", "tool", "tool_extended"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "loft"},
+            "sections": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/loft_section"}},
+            "closed": {"type": ["boolean", "null"]},
+            "ruled": {"type": ["boolean", "null"]},
+            "max_degree": {"type": ["integer", "null"]},
+            "merge_tangent_faces": {"type": ["boolean", "null"]},
+            "start_alignment": {"const": "not_stated"},
+            "guides": {"type": "array", "items": {"type": "object", "required": ["path"], "properties": {"path": {"$ref": "#/$defs/path"}}}},
+            "solid": {"type": "boolean"},
+            "source_options": {"type": "array", "items": {"type": "string"}},
+            "effect": {"$ref": "#/$defs/effect"}
+          },
+          "required": ["kind", "sections", "closed", "ruled", "max_degree", "merge_tangent_faces", "start_alignment", "guides", "solid", "effect"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sweep"},
+            "section": {"type": "object", "required": ["kind", "profile"], "properties": {"kind": {"const": "profile"}, "profile": {"$ref": "#/$defs/profile"}}},
+            "path": {"$ref": "#/$defs/path"},
+            "path_extent": {"oneOf": [{"$ref": "#/$defs/path_extent"}, {"type": "null"}]},
+            "orientation": {
+              "type": "object",
+              "required": ["kind"],
+              "properties": {"kind": {"enum": ["minimum_twist", "frenet", "follow_path", "fixed", "not_stated"]}}
+            },
+            "twist": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+            "end_scale": {"type": ["number", "null"]},
+            "transition": {"enum": ["carried", "mitre", "round", null]},
+            "guide": {
+              "type": "object",
+              "required": ["path", "path_extent"],
+              "properties": {"path": {"$ref": "#/$defs/path"}, "path_extent": {"oneOf": [{"$ref": "#/$defs/path_extent"}, {"type": "null"}]}}
+            },
+            "solid": {"type": "boolean"},
+            "source_options": {"type": "array", "items": {"type": "string"}},
+            "effect": {"$ref": "#/$defs/effect"}
+          },
+          "required": ["kind", "section", "path", "path_extent", "orientation", "twist", "end_scale", "transition", "solid", "effect"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "coil"},
+            "axis": {"$ref": "#/$defs/axis"},
+            "start_direction": {"$ref": "#/$defs/vec3"},
+            "diameter": {"$ref": "#/$defs/dimension"},
+            "pitch": {"$ref": "#/$defs/dimension"},
+            "height": {"$ref": "#/$defs/dimension"},
+            "turns": {"$ref": "#/$defs/count"},
+            "stated": {"type": "array", "items": {"enum": ["pitch", "height", "turns"]}, "minItems": 2, "maxItems": 2},
+            "hand": {"enum": ["right", "left"]},
+            "section": {
+              "oneOf": [
+                {"properties": {"kind": {"const": "circle"}, "diameter": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "diameter"]},
+                {"properties": {"kind": {"const": "triangle"}, "altitude": {"$ref": "#/$defs/dimension"}, "apex": {"enum": ["outward", "inward"]}}, "required": ["kind", "altitude", "apex"]}
+              ]
+            },
+            "section_plane": {"enum": ["through_axis", "not_stated"]},
+            "section_placement": {"enum": ["inside", "center", "outside"]},
+            "solid": {"type": "boolean"},
+            "source_options": {"type": "array", "items": {"type": "string"}},
+            "effect": {"$ref": "#/$defs/effect"}
+          },
+          "required": ["kind", "axis", "start_direction", "diameter", "pitch", "height", "turns", "stated", "hand", "section", "section_plane", "section_placement", "effect"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "helical_sweep"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "axis": {"$ref": "#/$defs/axis"},
+            "pitch": {"$ref": "#/$defs/dimension"},
+            "height": {"$ref": "#/$defs/dimension"},
+            "turns": {"$ref": "#/$defs/count"},
+            "stated": {"type": "array", "items": {"enum": ["pitch", "height", "turns"]}, "minItems": 2, "maxItems": 2},
+            "hand": {"enum": ["right", "left"]},
+            "solid": {"type": "boolean"},
+            "source_options": {"type": "array", "items": {"type": "string"}},
+            "effect": {"$ref": "#/$defs/effect"}
+          },
+          "required": ["kind", "profile", "axis", "pitch", "height", "turns", "stated", "hand", "effect"]
+        },
         {"properties": {"kind": {"const": "stored_shape"}}},
         {"properties": {"kind": {"const": "no_shape"}, "source_kind": {"type": "string"}}, "required": ["source_kind"]},
         {"properties": {"kind": {"const": "unread"}, "source_kind": {"type": "string"}, "reason": {"type": "string"}}, "required": ["source_kind", "reason"]}
       ]
+    },
+    "thread_spec": {
+      "description": "What the source states about a thread. `null` is not stated, and `not_read` names what is stated but can't be read.",
+      "type": "object",
+      "required": ["standard", "fastener", "designation", "class", "major_diameter", "minor_diameter", "pitch_diameter", "pitch", "hand", "modeled", "internal", "length", "starts_at"],
+      "properties": {
+        "standard": {"type": ["string", "null"]},
+        "fastener": {"type": ["string", "null"]},
+        "designation": {"type": ["string", "null"]},
+        "class": {"type": ["string", "null"]},
+        "major_diameter": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "minor_diameter": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "pitch_diameter": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "pitch": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "hand": {"enum": ["right", "left", null]},
+        "modeled": {"type": ["boolean", "null"]},
+        "internal": {"type": ["boolean", "null"]},
+        "length": {"oneOf": [
+          {"properties": {"kind": {"enum": ["full", "standard_rule", "not_described", "not_stated"]}}, "required": ["kind"]},
+          {"properties": {"kind": {"const": "distance"}, "distance": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "distance"]},
+          {"properties": {"kind": {"const": "to_faces"}, "faces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}}, "offset": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]}}, "required": ["kind", "faces", "offset"]}
+        ]},
+        "starts_at": {"oneOf": [
+          {"properties": {"kind": {"enum": ["hole_start", "not_stated"]}}, "required": ["kind"]},
+          {"properties": {"kind": {"const": "picks"}, "picks": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}}}, "required": ["kind", "picks"]}
+        ]},
+        "not_read": {"type": "array", "minItems": 1, "items": {"enum": ["designation", "major_diameter", "minor_diameter", "pitch_diameter", "pitch", "hand", "modeled", "length"]}}
+      }
+    },
+    "sheet_rule": {
+      "description": "Sizes that several sheet-metal steps share. A step's own size wins over its rule's.",
+      "type": "object",
+      "required": ["id", "thickness", "bend_radius", "bend_radius_side", "bend_allowance", "k_factor", "relief"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string"},
+        "thickness": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "bend_radius": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "bend_radius_side": {"enum": ["inside", "outside", "not_stated"]},
+        "bend_allowance": {"enum": ["k_factor", "not_described", "not_stated"]},
+        "k_factor": {"type": ["number", "null"]},
+        "relief": {"oneOf": [{"type": "null"}, {
+          "type": "object",
+          "required": ["shape", "width", "width_in_thicknesses", "depth"],
+          "properties": {
+            "shape": {"enum": ["obround", "not_described", "not_stated"]},
+            "width": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+            "width_in_thicknesses": {"type": ["number", "null"]},
+            "depth": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]}
+          }
+        }]},
+        "source_options": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "hem_form": {
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"enum": ["flat", "flat_or_open"]},
+            "length": {"$ref": "#/$defs/dimension"},
+            "length_from": {"enum": ["outer_apex", "developed", "not_stated"]},
+            "gap": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]}
+          },
+          "required": ["length", "length_from", "gap"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "open"},
+            "length": {"$ref": "#/$defs/dimension"},
+            "length_from": {"enum": ["outer_apex", "developed", "not_stated"]},
+            "gap": {"$ref": "#/$defs/dimension"}
+          },
+          "required": ["length", "length_from", "gap"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "teardrop"},
+            "inside_radius": {"$ref": "#/$defs/dimension"},
+            "length": {"$ref": "#/$defs/dimension"},
+            "length_from": {"const": "outer_apex"},
+            "gap": {"$ref": "#/$defs/dimension"}
+          },
+          "required": ["inside_radius", "length", "length_from", "gap"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "rolled"},
+            "inside_radius": {"$ref": "#/$defs/dimension"},
+            "angle": {"$ref": "#/$defs/dimension"}
+          },
+          "required": ["inside_radius", "angle"]
+        }
+      ]
+    },
+    "face_motion": {
+      "description": "One motion of moved faces. They apply in order, each in the model's fixed coordinates.",
+      "oneOf": [
+        {"properties": {"kind": {"const": "translate"}, "direction": {"$ref": "#/$defs/vec3"}, "distance": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "direction", "distance"]},
+        {"properties": {"kind": {"const": "rotate"}, "axis": {"$ref": "#/$defs/axis"}, "angle": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "axis", "angle"]}
+      ]
+    },
+    "body_set": {
+      "description": "Which bodies a step names, in the ids of bodies_before.",
+      "type": "object",
+      "required": ["stated"],
+      "properties": {
+        "stated": {"enum": ["all", "listed", "unread", "no"]},
+        "ids": {"type": "array", "items": {"$ref": "#/$defs/id"}}
+      }
     },
     "effect": {
       "type": "object",
@@ -419,12 +1047,283 @@
         {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["at"]}
       ]
     },
+    "count": {
+      "type": "object",
+      "required": ["value"],
+      "description": "A number without a unit, such as turns. Like a dimension, it names its parameter and factor when it has them.",
+      "properties": {
+        "value": {"type": "number"},
+        "parameter": {"$ref": "#/$defs/id"},
+        "factor": {"type": "number"}
+      }
+    },
+    "path_extent": {
+      "type": "object",
+      "description": "The fractions of a path covered from the section, in the way the path runs and against it.",
+      "required": ["along_fraction", "against_fraction"],
+      "properties": {"along_fraction": {"type": ["number", "null"]}, "against_fraction": {"type": ["number", "null"]}}
+    },
+    "path_direction": {
+      "enum": ["as_listed", "not_stated"],
+      "description": "Which way a path runs. `as_listed`: from the first of its curves or edges toward the next. `not_stated`: a single curve or edge doesn't say it."
+    },
+    "path": {
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {
+          "properties": {"kind": {"const": "curves"}, "sketch": {"$ref": "#/$defs/id"}, "curves": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}, "path_direction": {"$ref": "#/$defs/path_direction"}},
+          "required": ["sketch", "curves", "path_direction"]
+        },
+        {
+          "properties": {"kind": {"const": "edges"}, "edges": {"type": "array", "items": {"$ref": "#/$defs/pick"}}, "path_direction": {"$ref": "#/$defs/path_direction"}},
+          "required": ["edges", "path_direction"]
+        }
+      ]
+    },
+    "loft_section": {
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {"properties": {"kind": {"const": "profile"}, "profile": {"$ref": "#/$defs/profile"}}, "required": ["profile"]},
+        {"properties": {"kind": {"const": "face"}, "faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}}}, "required": ["faces"]},
+        {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["at"]}
+      ]
+    },
     "turn": {
       "type": "object",
       "required": ["kind"],
       "oneOf": [
         {"properties": {"kind": {"const": "angle"}, "angle": {"$ref": "#/$defs/dimension"}}, "required": ["angle"]},
         {"properties": {"kind": {"const": "next"}}}
+      ]
+    },
+    "repeats": {
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {"properties": {"kind": {"const": "steps"}, "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}}, "required": ["steps"]},
+        {"properties": {"kind": {"const": "bodies"}, "bodies": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}}, "required": ["bodies"]},
+        {"properties": {"kind": {"const": "faces"}, "faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}}}, "required": ["faces"]}
+      ]
+    },
+    "repeat_result": {
+      "enum": ["as_seed_steps", "merged_with_seed", "new_bodies", "faces_repeated_on_body", "not_stated"],
+      "description": "What the copies do to the bodies. `as_seed_steps`: each copy does what its seed step does (adds, joins, or cuts). `merged_with_seed` and `new_bodies`: the copies of whole bodies join the original or stay bodies of their own. `faces_repeated_on_body`: each copy of the faces changes the body they are on, as the originals did."
+    },
+    "instance_count": {
+      "type": "object",
+      "required": ["value"],
+      "description": "A number of instances, the original included. Like a size, with no unit.",
+      "properties": {
+        "value": {"type": "integer", "minimum": 1},
+        "parameter": {"$ref": "#/$defs/id"},
+        "factor": {"type": "number"}
+      }
+    },
+    "pattern_spacing": {
+      "type": "object",
+      "required": ["kind"],
+      "description": "In the form the source states. A distance in a linear or path layout is in mm, in a circular layout in rad. `pitch` is between neighbors, `span` from the first instance to the last.",
+      "oneOf": [
+        {"properties": {"kind": {"const": "pitch"}, "pitch": {"$ref": "#/$defs/dimension"}}, "required": ["pitch"]},
+        {"properties": {"kind": {"const": "span"}, "span": {"$ref": "#/$defs/dimension"}}, "required": ["span"]},
+        {"properties": {"kind": {"const": "pitch_and_span"}, "pitch": {"$ref": "#/$defs/dimension"}, "span": {"$ref": "#/$defs/dimension"}}, "required": ["pitch", "span"]},
+        {"properties": {"kind": {"const": "gaps"}, "gaps": {"type": "array", "items": {"$ref": "#/$defs/dimension"}}}, "required": ["gaps"]},
+        {"properties": {"kind": {"const": "full_turn"}}}
+      ]
+    },
+    "skipped_steps": {
+      "description": "Instances the source leaves out, each by its signed step along every run, or by its place in the list of points or rows.",
+      "type": "array",
+      "items": {"type": "array", "items": {"type": "integer"}}
+    },
+    "run_arms": {
+      "description": "The arms of a run. The instance at step k of an arm lies k steps along the run from the original, and a negative step lies against it.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["from", "to", "count", "spacing"],
+        "properties": {
+          "from": {"type": "integer", "maximum": 0},
+          "to": {"type": "integer", "minimum": 0},
+          "count": {"$ref": "#/$defs/instance_count"},
+          "count_per_side": {"$ref": "#/$defs/instance_count"},
+          "spacing": {"oneOf": [
+            {"$ref": "#/$defs/pattern_spacing"},
+            {
+              "type": "object",
+              "properties": {"kind": {"const": "span_per_side"}, "span": {"$ref": "#/$defs/dimension"}, "pitch": {"$ref": "#/$defs/dimension"}},
+              "required": ["kind", "span"]
+            }
+          ]}
+        }
+      }
+    },
+    "layout_arms": {
+      "description": "Layouts whose instances can lie on both sides of the original.",
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"const": "linear_arms"},
+            "runs": {"type": "array", "minItems": 1, "maxItems": 2, "items": {
+              "type": "object",
+              "required": ["direction", "arms"],
+              "properties": {"direction": {"$ref": "#/$defs/vec3"}, "arms": {"$ref": "#/$defs/run_arms"}}
+            }},
+            "combine": {"enum": ["every_pair", "one_run_at_a_time"]},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["runs"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "circular_arms"},
+            "axis": {"$ref": "#/$defs/axis"},
+            "arms": {"$ref": "#/$defs/run_arms"},
+            "orientation": {"enum": ["turns_with_axis", "fixed", "not_stated"]},
+            "carried_point": {"const": "not_stated", "description": "Only with orientation `fixed`: which point of the original goes around the axis."},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["axis", "arms", "orientation"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "path_arms"},
+            "path": {
+              "type": "object",
+              "required": ["kind", "sketch"],
+              "properties": {"kind": {"enum": ["sketch", "curves"]}, "sketch": {"$ref": "#/$defs/id"}, "curves": {"type": "array", "items": {"$ref": "#/$defs/id"}}}
+            },
+            "arms": {"$ref": "#/$defs/run_arms"},
+            "measured": {"const": "arc_length_from_seed"},
+            "path_direction": {"enum": ["as_listed", "not_stated"]},
+            "orientation": {"enum": ["fixed", "turns_with_path", "frenet", "not_stated"]},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["path", "arms", "measured", "path_direction", "orientation"]
+        }
+      ]
+    },
+    "pattern_layout": {
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {"$ref": "#/$defs/layout_arms"},
+        {
+          "properties": {
+            "kind": {"const": "stages"},
+            "stages": {"type": "array", "minItems": 1, "items": {"oneOf": [
+              {"$ref": "#/$defs/layout_arms"},
+              {
+                "properties": {
+                  "kind": {"const": "mirror"},
+                  "plane": {
+                    "type": "object",
+                    "required": ["through", "normal"],
+                    "properties": {"through": {"$ref": "#/$defs/vec3"}, "normal": {"$ref": "#/$defs/vec3"}}
+                  },
+                  "stitch_tolerance": {"$ref": "#/$defs/dimension"}
+                },
+                "required": ["kind", "plane"]
+              }
+            ]}},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["stages"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "points"},
+            "at": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/vec3"}},
+            "reference": {"oneOf": [
+              {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["kind", "at"]},
+              {"properties": {"kind": {"enum": ["centroid", "not_stated"]}}, "required": ["kind"]}
+            ]},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["at", "reference"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "table"},
+            "parameters": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}},
+            "rows": {"type": "array", "minItems": 1, "items": {
+              "type": "object",
+              "required": ["instance", "values"],
+              "properties": {
+                "instance": {"type": "integer"},
+                "values": {"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]}}
+              }
+            }},
+            "skipped": {"$ref": "#/$defs/skipped_steps"}
+          },
+          "required": ["parameters", "rows"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "linear"},
+            "runs": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 2,
+              "items": {
+                "type": "object",
+                "required": ["direction", "count", "spacing"],
+                "properties": {
+                  "direction": {"$ref": "#/$defs/vec3"},
+                  "count": {"$ref": "#/$defs/instance_count"},
+                  "spacing": {"$ref": "#/$defs/pattern_spacing"},
+                  "symmetric": {"const": true, "description": "The instances are centered on the original, whose count is odd: instance k lies at (k - (count - 1) / 2) times the pitch."}
+                }
+              }
+            },
+            "combine": {"const": "every_pair", "description": "With two runs: an instance for every step of the first run together with every step of the second."},
+            "skipped": {
+              "type": "array",
+              "description": "Instances the source leaves out. Each is its step along each run from the original, which is [0] or [0, 0].",
+              "items": {"type": "array", "items": {"type": "integer", "minimum": 0}}
+            }
+          },
+          "required": ["runs"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "circular"},
+            "axis": {"$ref": "#/$defs/axis"},
+            "count": {"$ref": "#/$defs/instance_count"},
+            "spacing": {"$ref": "#/$defs/pattern_spacing"},
+            "orientation": {"enum": ["turns_with_axis", "not_stated"]}
+          },
+          "required": ["axis", "count", "spacing", "orientation"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "path"},
+            "path": {
+              "type": "object",
+              "required": ["kind", "sketch"],
+              "properties": {
+                "kind": {"enum": ["sketch", "curves"]},
+                "sketch": {"$ref": "#/$defs/id"},
+                "curves": {"type": "array", "items": {"$ref": "#/$defs/id"}}
+              }
+            },
+            "count": {"$ref": "#/$defs/instance_count"},
+            "spacing": {"$ref": "#/$defs/pattern_spacing"},
+            "measured": {"const": "arc_length_from_seed"},
+            "path_direction": {
+              "enum": ["as_listed", "not_stated"],
+              "description": "Which way the run goes along the path. `as_listed`: from the first of `curves` toward the next. `not_stated`: a single curve or a whole sketch doesn't say it."
+            },
+            "orientation": {"enum": ["fixed", "not_stated"]}
+          },
+          "required": ["path", "count", "spacing", "measured", "path_direction", "orientation"]
+        }
       ]
     },
     "blend_size": {
@@ -438,6 +1337,71 @@
         {"properties": {"kind": {"const": "distance_and_angle"}, "distance": {"$ref": "#/$defs/dimension"}, "angle": {"$ref": "#/$defs/dimension"}}, "required": ["distance", "angle"]}
       ]
     },
+    "variable_radius": {
+      "type": "object",
+      "required": ["kind", "stations", "between", "start"],
+      "properties": {
+        "kind": {"const": "variable"},
+        "stations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["at", "radius"],
+            "properties": {
+              "at": {
+                "type": "object",
+                "required": ["along", "fraction"],
+                "properties": {
+                  "along": {"enum": ["chain", "edge"]},
+                  "fraction": {"type": "number", "minimum": 0, "maximum": 1},
+                  "edge": {"$ref": "#/$defs/pick"}
+                },
+                "if": {"properties": {"along": {"const": "edge"}}},
+                "then": {"required": ["edge"]}
+              },
+              "radius": {"$ref": "#/$defs/dimension"}
+            }
+          }
+        },
+        "between": {"enum": ["linear", "smooth", "not_stated"]},
+        "start": {
+          "oneOf": [
+            {"properties": {"kind": {"const": "first_edge_start"}}, "required": ["kind"]},
+            {"properties": {"kind": {"const": "vertex"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["kind", "at"]}
+          ]
+        }
+      }
+    },
+    "wall": {
+      "type": "object",
+      "required": ["thickness", "ends", "corners"],
+      "properties": {
+        "thickness": {
+          "type": "object",
+          "required": ["kind"],
+          "oneOf": [
+            {"properties": {"kind": {"const": "one_side"}, "side": {"enum": ["inside", "outside", "left", "right"]}, "thickness": {"$ref": "#/$defs/dimension"}, "walk": {"const": "not_stated"}}, "required": ["side", "thickness"]},
+            {"properties": {"kind": {"const": "both_sides"}, "total": {"$ref": "#/$defs/dimension"}}, "required": ["total"]},
+            {"properties": {"kind": {"const": "two_sides"}, "outside": {"$ref": "#/$defs/dimension"}, "inside": {"$ref": "#/$defs/dimension"}}, "required": ["outside", "inside"]}
+          ]
+        },
+        "ends": {
+          "oneOf": [
+            {"type": "null"},
+            {"type": "object", "properties": {"kind": {"const": "capped"}, "thickness": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "thickness"]},
+            {"type": "object", "properties": {"kind": {"const": "merged"}}, "required": ["kind"]}
+          ]
+        },
+        "corners": {
+          "oneOf": [
+            {"type": "null"},
+            {"type": "object", "properties": {"kind": {"const": "sharp"}}, "required": ["kind"]},
+            {"type": "object", "properties": {"kind": {"const": "round"}, "radius": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "radius"]}
+          ]
+        }
+      }
+    },
     "pick": {
       "type": "object",
       "required": ["of", "known"],
@@ -447,10 +1411,10 @@
         "id": {"$ref": "#/$defs/id"},
         "reason": {"type": "string"},
         "edge": {"$ref": "#/$defs/edge"},
-        "face": {"$ref": "#/$defs/face"}
+        "face": {"anyOf": [{"$ref": "#/$defs/face"}, {"$ref": "#/$defs/described_face"}]}
       },
       "allOf": [
-        {"if": {"properties": {"known": {"const": "stored"}}}, "then": {"required": ["id"], "anyOf": [{"required": ["edge"]}, {"required": ["face"]}]}},
+        {"if": {"properties": {"known": {"const": "stored"}}}, "then": {"required": ["id"], "properties": {"face": {"$ref": "#/$defs/face"}}, "anyOf": [{"required": ["edge"]}, {"required": ["face"]}]}},
         {"if": {"properties": {"known": {"enum": ["described", "no"]}}}, "then": {"required": ["reason"]}}
       ]
     },
@@ -489,6 +1453,27 @@
         "point": {"$ref": "#/$defs/vec3"},
         "point_on": {"enum": ["inside", "border"]}
       }
+    },
+    "described_face": {
+      "description": "What a pick says about a face that isn't found on the stored shape.",
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "lies_on": {"$ref": "#/$defs/face_carrier"},
+        "point": {"$ref": "#/$defs/vec3"}
+      }
+    },
+    "face_carrier": {
+      "description": "The surface a face lies on, without its side: a plane's normal can point into the body.",
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {"properties": {"kind": {"const": "plane"}, "origin": {"$ref": "#/$defs/vec3"}, "normal": {"$ref": "#/$defs/vec3"}}, "required": ["origin", "normal"]},
+        {"properties": {"kind": {"const": "cylinder"}, "origin": {"$ref": "#/$defs/vec3"}, "axis": {"$ref": "#/$defs/vec3"}, "radius": {"type": "number"}}, "required": ["origin", "axis", "radius"]},
+        {"properties": {"kind": {"const": "cone"}, "origin": {"$ref": "#/$defs/vec3"}, "axis": {"$ref": "#/$defs/vec3"}, "radius": {"type": "number"}, "half_angle": {"type": "number"}}, "required": ["origin", "axis", "radius", "half_angle"]},
+        {"properties": {"kind": {"const": "sphere"}, "center": {"$ref": "#/$defs/vec3"}, "radius": {"type": "number"}}, "required": ["center", "radius"]},
+        {"properties": {"kind": {"const": "torus"}, "center": {"$ref": "#/$defs/vec3"}, "axis": {"$ref": "#/$defs/vec3"}, "major_radius": {"type": "number"}, "minor_radius": {"type": "number"}}, "required": ["center", "axis", "major_radius", "minor_radius"]}
+      ]
     },
     "surface": {
       "type": "object",

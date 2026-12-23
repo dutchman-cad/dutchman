@@ -731,6 +731,7 @@ mod tests {
             left_out: vec![],
             held: vec![],
             joint_notes: vec![],
+            recorded_joints: Vec::new(),
             stored_placements: vec![],
         });
         let reason = "attributes for an evaluation state are not supported yet";

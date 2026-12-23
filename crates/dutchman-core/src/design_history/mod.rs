@@ -273,6 +273,9 @@ pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
 /// A step's target body is taken together with the copies a pattern made of it.
 pub const CODE_TARGET_COPIES: &str = "design-history/target-with-copies";
+/// The loss code of a 3D sketch entity that no feature picks and the design does not state as
+/// construction or not: the projection carries it as construction.
+pub const CODE_SPATIAL_CONSTRUCTION: &str = "design-history/spatial-construction-assumed";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 /// A sketch was converted without the letters of one of its texts.
@@ -1815,7 +1818,12 @@ impl<'a> Plan<'a> {
                         .and_then(|v| v.as_array().cloned())
                     {
                         for note in notes.iter().filter_map(Value::as_str) {
-                            report.push(Severity::Info, &header.name, note);
+                            report.push_coded(
+                                Severity::Info,
+                                &header.name,
+                                CODE_SPATIAL_CONSTRUCTION,
+                                note,
+                            );
                         }
                     }
                     if let Some(profiles) = payload(operation)

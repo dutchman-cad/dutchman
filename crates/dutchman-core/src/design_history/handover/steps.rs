@@ -6,7 +6,9 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::geometry::{self, field3, number, P3};
-use super::{loops, picks, Source, Values};
+use super::{
+    bodies, coil, dress, faces, loft, loops, picks, sheet, spatial, threads, Source, Values,
+};
 
 /// Every step of the timeline. A step the projection writes no row for is still listed.
 pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
@@ -153,13 +155,50 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
             .pointer("/sketch/sketch")
             .map(|sketch| json!({"kind": "sketch", "sketch": sketch}))
             .ok_or_else(|| "its sketch is not resolved".to_owned()),
+        Some("spatial_sketch") => spatial::step(source, value),
+        // A wall about the profile is its own kind: a reader of the plain `extrude` or `revolve`
+        // would build a solid.
+        Some("extrude") if dress::is_thin(raw) => dress::thin_extrude(source, id, value, raw),
+        _ if dress::is_thin(raw) && kind(raw) == Some("revolve") => {
+            dress::thin_revolve(source, id, raw)
+        }
         Some("extrude") => extrude(source, id, value, raw),
         Some("revolve") => revolve(source, id, value, raw),
+        Some("draft") => dress::draft(source, id, value, raw),
         // Read from the design, not from the row: a pick that finds no stored edge is handed
         // over with what is known about it, where the row would refuse the whole step.
         _ if matches!(kind(raw), Some("fillet" | "chamfer")) => blend(source, id, raw),
+        // The design states a removal of bodies, but the projection has no row for it.
+        _ if kind(raw) == Some("delete_bodies") => bodies::delete_bodies(source, id, raw),
+        _ if matches!(
+            kind(raw),
+            Some("move_faces" | "offset" | "delete_faces" | "replace_faces")
+        ) =>
+        {
+            faces::step(source, id, raw)
+        }
+        // The projection refuses every hem, but the design states its form and sizes.
+        _ if sheet::is_hem(raw) => sheet::hem(source, id, raw),
+        _ if kind(raw) == Some("thread") => threads::step(source, id, raw),
+        Some("split_face") => faces::split(source, id, value, raw),
+        Some("combine") => bodies::combine(source, id, value, raw),
+        Some("split_body") => bodies::split_body(source, id, value, raw),
+        Some("move_body") => bodies::move_bodies(source, id, value, raw),
         Some("hole") => hole(source, id, value, raw),
         Some("shell") => shell(source, id, value, raw),
+        // The projection has no row for these layouts, so they are read from the design.
+        _ if super::repeat::is_variant(source, raw) => super::repeat::variant(source, id, raw),
+        Some("pattern") => super::repeat::step(source, id, value, raw),
+        Some("sheet_metal_base_flange") => sheet::base_flange(source, id, value, raw),
+        Some("sheet_metal_edge_flange") => sheet::edge_flange(source, id, value, raw),
+        Some("sheet_metal_attached_plate") => sheet::attached_plate(source, id, value, raw),
+        Some("sheet_metal_bend") => sheet::bend(source, id, value, raw),
+        Some("sheet_metal_contour_flange") => sheet::contour_flange(source, id, value, raw),
+        Some("sheet_metal_corner") => sheet::corner(value),
+        Some("loft") => loft::loft(source, id, value, raw),
+        Some("sweep") => loft::sweep(source, id, value, raw),
+        Some("coil") => coil::coil(source, id, value, raw),
+        Some("helical_sweep") => coil::helical_sweep(source, id, value, raw),
         Some("datum_plane") => value
             .get("frame")
             .and_then(geometry::frame)
@@ -194,7 +233,12 @@ fn axis(value: &Value) -> Option<Value> {
 }
 
 /// What a step does with its new material, and to which bodies.
-fn effect(source: &Source<'_>, id: &str, row_op: Option<&Value>, targets: Option<&Value>) -> Value {
+pub(super) fn effect(
+    source: &Source<'_>,
+    id: &str,
+    row_op: Option<&Value>,
+    targets: Option<&Value>,
+) -> Value {
     let result = row_op
         .and_then(Value::as_str)
         .filter(|op| matches!(*op, "new_body" | "join" | "cut" | "intersect"))
@@ -226,7 +270,7 @@ fn effect(source: &Source<'_>, id: &str, row_op: Option<&Value>, targets: Option
 }
 
 /// The sketch a projected profile lies in.
-fn profile_sketch(profile: &Value) -> Option<&str> {
+pub(super) fn profile_sketch(profile: &Value) -> Option<&str> {
     let value = payload(profile);
     match kind(profile)? {
         "planar" => profile_sketch(value),
@@ -235,7 +279,8 @@ fn profile_sketch(profile: &Value) -> Option<&str> {
     }
 }
 
-fn profile(source: &Source<'_>, id: &str, row: &Value) -> Result<Value, String> {
+pub(super) fn profile(source: &Source<'_>, id: &str, row: &Value) -> Result<Value, String> {
+    spatial::refuse(source, profile_sketch(row), "a profile")?;
     let value = payload(row);
     let each = |rings: Vec<&Value>, hole: bool| -> Result<Vec<Value>, String> {
         rings
@@ -396,7 +441,12 @@ fn end(
     Ok(out)
 }
 
-fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
+pub(super) fn extrude(
+    source: &Source<'_>,
+    id: &str,
+    row: &Value,
+    raw: &Value,
+) -> Result<Value, String> {
     let raw = payload(raw);
     let outside = row.get("outside").filter(|outside| !outside.is_null());
     if outside.is_some_and(|outside| super::super::json::literal(outside) != Some(&json!(false))) {
@@ -427,8 +477,44 @@ fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
     out.insert("start".into(), start(source, id, row, raw)?);
 
     let extent = row.get("extent").ok_or("how far it goes is not stated")?;
-    let span = raw.get("span").unwrap_or(&Value::Null);
-    let taper = |key: &str| raw.get("draft").and_then(|draft| draft.get(key));
+    ends(
+        source,
+        id,
+        extent,
+        raw.get("span"),
+        raw.get("draft"),
+        &mut out,
+    )?;
+    if let Some(solid) = row.get("solid") {
+        out.insert("solid".into(), solid.clone());
+    }
+    if row.get("inner_wire_taper").is_some() {
+        out.insert("holes_taper_with_outside".into(), json!(true));
+    }
+    out.insert(
+        "effect".into(),
+        effect(
+            source,
+            id,
+            row.get("op"),
+            raw.pointer("/output/boolean/targets"),
+        ),
+    );
+    Ok(Value::Object(out))
+}
+
+/// Writes how far an extrusion goes: `first`, `second`, and `symmetric`. `span` and `draft` are
+/// what the design states for it.
+pub(super) fn ends(
+    source: &Source<'_>,
+    id: &str,
+    extent: &Value,
+    span: Option<&Value>,
+    draft: Option<&Value>,
+    out: &mut Map<String, Value>,
+) -> Result<(), String> {
+    let span = span.unwrap_or(&Value::Null);
+    let taper = |key: &str| draft.and_then(|draft| draft.get(key));
     let side = |key: &str| {
         extent
             .get(key)
@@ -492,27 +578,7 @@ fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
         }
         _ => return Err("how far it goes is not known".to_owned()),
     }
-    if let Some(solid) = row.get("solid") {
-        out.insert("solid".into(), solid.clone());
-    }
-    if row.get("inner_wire_taper").is_some() {
-        out.insert("holes_taper_with_outside".into(), json!(true));
-    }
-    out.insert(
-        "effect".into(),
-        effect(
-            source,
-            id,
-            row.get("op"),
-            raw.pointer("/output/boolean/targets"),
-        ),
-    );
-    if raw.pointer("/output/body/kind").and_then(Value::as_str) == Some("thin") {
-        return Err(
-            "a thin wall extrusion has no description in dutchman.history/1 yet".to_owned(),
-        );
-    }
-    Ok(Value::Object(out))
+    Ok(())
 }
 
 /// Where an extrusion starts.
@@ -540,7 +606,12 @@ fn start(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Valu
     }
 }
 
-fn revolve(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
+pub(super) fn revolve(
+    source: &Source<'_>,
+    id: &str,
+    row: &Value,
+    raw: &Value,
+) -> Result<Value, String> {
     let raw = payload(raw);
     let built = row
         .pointer("/construction/value")
@@ -739,7 +810,12 @@ fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
             } else {
                 set.get("size")
             };
-            out.insert("size".into(), blend_size(source, size)?);
+            let size =
+                match size.filter(|size| family == "fillet" && kind(size) == Some("variable")) {
+                    Some(size) => dress::variable_radius(source, id, set.get("edges"), size)?,
+                    None => blend_size(source, size)?,
+                };
+            out.insert("size".into(), size);
             if let Some(flip) = set.get("flip").filter(|flip| !flip.is_null()) {
                 let flip = super::super::json::literal(flip)
                     .and_then(Value::as_bool)
@@ -749,6 +825,12 @@ fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
             Ok(Value::Object(out))
         })
         .collect::<Result<Vec<_>, String>>()?;
+    // A changing radius is its own kind: a reader of the plain `fillet` would round every edge
+    // with a constant radius.
+    let changing = sets
+        .iter()
+        .any(|set| set.pointer("/size/kind").and_then(Value::as_str) == Some("variable"));
+    let family = if changing { "variable_fillet" } else { family };
     Ok(json!({"kind": family, "sets": sets}))
 }
 
@@ -778,9 +860,17 @@ fn blend_size(source: &Source<'_>, size: Option<&Value>) -> Result<Value, String
 fn hole(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
     let raw = payload(raw);
     let bore = raw.get("shape").unwrap_or(&Value::Null);
-    if row.get("taper_angle").is_some() || bore.get("far_chamfer").is_some() {
+    // Taper: the design states the angle and that a positive one narrows toward the bottom, but
+    // not at which end the stated diameter is measured. Without it the bore can't be rebuilt.
+    if row.get("taper_angle").is_some_and(|angle| !angle.is_null()) {
         return Err(
-            "its bore is tapered or has a chamfer at the far end, which dutchman.history/1 has no description for yet"
+            "its bore is tapered, and the design does not state at which end of the bore its diameter is measured"
+                .to_owned(),
+        );
+    }
+    if bore.get("far_chamfer").is_some() {
+        return Err(
+            "its bore has a chamfer at the far end, which dutchman.history/1 has no description for yet"
                 .to_owned(),
         );
     }
@@ -887,6 +977,9 @@ fn hole(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value
     if raw.get("thread").is_some_and(|thread| !thread.is_null()) {
         // The bore is complete without it, so the step is described and says what is missing.
         out.insert("thread".into(), json!("not_described"));
+    }
+    if let Some(spec) = threads::of_hole(source, id, raw) {
+        out.insert("thread_spec".into(), spec);
     }
     out.insert(
         "effect".into(),
@@ -1296,8 +1389,40 @@ fn acted_on(value: &Value, on: &mut Vec<Value>) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+    use super::super::super::Plan;
     use super::*;
+
+    #[test]
+    fn a_tapered_bore_is_unread_until_the_end_of_its_diameter_is_stated() {
+        let plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+        .unwrap();
+        let design = Value::Null;
+        let values = BTreeMap::new();
+        let unmoved = |_: &str, _: &str| false;
+        let source = Source {
+            design: &design,
+            plan: &plan,
+            unmoved: &unmoved,
+            sketches: BTreeMap::new(),
+            curves: BTreeMap::new(),
+            values: &values,
+        };
+        let raw = json!({"kind":"hole","value":{"shape":{"taper":{"kind":"literal","value":0.1}}}});
+        let row = json!({"taper_angle":0.1,"shape":{"diameter":4.0}});
+        let why = hole(&source, "step", &row, &raw).unwrap_err();
+        assert!(why.contains("tapered") && why.contains("diameter"), "{why}");
+        // A straight hole does not reach the taper refusal.
+        let raw = json!({"kind":"hole","value":{"shape":{}}});
+        let row = json!({"shape":{"diameter":4.0}});
+        let why = hole(&source, "step", &row, &raw).unwrap_err();
+        assert!(!why.contains("tapered"), "{why}");
+        let raw = json!({"kind":"hole","value":{"shape":{"far_chamfer":{}}}});
+        let why = hole(&source, "step", &row, &raw).unwrap_err();
+        assert!(why.contains("far end"), "{why}");
+    }
 
     fn stop(normal: [f64; 3], offset: Option<f64>) -> Value {
         let [x, y, z] = normal;

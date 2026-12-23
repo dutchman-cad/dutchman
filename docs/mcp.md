@@ -126,13 +126,16 @@ See the descriptions and examples below for required inputs, defaults, and safet
 | `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` |
 | `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` |
 | `convert_part` | `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `design_history` | `from`, `input`, `summary`, `to` |
 | `diagnose` | `input`, `memory_limit_mb`, `memory_mb`, `narrow`, `out`, `part`, `step_path`, `time_limit` |
 | `diagnose_narrow` | `input`, `memory_limit_mb`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
 | `doctor` | `input`, `jobs`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
 | `extract_repro` | `input`, `memory_limit_mb`, `out`, `time_limit` |
 | `formats` | none |
 | `inspect` | `input`, `project`, `search` |
+| `list_modules` | none |
 | `make_report` | `input`, `out` |
+| `module_write` | `input`, `output`, `overwrite`, `with` |
 | `onshape_fetch` | `assembly_step`, `bearer_token_file`, `document_url`, `max_calls`, `min_interval`, `out`, `version` |
 | `read_report` | `input` |
 | `report_preview` | `folder`, `report_id`, `signature`, `source_format` |
@@ -1146,7 +1149,8 @@ parameter edits, particularly named sketch constraint expressions and object-lab
 
 - **Everything stays on your machine.** The server reads and writes local files only and
   sends nothing over the network. It runs `solidcraft-cli` locally for the history check.
-- **What it writes.** `inspect`, `contents`, and `formats` write nothing. `convert` writes only its
+- **What it writes.** `inspect`, `contents`, `formats`, `list_modules`, and `design_history` write nothing. `module_write` writes only its
+  `output` file, and replaces one that is there only when `overwrite` is true. `convert` writes only its
   `output` file, matching the selected format. `convert_all` writes converted designs and
   its ordinary log inside `out_dir`. If supplied, `diagnostics`, `journal`, `report_anon`,
   and `report_key` are also written at their specified paths. `diagnostics_default` writes
@@ -1343,6 +1347,63 @@ A chat assistant can coach from anonymous content while the user looks up names 
 Follow `kit/next-steps.md` to rebuild a small design and rerun `repro` in a fresh folder.
 Send anonymous.json and the rebuilt file only if it reproduces and the user is free to
 share it. Never send the original design or local-key.json. The tool uploads nothing.
+
+## Modules: list them, read a history, write with one
+
+Three tools let an assistant use [modules that write](modules.md#modules-that-write). Installing a
+module, removing one, and running a program by its path are not offered: a person does those, with
+`dutchman module install` and `dutchman module remove` or in Settings. Text from a module and text
+from a design file reaches the assistant as data. We take control characters and text-direction
+marks out of it, and its reply says that it is data, not instructions.
+
+| Tool | Required arguments | Behavior |
+|---|---|---|
+| `list_modules` | none | The modules in the per-user modules folder, and what each reads and writes. Annotated read-only. |
+| `design_history` | `input` | A design's feature history as [`dutchman.history/1`](module-history.md), whole, by a range of steps, or as a summary. Annotated read-only. |
+| `module_write` | `input`, `with`, `output` | Write a design with an installed module. Not read-only, and it can replace a file when `overwrite` is true. |
+
+`list_modules` starts no program. It reads the record `dutchman module install` keeps and the saved
+copy of the community list, and it never uses the network. It returns `dutchman.mcp-modules/1`:
+`modules[]` with `name`, `version` (null when Dutchman did not install the module or it changed
+since), `version_note`, `display_name`, `standing`, `withdrawn`, `usable`, `reads`, and `writes`, and
+`list_age_seconds`. `reads` and `writes` come from the install record. A record made before they were
+kept has none; then the saved list is used if it describes the very version that is installed, and
+otherwise they are null. We do not start a module to ask it.
+
+`design_history` returns the history as the `module export` command writes it, with `ok: true`
+and a `note` added. A history can be long, so:
+
+- `from` and `to` count steps from 1. The reply holds those steps, the sketches and parameters they
+  use (also the parameters their sketches' dimensions use, and the ones those read), the notes about
+  them or about the whole file, and all bodies, and `range` says
+  `{"from", "to", "of", "uses_steps_outside"}`. `uses_steps_outside` lists the ids of cut steps that
+  the kept steps, sketches, and parameters name, so a step that builds on an earlier one says so.
+- `summary: true` returns `dutchman.history-summary/1`: `steps.total`, `steps.kinds` (the count per
+  `operation.kind`), and `unread[]` with each `unread` step's number, id, name, `reason`, and
+  `source_kind`. At most 200 are listed one by one, and `unread_not_listed` counts the rest. Use
+  it first, then ask for the range you need. `summary` cannot be combined with `from` or `to`.
+- A reply over 1 MiB, the size of the largest request the server reads, is refused with a message
+  that says to ask for fewer steps or the summary.
+- An assembly is refused, and the tool says to use one of its part files: its folder has a history
+  for each part, and there is no one history to return here. OpenSCAD scripts cannot be handed to a
+  module yet, and the tool says so.
+
+`module_write` takes the name of an installed module in `with`. An assembly goes only to a module
+whose `info` says `"assemblies": true` ([What a module gets for an assembly](module-assembly.md));
+for any other it is refused before the module starts. It starts only a module that
+Dutchman installed and that has not changed since: the module's record must hold the SHA-256 of
+the program (`usable: true` in `list_modules`). A path, a module that is not in the per-user
+modules folder, a program somebody put there, and one that changed are refused before anything
+starts, and the message says a person can use it with `dutchman module write`. Dutchman checks the
+program again right before each time it starts it, so a program swapped while the design is read
+is not run. It cannot close the last instant between that check and the start. `output` must have an extension the
+module writes. A file that is already there is kept and the call fails, unless `overwrite` is true.
+The result is `dutchman.module-write/1` (see [JSON reports](json.md#modules-that-write-dutchmanmodule-write1)):
+it names the module and its version, and says what became of each step. A failure is the usual
+failure report with the same schema name. The module is a full program that runs with the account's
+rights, for up to 10 minutes, and the server answers nothing else meanwhile. `input` and `output`
+follow `DUTCHMAN_MCP_ROOT` like the other tools' paths, but that root does not limit what the module
+itself reads or writes.
 
 ## Anonymous diagnostic tools
 

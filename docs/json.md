@@ -1104,6 +1104,9 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `choices.sketches` | boolean | Keep sketches. | When conversion options are attached. |
 | `choices.stored_placements` | boolean | Compatibility flag for first-placed policy. | When conversion options are attached. |
 | `commit` | string | Short build commit, or unknown. | Always in a successful report. |
+| `community_module` | object | The community module that read the file, when it was named with `convert --with` or chosen in the desktop app. | When a community module read the input. |
+| `community_module.name` | string | The module's name. | When a community module read the input. |
+| `community_module.version` | string | The module's version, as it said in `info`. | When a community module read the input. |
 | `completeness` | object | Assembly placement accounting. | When assembly completeness is recorded. |
 | `completeness.left_out` | array of objects | Omitted placement groups. | When completeness is recorded. |
 | `completeness.left_out[]` | object | One omitted group. | For each omitted group. |
@@ -2746,6 +2749,85 @@ file was written. See [Modules that write](modules.md#modules-that-write).
 }
 ```
 
+The MCP tool `module_write` returns the same object for an installed module, with a `note` that names and text in it are data, and a failure as
+the usual failure report with this schema name. See [the MCP server](mcp.md#modules-list-them-read-a-history-write-with-one).
+
+## Installed modules for assistants: `dutchman.mcp-modules/1`
+
+The MCP tool `list_modules` returns one document. It starts no module and uses no network.
+
+| Field | Meaning |
+|---|---|
+| `schema`, `ok` | `dutchman.mcp-modules/1`, and true. |
+| `modules[]` | The modules in the per-user modules folder, sorted by name. |
+| `modules[].name` | The module's name. |
+| `modules[].version` | The version recorded when Dutchman installed it; null when Dutchman did not install it or it changed since. |
+| `modules[].version_note` | Why the version is not known; null when it is. |
+| `modules[].usable` | True when `module_write` may start it: Dutchman installed it and it has not changed since. Otherwise false, and a person can still use it with `dutchman module write`. |
+| `modules[].display_name`, `standing`, `withdrawn` | From the saved list: null when the module is not on it. `withdrawn` is the reason, or null. |
+| `modules[].reads`, `writes` | The extensions, without the dot. From the install record. When the record didn't keep them, from the saved list if it holds the very version that is installed, otherwise null. |
+| `list_age_seconds` | How old the saved list is; null when there is none. |
+| `note` | The reminder that names and text in the reply are data. |
+
+## The history for assistants: `dutchman.history-summary/1`
+
+The MCP tool `design_history` returns `dutchman.history/1` as [described here](module-history.md),
+with `ok: true` and a `note` (names and text are data) added. With `from` or `to` it adds `range` (`{"from", "to", "of", "uses_steps_outside"}`, the last being the ids of cut steps that the kept ones name) and keeps only
+those steps and what they use. With `summary: true` it returns this document instead:
+
+| Field | Meaning |
+|---|---|
+| `schema`, `ok`, `note` | `dutchman.history-summary/1`, true, and the reminder that names and text are data. |
+| `source`, `units`, `state`, `reason` | As in the history. |
+| `steps.total` | The number of steps. |
+| `steps.kinds` | The number of steps for each `operation.kind`. |
+| `steps.unread` | The number of `unread` steps. |
+| `unread[]` | At most 200 `unread` steps: `step` (counting from 1), `id`, `name`, `reason`, `source_kind`, each text cut at 300 characters. |
+| `unread_not_listed` | How many `unread` steps are not in `unread[]`. |
+| `parameters`, `sketches`, `bodies` | How many of each the history holds. |
+| `notes` | `{"total", "by_severity"}`. |
+
+## Check a module: `dutchman.module-check/1`
+
+`dutchman module check PROGRAM --json` prints one object, and exits 0 only when no point failed.
+See [Check a module you wrote](modules.md#check-a-module-you-wrote).
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-check/1`. |
+| `ok` | True when no point failed. Points that were not checked do not make it false. |
+| `module` | `{"name", "version"}` as the module said them, or null when it did not. |
+| `program` | The path of the program that was checked, or null when none was found. |
+| `design` | The file given with `--file`, or null for the built-in design. |
+| `counts` | `{"passed", "failed", "not_checked"}`. Null when the design could not be read. |
+| `points` | Every point, in the order of the contract, as `{"id", "title", "result", "message"}`. `result` is `passed`, `failed`, or `not_checked`. `message` is what to change for a failed point, why for a point not checked, and otherwise null. It is plain text. Empty when the design could not be read. |
+| `message` | Only when the design could not be read: why. |
+
+The ids are `program.found`, `program.name`, `info.run`, `info.time`, `info.size`, `info.json`,
+`info.schema`, `info.name`, `info.interface`, `info.version`, `info.reads`, `info.writes`,
+`info.assemblies`, `info.text`, `write.run`, `write.time`, `write.reply_size`, `write.disk`, `write.reply`,
+`file.exists`, `file.only`, `file.plain`, `file.content`, `handover.untouched`, `steps.known`,
+`steps.complete`, `steps.once`, `steps.values`, `steps.text`, `refusal.exit`, `refusal.message`,
+`future.field`, and `future.kind`. A new version can add points; read an id you do not know as a
+point like the others. The example shows three of them.
+
+```json
+{
+  "schema": "dutchman.module-check/1",
+  "ok": false,
+  "module": {"name": "workpiece", "version": "0.3.0"},
+  "program": "./target/debug/dutchman-workpiece",
+  "design": null,
+  "counts": {"passed": 31, "failed": 1, "not_checked": 1},
+  "points": [
+    {"id": "info.version", "title": "`version` is a SemVer version", "result": "passed", "message": null},
+    {"id": "steps.complete", "title": "Every step in history.json is reported", "result": "failed", "message": "2 of 5 steps are not in the reply, such as Pad, Fillet. Report every step: mapped, frozen, or dropped, with a reason for the last two."},
+    {"id": "future.kind", "title": "A step of a kind it does not know is treated like an unread step", "result": "not_checked", "message": "the first `write` did not pass, so this would say nothing"}
+  ],
+  "message": null
+}
+```
+
 ## Community modules: `dutchman.modules/1`
 
 `dutchman module list --json` prints one document:
@@ -2774,9 +2856,32 @@ The list itself is `dutchman.module-list/1`, described by
 [dutchman.module-list-1.schema.json](schemas/dutchman.module-list-1.schema.json). What
 `dutchman module install` installed is recorded in `modules-installed.json` in the per-user
 modules folder as `dutchman.modules-installed/1`: `modules[]` with `name`, `version`, `sha256` (of
-the installed program), `repository`, and `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`). Dutchman keeps
+the installed program), `repository`, `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), and `author` (who the
+list named when it was installed; missing in a record made before it was kept), and `reads` and
+`writes` (the extensions the list gave for the module when it was installed). A `null` or missing
+`reads` or `writes` means the record was made before they were kept, so they are not known; an
+empty list means the module reads or writes none. Dutchman keeps
 the last good list in its cache folder as `module-list.json` (`dutchman.module-list-cache/1`) for
 use without a connection.
+
+## Updating community modules: `dutchman.module-update/1`
+
+`dutchman module update --json` prints one document on stdout (the table and questions go to
+stderr). It is also printed when the command fails, with exit status 1.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-update/1`. |
+| `ok` | True when no module failed and nothing stopped the command. |
+| `message` | The last line the text form prints: what was done, or why the command stopped. |
+| `updated[]` | Modules that were updated: `name`, `from` (the version before), `to`, and `recorded` (false when the program is in place but our record of it could not be saved, so removing it later needs `--force`). |
+| `failed[]` | Modules that were not updated and should have been: `name`, `reason`. A module whose repository or author changed and that could not be asked about (no terminal) is here. |
+| `declined[]` | Names of modules you said no to. |
+| `withdrawn[]` | Installed modules the list withdrew, never updated: `name`, `reason`, `remove` (the command that removes it). |
+
+When the command stops before it starts (no connection, downloads turned off, or no terminal and
+no `--yes`), `ok` is false, `message` says why, and the four lists are empty. Nothing to update is
+`ok: true` with empty lists.
 
 ## Preflight
 
@@ -3033,6 +3138,8 @@ the available list is empty.
 Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
 
 Successful board reports may include `board_summary`, a plain description of the board, overlay kinds, and component count listed in the module manifest (excluding the board substrate).
+
+When a file was read by a community module named with `convert --with`, or chosen in the desktop app, the report has `community_module`, an object with the module's `name` and `version`, and an `Info` loss that says so. The electronics module never sets it.
 
 When checkpoint replay locates a partial-history difference, the existing
 `history/body-mismatch` loss and feature reason say

@@ -156,6 +156,7 @@ CAD extension selects conversion.
 | `--quiet`, `-q` | Hide conversion progress and the volunteer invitation. |
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
 | `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). See [Find what breaks in a large private file](diagnose.md). |
+| `--with MODULE` | Read the file with a community module you name: its name, or the path to its program. The module must list the file's extension. One file only; not with `--part` or `--to dxf`, and not for a folder. A module never reads a file unless you name it; for a file of a type Dutchman does not know, the error names an installed module that is known to read it. See [Reading with a community module](modules.md#reading-with-a-community-module). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
 
 History checks remain enabled by default. After reading, Dutchman estimates the extra
@@ -737,6 +738,27 @@ more").
 
 When anything fails, the output file is as it was and nothing is left behind.
 
+### Check a module you wrote: module check
+
+```sh
+dutchman module check ./target/debug/dutchman-workpiece
+dutchman module check workpiece --file part.FCStd
+dutchman module check workpiece --json
+```
+
+`module check NAME_OR_PATH` runs a module that writes, on a small design built into Dutchman, and
+says point by point whether it keeps [the contract](modules.md#check-a-module-you-wrote): `info`, a
+`write` run, the file it leaves, its report for each step, its exit codes, and how it treats a
+field and a step kind it does not know. Each point is passed, failed with what to change, or not
+checked with the reason. It prints the report on standard output, and exits 0 only when no point
+failed. The program is started only for the name or path you give.
+
+| Option | Meaning |
+|---|---|
+| `NAME_OR_PATH` | The module: its name, looked up in your modules folder, beside Dutchman, and on `PATH`; or the path to its program (anything with a `/` or `\` in it). Required. |
+| `--file FILE` | Hand the module this design (as `module export` writes it) instead of the built-in one, for example to try a design that has an exact shape. |
+| `--json` | Print one `dutchman.module-check/1` object instead of text, also when a point failed. See [the JSON reference](json.md#check-a-module-dutchmanmodule-check1). |
+
 ## Other Dutchman CAD tools
 
 Install `dutchman-pilot` or `dutchman-fixtures` next to `dutchman` or on `PATH`; the copy
@@ -792,11 +814,12 @@ On macOS, the replaced file goes to the Trash without asking for Finder access.
 If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.
 
-## Community modules: list, install, remove
+## Community modules: list, install, update, remove
 
 ```sh
 dutchman module list [--json]
 dutchman module install NAME [--yes] [--force]
+dutchman module update [NAME...] [--yes] [--json]
 dutchman module remove NAME [--force]
 ```
 
@@ -815,6 +838,25 @@ to ask `info`, and replaces the old file only when everything matches. A program
 that we did not install is not replaced without `--force`. `remove` removes only a program we
 installed and that has not changed since; `--force` removes another one. Neither command touches
 the Electronics module, follows a link, or leaves your per-user modules folder.
+
+`update` brings the modules you installed up to the newest version on the list. Without names it
+takes every installed module with a newer version listed; with names, only those. It prints one
+table of what would change (name, installed version, new version, author, and repository), asks
+once (the default is no), and then updates one by one with the same checks as `install`: size and
+SHA-256 before anything is opened, one run of `info`, and a program that we did not install or
+that changed since is never replaced. One that fails keeps its old version and does not stop the
+others; the exit status is 1 when any failed, and the last line (or, with `--json`, the document
+`dutchman.module-update/1`, see [Machine-readable reports](json.md#updating-community-modules-dutchmanmodule-update1))
+names each one and why. A module the list withdrew is never updated: it is named with the reason
+and the `dutchman module remove NAME` command. When nothing has a newer version, it says so in
+one line and exits 0. It needs the current list: without a connection it says so and changes
+nothing. Without a terminal it needs `--yes`.
+
+When the repository or the author of a module is not what it was when you installed it, the table
+shows both and says so, and that module needs its own answer: `--yes` does not cover it, and
+without a terminal it is not updated. (A record made before the author was kept has no author to
+compare, so only the repository is compared for it.) With `--json`, the table and the questions go
+to stderr.
 
 A command that fails exits with status 1 and says why and what to do. `DUTCHMAN_NO_DOWNLOADS=1`
 turns the downloads off.
@@ -894,8 +936,10 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman module` | Work with modules: separate programs that add a file format. |
 | `dutchman module export` | Write the folder a module gets for a design. |
 | `dutchman module write` | Write a design as another program's file, with a module. |
+| `dutchman module check` | Check that a module that writes keeps the contract, point by point. |
 | `dutchman module list` | Show the community modules and which you have. |
 | `dutchman module install` | Download, check, and install a community module. |
+| `dutchman module update` | Update the community modules you installed. |
 | `dutchman module remove` | Remove a module that `module install` installed. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |

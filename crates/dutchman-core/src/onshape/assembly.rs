@@ -98,6 +98,10 @@ pub(super) fn read(
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
+            recorded_joints: crate::assembly::recorded::unread_in(
+                &ir,
+                "Onshape mates aren't handed over yet",
+            ),
             stored_placements: Vec::new(),
         },
         selected: BTreeMap::new(),

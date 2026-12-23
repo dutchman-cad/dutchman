@@ -53,9 +53,11 @@ mod locate;
 mod memory;
 mod model_ir;
 pub mod module;
+pub mod module_check;
 pub mod module_host;
 pub mod module_package;
 mod module_process;
+mod module_tree;
 mod names;
 #[cfg(feature = "onshape")]
 mod onshape;
@@ -84,6 +86,7 @@ pub mod time;
 mod up_axis;
 mod zip_limits;
 pub use module::{BoardBodies, BoardMask, CopperLayers};
+pub use module_tree::stop_modules;
 pub use part_positions::{PartPositionCounts, PartPositions, PlacementAssumption};
 pub use refusal::{
     classify as classify_refusal, clean as clean_refusal, Refusal,
@@ -97,8 +100,8 @@ use std::path::Path;
 
 pub use assembly::{
     frame_aligned, local_assembly, local_assembly_with_positions, nothing_placed, unclaimed_steps,
-    Assembly, Joint, JointNote, LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion, Parts,
-    Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
+    Assembly, Joint, JointNote, JointRange, LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion,
+    Parts, Placement, RecordedJoint, StatedJoint, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
@@ -602,6 +605,55 @@ fn record_format_up_axis(format: Format, model: &Model, report: &mut Report) {
     }
 }
 
+/// Reads `input` with the community module `with` (a name or a path), which the person named.
+///
+/// The module is asked `info` first and must list the file's extension; it then writes a
+/// placed-parts package, read like the electronics module's. The module is never chosen by
+/// Dutchman: electronics' own name and the names Dutchman uses are refused.
+pub fn read_with_module(
+    with: &str,
+    input: &Path,
+    search: &PartSearch,
+    report: &mut Report,
+    progress: Option<&Progress<'_>>,
+) -> Result<Model, Error> {
+    let program = module_host::find(with).map_err(Error::Module)?;
+    let name = module_host::program_name(&program).map_err(Error::Module)?;
+    // Asked again right before each start, so a program swapped meanwhile is not run.
+    let verify = || match &search.module_sha256 {
+        Some(expected) => {
+            module_host::check_unchanged(&program, &name, expected).map_err(Error::Module)
+        }
+        None => Ok(()),
+    };
+    verify()?;
+    let info = module_host::info(&program, &name).map_err(Error::Module)?;
+    if let Some(progress) = progress {
+        progress.designs_total(1);
+        progress.stage(Stage::Input);
+    }
+    names::saw_path(input, report);
+    check_input(input)?;
+    if let Some(progress) = progress {
+        progress.stage(Stage::Decode);
+    }
+    verify()?;
+    let model = module_host::read(&program, &info, input, &module::Limits::default(), report)?;
+    let mut model = source::finish_decoded(Format::ModuleBoard, model, false, report)?;
+    local_components_with(
+        &mut model,
+        &assembly::ExternalParts::new(),
+        search.threads,
+        search.part_positions,
+        report,
+    );
+    report.note_part_positions(search.part_positions);
+    if let Some(progress) = progress {
+        progress.design_read();
+    }
+    Ok(model)
+}
+
 /// Records the up axis the export folder states for the Fusion design at `input`. An assembly
 /// is one frame: its root design's axis counts, and a design it inserts that states another
 /// is named.
@@ -1027,15 +1079,30 @@ fn convert_impl(
             path: output.to_path_buf(),
         });
     }
-    let format = Format::from_path(input).ok_or_else(|| Error::UnknownFormat {
-        path: input.to_path_buf(),
-    })?;
+    // A module the person named reads the file whatever its extension is; otherwise the
+    // extension decides.
+    let format = match &search.with_module {
+        Some(_) => None,
+        None => Some(
+            Format::from_path(input).ok_or_else(|| Error::UnknownFormat {
+                path: input.to_path_buf(),
+            })?,
+        ),
+    };
 
     let mut report = Report::default();
     if progress.is_none() {
         stage(Stage::Decode);
     }
-    let mut model = read_with_progress(format, input, search, &mut report, progress)?;
+    let mut model = match (format, &search.with_module) {
+        (Some(format), _) => read_with_progress(format, input, search, &mut report, progress)?,
+        (None, Some(with)) => read_with_module(with, input, search, &mut report, progress)?,
+        (None, None) => {
+            return Err(Error::UnknownFormat {
+                path: input.to_path_buf(),
+            })
+        }
+    };
     if let Some(part) = part {
         let total = parts::catalog(&model).len();
         model = parts::select(&model, part.number, part.children)

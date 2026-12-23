@@ -16,6 +16,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
         println!("{text}");
         return ExitCode::SUCCESS;
     }
+    dutchman::shutdown::stop_modules_on_signal();
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     match dutchman::mcp::serve(stdin.lock(), stdout) {

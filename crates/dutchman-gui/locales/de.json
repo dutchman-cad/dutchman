@@ -4507,6 +4507,14 @@
     "source": "This replaces the version you have ({version}).",
     "text": "Das ersetzt die Version, die du hast ({version})."
   },
+  "modules.changed_repository": {
+    "source": "The repository of this module changed since you installed it. It was {old}. Now it is {new}. Update only if you trust the new one.",
+    "text": "Das Repository dieses Moduls hat sich seit der Installation geändert. Vorher: {old}. Jetzt: {new}. Aktualisiere nur, wenn du dem neuen vertraust."
+  },
+  "modules.changed_author": {
+    "source": "The author of this module changed since you installed it. It was {old}. Now it is {new}. Update only if you trust the new one.",
+    "text": "Der Autor dieses Moduls hat sich seit der Installation geändert. Vorher: {old}. Jetzt: {new}. Aktualisiere nur, wenn du dem neuen vertraust."
+  },
   "modules.before": {
     "source": "Before you install:",
     "text": "Bevor du installierst:"
@@ -4610,5 +4618,209 @@
   "modules.changed_remove": {
     "source": "The program changed since we installed it, so we left it alone. To remove it anyway, run `dutchman module remove {name} --force`.",
     "text": "Das Programm hat sich seit der Installation geändert, deshalb haben wir es in Ruhe gelassen. Zum Entfernen führe trotzdem `dutchman module remove {name} --force` aus."
+  },
+  "module_write.heading": {
+    "source": "Write this design for another program",
+    "text": "Dieses Design für ein anderes Programm schreiben"
+  },
+  "module_write.explain": {
+    "source": "A module you installed can write the design as a file of its own program. It starts only when you press the button.",
+    "text": "Ein installiertes Modul kann das Design als Datei seines eigenen Programms schreiben. Es startet erst, wenn du auf die Schaltfläche drückst."
+  },
+  "module_write.design_label": {
+    "source": "Design",
+    "text": "Design"
+  },
+  "module_write.module_label": {
+    "source": "Module",
+    "text": "Modul"
+  },
+  "module_write.option": {
+    "source": "{name} ({list})",
+    "text": "{name} ({list})"
+  },
+  "module_write.button": {
+    "source": "Write with {name}…",
+    "text": "Mit {name} schreiben…"
+  },
+  "module_write.button_accessible": {
+    "source": "Write {design} with the {name} module. A window opens to choose where to save the file.",
+    "text": "{design} mit dem Modul {name} schreiben. Ein Fenster zum Wählen des Speicherorts öffnet sich."
+  },
+  "module_write.dialog_title": {
+    "source": "Save {design} as",
+    "text": "{design} speichern unter"
+  },
+  "module_write.choosing": {
+    "source": "Choose where to save the file in the window that opened.",
+    "text": "Wähle im geöffneten Fenster, wo die Datei gespeichert wird."
+  },
+  "module_write.ask_title": {
+    "source": "Replace {path}?",
+    "text": "{path} ersetzen?"
+  },
+  "module_write.ask_body": {
+    "source": "A file with that name is already there. If you replace it, what is in it now is gone.",
+    "text": "Eine Datei mit diesem Namen ist schon vorhanden. Wenn du sie ersetzt, geht ihr jetziger Inhalt verloren."
+  },
+  "module_write.keep": {
+    "source": "Keep it",
+    "text": "Behalten"
+  },
+  "module_write.keep_accessible": {
+    "source": "Keep {path} and do not write",
+    "text": "{path} behalten und nichts schreiben"
+  },
+  "module_write.replace": {
+    "source": "Replace it",
+    "text": "Ersetzen"
+  },
+  "module_write.replace_accessible": {
+    "source": "Replace {path} with the file the module writes",
+    "text": "{path} durch die Datei ersetzen, die das Modul schreibt"
+  },
+  "module_write.working": {
+    "source": "Writing {path} with the {name} module. {seconds} s so far.",
+    "text": "{path} wird mit dem Modul {name} geschrieben. Bisher {seconds} s."
+  },
+  "module_write.cancel": {
+    "source": "Cancel",
+    "text": "Abbrechen"
+  },
+  "module_write.cancel_accessible": {
+    "source": "Cancel writing {path}",
+    "text": "Schreiben von {path} abbrechen"
+  },
+  "module_write.stopping": {
+    "source": "Stopping the module. Nothing will be kept.",
+    "text": "Das Modul wird angehalten. Es wird nichts behalten."
+  },
+  "module_write.canceled": {
+    "source": "Canceled. {path} was not changed.",
+    "text": "Abgebrochen. {path} wurde nicht verändert."
+  },
+  "module_write.failed": {
+    "source": "{path} was not written. {detail}",
+    "text": "{path} wurde nicht geschrieben. Meldung auf Englisch: {detail}"
+  },
+  "module_write.stopped": {
+    "source": "The work stopped unexpectedly, so nothing was written.",
+    "text": "Die Arbeit wurde unerwartet beendet, deshalb wurde nichts geschrieben."
+  },
+  "module_write.the_design": {
+    "source": "That would replace the design itself. Choose another name.",
+    "text": "Das würde das Design selbst ersetzen. Wähle einen anderen Namen."
+  },
+  "module_write.wrote": {
+    "source": "Wrote {path} with the {name} module.",
+    "text": "{path} wurde mit dem Modul {name} geschrieben."
+  },
+  "module_write.counts": {
+    "source": "{total} steps: {mapped} mapped, {frozen} frozen, {dropped} dropped, {unreported} not reported.",
+    "text": "{total} Schritte: {mapped} übernommen, {frozen} eingefroren, {dropped} weggelassen, {unreported} nicht gemeldet."
+  },
+  "module_write.history_all": {
+    "source": "History: all of it is in the file.",
+    "text": "Verlauf: Er ist ganz in der Datei."
+  },
+  "module_write.history_partly": {
+    "source": "History: part of it is in the file.",
+    "text": "Verlauf: Ein Teil ist in der Datei."
+  },
+  "module_write.history_none": {
+    "source": "History: none of it is in the file.",
+    "text": "Verlauf: Nichts davon ist in der Datei."
+  },
+  "module_write.unmapped": {
+    "source": "Steps that are not mapped:",
+    "text": "Schritte, die nicht übernommen wurden:"
+  },
+  "module_write.step_frozen": {
+    "source": "{step}: frozen (kept as imported geometry)",
+    "text": "{step}: eingefroren (als importierte Geometrie behalten)"
+  },
+  "module_write.step_dropped": {
+    "source": "{step}: dropped",
+    "text": "{step}: weggelassen"
+  },
+  "module_write.step_unreported": {
+    "source": "{step}: not reported",
+    "text": "{step}: nicht gemeldet"
+  },
+  "module_write.step_reason": {
+    "source": "{line}. {reason}",
+    "text": "{line}. {reason}"
+  },
+  "module_write.more": {
+    "source": "and {count} more",
+    "text": "und {count} weitere"
+  },
+  "module_write.notes": {
+    "source": "Notes:",
+    "text": "Hinweise:"
+  },
+  "module_write.note_line": {
+    "source": "{severity}: {message}",
+    "text": "{severity}: {message}"
+  },
+  "module_write.close": {
+    "source": "Close",
+    "text": "Schließen"
+  },
+  "module_write.close_accessible": {
+    "source": "Close the result of writing",
+    "text": "Ergebnis des Schreibens schließen"
+  },
+  "module_write.unknown": {
+    "source": "We don't know which files these modules write: {list}. Update or reinstall them in Settings > Community modules.",
+    "text": "Wir wissen nicht, welche Dateien diese Module schreiben: {list}. Aktualisiere oder installiere sie erneut unter Einstellungen > Community-Module."
+  },
+  "module_read.heading": {
+    "source": "Convert with an installed module",
+    "text": "Mit einem installierten Modul konvertieren"
+  },
+  "module_read.offer": {
+    "source": "The {name} module {version}, made by {author}, can read {file}. Dutchman can't read this type of file itself.",
+    "text": "Das Modul {name} {version} von {author} kann {file} lesen. Dutchman selbst kann diesen Dateityp nicht lesen."
+  },
+  "module_read.offer_unknown_author": {
+    "source": "The {name} module {version} can read {file}. We don't know who made it. Dutchman can't read this type of file itself.",
+    "text": "Das Modul {name} {version} kann {file} lesen. Wir wissen nicht, wer es gemacht hat. Dutchman selbst kann diesen Dateityp nicht lesen."
+  },
+  "module_read.warning": {
+    "source": "A module is a program made by someone else. It can do anything you can do on this computer, and we don't maintain it. It starts only when you press the button.",
+    "text": "Ein Modul ist ein Programm, das jemand anderes gemacht hat. Es kann auf diesem Computer alles tun, was du auch tun kannst, und wir pflegen es nicht. Es startet erst, wenn du auf die Schaltfläche drückst."
+  },
+  "module_read.file_label": {
+    "source": "File",
+    "text": "Datei"
+  },
+  "module_read.button": {
+    "source": "Convert with {name}",
+    "text": "Mit {name} konvertieren"
+  },
+  "module_read.button_accessible": {
+    "source": "Convert {file} with the {name} module",
+    "text": "{file} mit dem Modul {name} konvertieren"
+  },
+  "module_read.remove_accessible": {
+    "source": "Remove {file} from this card",
+    "text": "{file} von dieser Karte entfernen"
+  },
+  "module_read.working": {
+    "source": "Converting {file} with the {name} module. {seconds} s so far.",
+    "text": "{file} wird mit dem Modul {name} konvertiert. Bisher {seconds} s."
+  },
+  "module_read.cancel_accessible": {
+    "source": "Cancel converting {file}",
+    "text": "Konvertieren von {file} abbrechen"
+  },
+  "module_read.canceled": {
+    "source": "Canceled. {file} was not converted.",
+    "text": "Abgebrochen. {file} wurde nicht konvertiert."
+  },
+  "module_read.read_by": {
+    "source": "Read by the community module {name} {version}, which is not part of Dutchman.",
+    "text": "Vom Community-Modul {name} {version} gelesen, das nicht zu Dutchman gehört."
   }
 }

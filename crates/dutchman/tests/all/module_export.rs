@@ -90,8 +90,8 @@ fn the_examples_in_the_docs_are_what_the_command_writes() {
         let (dir, history) = history(name);
         alike(
             name,
-            &history,
-            &read(&docs.join(folder).join("history.json")),
+            &unnumbered(&history),
+            &unnumbered(&read(&docs.join(folder).join("history.json"))),
         );
         let mut manifest = read(&dir.path().join("out/manifest.json"));
         let mut expected = read(&docs.join(folder).join("manifest.json"));
@@ -101,7 +101,52 @@ fn the_examples_in_the_docs_are_what_the_command_writes() {
         alike(name, &manifest, &expected);
         let shape = std::fs::read_to_string(dir.path().join("out/shape.step")).unwrap();
         assert!(shape.starts_with("ISO-10303-21;"), "{name}");
+        assert_the_items_are_in_the_file(&history, &shape);
     }
+}
+
+/// The history without the entity numbers of `shape.step`. The writer counts them anew when it
+/// changes, so the numbers in the docs are an example.
+fn unnumbered(history: &Value) -> Value {
+    let mut history = history.clone();
+    for body in history["bodies"].as_array_mut().into_iter().flatten() {
+        for item in body["shape_items"]["items"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            item["entity"] = Value::Null;
+        }
+    }
+    history
+}
+
+/// Every body that says where it is in `shape.step` is right about the entity and its type.
+/// Returns how many items were checked.
+fn assert_the_items_are_in_the_file(history: &Value, shape: &str) -> usize {
+    let mut checked = 0;
+    for body in history["bodies"].as_array().unwrap() {
+        let row = &body["shape_items"];
+        assert!(row["state"].is_string(), "{body}");
+        for item in row["items"].as_array().into_iter().flatten() {
+            let entity = item["entity"].as_str().unwrap();
+            let kind = item["type"].as_str().unwrap();
+            assert!(shape.contains(&format!("\n{entity} = {kind}(")), "{item}");
+            checked += 1;
+        }
+    }
+    checked
+}
+
+#[test]
+fn a_body_says_which_solid_of_the_shape_it_is() {
+    let _integration_test = crate::parallel_test();
+    let (dir, history) = history("inventor_parameter_expressions.ipt");
+    let shape = std::fs::read_to_string(dir.path().join("out/shape.step")).unwrap();
+    assert_eq!(assert_the_items_are_in_the_file(&history, &shape), 1);
+    let row = &history["bodies"][0]["shape_items"];
+    assert_eq!(row["state"], "found");
+    assert_eq!(row["items"][0]["type"], "MANIFOLD_SOLID_BREP");
 }
 
 #[cfg(feature = "freecad")]
@@ -232,13 +277,28 @@ fn a_folder_with_something_in_it_is_left_alone() {
 
 #[cfg(feature = "freecad")]
 #[test]
-fn an_assembly_is_refused_with_what_to_do() {
+fn an_assembly_gets_a_folder_and_an_assembly_json() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
-    let out = export("core_design_product.FCStd", &dir.path().join("out"));
-    assert!(!out.status.success());
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("Use one of its part files"), "{said}");
+    let folder = dir.path().join("out");
+    let out = export("core_design_product.FCStd", &folder);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let manifest = read(&folder.join("manifest.json"));
+    assert_eq!(manifest["kind"], "assembly");
+    let assembly = read(&folder.join("assembly.json"));
+    assert_eq!(assembly["schema"], "dutchman.assembly/1");
+    assert_eq!(assembly["joints"], "not_described");
+    assert!(!assembly["instances"].as_array().unwrap().is_empty());
+    for part in assembly["parts"].as_array().unwrap() {
+        match part["folder"].as_str() {
+            Some(folder_name) => assert!(folder.join(folder_name).join("manifest.json").is_file()),
+            None => assert!(!part["reason"].as_str().unwrap().is_empty()),
+        }
+    }
 }
 
 #[test]
@@ -261,5 +321,42 @@ fn a_note_names_only_steps_that_are_in_the_list() {
                 assert!(ids.contains(&step), "{note}");
             }
         }
+    }
+}
+
+/// The Python template, run by Dutchman itself, as an author tries a module.
+#[cfg(unix)]
+#[test]
+fn the_python_template_writes_every_step() {
+    let _integration_test = crate::parallel_test();
+    let python = Command::new("python3").arg("--version").output();
+    if !python.is_ok_and(|out| out.status.success()) {
+        eprintln!("skipped: there is no python3 here");
+        return;
+    }
+    let name = "design_sketch_constraints.f3d";
+    let (dir, history) = history(name);
+    let file = dir.path().join("steps.csv");
+    let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .args(["module", "write"])
+        .arg(fixture(name))
+        .arg("--with")
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/module-python/dutchman-steps-csv"),
+        )
+        .arg("--out")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(written.starts_with("number,id,name,kind"), "{written}");
+    for step in history["steps"].as_array().unwrap() {
+        assert!(written.contains(step["id"].as_str().unwrap()), "{step}");
     }
 }

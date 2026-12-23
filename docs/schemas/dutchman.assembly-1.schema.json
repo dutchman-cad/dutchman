@@ -1,0 +1,506 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dutchman-cad/dutchman/blob/main/docs/schemas/dutchman.assembly-1.schema.json",
+  "title": "dutchman.assembly/1",
+  "description": "An assembly as Dutchman hands it to a module that writes: which part folder each instance uses and where it is placed. Explained in docs/module-assembly.md. A reader ignores fields it does not know.",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "source",
+    "units",
+    "parts",
+    "own_part",
+    "instances",
+    "held",
+    "joints",
+    "joints_in_source"
+  ],
+  "properties": {
+    "schema": {
+      "const": "dutchman.assembly/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "format"
+      ],
+      "properties": {
+        "format": {
+          "type": "string"
+        }
+      }
+    },
+    "units": {
+      "type": "object",
+      "required": [
+        "length",
+        "angle"
+      ],
+      "properties": {
+        "length": {
+          "const": "mm"
+        },
+        "angle": {
+          "const": "rad"
+        }
+      }
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/part"
+      }
+    },
+    "own_part": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The id of the part that holds the assembly's own loose bodies."
+    },
+    "instances": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/instance"
+      }
+    },
+    "held": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "description": "Paths of instance ids, from the top assembly down, that the source holds where they are."
+    },
+    "joints": {
+      "enum": [
+        "not_described",
+        "in_joint_list"
+      ],
+      "description": "`in_joint_list` when `joint_list` has the joints. `not_described` when we found none, which doesn't prove that the file has none."
+    },
+    "joints_in_source": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many joints we found in the file: the length of `joint_list`."
+    },
+    "held_in_source": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many held paths the file records. `held` has those whose every id names one instance."
+    },
+    "joint_list": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/joint"
+      },
+      "description": "Every joint the file states, also those we can't describe."
+    },
+    "grounded": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1
+      },
+      "description": "Paths of instance ids, as in `held`, that a joint fixes to the ground."
+    }
+  },
+  "$defs": {
+    "part": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "state",
+        "folder"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "part",
+            "assembly"
+          ]
+        },
+        "definition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "handed_over",
+            "unread"
+          ]
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Relative to the folder holding assembly.json. Null when unread."
+        },
+        "steps": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "integer"
+            },
+            "unread": {
+              "type": "integer"
+            }
+          }
+        },
+        "reason": {
+          "type": "string",
+          "description": "Only when unread."
+        },
+        "history_withheld": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only when handed over. Why the part's history.json holds no steps: the source keeps one history for the whole design, and we do not know which steps are this part's. Null when the history is the part's own."
+        }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": [
+        "origin",
+        "x_axis",
+        "y_axis",
+        "z_axis"
+      ],
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/vec3"
+        },
+        "x_axis": {
+          "$ref": "#/$defs/vec3"
+        },
+        "y_axis": {
+          "$ref": "#/$defs/vec3"
+        },
+        "z_axis": {
+          "$ref": "#/$defs/vec3"
+        }
+      }
+    },
+    "vec3": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "instance": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "part",
+        "state"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "part": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "placed",
+            "unread"
+          ]
+        },
+        "placement": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/frame"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mirrored": {
+          "const": true
+        },
+        "reason": {
+          "type": "string",
+          "description": "Only when unread."
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only on a left-out placement."
+        },
+        "stage": {
+          "type": "string",
+          "description": "Only on a left-out placement."
+        }
+      }
+    },
+    "joint": {
+      "type": "object",
+      "required": [
+        "id",
+        "source_id",
+        "name",
+        "type",
+        "suppressed",
+        "locked",
+        "state"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "source_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "enum": [
+            "rigid",
+            "revolute",
+            "slider",
+            "cylindrical",
+            "pin_slot",
+            "planar",
+            "ball",
+            "ground",
+            null
+          ]
+        },
+        "suppressed": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Null when the file doesn't say."
+        },
+        "locked": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Null when the file doesn't say, or when we can't read it."
+        },
+        "state": {
+          "enum": [
+            "described",
+            "unread"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "description": "Only when unread."
+        },
+        "first": {
+          "$ref": "#/$defs/joint_side"
+        },
+        "second": {
+          "$ref": "#/$defs/joint_side"
+        },
+        "slide_direction": {
+          "$ref": "#/$defs/vec3",
+          "description": "Only on a pin_slot: the way its slot runs."
+        },
+        "position": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "turn": {
+                  "type": "number"
+                },
+                "slide": {
+                  "type": "number"
+                },
+                "shift": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                }
+              }
+            }
+          ],
+          "description": "Where each free motion is now. Null for a rigid or ball joint, and for a suppressed joint that doesn't hold its parts."
+        },
+        "limits": {
+          "type": "object",
+          "properties": {
+            "turn": {
+              "$ref": "#/$defs/range"
+            },
+            "slide": {
+              "$ref": "#/$defs/range"
+            }
+          }
+        },
+        "rest_position": {
+          "const": "not_described",
+          "description": "Only when the file states one."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "unread"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "required": [
+              "first",
+              "second"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "described"
+              },
+              "type": {
+                "not": {
+                  "const": "ground"
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "position",
+              "limits"
+            ],
+            "properties": {
+              "first": {
+                "required": [
+                  "frame"
+                ]
+              },
+              "second": {
+                "required": [
+                  "frame"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "joint_side": {
+      "type": "object",
+      "required": [
+        "instance"
+      ],
+      "properties": {
+        "instance": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "A path of instance ids, as in `held`. Empty for the assembly itself."
+        },
+        "frame": {
+          "$ref": "#/$defs/joint_frame"
+        }
+      }
+    },
+    "joint_frame": {
+      "type": "object",
+      "required": [
+        "origin",
+        "axis",
+        "second_direction"
+      ],
+      "description": "In the space of this assembly. `axis` and `second_direction` are perpendicular unit vectors.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/vec3"
+        },
+        "axis": {
+          "$ref": "#/$defs/vec3"
+        },
+        "second_direction": {
+          "$ref": "#/$defs/vec3"
+        }
+      }
+    },
+    "range": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        }
+      }
+    }
+  }
+}

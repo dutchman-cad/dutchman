@@ -36,6 +36,8 @@ pub mod link;
 pub mod mark;
 pub mod mcp;
 pub mod module_list;
+pub mod module_read;
+pub mod module_shape;
 pub mod modules;
 pub mod numeric_options;
 pub mod onshape;
@@ -368,6 +370,13 @@ pub struct ConvertOptions {
     #[arg(long, value_name = "DIR")]
     #[arg(verbatim_doc_comment)]
     pub models_dir: Option<std::path::PathBuf>,
+    /// A community module that reads the file (set by `convert --with`).
+    #[arg(skip)]
+    pub with_module: Option<String>,
+    /// The SHA-256 the module's program must have (set by the desktop app, for a module we
+    /// installed).
+    #[arg(skip)]
+    pub module_sha256: Option<String>,
     /// Convert only this part of the design (set by `convert --part`).
     #[arg(skip)]
     pub part: Option<dutchman_core::PartSelection>,
@@ -413,6 +422,8 @@ impl Default for ConvertOptions {
             board_mask: Default::default(),
             board_variant: None,
             models_dir: None,
+            with_module: None,
+            module_sha256: None,
             part: None,
         }
     }
@@ -508,6 +519,8 @@ impl ConvertOptions {
             board_mask: self.board_mask,
             board_variant: self.board_variant.clone(),
             models_dir: self.models_dir.clone(),
+            with_module: self.with_module.clone(),
+            module_sha256: self.module_sha256.clone(),
         }
     }
 
@@ -952,11 +965,15 @@ pub(crate) fn convert_options_with_observer(
         return json::failure(json::CONVERT, json::input(input), &message);
     }
     dutchman_core::activity::record(&dutchman_core::activity::Event::Read { path: input });
-    if tool_library::is_library(input) {
+    // A module the person named reads the file, whatever Dutchman would have done with it.
+    let named = options.with_module.is_some();
+    if !named && tool_library::is_library(input) {
         return tool_library::convert(input, output, replace);
     }
     // Every drawing file gets a report, even when nothing in it can be read yet.
-    if dutchman_core::Format::from_path(input).is_some_and(dutchman_core::Format::is_drawing) {
+    if !named
+        && dutchman_core::Format::from_path(input).is_some_and(dutchman_core::Format::is_drawing)
+    {
         return drawings::convert_unread(input);
     }
     if options.diagnostics.as_ref().is_some_and(|path| {

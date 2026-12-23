@@ -17,6 +17,11 @@ path = "src/main.rs"
 name = "dutchman-misbehave"
 path = "tests/support/misbehave.rs"
 
+# Test-only: a module that reads an invented list of boxes. See tests/support.
+[[bin]]
+name = "dutchman-readbox"
+path = "tests/support/readbox.rs"
+
 [dependencies]
 serde_json.workspace = true
 

@@ -58,6 +58,9 @@ alibre = ["cadmpeg-registry/alibre"]
 # turn it on by default; a build without it says FreeCAD files do not convert in that build.
 freecad = ["cadmpeg-registry/fcstd"]
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.5", features = ["process"] }
+
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 sysinfo.workspace = true
 
