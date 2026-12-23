@@ -33,6 +33,11 @@ pub(super) struct Index {
     /// What the body an extrude or revolve changed says of where its sketch lies, for a step of
     /// another component than the one that holds the body.
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
+    /// The features with two stored states that only they stand between, so that the difference
+    /// shows everything they change.
+    pub isolated: BTreeSet<String>,
+    /// The final bodies, or the unresolved identity, each body followed to.
+    descendants: BTreeMap<usize, BTreeSet<String>>,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -120,6 +125,8 @@ impl Index {
             feature_bodies: BTreeMap::new(),
             framed: BTreeSet::new(),
             evidence: BTreeMap::new(),
+            isolated: BTreeSet::new(),
+            descendants: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -385,6 +392,7 @@ impl Index {
                 if steps.next().is_some() {
                     continue;
                 }
+                self.isolated.insert(feature.to_owned());
                 let mut changed = BTreeSet::new();
                 ir_retain::each_identity(&content.delta.records, &mut |id| {
                     changed.extend(self.bodies(id));
@@ -494,6 +502,7 @@ impl Index {
             }
         }
         self.evidence = evidence;
+        self.descendants = descendants;
     }
 
     /// Follows each body down through its regions, shells, faces, loops and coedges, and from
@@ -597,6 +606,15 @@ impl Index {
                 },
             );
         }
+    }
+
+    /// The final bodies, or unresolved identities, of the bodies that reach the record `id`.
+    pub fn holders(&self, id: &str) -> BTreeSet<String> {
+        self.bodies(id)
+            .filter_map(|body| self.descendants.get(&body))
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     fn bodies(&self, id: &str) -> impl Iterator<Item = usize> + '_ {

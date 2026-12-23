@@ -2596,6 +2596,68 @@ fn a_text_that_cannot_be_written_leaves_the_other_curves_and_the_later_steps() {
 }
 
 #[test]
+fn a_whole_sketch_of_text_alone_is_a_profile_at_its_anchor() {
+    let read = |font: &str, anchored: bool, beside_lines: bool| {
+        let (sketch, lines) = square_sketch(1, 1);
+        let mut label = sketch_text(9, 1);
+        label["definition"]["value"]["form"]["value"]["text"] = json!({"content": "17",
+            "font": font, "height": lit(json!(5.0)), "angle": lit(json!(0.5))});
+        let id = label["id"].clone();
+        let mut entities = if beside_lines { lines } else { Vec::new() };
+        entities.push(label);
+        if anchored {
+            entities.push(json!({"id": "test:design:sketch-entity#anchor9",
+                "sketch": sketch_id(1), "construction": true,
+                "definition": {"kind": "free",
+                    "value": {"kind": "point", "value": {"u": 1.0, "v": 2.0}}},
+                "roles": [{"of": id, "role": {"kind": "anchor"}}],
+                "native_options": {}, "source_settings": {}}));
+        }
+        let mut cut = extrude(1, Some(blind(5.0)), new_body());
+        cut["value"]["profile"]["picks"]["value"] =
+            json!([{"target": {"kind": "sketch", "value": sketch_id(1)}}]);
+        let features = vec![
+            feature(1, "Label", json!({"kind": "sketch", "value": sketch_id(1)})),
+            feature(2, "Extrude", cut),
+        ];
+        let mut ir = design_only(features, vec![(sketch, entities)], None);
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        (ir, report)
+    };
+
+    let (ir, report) = read("OpenSans-BoldItalic.ttf", true, false);
+    assert_eq!(operation(&rows(&ir)[1])["kind"], "extrude");
+    assert!(!codes(&report).contains(&super::CODE_TEXT_LEFT_OUT.to_owned()));
+    assert!(!codes(&report).contains(&super::CODE_NO_GEOMETRY.to_owned()));
+    let wire = crate::ir_wire::to_value(&ir).unwrap();
+    let letters: Vec<&Value> = wire["model"]["sketch_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["geometry"]["kind"] == "text")
+        .collect();
+    assert_eq!(letters.len(), 1);
+    assert_eq!(
+        letters[0]["geometry"],
+        json!({"kind": "text", "text": "17", "font_family": "OpenSans", "height": 5.0,
+            "placement": {"anchor": {"u": 1.0, "v": 2.0}, "rotation": 0.5},
+            "font_weight": 700, "italic": true})
+    );
+
+    // No anchor states no place, a curve beside the text could miss missing letters, and an
+    // unknown file style names no face: the step that takes the letters is refused.
+    for (font, anchored, beside_lines) in [
+        ("Sans", false, false),
+        ("Sans", true, true),
+        ("Sans-Condensed.ttf", true, false),
+    ] {
+        let (ir, _) = read(font, anchored, beside_lines);
+        assert_eq!(operation(&rows(&ir)[1])["kind"], "native", "{font}");
+    }
+}
+
+#[test]
 fn a_defined_entity_with_no_curve_carries_no_geometry_and_is_reported() {
     let saved = defined_entity(
         90,
@@ -7106,4 +7168,54 @@ fn a_block_definition_is_a_step_that_draws_nothing() {
         "sketch_block_definition"
     );
     assert!(rows["sketch_entities"].as_array().is_none_or(Vec::is_empty));
+}
+
+#[test]
+fn extrude_face_rules_read_their_stated_result_from_face_to_face() {
+    let extrudes = |selections: Option<[Value; 2]>| {
+        let mut second = extrude(2, Some(blind(5.0)), new_body());
+        if let Some([from, to]) = selections {
+            second["value"]["origin"] = json!({"kind":"faces","value":{"faces":from}});
+            second["value"]["span"] = json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"to_geometry","value":{"target":to}}});
+        }
+        with_final_cube(design_only(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Boss", second),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        ))
+    };
+    // Witness each selection with the surface of one face of the input state.
+    let geometry = serde_json::to_value(&extrudes(None).geometry).unwrap();
+    let face = |n: usize| {
+        let face = &geometry["faces"][n];
+        let surface = geometry["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|surface| surface["id"] == face["surface"])
+            .unwrap()["geometry"]["value"]
+            .clone();
+        let pick = json!({"target":{"kind":"native"},"witness":{"surface":surface}});
+        let selection = json!({"at":{"kind":"pinned","value":{"kind":"after",
+                "value":{"kind":"feature","value":feature_id(1)}}},
+            "picks":{"kind":"rule","value":{
+                "terms":[{"rule":{"kind":"native","value":"f3d:operand_group"},
+                    "seeds":[pick]}],
+                "excluded":[],"resolved":[pick]}}});
+        (face["id"].as_str().unwrap().to_owned(), selection)
+    };
+    let ((from_id, from), (to_id, to)) = (face(0), face(1));
+    let mut ir = extrudes(Some([from, to]));
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    let rows = rows(&ir);
+    assert_eq!(written.unprojected, 0, "{rows:?}");
+    let boss = operation(rows.last().unwrap()).to_string();
+    for id in [from_id, to_id] {
+        assert!(boss.contains(&format!("\"{id}\"")), "{boss}");
+    }
 }

@@ -43,7 +43,7 @@ mod hidden;
 mod input_edges;
 
 #[doc(hidden)]
-pub use input_edges::{resolved_blend_input, FeatureOrder};
+pub use input_edges::{resolved_blend_input, BlendStates, FeatureOrder};
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
@@ -112,6 +112,11 @@ pub use progress::{
     elapsed, FeatureGuard, FeatureStep, MeasureGuard, MemberEvent, MemberObserver, Progress,
     ProgressEvent, RunningStep, StepGuard, StepKind,
 };
+
+/// The key of [`Model::configuration_geometry`] that holds a part's design with the steps other
+/// components hold that change only its bodies. A writer uses it only when its replay matches
+/// the stored bodies; the model's own design does not hold them.
+pub const WITH_VISITING_STEPS: &str = "dutchman:with-visiting-steps";
 
 /// The neutral model every conversion passes through.
 #[derive(Clone, Debug)]

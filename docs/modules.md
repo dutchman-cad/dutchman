@@ -222,6 +222,9 @@ reads one file: not a folder, and not with `--part` or `--to dxf`. Dutchman then
 4. reads `manifest.json` and the models with the package reader, with every check and limit
    in [Limits and safety](#limits-and-safety).
 
+A design read this way gets no [link record](command-line.md#link-records), so `dutchman sync` leaves
+it alone. Convert the file again to update it.
+
 Dutchman does not run `detect` for these modules, and passes none of the electronics options
 (`--copper`, `--bodies`, and so on): the module gets `read`, the file, `--out`, and `--json`.
 
@@ -229,7 +232,8 @@ The rules that keep this safe:
 
 - **A module never starts because a file has its extension.** When a file's type is not one
   Dutchman knows and an installed module is known to read it, the error names the module and the
-  exact command to run, and starts nothing. The module has to have been installed with
+  exact command to run, and starts nothing. For a file name that a shell could act on, the command
+  says `FILE` in its place. The module has to have been installed with
   `dutchman module install`, and unchanged since, for this hint, and its record has to say which
   types it reads (one made by an older Dutchman may not; updating or reinstalling the module adds
   them).

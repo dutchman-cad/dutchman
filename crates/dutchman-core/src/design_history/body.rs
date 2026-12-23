@@ -236,9 +236,13 @@ pub(super) fn project(
                         );
                     }
                     Some("faces") => {
+                        let extend = row.get("extend") == Some(&json!(true));
                         json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan).map_err(|reason| {
-                            if reason == "its input topology is missing" {
+                            let reason = if reason == "its input topology is missing" {
                                 "a splitting face selection in this form is not supported yet".to_owned()
+                            } else { reason };
+                            if extend {
+                                format!("its face tool with \"Extend Splitting Tool\" on cannot be placed: {reason}; the final shape is kept")
                             } else { reason }
                         })?})
                     }

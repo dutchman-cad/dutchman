@@ -56,12 +56,12 @@ fn fixed(matrix: &Value) -> Value {
 #[test]
 fn a_fixed_translation_keeps_its_stored_coordinates() {
     let matrix = json!([
-        [1.0, 0.0, 0.0, 12.300_000_000_000_001],
+        [1.0, 0.0, 0.0, 12.3],
         [0.0, 1.0, 0.0, -4.7],
         [0.0, 0.0, 1.0, 0.0]
     ]);
     let (delta, rotation) = motion(&fixed(&matrix)).unwrap();
-    assert_eq!(delta, [12.300_000_000_000_001, -4.7, 0.0]);
+    assert_eq!(delta, [12.3, -4.7, 0.0]);
     assert!(rotation.is_none());
 }
 
@@ -600,6 +600,53 @@ fn a_split_by_a_face_uses_its_input_topology_and_is_refused_when_partly_read() {
     mode.remove("kept");
     mode.insert("method".into(), json!({"kind":"intersect"}));
     assert!(project(&operation, "split", &plan, &sketches, &binder).is_ok());
+}
+
+#[test]
+fn a_split_tool_face_is_taken_only_where_its_cached_surface_agrees() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let plane = |x: f64| {
+        json!({"kind":"plane","origin":{"x":x,"y":0.0,"z":0.0},
+            "normal":{"x":1.0,"y":0.0,"z":0.0},"u_axis":{"x":0.0,"y":1.0,"z":0.0}})
+    };
+    plan.input_topologies = vec![json!({"id":"input","input_of":"split",
+        "bodies":["test:model:body#1"],"faces":["test:model:face#tool"],
+        "face_geometry":[{"face":"test:model:face#tool","surface":plane(15.0)}]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    // Fusion's form of a picked face: its record, the surface read for it, and the face.
+    let picking = |extension: &str, surface: Value, face: &str| {
+        let mut operation = split_by_a_face("body", "bodies", extension);
+        let picks = &mut operation["value"]["mode"];
+        picks["targets"]["picks"]["value"] = json!([{
+            "target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}]}]);
+        picks["tools"]["tools"]["picks"]["value"] = json!([{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+            "witness":{"curves":[],"surface":surface},
+            "resolved":[{"kind":"face","value":face}]}]);
+        project(&operation, "split", &plan, &sketches, &binder)
+    };
+    let (row, _) = picking("extended", plane(15.0), "test:model:face#tool").unwrap();
+    assert_eq!(row["value"]["extend"], true);
+    assert_eq!(
+        row["value"]["tool"]["value"]["value"]["faces"],
+        json!(["test:model:face#tool"])
+    );
+    // Another plane, or a face the input state does not hold, leaves the tool's place open.
+    for (surface, face) in [
+        (plane(16.0), "test:model:face#tool"),
+        (plane(15.0), "test:model:face#gone"),
+    ] {
+        let why = picking("extended", surface.clone(), face).unwrap_err();
+        assert!(why.contains("\"Extend Splitting Tool\" on"), "{why}");
+        assert!(why.contains("the final shape is kept"), "{why}");
+        let off = picking("off", surface, face).unwrap_err();
+        assert!(!off.contains("Extend Splitting Tool"), "{off}");
+    }
 }
 
 #[test]
@@ -1809,6 +1856,12 @@ fn a_split_body_with_the_sources_record_beside_it_binds_in_the_input_state() {
         row["value"]["targets"],
         json!({"kind":"historical","value":{"state":"input","bodies":["test:model:body#1"]}})
     );
+    // The geometry cadmpeg may cache beside a body pick does not change which body it is.
+    let mut witnessed = operation.clone();
+    witnessed["value"]["mode"]["targets"]["picks"]["value"][0]["witness"] =
+        json!({"curves":[],"point":{"x":0.0,"y":0.0,"z":0.0}});
+    let (same, _) = project(&witnessed, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(same["value"]["targets"], row["value"]["targets"]);
     // A body that is not in the split's input state is not taken from elsewhere.
     plan.input_topologies[0]["bodies"] = json!(["test:model:body#2"]);
     assert!(project(&operation, "split", &plan, &sketches, &binder).is_err());

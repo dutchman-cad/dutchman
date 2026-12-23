@@ -54,9 +54,25 @@ fn quoted(text: &str, windows: bool) -> String {
     }
 }
 
-/// The command that reads `input` with the module `name`, for the shell of `windows` or not.
+/// Whether `text` can stand in a command to paste. A name can hold control characters. PowerShell
+/// also runs `$(...)` within double quotes and takes curly quotes for straight ones, and the
+/// Windows command prompt fills in `%NAME%` there.
+fn pasteable(text: &str, windows: bool) -> bool {
+    let special = |c: char| matches!(c, '$' | '`' | '%' | '\u{201c}' | '\u{201d}' | '\u{201e}');
+    !text
+        .chars()
+        .any(|c| c.is_control() || (windows && special(c)))
+}
+
+/// The command that reads `input` with the module `name`, for the shell of `windows` or not. A
+/// file name that isn't safe to paste is left for the person to fill in.
 fn command_on(input: &Path, name: &str, windows: bool) -> String {
     let mut shown = input.display().to_string();
+    if !pasteable(&shown, windows) {
+        return format!(
+            "dutchman convert FILE --with {name} (with the name of your file in place of FILE)"
+        );
+    }
     // A name that starts with a dash would be read as an option.
     if shown.starts_with('-') {
         shown.insert_str(0, if windows { ".\\" } else { "./" });
@@ -189,5 +205,23 @@ mod tests {
             windows("a&b.boxes"),
             "dutchman convert \"a&b.boxes\" --with boxes"
         );
+    }
+
+    #[test]
+    fn a_name_that_a_shell_would_act_on_is_not_printed_in_the_command() {
+        let left_out =
+            "dutchman convert FILE --with boxes (with the name of your file in place of FILE)";
+        for file in [
+            "$(calc).boxes",
+            "a`nb.boxes",
+            "%PATH%.boxes",
+            "a\u{201d}; calc; \u{201c}.boxes",
+            "a\nb.boxes",
+        ] {
+            assert_eq!(command_on(Path::new(file), "boxes", true), left_out);
+        }
+        for file in ["a\nb.boxes", "a\u{1b}[2J.boxes"] {
+            assert_eq!(command_on(Path::new(file), "boxes", false), left_out);
+        }
     }
 }

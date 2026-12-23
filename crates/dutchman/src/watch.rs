@@ -349,7 +349,7 @@ fn run_loop(
                 let staged_report = stage.path().join("report.json");
                 atomic_json(&staged_report, &report)?;
                 publish(&staged_report, &sidecar, state, out, &pending.relative)?;
-                if success && !command.options.no_link_record {
+                if success && command.options.writes_link_record() {
                     let record = crate::link::record(
                         &pending.job.input,
                         output,

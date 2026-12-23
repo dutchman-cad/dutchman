@@ -671,7 +671,7 @@ fn convert_isolated_inner(
     if !left_out.is_empty() {
         mark_left_out(&mut report, &job.input, &left_out, limits);
     }
-    if !options.no_link_record {
+    if options.writes_link_record() {
         crate::link::write_for_report(
             &job.input,
             &job.output,

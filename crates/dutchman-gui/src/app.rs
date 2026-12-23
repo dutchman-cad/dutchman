@@ -1914,7 +1914,7 @@ impl App {
         let job = job.clone();
         let job = self.retry_job(job);
         self.pending = Some(PendingRun {
-            options: self.options.clone(),
+            options: self.run_options(),
             kind: RunKind::Retry {
                 job: Box::new(job),
                 index: job_index,
@@ -2243,7 +2243,7 @@ impl App {
         let Some(out_dir) = self.out_dir.clone() else {
             return;
         };
-        let options = self.options.clone();
+        let options = self.run_options();
         if self.replace_choice.is_none() {
             let files = dutchman::batch::collisions(&self.inputs, &out_dir, &options);
             if !files.is_empty() {
@@ -2627,7 +2627,7 @@ impl App {
         job.search.models_dir = Some(folder);
         let job = job.clone();
         Some(PendingRun {
-            options: self.options.clone(),
+            options: self.run_options(),
             kind: RunKind::Retry {
                 job: Box::new(self.retry_job(job)),
                 index: job_index,
@@ -2838,7 +2838,10 @@ impl App {
                         }
                         continue;
                     }
-                    if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
+                    if let Some(notice) = dutchman::json::solidcraft_notice_for(
+                        &report,
+                        dutchman::json::Reader::Desktop,
+                    ) {
                         self.notice = Some(notice);
                     }
                     self.ai_prompts.remove(&(self.offset + index));
@@ -3690,6 +3693,19 @@ impl App {
         }
     }
 
+    /// The options a run converts with. With the target on Automatic and no SolidCraft found,
+    /// no release is passed on: nobody picked one, and the report says which one the file takes.
+    fn run_options(&self) -> ConvertOptions {
+        let mut options = self.options.clone();
+        if self.automatic_target
+            && self.found_version.is_none()
+            && !dutchman_solidcraft::version_timed_out(&checking_with(options.solidcraft.as_ref()))
+        {
+            options.solidcraft_version = None;
+        }
+        options
+    }
+
     fn solidcraft_report(&self) -> Value {
         serde_json::json!({"solidcraft": dutchman::json::solidcraft_values(
             self.options.solidcraft_version, self.found_version.clone())})
@@ -3906,7 +3922,7 @@ impl App {
                 row.job = Some(job.clone());
             }
             self.pending = Some(PendingRun {
-                options: self.options.clone(),
+                options: self.run_options(),
                 kind: RunKind::Retry {
                     job: Box::new(job),
                     index,
@@ -6130,7 +6146,7 @@ impl App {
                     .ok_or("Add the board again to convert a variant.")?;
                 job.search.board_variant = Some(name.clone());
                 let job = self.retry_job(job);
-                let mut options = self.options.clone();
+                let mut options = self.run_options();
                 options.board_variant = Some(name);
                 self.pending = Some(PendingRun {
                     options,
@@ -8051,6 +8067,20 @@ mod tests {
         assert!(dutchman::json::solidcraft_notice(&report)
             .unwrap()
             .contains("older than 0.69"));
+    }
+
+    #[test]
+    fn an_automatic_target_without_solidcraft_is_not_passed_to_a_run_as_picked() {
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let mut target = |found: Option<&str>, picked: bool| {
+            let app = harness.state_mut();
+            app.preview_solidcraft(found);
+            app.automatic_target = !picked;
+            app.run_options().solidcraft_version
+        };
+        assert_eq!(target(None, false), None);
+        assert!(target(None, true).is_some());
+        assert!(target(Some("0.69.0"), false).is_some());
     }
 
     #[test]

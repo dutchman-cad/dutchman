@@ -111,6 +111,14 @@ pub(super) fn profile_curve(entity: &Value) -> bool {
             .is_some_and(|kind| !matches!(kind, "point" | "reference_line"))
 }
 
+/// Whether the curves are texts and nothing else.
+fn only_text(entities: &[&Value]) -> bool {
+    !entities.is_empty()
+        && entities
+            .iter()
+            .all(|entity| entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("text"))
+}
+
 /// Proves that no region of the sketch has a hole: its profile loops hold every solid curve,
 /// and none of them lies inside, touches or crosses another.
 pub(super) fn without_inner_loops(ctx: &Context, sketch: &str) -> bool {
@@ -1225,6 +1233,10 @@ pub(super) fn keep_holes(
                 .is_some_and(|id| demoted.crossing.contains(id) || demoted.stray.contains(id))
         })
         .collect();
+    // SolidCraft takes each counter of a letter as a hole of it.
+    if only_text(&solid) {
+        return;
+    }
     if listed {
         // Stated loops that name every curve are the source's own reading.
         let named: BTreeSet<&str> = super::crossing::loops(row)
@@ -3590,6 +3602,14 @@ mod through_next_bounds_tests {
         assert!(enclosure(vec![json!({"kind":"projected"})])
             .unwrap_err()
             .contains("projected"));
+    }
+    #[test]
+    fn only_a_sketch_of_texts_is_text_alone() {
+        let letters = json!({"geometry":{"kind":"text"}});
+        let line = json!({"geometry":{"kind":"line"}});
+        assert!(super::only_text(&[&letters]));
+        assert!(!super::only_text(&[&letters, &line]));
+        assert!(!super::only_text(&[]));
     }
     #[test]
     fn through_next_text_names_its_refusal() {

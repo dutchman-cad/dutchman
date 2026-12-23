@@ -44,12 +44,15 @@ pub(crate) mod configuration;
 mod construction;
 pub(crate) mod datum;
 mod dress_up;
+mod emboss;
 mod end_body;
 mod extent;
+mod face_edges;
 pub mod handover;
 mod helix;
 pub mod hidden;
 mod hole;
+mod hole_controls;
 mod imported;
 mod json;
 pub(crate) mod left_out;
@@ -60,6 +63,7 @@ mod ops;
 mod parameters;
 mod pattern;
 mod pick;
+pub(crate) use hole_controls::unstored_control;
 pub(crate) use pattern::restates_note;
 pub(crate) use sweep::unread_control;
 mod plane;
@@ -1574,6 +1578,7 @@ impl<'a> Plan<'a> {
                             | "chamfer"
                             | "shell"
                             | "draft"
+                            | "emboss"
                             | "offset"
                             | "sheet_metal"
                             | "move_faces"
@@ -2407,7 +2412,7 @@ fn after_possible_body(
 }
 
 /// The sketch a feature of the `sketch` operation names.
-fn sketch_of(feature: &Value) -> Option<&str> {
+pub(crate) fn sketch_of(feature: &Value) -> Option<&str> {
     let operation = feature.pointer("/definition/operation")?;
     (kind(operation) == Some("sketch")).then(|| payload(operation).as_str())?
 }
@@ -2448,7 +2453,9 @@ fn unsupported_envelope(feature: &Value) -> Option<String> {
             .and_then(Value::as_str)
             == Some("hole")
     {
-        return Some("the reader assumed missing hole controls; replay of these unstated controls is not supported yet".into());
+        if let Some(reason) = hole_controls::refusal(feature) {
+            return Some(reason);
+        }
     }
 
     // Picks by surface carry no count of their own: a face the reader left out would stay shut.

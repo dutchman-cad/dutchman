@@ -524,7 +524,8 @@ Every conversion that writes a design also writes `<output stem>.link.json` besi
 (`part.sc` gets `part.link.json`). The record says which source file the design came from and
 which bytes of it, so a later run can tell that the source changed, and so SolidCraft can find
 the source again. [`dutchman sync`](keep-up-to-date.md) reads it to re-convert changed sources
-in place.
+in place. A conversion with `--with MODULE` writes no record: the record has no place for the module
+yet, and `sync` would read the source without it.
 
 ```json
 {

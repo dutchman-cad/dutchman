@@ -506,6 +506,12 @@ impl ConvertOptions {
         }
     }
 
+    /// Whether a conversion leaves a link record. A record can't name the community module that
+    /// read the file yet, and `dutchman sync` would read the file again without it.
+    pub fn writes_link_record(&self) -> bool {
+        !self.no_link_record && self.with_module.is_none()
+    }
+
     /// Where these options say to look for an assembly's part files.
     pub fn part_search(&self) -> PartSearch {
         PartSearch {
@@ -1054,7 +1060,7 @@ fn convert_prepared(
         fields.insert("solidcraft".to_owned(), solidcraft);
     }
     json::conversion_choices(&mut report, input, options);
-    if !options.no_link_record {
+    if options.writes_link_record() {
         link::write_for_report(input, output, options, source.as_ref(), &mut report);
     }
     drawings::attach(input, options, &mut report);
