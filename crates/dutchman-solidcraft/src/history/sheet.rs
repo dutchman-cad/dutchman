@@ -2755,7 +2755,7 @@ impl Outline {
             self.side(side, setback)?;
             for &other in sides.iter().chain(&base.flanged) {
                 if self.meet_askew(side, other) {
-                    return Err("two flanges on neighbouring edges of the base sheet meet at a corner that is not square; this is not supported yet".to_owned());
+                    return Err("two flanges on neighboring edges of the base sheet meet at a corner that is not square; this is not supported yet".to_owned());
                 }
             }
         }
@@ -2802,7 +2802,7 @@ impl Outline {
         let Some(setback) = setback else {
             return Ok(());
         };
-        // The neighbour is a whole line that leaves its corner square to the picked edge.
+        // The neighbor is a whole line that leaves its corner square to the picked edge.
         let corner = |edge: usize, p: P2, at: f64| {
             self.straight.contains(&(edge % n)) && (measure(p, along) - at).abs() <= TOL
         };
@@ -4556,7 +4556,7 @@ mod stacked_tests {
     }
 
     #[test]
-    fn a_slanted_neighbour_allows_only_a_bend_that_cuts_nothing() {
+    fn a_slanted_neighbor_allows_only_a_bend_that_cuts_nothing() {
         let trapezoid = [[0.0, 0.0], [40.0, 0.0], [30.0, 20.0], [0.0, 20.0]];
         let front = upper([0.0, 0.0], [40.0, 0.0]);
         let built = build_on(&trapezoid, &[], &[flange(&[front], 15.0, "at_edge")]).unwrap();

@@ -2827,8 +2827,8 @@ fn outside_operand(relation: &Value) -> Option<&'static str> {
         {
             Some("sketch_entity") => "an entity of another sketch",
             Some("feature") => "a construction plane",
-            Some("principal") => "a default plane, axis or the model origin",
-            Some("native") => "a face, edge or vertex of the model",
+            Some("principal") => "a default plane, axis, or the model origin",
+            Some("native") => "a face, edge, or vertex of the model",
             _ => "geometry outside the sketch",
         },
     )
@@ -3218,8 +3218,8 @@ mod curve_tests {
         for (target, named) in [
             ("sketch_entity", "an entity of another sketch"),
             ("feature", "a construction plane"),
-            ("native", "a face, edge or vertex of the model"),
-            ("principal", "a default plane, axis or the model origin"),
+            ("native", "a face, edge, or vertex of the model"),
+            ("principal", "a default plane, axis, or the model origin"),
         ] {
             let outside = json!({"kind":"model","value":{"at":{"kind":"input"},
                 "picks":{"kind":"named","value":[{"target":{"kind":target,"value":"x"}}]}}});

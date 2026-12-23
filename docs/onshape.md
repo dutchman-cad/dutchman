@@ -160,7 +160,7 @@ A linear pattern, circular pattern, or mirror becomes an editable step when the 
 states its seeds, layout, and every control. The reader's `onshape/history.not-supported` note
 about replaying stored geometry does not stop such a step. A linear pattern can have a second
 direction. A run or axis with **Opposite direction** goes against what is picked for it. A
-default plane has a fixed direction: Right along +X, Front along -Y and Top along +Z. The
+default plane has a fixed direction: Right along +X, Front along -Y, and Top along +Z. The
 direction of an edge or face comes from the shape stored before the step, and when that shape
 doesn't hold the pick, the step stops with that reason. Copies spread over a whole turn need no
 direction.
@@ -226,10 +226,10 @@ a curve. Which of them Dutchman receives depends on what the Onshape reader stat
 | Linear sketch pattern | Point associations measured along the pattern line, so copies follow it | A second direction, a count or pitch held by a parameter |
 | Distance across a centerline, or between two parallel lines | Half the parameter, as a line distance | A value that is not twice the solved distance |
 | Point to circle, or circle to circle | Distance to the circle's edge (SolidCraft 0.69.0 or newer) | A value that is not the solved gap, a point on the center, crossing circles |
-| Concentric with the Origin, horizontal or vertical with the Origin | The center or point tied to the Origin point | A point that is not solved there |
+| Concentric with the Origin; horizontal or vertical with the Origin | The center or point tied to the Origin point | A point that is not solved there |
 | End of an elliptical arc | The end point of its conic | |
 | Symmetric | Points, lines, circles (with equal radii), and arcs mirrored about a sketch line, a sketch axis, or a default plane seen edge-on (a fixed construction line). A pair a pattern or coincidence already holds is not constrained again | A pair that does not mirror in the solved sketch, a mirror about a point, or other curve kinds |
-| Any other relation to a construction plane, another sketch, model geometry or a default plane | Not written: SolidCraft has no link to it from the sketch | Always, as `<relation> to <what>` |
+| Any other relation to a construction plane, another sketch, model geometry, or a default plane | Not written: SolidCraft has no link to it from the sketch | Always, as `<relation> to <what>` |
 
 A construction line with no length (both ends at one point, as in a sketch chamfer's helper lines) or a construction arc with no sweep is left out with a loss that names it, and a constraint on one of its ends moves to the point where it sits; a profile line with no length is still refused.
 

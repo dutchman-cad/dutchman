@@ -1,6 +1,6 @@
 ### History
 
-- Keep sketch offsets, circular and linear sketch patterns, and distances to circle edges as live
+- Keep sketch offsets, sketch patterns (circular and linear), and distances to circle edges as live
   SolidCraft constraints where the solved sketch shows them. Distances to circle edges and
   concentric offsets need SolidCraft 0.69.0 or newer.
 - Keep symmetric points, lines, circles, and arcs mirrored about a sketch line, a sketch axis,
