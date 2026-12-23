@@ -762,6 +762,9 @@ pub enum VersionGate {
     SquareFaceChamfer,
     /// Negative source revolve angles composed with the proven sketch sweep side.
     SignedRevolve,
+    /// Unequal two-sided partial revolves (`angle` and `angle2`). SolidCraft stored both
+    /// before the support window; the gate starts at the default target, inside it.
+    UnequalRevolve,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
     /// Planar extrude face picks evaluated from circular or classified trims.
@@ -832,7 +835,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
-            Self::SignedRevolve => SolidCraftVersion::V0_60_0,
+            Self::SignedRevolve | Self::UnequalRevolve => SolidCraftVersion::V0_60_0,
             Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
             Self::StoredBodyTargets => SolidCraftVersion::V0_57_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
