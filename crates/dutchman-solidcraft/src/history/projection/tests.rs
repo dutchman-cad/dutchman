@@ -248,7 +248,7 @@ fn a_broken_reference_is_named_and_keeps_its_place() {
     let source = Source::read(&json!({"link": "broken"}));
     let mut mapping = mapping(line(source), None);
     bind(&mut mapping, |_, _, _| panic!("nothing to look for"));
-    held(&mapping, super::BROKEN, "broken in the source file");
+    held(&mapping, super::BROKEN, "missing in the source file");
 }
 
 #[test]
