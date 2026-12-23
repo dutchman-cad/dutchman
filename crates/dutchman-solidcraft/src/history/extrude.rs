@@ -393,6 +393,20 @@ fn map_ends(
         outside_bounds = bounds;
         // `all` would take the profile's own islands too; the nesting keeps them.
         profiles = selection.unwrap_or_else(|| json!({"type":"all"}));
+    } else if !surface
+        && !face_profile
+        && !spatial_profile
+        && thin.is_none()
+        && profiles.get("type").and_then(Value::as_str) == Some("all")
+    {
+        // A sketch that closes no region has nothing to extrude; SolidCraft would refuse it.
+        if let Some(ends) = super::open_profile::open_ends(ctx, &sketch_id) {
+            return Err(format!(
+                "its profile sketch is open: {ends} curve ends touch no other curve, so it \
+                 closes no region; the source closes it against existing faces or leaves it \
+                 open, which is not supported yet"
+            ));
+        }
     }
     let mut reduced_definition = definition.clone();
     let mut reduced = false;

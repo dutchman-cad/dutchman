@@ -37,6 +37,7 @@ mod modify;
 mod move_body;
 mod move_face;
 mod next_end;
+mod open_profile;
 mod open_region;
 pub(crate) mod order;
 pub(crate) mod params;

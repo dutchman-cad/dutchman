@@ -240,3 +240,11 @@ and the report says that the link is not kept.
 Two ends on the same side of the sketch, at planes, vertices, or lengths, become the slab
 between their stored positions. See [history](history.md) for the other
 pairs of ends.
+
+An extrude or cutout whose sketch closes no region isn't sent to SolidCraft, which would refuse
+it. This is the case for a profile the source closes against existing faces, such as a rib or a
+side-closed cutout, which isn't supported yet. Dutchman checks the sketch's lines and arcs first.
+When they provably close nothing, the original geometry is kept from that step on, and the report
+says "its profile sketch is open", with the number of free curve ends. SolidCraft still decides
+about a sketch with curves Dutchman can't judge (a spline or text, say), curves that might cross,
+or curves less than a micrometer apart. The same check applies to the other formats.
