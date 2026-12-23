@@ -35917,7 +35917,8 @@ fn a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix(
                         "{report:?}"
                     );
                 }
-                assert_rest_visible(&document, 1);
+                // The used sketch, and the one no remaining step reads, kept for reference.
+                assert_rest_visible(&document, 2);
             }
             None => assert_eq!(outcome.check, Check::Verified, "{report:?}"),
         }
