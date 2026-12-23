@@ -1353,6 +1353,13 @@ fn other_component_plane(pick: &Value, feature: &str) -> bool {
 /// frame, so its placement moves the mirror with it.
 fn picked_default_plane(plane: &Value, feature: &str) -> Option<([f64; 3], [f64; 3])> {
     let pick = one_picked_face(plane)?;
+    // A context says that the pick resolves in another component.
+    if pick
+        .get("context")
+        .is_some_and(|context| !context.is_null())
+    {
+        return None;
+    }
     let normal = own_default_plane(pick, feature)?;
     // Where the source also says where the picked plane lies, the two have to agree.
     if let Some(witness) = pick.get("witness") {
@@ -2509,6 +2516,21 @@ mod native_reason_tests {
             .contains("no resolved mirror plane"));
         // Without the state before the mirror there is no face to read.
         assert!(mirror(&mirror_across("flat", flat), "other", &plan)
+            .unwrap_err()
+            .contains("no resolved mirror plane"));
+    }
+
+    #[test]
+    fn a_default_plane_picked_in_the_context_of_another_component_is_refused() {
+        let mut layout = mirror_across("flat", Value::Null);
+        let picks = "/plane/inputs/0/reference/value/picks/value";
+        *layout.pointer_mut(picks).unwrap() =
+            json!([{"target":{"kind":"principal","value":{"entity":"xy_plane"}}}]);
+        let plan = plan_with_faces();
+        assert!(mirror(&layout, "f3d:model:feature#2", &plan).is_ok());
+        layout.pointer_mut(picks).unwrap()[0]["context"] =
+            json!({"kind":"definition","value":"test:model:product-definition#2"});
+        assert!(mirror(&layout, "f3d:model:feature#2", &plan)
             .unwrap_err()
             .contains("no resolved mirror plane"));
     }
