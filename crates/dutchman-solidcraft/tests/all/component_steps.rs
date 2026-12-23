@@ -68,12 +68,16 @@ fn assembly(operation: &Value, transforms: &[Value]) -> Model {
     design["features"] =
         json!([{"id": STEP, "name": "Copied", "definition": {"operation": operation}}]);
     let mut model = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string())
+            .unwrap()
+            .into(),
         fidelity: None,
         name: "copies".to_owned(),
         source_file: Some("copies.FCStd".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: None,
