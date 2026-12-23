@@ -1869,7 +1869,9 @@ fn joint_container_frames(
             "a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements"
         } else {
             if let Some(fields) = joint.as_object_mut().filter(|_| around) {
-                let notes = fields.entry("written_notes").or_insert_with(|| json!([]));
+                let notes = fields
+                    .entry("written_notes")
+                    .or_insert_with(|| Value::Array(Vec::new()));
                 if let Some(notes) = notes.as_array_mut() {
                     notes.push(Value::from(HOLDS_AROUND));
                 }
