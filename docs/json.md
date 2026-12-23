@@ -2627,6 +2627,7 @@ The MCP tool `list_modules` returns one document. It starts no module and uses n
 | `modules[].name` | The module's name. |
 | `modules[].version` | The version recorded when Dutchman installed it; null when Dutchman did not install it or it changed since. |
 | `modules[].version_note` | Why the version is not known; null when it is. |
+| `modules[].usable` | True when `module_write` may start it: Dutchman installed it and it has not changed since. Otherwise false, and a person can still use it with `dutchman module write`. |
 | `modules[].display_name`, `standing`, `withdrawn` | From the saved list: null when the module is not on it. `withdrawn` is the reason, or null. |
 | `modules[].reads`, `writes` | The extensions, without the dot. Null unless the saved list holds the very version that is installed. |
 | `list_age_seconds` | How old the saved list is; null when there is none. |

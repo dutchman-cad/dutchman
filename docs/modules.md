@@ -509,7 +509,9 @@ can list the installed modules (`list_modules`), read a design's feature history
 [`dutchman.history/1`](module-history.md) whole, by a range of steps, or as a summary with the
 count of steps per kind and the reason of each `unread` step (`design_history`), and write a
 design with an installed module (`module_write`). The write tool takes a module's name, never a
-path, and only a module in the per-user modules folder. It refuses a file that is already there
+path, and starts only a module that Dutchman installed and that has not changed since (its
+recorded SHA-256 matches; `list_modules` shows this as `usable`). A program put in the folder by
+hand, or one that changed, is refused, and a person can use it with `dutchman module write`. It refuses a file that is already there
 unless `overwrite` is true, and its result names the module and says what became of each step.
 Installing and removing a module are left to a person, with `dutchman module install` and
 `dutchman module remove` or in Settings. A module's own text, and text from a design file, reaches

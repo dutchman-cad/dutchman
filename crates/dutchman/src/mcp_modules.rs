@@ -28,7 +28,7 @@ pub fn tools() -> Vec<Value> {
         json!({
             "name": "list_modules",
             "title": "List installed modules",
-            "description": "List the modules installed in the per-user modules folder, and the file types each reads and writes. Starts no module: it reads only what Dutchman recorded at install time and the saved copy of the community list, so a module Dutchman did not install, or one that changed or was updated since, has null reads and writes. Never uses the network. Returns dutchman.mcp-modules/1. Installing or removing a module is for a person to do.",
+            "description": "List the modules installed in the per-user modules folder, and the file types each reads and writes. Starts no module: it reads only what Dutchman recorded at install time and the saved copy of the community list, so a module Dutchman did not install, or one that changed or was updated since, has null reads and writes. `usable` says whether module_write may start it. Never uses the network. Returns dutchman.mcp-modules/1. Installing or removing a module is for a person to do.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}
         }),
@@ -47,10 +47,10 @@ pub fn tools() -> Vec<Value> {
         json!({
             "name": "module_write",
             "title": "Write a design with an installed module",
-            "description": "Write a design as a file of another program with an INSTALLED module, and return what became of each step (mapped, frozen, dropped, or not_reported), the notes, and the module's name and version. Only a module that list_modules shows can be used. An existing file at output is never replaced unless overwrite is true. The module is a full program run with the user's rights, so write only when the user asked for it; it can take up to 10 minutes. Returns dutchman.module-write/1.",
+            "description": "Write a design as a file of another program with an INSTALLED module, and return what became of each step (mapped, frozen, dropped, or not_reported), the notes, and the module's name and version. Only a module that list_modules shows with `usable: true` can be used: one Dutchman installed and that has not changed since. Any other a person can use with `dutchman module write`. An existing file at output is never replaced unless overwrite is true. The module is a full program run with the user's rights, so write only when the user asked for it; it can take up to 10 minutes. Returns dutchman.module-write/1.",
             "inputSchema": {"type": "object", "properties": {
                 "input": input,
-                "with": {"type": "string", "description": "The name of an installed module, such as workpiece. A path is not accepted."},
+                "with": {"type": "string", "description": "The name of an installed module, such as workpiece. A path is not accepted, and neither is a module with `usable: false`."},
                 "output": {"type": "string", "description": "Absolute path of the file to write. Its extension must be one the module writes."},
                 "overwrite": {"type": "boolean", "default": false, "description": "Replace the file at output when it is already there."}
             }, "required": ["input", "with", "output"], "additionalProperties": false},
@@ -74,12 +74,15 @@ pub fn list_modules(arguments: &Arguments) -> Result<Value, String> {
         false,
     )
     .ok();
-    Ok(modules_report(&found, listing.as_ref()))
+    let ours = dutchman_launcher::modules_folder()
+        .map(|folder| module_list::ours(&folder))
+        .unwrap_or_default();
+    Ok(modules_report(&found, listing.as_ref(), &ours))
 }
 
 /// The installed modules, with what they read and write where the saved list says so for the very
 /// version that is installed.
-fn modules_report(found: &[Seen], listing: Option<&Listing>) -> Value {
+fn modules_report(found: &[Seen], listing: Option<&Listing>, ours: &BTreeSet<String>) -> Value {
     let modules: Vec<Value> = found
         .iter()
         .map(|one| {
@@ -98,6 +101,7 @@ fn modules_report(found: &[Seen], listing: Option<&Listing>) -> Value {
                 "name": one.name,
                 "version": one.version.as_ref().map(ToString::to_string),
                 "version_note": one.problem,
+                "usable": ours.contains(&one.name),
                 "display_name": entry.map(|entry| entry.display_name.as_str()),
                 "standing": entry.map(|entry| entry.standing.word()),
                 "reads": known.map(|entry| &entry.reads),
@@ -239,15 +243,42 @@ fn select(history: &Value, from: Option<usize>, to: Option<usize>) -> Result<Val
     };
     let mut out = history.as_object().cloned().unwrap_or_default();
     out.insert("steps".to_owned(), Value::Array(chosen.to_vec()));
-    out.insert(
-        "sketches".to_owned(),
-        rows("sketches", &|row| text_in(row, "id", &used)),
-    );
+    let sketches = rows("sketches", &|row| text_in(row, "id", &used));
+    // A kept sketch uses parameters (its dimensions), and a parameter can read others.
+    let mut needed = used.clone();
+    for sketch in sketches.as_array().into_iter().flatten() {
+        collect_strings(sketch, &mut needed);
+    }
+    let parameters: Vec<&Value> = history
+        .get("parameters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut kept = BTreeSet::new();
+    loop {
+        let before = kept.len();
+        for row in &parameters {
+            let Some(id) = row.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if needed.contains(id) || text_in(row, "step", &ids) {
+                kept.insert(id.to_owned());
+            }
+        }
+        for row in parameters.iter().filter(|row| text_in(row, "id", &kept)) {
+            if let Some(reads) = row.get("reads") {
+                collect_strings(reads, &mut needed);
+            }
+        }
+        if kept.len() == before {
+            break;
+        }
+    }
+    out.insert("sketches".to_owned(), sketches);
     out.insert(
         "parameters".to_owned(),
-        rows("parameters", &|row| {
-            text_in(row, "id", &used) || text_in(row, "step", &ids)
-        }),
+        rows("parameters", &|row| text_in(row, "id", &kept)),
     );
     // A note with no steps is about the file, so it can matter for any step.
     out.insert(
@@ -378,9 +409,15 @@ mod tests {
             "state": "partial",
             "parameters": [
                 {"id": "p1", "name": "A", "step": "s2"},
-                {"id": "p2", "name": "B", "step": "s3"}
+                {"id": "p2", "name": "B", "step": "s3"},
+                {"id": "p3", "name": "Width", "reads": ["p4"]},
+                {"id": "p4", "name": "Base"},
+                {"id": "p5", "name": "Other"}
             ],
-            "sketches": [{"id": "k1"}, {"id": "k2"}],
+            "sketches": [
+                {"id": "k1", "constraints": [{"value": {"parameter": "p3"}}]},
+                {"id": "k2"}
+            ],
             "steps": [
                 {"id": "s1", "name": "Sketch", "operation": {"kind": "sketch", "sketch": "k1"}},
                 {"id": "s2", "name": "Pad", "uses": ["s1"], "uses_parameters": ["p1"],
@@ -413,6 +450,10 @@ mod tests {
         assert_eq!(names(&cut["steps"]), ["s2", "s3"]);
         assert_eq!(names(&cut["sketches"]), Vec::<&str>::new());
         assert_eq!(names(&cut["parameters"]), ["p1", "p2"]);
+        // A sketch's dimension, and what that parameter reads, come with the sketch.
+        let first = select(&history(), Some(1), Some(1)).unwrap();
+        assert_eq!(names(&first["sketches"]), ["k1"]);
+        assert_eq!(names(&first["parameters"]), ["p3", "p4"]);
         assert_eq!(cut["bodies"].as_array().unwrap().len(), 1);
         // The note about the file stays, the one about s1 goes.
         let notes: Vec<_> = cut["notes"]
@@ -533,13 +574,17 @@ mod tests {
             seen("older", Some("1.0.0")),
             seen("homemade", None),
         ];
-        let report = modules_report(&found, Some(&listing));
+        let ours = BTreeSet::from(["workpiece".to_owned()]);
+        let report = modules_report(&found, Some(&listing), &ours);
         assert_eq!(report["schema"], MODULES_SCHEMA);
         assert_eq!(report["list_age_seconds"], 90);
         let modules = report["modules"].as_array().unwrap();
         assert_eq!(modules[0]["writes"], json!(["wpc", "wpx"]));
         assert_eq!(modules[0]["reads"], json!(["wpc"]));
         assert_eq!(modules[0]["version"], "1.2.0");
+        assert_eq!(modules[0]["usable"], true);
+        assert_eq!(modules[1]["usable"], false);
+        assert_eq!(modules[2]["usable"], false);
         assert_eq!(modules[0]["display_name"], "Workpiece");
         assert!(modules[1]["writes"].is_null());
         assert_eq!(modules[1]["display_name"], "Workpiece");
@@ -547,9 +592,41 @@ mod tests {
         assert!(modules[2]["version"].is_null());
         assert!(modules[2]["version_note"].is_string());
         assert!(!report.to_string().contains("/private/place"));
-        let without = modules_report(&found, None);
+        let without = modules_report(&found, None, &ours);
         assert!(without["modules"][0]["writes"].is_null());
         assert!(without["list_age_seconds"].is_null());
+    }
+
+    fn record(dir: &std::path::Path, name: &str) {
+        let program = dir.join(crate::module_list::program_file(name));
+        let (hash, _) = dutchman_core::module_package::sha256_file(&program, 1 << 20).unwrap();
+        let text = json!({"schema": "dutchman.modules-installed/1", "modules": [{
+            "name": name, "version": "1.0.0", "sha256": hash,
+            "repository": "example/repo", "time": "2026-01-01T00:00:00Z"}]});
+        std::fs::write(dir.join("modules-installed.json"), text.to_string()).unwrap();
+    }
+
+    #[test]
+    fn only_a_module_we_installed_and_that_is_unchanged_is_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = crate::module_list::program_file("workpiece");
+        let program = dir.path().join(&file);
+        std::fs::write(&program, b"x").unwrap();
+        // Put there by hand: no record.
+        let error = crate::modules::installed_in(dir.path(), "workpiece").unwrap_err();
+        assert!(
+            error.contains("dutchman module write --with workpiece"),
+            "{error}"
+        );
+        record(dir.path(), "workpiece");
+        assert_eq!(
+            crate::modules::installed_in(dir.path(), "workpiece").unwrap(),
+            program
+        );
+        // Changed since.
+        std::fs::write(&program, b"y").unwrap();
+        let error = crate::modules::installed_in(dir.path(), "workpiece").unwrap_err();
+        assert!(error.contains("changed since"), "{error}");
     }
 
     #[test]
@@ -558,6 +635,7 @@ mod tests {
         let file = crate::module_list::program_file("workpiece");
         std::fs::write(dir.path().join(&file), b"x").unwrap();
         std::fs::write(dir.path().join("dutchman-electronics"), b"x").unwrap();
+        record(dir.path(), "workpiece");
         assert_eq!(
             crate::modules::installed_in(dir.path(), "workpiece").unwrap(),
             dir.path().join(&file)
