@@ -297,7 +297,7 @@ pub fn write_with(
 }
 
 /// Exports the design for the module at `program`, and has it write the file.
-fn write_program(
+pub fn write_program(
     input: &Path,
     program: &Path,
     out: Option<&Path>,

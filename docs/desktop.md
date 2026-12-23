@@ -733,7 +733,8 @@ When you have a design listed under **1. Add your designs** and you installed a 
 writes](modules.md#modules-that-write) with **Settings > Community modules**, a card under the
 list offers **Write with NAME…**. It is not drawn when no installed module writes, or when none of
 the listed files is a design a module can be given (a folder, a ZIP, a link, a drawing). It uses the same steps as
-`dutchman module write`.
+`dutchman module write`. To find a module that writes, open **Settings > Community modules**: each
+entry says which file types it reads and writes. Once one is installed, the card appears.
 
 What is offered comes from the record of what Dutchman installed, which names the file types a
 module writes. Looking at the record starts no module. A module is started only when you press the
@@ -747,7 +748,8 @@ in **Settings > Community modules**.
 3. A file that is already there is replaced only after you answer **Replace it** to a question
    that starts on **Keep it**. Choosing the design itself is refused.
 4. The card shows the time so far, and **Cancel** stops the module and keeps nothing; a file that
-   was there is left as it was.
+   was there is left as it was. Closing the app stops the module the same way. The module is
+   stopped as it is at its time limit.
 5. The result says what became of each step, as `module write` does: how many steps were mapped,
    frozen, dropped, or not reported, how much of the history is in the file, the steps that are not
    mapped with the module's reason, and its notes (the first 20 of each, and how many more). A

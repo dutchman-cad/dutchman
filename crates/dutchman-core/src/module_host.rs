@@ -757,6 +757,9 @@ pub fn write(
     })?;
     let written = parse_written(reply, &steps, &label)?;
     check_staged(attempt.out_dir(), file, limits.output_bytes, &label)?;
+    if asked_to_stop(limits) {
+        return Err(WRITE_CANCELED.to_owned());
+    }
     let staged = attempt.staged();
     crate::safe_output::write_with(output, replace, |destination| {
         let mut source = std::fs::File::open(staged)?;
@@ -770,6 +773,14 @@ pub fn write(
         }
     })?;
     Ok(written)
+}
+
+/// Whether the caller has asked to stop this write.
+fn asked_to_stop(limits: &WriteLimits) -> bool {
+    limits
+        .cancel
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
 }
 
 /// Why a run of `write` was stopped.
@@ -832,11 +843,7 @@ impl Attempt {
             }),
             cancel: limits.cancel.clone(),
         };
-        if limits
-            .cancel
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-        {
+        if asked_to_stop(limits) {
             return Err(WRITE_CANCELED.to_owned());
         }
         let run = run_with(
@@ -905,7 +912,8 @@ impl Attempt {
     /// Why Dutchman stopped it, and what to say about that.
     pub fn stopped(&self) -> Option<(WriteStop, String)> {
         let label = &self.label;
-        if self.run.cancelled {
+        // A cancel that came as the module ended counts too: nothing is kept.
+        if self.run.cancelled || asked_to_stop(&self.limits) {
             return Some((WriteStop::Canceled, WRITE_CANCELED.to_owned()));
         }
         if self.run.timed_out {

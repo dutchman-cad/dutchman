@@ -146,18 +146,15 @@ fn live_write(folder: Option<&Path>, job: &Job, cancel: &Arc<AtomicBool>) -> Res
         ));
     }
     let program = folder.join(module_list::program_file(&job.module));
-    let with = program
-        .to_str()
-        .ok_or("the path of the module is not text")?;
     let limits = WriteLimits {
         cancel: Some(Arc::clone(cancel)),
         ..WriteLimits::default()
     };
     let mut chosen = Chosen::default();
-    let written = modules::write_with(
+    let written = modules::write_program(
         &job.design,
-        with,
-        Some(&job.output),
+        &program,
+        Some(job.output.as_path()),
         job.replace,
         &mut chosen,
         &limits,
@@ -262,6 +259,25 @@ pub(crate) struct Panel {
     receiver: Receiver<Done>,
 }
 
+impl Drop for Panel {
+    /// Closing the app while the module works stops it, and waits a moment for that, so it is
+    /// not left running with nobody to keep or throw away what it writes.
+    fn drop(&mut self) {
+        let Stage::Writing { cancel, .. } = &self.stage else {
+            return;
+        };
+        cancel.store(true, Ordering::Relaxed);
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            if let Ok(Done::Written(_) | Done::Stopped) =
+                self.receiver.recv_timeout(Duration::from_millis(50))
+            {
+                break;
+            }
+        }
+    }
+}
+
 impl Default for Panel {
     fn default() -> Self {
         Self::new(Env::live())
@@ -362,6 +378,9 @@ impl Panel {
                 self.unknown = found.unknown;
             }
             Done::Picked(chosen) => {
+                if !matches!(self.stage, Stage::Picking(_)) {
+                    return;
+                }
                 let Stage::Picking(plan) = std::mem::replace(&mut self.stage, Stage::Idle) else {
                     return;
                 };
@@ -376,6 +395,9 @@ impl Panel {
                 }
             }
             Done::Written(result) => {
+                if !matches!(self.stage, Stage::Writing { .. }) {
+                    return;
+                }
                 let Stage::Writing { output, .. } = std::mem::replace(&mut self.stage, Stage::Idle)
                 else {
                     return;
@@ -450,6 +472,9 @@ impl Panel {
 
     /// The answer to "replace it?".
     pub(crate) fn answer(&mut self, replace: bool, ctx: &egui::Context) {
+        if !matches!(self.stage, Stage::Asking(..)) {
+            return;
+        }
         let Stage::Asking(plan, output) = std::mem::replace(&mut self.stage, Stage::Idle) else {
             return;
         };
@@ -725,7 +750,8 @@ fn working_ui(
     let mut stop = false;
     ui.horizontal_wrapped(|ui| {
         ui.spinner();
-        live(ui.label(i18n::format(
+        // Not a live region: the seconds change all the time and a reader would say each one.
+        ui.label(i18n::format(
             locale,
             Text::ModuleWriteWorking,
             &[
@@ -733,7 +759,7 @@ fn working_ui(
                 ("name", &short(module)),
                 ("seconds", &elapsed.as_secs().to_string()),
             ],
-        )));
+        ));
     });
     if canceling {
         live(ui.label(i18n::text(locale, Text::ModuleWriteStopping)));
@@ -1082,7 +1108,9 @@ mod tests {
                     match ready {
                         Some(result) => result,
                         None => {
-                            for _ in 0..2000 {
+                            // A canceled write ends at once; only a hung test waits this long.
+                            let until = Instant::now() + Duration::from_secs(120);
+                            while Instant::now() < until {
                                 if cancel.load(Ordering::Relaxed) {
                                     return Err(WRITE_CANCELED.to_owned());
                                 }
@@ -1114,7 +1142,8 @@ mod tests {
 
     /// Waits for the background work to finish and takes in its answer.
     fn settle(panel: &mut Panel) {
-        for _ in 0..4000 {
+        let until = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < until {
             panel.receive(&ctx());
             if !panel.busy() {
                 return;
@@ -1480,7 +1509,8 @@ mod tests {
         harness
             .get_by_label(&button_words("workpiece"))
             .click_accesskit();
-        for _ in 0..200 {
+        let until = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < until {
             harness.run_steps(1);
             if matches!(harness.state().panel.stage, Stage::Writing { .. }) {
                 break;
@@ -1526,6 +1556,81 @@ mod tests {
         look(&mut panel, &rig.designs());
         press(&mut panel, &rig);
         assert!(matches!(panel.stage, Stage::Result(Ended::Stopped)));
+    }
+
+    #[test]
+    fn an_answer_or_a_result_that_comes_at_the_wrong_time_changes_nothing() {
+        let rig = rig(vec![writer()]);
+        let output = rig.out("part.wpc");
+        // Nobody asked a question, so an answer is ignored, also in the middle of a write.
+        let mut panel = rig.panel();
+        look(&mut panel, &rig.designs());
+        panel.answer(true, &ctx());
+        assert!(matches!(panel.stage, Stage::Idle));
+        press(&mut panel, &rig);
+        panel.stage = Stage::Writing {
+            module: "workpiece".into(),
+            output: output.clone(),
+            started: Instant::now(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            canceling: false,
+        };
+        panel.answer(true, &ctx());
+        assert!(matches!(panel.stage, Stage::Writing { .. }));
+        // A late answer from the save window does not end a write either.
+        panel.apply(Done::Picked(None), &ctx());
+        assert!(matches!(panel.stage, Stage::Writing { .. }));
+        let sent = Ok(wrote(&output, Vec::new(), Vec::new(), Kept::All));
+        panel.stage = Stage::Idle;
+        panel.apply(Done::Written(sent), &ctx());
+        assert!(matches!(panel.stage, Stage::Idle));
+    }
+
+    #[test]
+    fn the_program_is_checked_against_the_record_before_it_is_started() {
+        let rig = rig(vec![writer()]);
+        let job = Job {
+            design: rig.design.clone(),
+            module: "workpiece".into(),
+            output: rig.out("part.wpc"),
+            replace: false,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        // No record and no program: nothing is started and nothing is made.
+        let folder = rig.out("modules");
+        std::fs::create_dir(&folder).unwrap();
+        let err = live_write(Some(&folder), &job, &cancel).unwrap_err();
+        assert!(err.contains("changed since we installed it"), "{err}");
+        // A program that is there but was not recorded is not started either.
+        let program = folder.join(module_list::program_file("workpiece"));
+        std::fs::write(&program, "#!/bin/sh\ntouch started\n").unwrap();
+        assert!(live_write(Some(&folder), &job, &cancel).is_err());
+        assert!(live_write(None, &job, &cancel).is_err());
+        assert!(!job.output.exists());
+        assert!(!folder.join("started").exists());
+        assert!(!rig.dir.path().join("started").exists());
+    }
+
+    #[test]
+    fn closing_the_app_stops_a_write_that_is_under_way() {
+        let rig = rig(vec![writer()]);
+        *rig.fake.chosen.lock().unwrap() = Some(rig.out("part.wpc"));
+        let mut panel = rig.panel();
+        look(&mut panel, &rig.designs());
+        let context = ctx();
+        assert!(panel.begin(rig.design.clone(), "workpiece", "Save".into(), &context));
+        // The fake waits for a cancel, so this returns only because dropping asked for one.
+        let until = Instant::now() + Duration::from_secs(120);
+        while !matches!(panel.stage, Stage::Writing { .. }) && Instant::now() < until {
+            panel.receive(&context);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let Stage::Writing { cancel, .. } = &panel.stage else {
+            panic!("the write should be under way");
+        };
+        let cancel = Arc::clone(cancel);
+        drop(panel);
+        assert!(cancel.load(Ordering::Relaxed));
     }
 
     #[test]
