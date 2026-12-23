@@ -33,6 +33,9 @@ use super::omitted::OmittedBodies;
 /// reads the listed bodies as all of them. No body has this id.
 const OMITTED_BODIES: &str = "dutchman:omitted-state-bodies";
 
+pub mod measures;
+mod qualified;
+
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateBody {

@@ -4586,6 +4586,33 @@ mod face_extent_tests {
     }
 
     #[test]
+    fn a_profile_of_disjoint_loops_depends_on_the_feature() {
+        let (sketch, _) = square_sketch(1, 1);
+        let round = |id: &str, u: f64| {
+            json!({"id":id,"sketch":sketch_id(1),"construction":false,"definition":{"kind":"free",
+                "value":{"kind":"circle","value":{"center":{"u":u,"v":0.0},"radius":1.0}}}})
+        };
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),
+                "region":{"outer":[{"entity":"a"},{"entity":"b"}],"holes":[]}}}}]}});
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{"profile":selection}}}}],
+            "sketches":[sketch],"sketch_entities":[round("a", 0.0), round("b", 4.0)]});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let read =
+            |several| swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, several);
+        let (selected, _) = read(true).unwrap();
+        assert_eq!(selected["value"]["profiles"], json!([0, 1]));
+        assert!(read(false)
+            .unwrap_err()
+            .contains("this feature takes one region"));
+    }
+
+    #[test]
     fn native_region_picks_use_the_tagged_target_text() {
         let (sketch, entities) = square_sketch(1, 1);
         let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
@@ -5635,6 +5662,48 @@ mod base_mesh_tests {
             value["origin"] = json!({"kind":origin});
             assert!(stored(value).unwrap_err().contains("stored tessellations"));
         }
+    }
+
+    #[test]
+    fn resolved_native_blend_picks_bind_without_names_or_witnesses() {
+        // Synthetic design-layer selection, with no native file bytes or geometry.
+        let pick = json!({"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"edge","value":"synthetic:cube:edge#input"}]});
+        let _: cadmpeg_ir::design::selection::Picked =
+            serde_json::from_value(pick.clone()).unwrap();
+        let selection = json!({"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[pick]}});
+        let state = json!({"id":"before","input_of":"blend",
+            "edges":["synthetic:cube:edge#input","synthetic:cube:edge#other"]});
+        for kind in ["fillet", "chamfer"] {
+            let dimension = if kind == "fillet" {
+                json!({"radius":{"kind":"constant","radius":{"kind":"literal","value":0.5}}})
+            } else {
+                json!({"spec":{"kind":"distance","distance":{"kind":"literal","value":0.5}}})
+            };
+            let mut group = dimension;
+            group["edges"] = selection.clone();
+            let operation = json!({"groups":[group]});
+            let (row, _) = blend(
+                kind,
+                &operation,
+                "blend",
+                std::slice::from_ref(&state),
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
+            assert_eq!(
+                row["value"]["groups"][0]["edges"]["value"]["edges"],
+                json!(["synthetic:cube:edge#input"])
+            );
+        }
+        let mut missing = state.clone();
+        missing["edges"] = json!(["synthetic:cube:edge#final"]);
+        assert!(blend_edges(&selection, "blend", &[missing])
+            .unwrap_err()
+            .contains("no resolved input edge or witness"));
+        assert!(blend_edges(&selection, "blend", &[]).is_err());
     }
 }
 

@@ -165,6 +165,49 @@ stored body needs a replayed body whose box center is within the larger of 0.5 m
 replayed box diagonal when the stored box is the solid's own, or 1 mm and 2% when it is a box
 over sampled points. More replayed bodies than the source lists is not a difference.
 
+**States a Fusion design stores after its steps** (a partial history against each of them):
+
+| Measure | Allowed difference |
+|---|---|
+| Both corners of each body's box | 0.5 mm, or 1% of the replayed box diagonal if larger. A source box known only between two bounds allows anything between them. |
+| Volume of each solid | 1e-4 of the volume, or the replayed area times SolidCraft's mesh chord if larger. The error stated for the source's volume is added. |
+| Center of mass of each solid | 0.01 mm, or 2e-4 of the replayed box diagonal if larger, plus what the allowed difference in volume can shift it. The error stated for the source's center is added. |
+| Face count, with adjacent pieces of one surface counted once | A different count alone is no difference, because two kernels can cut one shape into faces in their own ways. The step then isn't confirmed. Not compared when either body has a face that isn't a plane, cylinder, cone, or sphere. |
+
+A step is confirmed when the list of stored bodies is known to be complete, every one of them has
+a replayed one that agrees in its box and face count (where both are known), and the replay has no
+other body. Volumes then have to agree within 1e-4 and centers of mass within 0.01 mm, or 2e-4 of
+the box diagonal if larger: on a thin part, the wider allowances of the table could hide a hole in
+the wrong place. An extra body in the replay is no difference, because the source's list can leave
+one out. A stored body of several separate pieces can't show a difference: STEP brings each piece
+in as a body of its own.
+
+Not every step can be compared. A state is unknown, neither a match nor a difference, where the
+file stores none, where cadmpeg reports that it inferred the state, or where a body can't be
+measured. None is used where cadmpeg could not read part of the stored history or tell where the
+timeline marker stands. Bodies cadmpeg placed in a state on an assumption are left out, and then
+the number of bodies isn't compared either. After a step whose own state could not be read, only
+bodies the finished design still has are compared. A Base Feature's step is compared once a state
+holds every body it brought in. A body the history holds from the start as the design ends with
+it is compared from its last change on. In a very large design, the later steps are measured first,
+and some may be left out.
+
+A component's bodies are measured in the component itself, so moving, joining, or copying
+components later in the timeline doesn't matter. A body that may have been moved into the
+component later is compared only when one of the component's own features built it.
+
+A step that differs stops the history after the last step that was compared and didn't conflict. A
+later step that agrees doesn't excuse it: a wrong depth can be trimmed away and still be wrong.
+Fusion can store a pattern, a mirror, or an import of several bodies without its last changes, so
+a difference there counts only if the next step compared differs too. Otherwise the step stays,
+marked `body_unchecked`, and the reason states the measured difference. A stored volume whose own
+error is above 1e-4 can show a difference but can't confirm a shape. When only the whole replay
+differs, the history stops after the last confirmed step. If that is the last step of all, it is
+given up, and the history stops after the confirmed one before it.
+
+The stored states of a design are measured once, the first time a partial history or an
+unresolved profile needs them. A history that maps and matches without them doesn't measure them.
+
 **Geometry written as an import:** a solid body with a volume below 1e-6 mm³ counts as having
 none. For a single solid body with multiple regions, every imported region must have
 volume. There is no independent source measurement to compare with; SolidCraft's warnings
@@ -682,7 +725,12 @@ corner that cadmpeg proves leaves its body unchanged (a single flange's corner, 
 relieve) needs no SolidCraft feature and is counted as not needed. Contour flanges map when
 cadmpeg supplies one open chain of sketch lines and arcs, one blind distance along the sketch
 normal, and material on the left or right. Thickness,
-inside bend radius and any supplied K-factor become a separate sheet rule. Centered,
+inside bend radius and any supplied K-factor become a separate sheet rule. A flange that states its
+own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
+only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
+with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
+with SolidCraft's own bend radius in its rule.
+Centered,
 symmetric, two-sided, drafted, object-ended, oblique, and closed-profile contour flanges keep
 the source geometry and report the reason. Unfold/refold history and corner relief that
 changes geometry are not supported yet; sheet rules keep SolidCraft's defaults for relief

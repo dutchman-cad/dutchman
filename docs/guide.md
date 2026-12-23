@@ -403,10 +403,11 @@ outward end cap can confirm the selection without a SolidCraft replay. This requ
 new-body extrude or a final body that every later operation provably leaves untouched. Holes,
 curved or disconnected edges, transforms, or several matching regions still require replay.
 
-When a history stops early, Dutchman compares the kept features with the bodies the source stores
-at that point. Many files store only the final shape, so the kept features can't be confirmed. The
-report then says for how many rebuilt features that holds: they replay, but could be in the wrong
-place or have the wrong shape. The imported final shape is not affected.
+When a history stops early, Dutchman compares the kept features with the bodies the source
+stores at that point, and in a Fusion design also with those stored right after each feature.
+Many files store only the final shape, so the kept features can't be confirmed. The report then
+says for how many rebuilt features that holds: they replay, but could be in the wrong place or
+have the wrong shape. The imported final shape is not affected.
 
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
@@ -2022,6 +2023,10 @@ Changed notes naming only internal face, edge, or decoder identities are collect
 as **Developer details (N)**. This group starts collapsed in the desktop app and HTML;
 text reports and CLI summaries show one count line. Expand the group for the individual
 notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
+
+When only some bodies of a design fail the model checks, Dutchman leaves those bodies out and
+converts the rest. The report names each body left out and the check it failed. When every body
+fails, or a check doesn't say which body it means, the conversion still stops.
 
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
 
