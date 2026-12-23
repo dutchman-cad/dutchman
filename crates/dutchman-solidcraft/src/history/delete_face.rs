@@ -20,9 +20,9 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             let picked = selection.get("value").unwrap_or(&Value::Null);
             match ctx.remedy(feature) {
                 Some(Remedy::RemovedFaces) => {
-                    face_profile::interior_points(feature, &removed(feature, picked, ctx)?, ctx)?
+                    face_profile::removed_points(feature, &removed(feature, picked, ctx)?, ctx)?
                 }
-                _ => face_profile::interior_points(feature, picked, ctx)?,
+                _ => face_profile::removed_points(feature, picked, ctx)?,
             }
         }
         Some("carrier_face") => {
@@ -84,4 +84,58 @@ fn removed(feature: &Value, picked: &Value, ctx: &Context) -> Result<Value, Stri
     }
     faces.extend(others.into_iter().map(Value::String));
     Ok(json!({"state": picked.get("state"), "faces": faces}))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    /// A round wall of radius 5 and height 8 between two circles, whose surface the source
+    /// calls `surface`.
+    fn wall(surface: &str) -> Value {
+        let rims: Vec<Value> = [0.0, 8.0]
+            .into_iter()
+            .map(|z| {
+                json!({"edge": format!("rim{z}"), "faces": ["wall"],
+                    "start": {"x": 5.0, "y": 0.0, "z": z}, "end": {"x": 5.0, "y": 0.0, "z": z},
+                    "interior": {"x": -5.0, "y": 0.0, "z": z},
+                    "tangent": {"x": 0.0, "y": -1.0, "z": 0.0}})
+            })
+            .collect();
+        json!({"feature_input_topologies": [{"id": "input", "input_of": "delete",
+            "faces": ["wall"], "edge_geometry": rims,
+            "face_geometry": [{"face": "wall", "surface": {"kind": surface}}]}]})
+    }
+
+    fn deleted(model: &Value) -> Result<Value, String> {
+        let feature = json!({"id": "delete"});
+        let definition = json!({"heal": true, "faces": {"kind": "historical",
+            "value": {"state": "input", "faces": ["wall"]}}});
+        map(&feature, &definition, &mut Context::testing(model))
+    }
+
+    #[test]
+    fn a_whole_cylinder_without_a_seam_is_deleted_by_a_point_on_it() {
+        let row = deleted(&wall("cylinder")).unwrap();
+        let points = row["faces"].as_array().unwrap();
+        assert_eq!(points.len(), 1);
+        let p: Vec<f64> = points[0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert!((p[0].hypot(p[1]) - 5.0).abs() < 1e-9, "{p:?}");
+        assert!((p[2] - 4.0).abs() < 1e-9, "{p:?}");
+    }
+
+    #[test]
+    fn two_circles_around_another_surface_are_not_taken_for_a_cylinder() {
+        for surface in ["sphere", "torus", "nurbs"] {
+            assert!(deleted(&wall(surface))
+                .unwrap_err()
+                .contains("other than a plane or a cylinder"));
+        }
+    }
 }

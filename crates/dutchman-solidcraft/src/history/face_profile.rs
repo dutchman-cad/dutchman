@@ -624,6 +624,42 @@ pub(super) fn interior_points(
     points_on(feature, value, ctx, false)
 }
 
+/// Like [`interior_points`], and also a point on a whole cylinder between two circles that
+/// states no seam. Two circles bound other round surfaces too, so the source has to name the
+/// face's surface a cylinder.
+pub(super) fn removed_points(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+) -> Result<Vec<V3>, String> {
+    let state = value.get("state").cloned().unwrap_or(Value::Null);
+    let ids = value
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|ids| !ids.is_empty() && ids.len() <= FACES)
+        .ok_or("its face selection is empty or exceeds the face limit")?;
+    let mut points = Vec::new();
+    for id in ids {
+        let one = json!({"state": state, "faces": [id]});
+        match interior_points(feature, &one, ctx) {
+            Ok(point) => points.extend(point),
+            Err(reason) => {
+                let named = super::faces::historical_surface(ctx, feature, Some(&one));
+                let faces = boundaries(feature, &one, ctx)?;
+                let cylinder = match faces.as_slice() {
+                    [face] if named == Some("cylinder") && face.edges.len() == 2 => {
+                        cylinder_carrier(face, false).ok()
+                    }
+                    _ => None,
+                };
+                let whole = cylinder.filter(|c| c.curved.iter().all(|edge| edge.3));
+                points.push(cylinder_pick(whole.ok_or(reason)?)?);
+            }
+        }
+    }
+    Ok(points)
+}
+
 /// Like [`interior_points`], but every face must be planar.
 pub(super) fn planar_points(
     feature: &Value,
