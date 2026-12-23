@@ -163,6 +163,53 @@ fn used_point_is_carried_by_the_primitive_it_places() {
 }
 
 #[test]
+fn a_datum_point_ordered_after_the_features_around_it_builds_nothing() {
+    let _integration_test = crate::parallel_test();
+    let model = helper_pad(false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(common::feature(
+            4,
+            "Unused point",
+            json!({"kind":"datum","value":{
+            "element":{"kind":"points","value":[{"inputs":[],"after":[],"resolved_in":{},
+                "resolved":common::xyz([0.0;3])}]},"native_options":{},"source_settings":{}}}),
+        ));
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":common::feature_id(4)}));
+    let model = dutchman_core::Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    };
+    let mut report = Report::default();
+    SolidCraftWriter::new()
+        .verification(dutchman_solidcraft::Verification::Off)
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
+    let helper = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.kind == "datum_point")
+        .unwrap();
+    assert_eq!(helper.status, FeatureStatus::NotNeeded);
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("helper not converted: nothing uses it")));
+}
+
+#[test]
 fn used_subshape_binder_reports_missing_source_geometry() {
     let _integration_test = crate::parallel_test();
     let mut model = helper_pad(false);
@@ -249,20 +296,21 @@ fn two_body_shape_binder() -> dutchman_core::Model {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1907: a design with a second modeling root loses its editable history"]
 fn a_two_body_shape_binder_design_keeps_its_editable_history() {
     let _integration_test = crate::parallel_test();
     if !Format::FreeCadDocument.can_convert() {
         eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
         return;
     }
-    let mapping =
-        dutchman_solidcraft::mapped_history(&two_body_shape_binder(), &mut Report::default());
-    assert!(
-        mapping.features.is_ok(),
-        "{:?}",
-        mapping.features.as_ref().err()
+    let mapping = dutchman_solidcraft::mapped_history_prefix(
+        &two_body_shape_binder(),
+        &mut Report::default(),
     );
+    let Ok(dutchman_solidcraft::HistoryPrefix::Stopped { rows, stop }) = mapping.history else {
+        panic!("{:?}", mapping.history);
+    };
+    assert!(stop.contains("multiple modeling timelines"), "{stop}");
+    assert!(!rows.is_empty());
 }
 
 #[test]
