@@ -62,8 +62,14 @@ pub(super) fn project(
         && operation.pointer("/shape/kind").and_then(Value::as_str) == Some("bore")
         && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
         && operation.get("start").is_none_or(Value::is_null);
+    // Without a target list SolidCraft drills every body in the part at this step, which is
+    // exactly the meaning of design "all".
     if let Some(targets) = operation.get("targets").filter(|targets| {
-        !design_body && !infer_target && !infer_body && super::ops::stated(targets)
+        !design_body
+            && !infer_target
+            && !infer_body
+            && super::ops::stated(targets)
+            && **targets != json!({"kind":"all"})
     }) {
         super::ops::all_input_bodies(targets, feature, plan)?;
     }

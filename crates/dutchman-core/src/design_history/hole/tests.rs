@@ -558,6 +558,18 @@ fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
     for absent in [Value::Null, json!([]), json!({}), json!("")] {
         assert_eq!(check(absent, vec![]).unwrap().0["kind"], "hole");
     }
+    // "All" needs no list to compare: it holds for any input, stated or not.
+    let all = json!({"kind":"all"});
+    let (untargeted, _) = check(Value::Null, vec![]).unwrap();
+    for states in [
+        vec![],
+        vec![state(json!([body]))],
+        vec![state(json!([body, other]))],
+    ] {
+        assert_eq!(check(all.clone(), states).unwrap().0, untargeted);
+    }
+    // An unread selection of bodies is not "all".
+    assert!(check(json!({"kind":"all","picks":{"kind":"unread"}}), vec![]).is_err());
     let before = state(json!([body]));
     let (projected, _) = check(targets(&[body]), vec![before.clone()]).unwrap();
     assert_eq!(projected["kind"], "hole");
