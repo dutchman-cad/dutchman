@@ -1390,10 +1390,17 @@ first. Dutchman then writes the cut as through all on that side and keeps it onl
 result matches the bodies the source stores after the step, or the finished body once every
 later step is rebuilt. The two cuts are the same when the sweep leaves the material once and
 meets nothing behind it. The Info code `history/next-end-as-all` says that the link to the next
-face is not kept: material added behind the cut later is cut too. The history stops at the cut,
-with the reason, when the comparison fails because other material lies behind the first face,
-when nothing can be compared, or when a later step stops the history and no measured body is
-stored after the cut. A join to the next face without a stored body before it is never written
+face is not kept: material added behind the cut later is cut too.
+
+When no measured body is stored after the cut, and the comparison with the finished body fails or
+a later step stops the history, the body rebuilt before the step can still prove the end.
+Dutchman replays the step a second time as SolidCraft's To Next. To Next refuses a profile that
+the next face covers only in part. It removes a part of what through all removes, so equal
+volumes are equal bodies. The cut is then written as To Next and keeps its link to the next face.
+This applies to a cut on one side only, over one sketch or several.
+
+The history stops at the cut, with the reason, when nothing proves it: other material lies behind
+the first face, To Next can't be built there, or nothing can be compared. A join to the next face without a stored body before it is never written
 as through all, because it would add material past that face. Targets older than
 SolidCraft 0.60 keep the original geometry at such a cut.
 
@@ -1439,7 +1446,10 @@ A hole that ends at the first face it meets gets a fixed depth when the stored c
 walls of the finished body prove it. At every place of the hole, one wall must have the hole's
 radius and axis, start at the entry face, and have two complete circular rims. Below a
 counterbore or a countersink, the wall must start at the floor of that recess, and the recess
-depth is added. When the places end at different depths, Dutchman writes one hole for each depth:
+depth is added. The wall can also end on a flat face at a slant to the hole, where its far rim
+is one complete ellipse. The depth then reaches the farthest point of that ellipse and a tenth
+of the radius past it, where nothing lies. This applies only when no later step changes the
+body, because a later cut can make such a face. When the places end at different depths, Dutchman writes one hole for each depth:
 the hole of the first place keeps the name, and the others add `(depth 2)`, `(depth 3)`, and so
 on. A pattern or a mirror repeats all of them. A place without such a wall, or with a wall that
 a later step may have removed or cut, keeps the original geometry, with the reason. So does a

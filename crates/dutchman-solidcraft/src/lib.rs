@@ -927,6 +927,9 @@ impl SolidCraftWriter {
                 if check == history::ResultCheck::NextGroup {
                     return self.next_group(model, history, id, step);
                 }
+                if check == history::ResultCheck::NextWitness {
+                    return self.next_witness(model, history, id, step);
+                }
                 if next_cut && final_state {
                     return self.finished_fit(model, history, step, progress);
                 }
@@ -1336,6 +1339,65 @@ impl SolidCraftWriter {
         }
         let after = volume(cuts)??;
         Ok(match history::group_differs(whole, &alone, after)? {
+            Some(why) => Fit::Differs(why),
+            None => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            }),
+        })
+    }
+
+    /// Whether the cuts of the step whose last cut is `id`, ended at the next face, leave the
+    /// bodies they leave when they run through everything. Both are replayed from the bodies
+    /// rebuilt before the step, so no later step is needed.
+    fn next_witness(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let cuts = history
+            .next_groups
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| vec![id]);
+        let through = through_last(history, &[id]).unwrap_or_else(|| history.clone());
+        let mut next = through.clone();
+        if !history::end_at_next(&mut next, &cuts) {
+            return Ok(Fit::Unknown);
+        }
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        // The volume of each body, or the step that fails.
+        let volumes = |prefix: &history::History| -> Result<Result<Vec<f64>, String>, String> {
+            let design = self
+                .history_design(model, prefix, step, Live::History, false)
+                .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+            let (outcome, bodies) = verify::replay(evaluator.as_ref(), self.timeout, &design);
+            match outcome {
+                verify::Outcome::Matches => bodies
+                    .and_then(|bodies| {
+                        bodies
+                            .iter()
+                            .map(|body| body.volume)
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .map(Ok)
+                    .ok_or_else(|| "a body has no measured volume at this step".to_owned()),
+                verify::Outcome::Differs(why) => Ok(Err(why)),
+                verify::Outcome::Unverified(why) => Err(why),
+            }
+        };
+        // SolidCraft refuses To Next where part of the profile has no next face.
+        let ended = match volumes(&next)? {
+            Ok(ended) => ended,
+            Err(why) => return Ok(Fit::Differs(why)),
+        };
+        let whole = volumes(&through)??;
+        Ok(match history::material_differs(&whole, &ended) {
             Some(why) => Fit::Differs(why),
             None => Fit::Matches(Measure {
                 against: dutchman_core::InferredAgainst::OriginalShape,

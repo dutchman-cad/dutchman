@@ -142,6 +142,10 @@ fn matches() -> Result<Fit, String> {
 fn proven(mapping: &mut Mapping, fit: Result<Fit, String>) -> Vec<(u64, bool)> {
     let mut asked = Vec::new();
     prove(mapping, &mut |_, id, finished, check| {
+        // The body before the step shows nothing here.
+        if check == ResultCheck::NextWitness {
+            return Ok(Fit::Unknown);
+        }
         assert_eq!(check, ResultCheck::NextCut);
         asked.push((id, finished));
         fit.clone()
@@ -290,6 +294,7 @@ fn the_cuts_of_one_step_are_compared_once() {
 fn a_step_whose_cuts_share_a_wall_loses_all_its_cuts() {
     let mut stopped = grouped(true);
     prove(&mut stopped, &mut |_, _, _, check| {
+        assert_ne!(check, ResultCheck::NextWitness);
         // The finished body would match, and still cannot keep the step.
         if check == ResultCheck::NextGroup {
             return Ok(Fit::Differs("two cuts share a wall".to_owned()));
@@ -310,6 +315,85 @@ fn cuts_with_other_ends_make_no_group() {
     history.next_ends.clear();
     note_group(history, 1);
     assert!(history.next_groups.is_empty());
+}
+
+/// Gives every cut of `mapping` the extent of a one-sided cut through everything.
+fn through_everything(mapping: &mut Mapping) {
+    for row in &mut mapping.result.as_mut().unwrap().features {
+        if row["operation"] == "cut" {
+            row["extent"] = json!({"direction": "positive", "through_all": true});
+        }
+    }
+}
+
+#[test]
+fn the_body_before_each_step_proves_its_cut_when_a_later_step_stops() {
+    let mut mapping = mapping(&["Slot", "Notch"], true);
+    through_everything(&mut mapping);
+    mapping.result.as_mut().unwrap().stop = Some("a later step".to_owned());
+    let mut asked = Vec::new();
+    prove(&mut mapping, &mut |_, id, finished, check| {
+        asked.push((id, finished, check));
+        matches()
+    });
+    assert_eq!(
+        asked,
+        [
+            (2, false, ResultCheck::NextWitness),
+            (3, false, ResultCheck::NextWitness)
+        ]
+    );
+    assert_eq!(names(&mapping), ["Base", "Slot", "Notch", "Round"]);
+    let rows = &mapping.result.as_ref().unwrap().features;
+    for row in &rows[1..3] {
+        assert_eq!(
+            row["extent"],
+            json!({"direction": "positive", "to_next": true})
+        );
+    }
+    // The link to the next face is kept, so nothing is reported.
+    assert!(mapping.notes.losses().is_empty());
+}
+
+#[test]
+fn material_behind_the_first_face_still_stops_the_history() {
+    let mut mapping = mapping(&["Slot"], false);
+    through_everything(&mut mapping);
+    mapping.result.as_mut().unwrap().stop = Some("a later step".to_owned());
+    proven(&mut mapping, matches());
+    assert_eq!(names(&mapping), ["Base"]);
+
+    let why = material_differs(&[72.0], &[88.0]).unwrap();
+    assert!(why.contains("behind the first face"), "{why}");
+    assert!(material_differs(&[72.0], &[36.0, 36.0]).is_some());
+    assert!(material_differs(&[72.0], &[f64::NAN]).is_some());
+    assert_eq!(material_differs(&[72.0, 8.0], &[72.0, 8.0]), None);
+}
+
+#[test]
+fn only_a_whole_one_sided_step_is_ended_at_the_next_face() {
+    let mut split = mapping(&["Slot (first side)", "Slot"], false);
+    through_everything(&mut split);
+    let history = split.result.as_mut().unwrap();
+    history.sources.insert(2, 1);
+    history.sources.insert(3, 1);
+    let before = history.features.clone();
+    assert!(!end_at_next(history, &[3]));
+    assert_eq!(history.features, before);
+    assert!(end_at_next(history, &[2, 3]));
+
+    for extent in [
+        json!({"through_all": true, "distance2": 3.0}),
+        json!({"through_all": true, "through_all2": true}),
+        json!({"through_all": true, "direction": "symmetric"}),
+        json!({"distance": 3.0}),
+    ] {
+        let mut mapping = mapping(&["Slot"], false);
+        let history = mapping.result.as_mut().unwrap();
+        history.features[1]["extent"] = extent.clone();
+        assert!(!end_at_next(history, &[2]), "{extent}");
+        assert_eq!(history.features[1]["extent"], extent);
+    }
 }
 
 #[test]

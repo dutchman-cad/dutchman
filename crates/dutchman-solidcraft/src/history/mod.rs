@@ -67,7 +67,7 @@ pub(crate) use extrude::{
     is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
     OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
 };
-pub(crate) use next_end::{group_differs, MAX_GROUP, NEXT_RESULT};
+pub(crate) use next_end::{end_at_next, group_differs, material_differs, MAX_GROUP, NEXT_RESULT};
 pub(crate) use open_region::{second_parts, Stop};
 pub(crate) use revolve::open::{
     contains as revolved_region_contains, is_region as is_revolved_region,
@@ -4170,6 +4170,8 @@ pub(crate) enum ResultCheck {
     NextCut,
     /// That each cut of [`History::next_groups`] meets a wall that no other cut of it removes.
     NextGroup,
+    /// That the same cut, ended at the next face, leaves the body the cut through everything does.
+    NextWitness,
 }
 
 /// Removes the private result samples from the rows of a history and returns them by row id.

@@ -2,7 +2,10 @@
 //!
 //! The two are the same cut when the swept region leaves the material once and meets nothing
 //! behind it. The source does not say so. The bodies it stores after the step can, and so can
-//! its finished body once every later step is rebuilt.
+//! its finished body once every later step is rebuilt. Without either, the body rebuilt before
+//! the step can: SolidCraft's To Next ends every part of the profile where it first leaves the
+//! material, so when it leaves the same volume as the cut through everything, nothing lies
+//! behind.
 
 use dutchman_core::{FeatureStatus, Severity};
 use serde_json::{json, Value};
@@ -15,7 +18,7 @@ pub(crate) const NEXT_RESULT: &str = "_next_result";
 
 const JOIN: &str = "a join to the next face is not supported yet without stored input face geometry: the first face it meets is not known, and a join through everything would add material past that face";
 const NEWER: &str = "a cut to the next face without a stored first face requires SolidCraft 0.60 or newer; choose a newer target to keep this feature editable";
-const STOPPED: &str = "its end at the next face is not supported yet here: only the finished body can show that nothing lies behind the first face, and the history stops at a later step";
+const STOPPED: &str = "its end at the next face is not supported yet here: the history stops at a later step, so the finished body cannot show that nothing lies behind the first face, and the body before the step does not show it either";
 const KEPT: &str = "The cut ends at the next face in the source and now runs through everything, which gives the same shape here. The link to the next face is not kept: material added behind the cut later is cut too";
 
 const GROUP_JOIN: &str = "a join of several sketches to the next face is not supported yet: the first face each sketch meets is not known";
@@ -125,6 +128,58 @@ pub(super) fn note_group(history: &mut History, before: usize) {
     }
 }
 
+/// Writes the cuts `cuts`, all of one step, to end at the next face instead of running through
+/// everything. False, with nothing changed, when one of them is not a one-sided cut through
+/// everything or the step has another cut: a split step's other side is not marked.
+pub(crate) fn end_at_next(history: &mut History, cuts: &[u64]) -> bool {
+    let id_of = |row: &Value| row.get("id").and_then(Value::as_u64);
+    let is_cut = |row: &Value| row.get("operation").and_then(Value::as_str) == Some("cut");
+    let step = cuts.first().and_then(|cut| history.sources.get(cut));
+    let other = history.features.iter().any(|row| {
+        is_cut(row)
+            && id_of(row).is_some_and(|id| !cuts.contains(&id) && history.sources.get(&id) == step)
+    });
+    let one_sided = |row: &Value| {
+        row.get("extent").is_some_and(|extent| {
+            extent.get("through_all").and_then(Value::as_bool) == Some(true)
+                && ["through_all2", "distance2", "to2"]
+                    .iter()
+                    .all(|key| extent.get(key).is_none())
+                && extent.get("direction").and_then(Value::as_str) != Some("symmetric")
+        })
+    };
+    let fits = |cut: &u64| {
+        history
+            .features
+            .iter()
+            .any(|row| id_of(row) == Some(*cut) && is_cut(row) && one_sided(row))
+    };
+    if step.is_none() || other || !cuts.iter().all(fits) {
+        return false;
+    }
+    for row in &mut history.features {
+        if !id_of(row).is_some_and(|id| cuts.contains(&id)) {
+            continue;
+        }
+        if let Some(extent) = row.get_mut("extent").and_then(Value::as_object_mut) {
+            extent.remove("through_all");
+            extent.insert("to_next".to_owned(), Value::Bool(true));
+        }
+    }
+    true
+}
+
+/// Why the body To Next leaves is not the one the cut through everything leaves, from the volume
+/// of each body; `None` when they are the same. To Next removes a part of what the cut through
+/// everything removes, so equal volumes are equal bodies.
+pub(crate) fn material_differs(through: &[f64], next: &[f64]) -> Option<String> {
+    let whole: f64 = through.iter().sum();
+    let ended: f64 = next.iter().sum();
+    let noise = (whole.abs() * SAME_VOLUME).max(crate::tolerances::NO_VOLUME_MM3);
+    let same = through.len() == next.len() && (ended - whole).abs() <= noise;
+    (!same).then(|| "material lies behind the first face".to_owned())
+}
+
 /// Why the cuts of one step do not each end at a face of their own; `None` when they do.
 /// `whole` is the volume before the step, `alone` the name of each cut with the volume it
 /// leaves as the only one, and `after` the volume all of them leave.
@@ -209,8 +264,10 @@ fn stored_volumes(history: &History, id: u64) -> bool {
         .is_some_and(|bodies| !bodies.is_empty() && bodies.iter().all(|b| b.volume.is_some()))
 }
 
-/// Keeps each cut of [`History::next_ends`] that the bodies stored after it prove, or else the
-/// finished body, and stops the history at the first one that nothing proves. It runs after
+/// Keeps each cut of [`History::next_ends`] that the bodies stored after it prove. Without
+/// stored bodies the finished body proves it, or else the body before the step, and then the cut
+/// is written to end at the next face. The history stops at the first one that nothing proves.
+/// It runs after
 /// the other proofs, so the comparison with the finished body has every later step resolved.
 /// All cuts share that one comparison. The cuts of one step over several sketches are one entry:
 /// they are compared once, after the last, and first each must meet a wall of its own.
@@ -246,24 +303,42 @@ pub(super) fn prove(
     let mut finished: Option<Result<Fit, String>> = None;
     let mut stop = None;
     for (id, subject, others) in cuts {
-        let stored = stored_volumes(history, id);
-        let why = if !stored && history.stop.is_some() {
-            Some(STOPPED.to_owned())
-        } else if let Some(why) = history
+        let group = history
             .next_groups
             .contains_key(&id)
             .then(|| result(history, id, false, ResultCheck::NextGroup))
-            .and_then(group_refusal)
-        {
-            Some(why)
-        } else if stored {
+            .and_then(group_refusal);
+        let why = if group.is_some() {
+            group
+        } else if stored_volumes(history, id) {
             refusal(&result(history, id, false, ResultCheck::NextCut), false)
         } else {
-            let fit = finished.get_or_insert_with(|| match last {
-                Some(last) => result(history, last, true, ResultCheck::NextCut),
-                None => Err("the history has no step to compare".to_owned()),
-            });
-            refusal(fit, others)
+            let why = if history.stop.is_some() {
+                Some(STOPPED.to_owned())
+            } else {
+                let fit = finished.get_or_insert_with(|| match last {
+                    Some(last) => result(history, last, true, ResultCheck::NextCut),
+                    None => Err("the history has no step to compare".to_owned()),
+                });
+                refusal(fit, others)
+            };
+            if let Some(why) = why {
+                let witness = result(history, id, false, ResultCheck::NextWitness);
+                let cuts = history
+                    .next_groups
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| vec![id]);
+                match witness {
+                    Ok(Fit::Matches(_)) if end_at_next(history, &cuts) => continue,
+                    Ok(Fit::Differs(shown) | Fit::Exhausted(shown)) | Err(shown) => {
+                        Some(format!("{why} ({shown})"))
+                    }
+                    _ => Some(why),
+                }
+            } else {
+                None
+            }
         };
         let Some(why) = why else {
             mapping
