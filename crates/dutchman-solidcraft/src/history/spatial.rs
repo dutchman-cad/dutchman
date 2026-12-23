@@ -448,13 +448,19 @@ impl Circle {
     }
 }
 
-/// Fit points and a dense polyline of a NURBS curve given as CADIR JSON. `samples` sets the
-/// polyline's steps in each polynomial piece, for a caller that measures along it.
-pub(super) fn nurbs(
-    curve: Option<&Value>,
-    samples: Option<usize>,
-) -> Result<(Vec<V3>, Vec<V3>), String> {
-    let curve = curve.ok_or("a spline without its NURBS data")?;
+/// A NURBS curve's stored data, checked to fit together.
+struct Spline {
+    degree: usize,
+    knots: Vec<f64>,
+    points: Vec<V3>,
+    weights: Vec<f64>,
+    rational: bool,
+    /// The parameter domain.
+    lo: f64,
+    hi: f64,
+}
+
+fn read_spline(curve: &Value) -> Result<Spline, String> {
     let degree = curve
         .get("degree")
         .and_then(Value::as_u64)
@@ -507,6 +513,81 @@ pub(super) fn nurbs(
     if !lo.is_finite() || !hi.is_finite() || hi <= lo {
         return Err("a spline with an empty parameter range".to_owned());
     }
+    Ok(Spline {
+        degree,
+        knots,
+        points,
+        weights,
+        rational,
+        lo,
+        hi,
+    })
+}
+
+/// The points of a NURBS curve from parameter `a` to `b`, `samples` or more spread over the
+/// polynomial pieces between them, and its point at `mid`. `None` when the curve cannot be
+/// evaluated there.
+pub(super) fn nurbs_between(
+    curve: &Value,
+    a: f64,
+    b: f64,
+    mid: f64,
+    samples: usize,
+) -> Option<(Vec<V3>, V3)> {
+    let spline = read_spline(curve).ok()?;
+    let slack = 1e-9 * (spline.hi - spline.lo);
+    if a < spline.lo - slack || b > spline.hi + slack {
+        return None;
+    }
+    let (a, b) = (a.max(spline.lo), b.min(spline.hi));
+    let eval = |t: f64| {
+        spline_point(
+            spline.degree,
+            &spline.knots,
+            &spline.points,
+            &spline.weights,
+            t,
+        )
+    };
+    let mut breaks = vec![a];
+    for &knot in &spline.knots {
+        if knot > a && knot < b && breaks.last().is_none_or(|last| knot - last > slack) {
+            breaks.push(knot);
+        }
+    }
+    breaks.push(b);
+    let pieces = breaks.len() - 1;
+    if pieces > samples {
+        return None;
+    }
+    let per_piece = (samples / pieces).max(1);
+    let mut path = Vec::new();
+    for pair in breaks.windows(2) {
+        let (&from, &to) = (pair.first()?, pair.get(1)?);
+        for step in 0..per_piece {
+            path.push(eval(from + (to - from) * step as f64 / per_piece as f64)?);
+        }
+    }
+    path.push(eval(b)?);
+    Some((path, eval(mid)?))
+}
+
+/// Fit points and a dense polyline of a NURBS curve given as CADIR JSON. `samples` sets the
+/// polyline's steps in each polynomial piece, for a caller that measures along it.
+pub(super) fn nurbs(
+    curve: Option<&Value>,
+    samples: Option<usize>,
+) -> Result<(Vec<V3>, Vec<V3>), String> {
+    let Spline {
+        degree,
+        knots,
+        points,
+        weights,
+        rational,
+        lo,
+        hi,
+    } = read_spline(curve.ok_or("a spline without its NURBS data")?)?;
+    let count = points.len();
     let eval = |t: f64| spline_point(degree, &knots, &points, &weights, t);
 
     // The distinct knot values inside the domain bound the polynomial pieces.

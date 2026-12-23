@@ -293,7 +293,7 @@ refuses the choice rather than failing the replay):
 
 | Proof | Allowed difference |
 |---|---|
-| Fillet and chamfer input edge | Exactly one rebuilt edge passes through the edge midpoint within 1e-6 mm, with ends and length within 1e-6 (of the larger, at least 1 mm), and direction within 1e-6 of parallel. Where the two midpoints agree, each end may also miss by the linear tolerance the source states, at most 1e-5 mm; not on a sweep path. A refusal says the nearest rebuilt edge is farther than 0.01 mm when the rebuilt body, not the tolerance, differs. |
+| Fillet and chamfer input edge | Exactly one rebuilt edge passes through the edge midpoint within 1e-6 mm, with ends and length within 1e-6 (of the larger, at least 1 mm), and direction within 1e-6 of parallel. Where the two midpoints agree, each end may also miss by the linear tolerance the source states, at most 1e-5 mm; not on a sweep path. An ellipse or spline edge instead needs a rebuilt midpoint within 1e-6 mm of its curve's middle-parameter or halfway point, a length of at least 99% of the curve's, and no other edge's midpoint within 0.01 mm of the curve. A refusal says the nearest rebuilt edge is farther than 0.01 mm when the rebuilt body, not the tolerance, differs. |
 | Inferred fillet and chamfer edges | When the midpoint proof finds no edge, each nearby straight rebuilt edge is a candidate and is picked at its own midpoint; a pick that also lies on another straight rebuilt edge is dropped, so two close parallel edges are never picked between. |
 | Profile face the source names | Positions within 1e-5 mm; directions within 1e-5 of parallel; the face's plane within 1e-4 mm of the sketch plane; area within 1e-4 (2e-2 when an edge is curved, as SolidCraft measures those from a mesh) of the face's, at least 1 mm². Its edges are covered within 1e-4 of a straight edge's length, within 1e-3 of the radius (at least 1 mm) from the circle, and within 2e-3 rad of a curved edge's turn. |
 | Extrude end cap | The swept profile's area within the larger of 1 mm² and 3% of the cap's area; a face's plane within 1e-4 mm of the end plane. |
@@ -462,12 +462,20 @@ lie on exactly one rebuilt edge across every body, and that edge must have the s
 either order) and length; a straight one must lie along the input tangent. SolidCraft measures
 a curved edge along the polyline it draws, so a rebuilt arc's length must lie between its chord
 and the input arc's length. Arcs SolidCraft
-splits into pieces and other non-circular curves are refused. Closed input circles map for
+splits into pieces and curves other than ellipses and splines are refused. An open ellipse
+arc or spline edge (not a straight line or a circular arc) maps when its stored curve can be
+evaluated over the edge's parameter range and passes through the edge's ends and midpoint.
+Exactly one rebuilt edge must have those ends and a midpoint at the curve's middle parameter or
+halfway along it, with a length above the chord, at least 99% of the curve's and no more than
+it; no other rebuilt edge may reach the pick or have its midpoint within 0.01 mm of the curve.
+The pick is the curve's point at its middle parameter. An edge SolidCraft splits, a variable
+radius, a 45-degree or offset-face chamfer and a sweep path are refused on these curves, and
+they are never inferred from the final shape. Closed input circles map for
 targets of SolidCraft 0.44.1 or newer. The selected source edge must reference a
 stored circle with exact center, axis, radius, and full-turn parameter range; historical
 samples cannot establish circularity. Stored topology must identify one earlier named owning
 body, and only that body supplies replay candidates. Missing carrier or ownership evidence,
-ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
+closed ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
 plane and radius, with mesh length between the sample chords and the circular arc. An extra
 `inspect.measure` pass confirms the circular carrier's center, axis, radius, and analytic
 length; it cannot certify a circle from its two seam samples alone. Sorted

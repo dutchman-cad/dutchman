@@ -9,9 +9,11 @@
 //!
 //! - The input edge must be a straight line (its midpoint on the segment between its ends and
 //!   its tangent along that segment) or a circular arc (its tangent square to the radius of
-//!   the circle through its ends and midpoint, in that circle's plane). Other curves and
-//!   closed curves other than circles are refused. A closed circle requires the exact carrier
-//!   its input edge stores in the input topology, with a full-turn parameter range.
+//!   the circle through its ends and midpoint, in that circle's plane). An open ellipse or
+//!   spline edge is picked where one rebuilt edge has its ends and a midpoint on its curve
+//!   ([`curve`]). Other curves and closed curves other than circles are refused. A closed
+//!   circle requires the exact carrier its input edge stores in the input topology, with a
+//!   full-turn parameter range.
 //! - Closed circles additionally require inspect.measure to confirm each rebuilt circular
 //!   carrier's center, axis, radius and analytic length. A circle must have one complete,
 //!   non-overlapping covering by rebuilt circular pieces
@@ -57,6 +59,7 @@
 //! An open curved edge is accepted only
 //! where it runs on tangentially to a straight one, which settles the order for it.
 
+mod curve;
 mod order;
 
 use std::collections::BTreeSet;
@@ -327,9 +330,15 @@ pub(super) struct Input {
     /// How far, in millimeters, the source allows its stored ends to lie from where its curve
     /// ends.
     slack: f64,
+    /// Set for an elliptical or spline edge.
+    curve: Option<curve::Curve>,
 }
 
 impl Input {
+    pub(super) fn is_curve(&self) -> bool {
+        self.curve.is_some()
+    }
+
     pub(super) fn is_closed(&self) -> bool {
         self.circle.is_some()
     }
@@ -341,7 +350,7 @@ impl Input {
         mapped: &Mapped,
         curve: &super::sketch::Curve,
     ) -> bool {
-        if !curve.pieces.is_empty() || self.is_closed() {
+        if !curve.pieces.is_empty() || self.is_closed() || self.curve.is_some() {
             return false;
         }
         let at = |index: Option<usize>| {
@@ -836,7 +845,7 @@ fn runs_on_from_straight(inputs: &[Input]) -> bool {
 /// The direction of open `input` at its end `end`: a line's own, or an arc's tangent there.
 /// `None` for a closed edge, which runs on into nothing else.
 fn end_tangent(input: &Input, end: V3) -> Option<V3> {
-    if input.is_closed() || near(input.ends.0, input.ends.1) {
+    if input.is_closed() || input.curve.is_some() || near(input.ends.0, input.ends.1) {
         return None;
     }
     if input.straight {
@@ -1138,6 +1147,12 @@ fn group(
     };
     let (inputs, points) = match radius_law {
         None => (inputs, points),
+        Some(_) if inputs.iter().any(|input| input.curve.is_some()) => {
+            return Err(
+                "variable-radius fillets on elliptical or spline edges are not supported yet"
+                    .to_owned(),
+            )
+        }
         Some(law) => {
             let chain = law.along(selection, inputs, ctx)?;
             out.insert("radius".to_owned(), json!(law.radius));
@@ -1646,6 +1661,18 @@ fn stored_inputs(
                 straight: false,
                 circle: Some((circle, owner.clone())),
                 slack,
+                curve: None,
+            }
+        } else if let Some(curve) = curve::read(sample, point, ends, tangent)? {
+            Input {
+                point,
+                ends,
+                tangent,
+                length: curve.length(),
+                straight: false,
+                circle: None,
+                slack,
+                curve: Some(curve),
             }
         } else if on_segment(point, ends) {
             if !parallel(sub(ends.1, ends.0), tangent) {
@@ -1659,10 +1686,11 @@ fn stored_inputs(
                 straight: true,
                 circle: None,
                 slack,
+                curve: None,
             }
         } else {
             let length = arc_length(point, ends, tangent).ok_or(
-                "blends on curved input edges other than circular arcs are not supported yet",
+                "blends on curved input edges other than circular arcs, ellipses and splines are not supported yet",
             )?;
             Input {
                 point,
@@ -1672,6 +1700,7 @@ fn stored_inputs(
                 straight: false,
                 circle: None,
                 slack,
+                curve: None,
             }
         };
         // A curved edge's faces are proven square on SolidCraft's replay ([`prove`]).
@@ -2317,6 +2346,7 @@ fn generated(selection: &Value, ctx: &Context) -> Result<(Vec<Input>, Vec<V3>), 
             straight: true,
             circle: None,
             slack: 0.0,
+            curve: None,
         });
         points.push(point);
     }
@@ -2490,6 +2520,20 @@ pub(crate) fn prove(
                 chosen.push((b, e));
                 picks.push(point);
             }
+            continue;
+        }
+        if let Some(curve) = &input.curve {
+            let (b, e) = curve::select(input, curve, bodies)?;
+            let edges = &bodies.get(b).ok_or(INPUT)?.1;
+            let edge = edges.get(e).ok_or(INPUT)?;
+            if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
+                return Err("its input edge selection repeats a rebuilt edge".to_owned());
+            }
+            if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
+                return Err(unsquare(pending, input, edge, edges));
+            }
+            chosen.push((b, e));
+            picks.push(input.point);
             continue;
         }
         if input.straight && !pending.path && !pending.trimmed && pending.unequal.is_none() {
@@ -2708,6 +2752,7 @@ fn picked<'a>(
                 straight: straight(edge),
                 circle: None,
                 slack: 0.0,
+                curve: None,
             };
             found.push((index, input, edge, edges));
         }
@@ -3200,6 +3245,10 @@ fn square(
     if input.straight {
         return right_angle(edge, edges)
             || (square_planes(edge, faces) && chain_square(edge, edges, faces));
+    }
+    // Faces square to each other along an ellipse or a spline are not proven here.
+    if input.curve.is_some() {
+        return false;
     }
     let circle = match &input.circle {
         Some((circle, _)) => CutCircle::from(circle),
@@ -3922,6 +3971,8 @@ pub(crate) fn candidates(
         || pending.chain
         || pending.edges.is_empty()
         || pending.edges.len() > cap
+        // An elliptical or spline edge is taken only where it is proven.
+        || pending.edges.iter().any(|input| input.curve.is_some())
     {
         return None;
     }
@@ -4206,6 +4257,14 @@ fn on_segment_tolerant(point: V3, (a, b): Segment) -> bool {
     near(point, add(a, scale(direction, t)))
 }
 
+/// The point of the segment from `a` to `b` nearest `point`.
+fn closest_on(point: V3, (a, b): Segment) -> V3 {
+    let direction = sub(b, a);
+    let length2 = dot(direction, direction).max(f64::MIN_POSITIVE);
+    let t = (dot(sub(point, a), direction) / length2).clamp(0.0, 1.0);
+    add(a, scale(direction, t))
+}
+
 fn on_segment(point: V3, (a, b): Segment) -> bool {
     let direction = sub(b, a);
     let length2 = dot(direction, direction);
@@ -4285,6 +4344,7 @@ mod tests {
             straight: true,
             circle: None,
             slack: 0.0,
+            curve: None,
         }
     }
 
@@ -4318,6 +4378,7 @@ mod tests {
                 Some("Rim".to_owned()),
             )),
             slack: 0.0,
+            curve: None,
         }
     }
 
@@ -4945,6 +5006,7 @@ mod tests {
             straight: true,
             circle: None,
             slack: 0.0,
+            curve: None,
         };
         let bodies = vec![("B".to_owned(), vec![long.clone(), short.clone()])];
         let found = super::candidates(&proof(vec![between]), &bodies, 24).unwrap();
@@ -5269,6 +5331,7 @@ mod tests {
             straight: false,
             circle: None,
             slack: 0.0,
+            curve: None,
             length: 12.0,
             ..a.clone()
         }]);
@@ -5320,6 +5383,7 @@ mod tests {
             straight: false,
             circle: None,
             slack: 0.0,
+            curve: None,
         };
         let polyline = 24.0 * (std::f64::consts::PI / 16.0).sin();
         let edge = |length: f64| crate::verify::ReplayedEdge {
@@ -5383,6 +5447,7 @@ mod tests {
             straight: false,
             circle: None,
             slack: 0.0,
+            curve: None,
         };
         let line = super::Input {
             point: [6.0, -4.0, 0.0],
@@ -5392,6 +5457,7 @@ mod tests {
             straight: true,
             circle: None,
             slack: 0.0,
+            curve: None,
         };
         let mut replayed_arc = rebuilt(&arc);
         replayed_arc.length = 48.0 * (std::f64::consts::PI / 16.0).sin();
@@ -6829,6 +6895,7 @@ mod tests {
             straight: false,
             circle: None,
             slack: 0.0,
+            curve: None,
         };
         let along = |end: [f64; 3], direction: [f64; 3]| {
             super::end_tangent(&quarter, end).is_some_and(|t| super::parallel(t, direction))
@@ -6972,6 +7039,7 @@ mod tests {
             straight: true,
             circle: None,
             slack: 0.0,
+            curve: None,
         }
     }
 
@@ -7236,6 +7304,7 @@ mod tests {
                 straight: false,
                 circle: None,
                 slack: 0.0,
+                curve: None,
             }
         };
         assert!(super::runs_on_from_straight(&[arc(0.0), top_front(0.0)]));
@@ -7423,6 +7492,7 @@ mod tests {
             length: TAU * 2.5,
             straight: false,
             slack: 0.0,
+            curve: None,
             circle: Some((
                 super::Circle {
                     center: circle.centre,
@@ -7781,6 +7851,7 @@ mod tests {
             straight: false,
             circle: None,
             slack: 0.0,
+            curve: None,
         }
     }
 
@@ -8016,6 +8087,7 @@ mod tests {
             straight: true,
             circle: None,
             slack: 0.0,
+            curve: None,
         };
         let edge = crate::verify::ReplayedEdge {
             name: "F1:+z|F1:-y".to_owned(),
@@ -8047,6 +8119,7 @@ mod tests {
             straight: true,
             circle: None,
             slack: 0.0,
+            curve: None,
         }
     }
 
