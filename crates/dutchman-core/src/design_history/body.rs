@@ -2071,10 +2071,9 @@ fn last_body_step(feature: &str, plan: &Plan) -> bool {
         .filter(|(id, at)| *at > position && plan.owners.get(*id) == plan.owners.get(feature));
     later.all(|(id, _)| {
         plan.features.get(id).is_some_and(|row| {
-            matches!(
-                row.pointer("/definition/operation").and_then(kind),
-                Some("sketch" | "datum")
-            ) || matches!(super::suppressed(row), Ok(Some(true)))
+            row.pointer("/definition/operation")
+                .is_some_and(super::builds_no_body)
+                || matches!(super::suppressed(row), Ok(Some(true)))
         })
     })
 }
