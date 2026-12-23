@@ -47,6 +47,7 @@ mod imported;
 mod json;
 mod loft;
 mod native_picks;
+pub mod omitted;
 mod ops;
 mod parameters;
 mod pattern;

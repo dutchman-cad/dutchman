@@ -2061,3 +2061,102 @@ fn a_sole_result_is_refused_without_one_current_state_of_its_own_step() {
     let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
     absent(&history(|_, _| vec![state(1, 1, &geometry)]), 1);
 }
+
+/// The loss a Fusion decode states, with `message`.
+fn loss(message: String) -> cadmpeg_ir::report::loss::LossNote {
+    use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+    LossNote::new(
+        NamespacedLossKind::new_owned(
+            "f3d".to_owned(),
+            "history.state-body-omitted".to_owned(),
+            LossTaxonomy::GeometryNotTransferred,
+        )
+        .unwrap(),
+        message,
+    )
+}
+
+/// The loss of a stopped history that holds `bodies`.
+fn stopped(bodies: &str) -> cadmpeg_ir::report::loss::LossNote {
+    loss(format!(
+        "scope {SCOPE}: the states after its timeline items omit the bodies {bodies} of the head of BREP.x: feature test:design:feature#9 stores state 4 of BREP.x, and the items after it leave that history at state 3."
+    ))
+}
+
+/// The cube history with a body after its first feature and none after its second, as the
+/// decode that stated `losses` leaves it.
+fn decoded(losses: &[cadmpeg_ir::report::loss::LossNote]) -> CadIr {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    crate::design_history::omitted::record(&mut ir, losses);
+    ir
+}
+
+#[test]
+fn states_that_omit_a_history_prove_no_body_absent_or_alone() {
+    for losses in [
+        vec![stopped("synthetic:stopped:body#0, synthetic:stopped:body#1")],
+        vec![loss(format!(
+            "scope {SCOPE}: the states after its timeline items omit the states of BREP.x, whose head names no body: feature test:design:feature#9 stores state 4 of BREP.x, and the items after it leave that history at no state."
+        ))],
+    ] {
+        let ir = decoded(&losses);
+        let index = super::StateIndex::new(&ir);
+        assert!(index.omits_bodies(&feature_id(2)));
+        assert!(index.made_by(&feature_id(1)).is_empty());
+        assert!(index.consumed_by(&feature_id(2)).is_empty());
+        assert_eq!(index.body_counts(&feature_id(2)), None);
+        assert_eq!(index.new_bodies(&feature_id(2)), None);
+        // The body the state does hold stays listed, but not as the only one.
+        let input = index.input_topology(&feature_id(2)).unwrap();
+        assert_eq!(
+            input["bodies"],
+            json!(["synthetic:earlier:body#0", "dutchman:omitted-state-bodies"])
+        );
+    }
+}
+
+#[test]
+fn a_state_that_holds_the_stopped_history_is_complete() {
+    let ir = decoded(&[stopped("synthetic:earlier:body#0")]);
+    let index = super::StateIndex::new(&ir);
+    // The state before the first feature is not stored; the state after it holds the body.
+    assert_eq!(index.made_by(&feature_id(1)).len(), 1);
+    assert_eq!(
+        index.input_topology(&feature_id(2)).unwrap()["bodies"],
+        json!(["synthetic:earlier:body#0"])
+    );
+    // The state after the second feature holds none of the history.
+    assert!(index.consumed_by(&feature_id(2)).is_empty());
+}
+
+#[test]
+fn other_losses_of_omitted_bodies_change_nothing() {
+    let hidden = loss(format!(
+        "scope {SCOPE}: the states after its timeline items omit the bodies synthetic:hidden:body#0 of the head of BREP.x: the current geometry omits them, no timeline item consumes them, and no stated state holds them."
+    ));
+    let ir = decoded(&[hidden]);
+    assert!(ir.source.as_ref().unwrap().attributes.is_empty());
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(index.consumed_by(&feature_id(2)).len(), 1);
+    assert_eq!(index.body_counts(&feature_id(2)), Some((1, 0)));
+    assert_eq!(
+        index.input_topology(&feature_id(2)).unwrap()["bodies"],
+        json!(["synthetic:earlier:body#0"])
+    );
+}
+
+#[test]
+fn states_that_omit_a_history_name_no_sole_result_and_bound_no_window() {
+    let ir = decoded(&[stopped("synthetic:stopped:body#0")]);
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(index.sole_result(&feature_id(1)), None);
+    assert!(index.input_may_hold_bodies(&feature_id(2)));
+    assert!(index.unique_hole_target(&feature_id(2)).is_err());
+    let feature = feature_id(2);
+    assert!(index
+        .body_windows(&std::collections::BTreeSet::from([feature.as_str()]))
+        .is_empty());
+}
