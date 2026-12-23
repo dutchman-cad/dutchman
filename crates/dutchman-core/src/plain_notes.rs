@@ -673,6 +673,7 @@ mod tests {
         "creo/feature.flange-angle-assumed",
         "creo/feature.flange-corner-inferred",
         "creo/feature.flange-dimension-roles-assumed",
+        "creo/feature.flange-width-inferred",
         "creo/feature.hole-depth-computed",
         "creo/feature.hole-direction-assumed",
         "creo/feature.revolve-sense-inferred",
