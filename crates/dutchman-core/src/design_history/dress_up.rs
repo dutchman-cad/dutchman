@@ -610,12 +610,17 @@ fn witnessed_face<'a>(pick: &Value, topology: &'a Value) -> Result<&'a str, Stri
         .and_then(Value::as_array)
         .filter(|rows| rows.len() <= 10_000)
         .ok_or("its input face geometry is missing")?;
+    let lies_on = |row: &&Value| {
+        row.get("surface")
+            .is_some_and(|surface| on_surface(surface, point, direction))
+    };
+    // The witness cannot tell a face the state could not sample from a sampled one beside it.
+    if super::json::rows(topology, "unsampled_faces").any(|row| lies_on(&row)) {
+        return Err("its face witness also matches an input face that could not be sampled".into());
+    }
     let mut matches = geometry
         .iter()
-        .filter(|row| {
-            row.get("surface")
-                .is_some_and(|surface| on_surface(surface, point, direction))
-        })
+        .filter(lies_on)
         .filter_map(|row| row.get("face").and_then(Value::as_str))
         .filter(|id| members.iter().any(|member| member.as_str() == Some(id)));
     let id = matches
