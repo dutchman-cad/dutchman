@@ -45095,6 +45095,7 @@ fn blocked_between_two_extrudes(stored: Option<usize>, later: Value) -> Model {
         }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
     }));
     features.push(join);
+    let names: Vec<Value> = features.iter().map(|row| row["name"].clone()).collect();
     *model.ir = common::legacy::from_value(wire).unwrap();
     let Some(stored) = stored else {
         return model;
@@ -45109,11 +45110,19 @@ fn blocked_between_two_extrudes(stored: Option<usize>, later: Value) -> Model {
     let mut delta =
         serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
     delta["records"] = records;
+    // The design lists its features in id order, so the stored step is found by its name.
+    let after = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == names[stored])
+        .unwrap()["id"]
+        .clone();
     wire["design"]["evaluations"] = json!([{
         "id": "synthetic:history:evaluation#stored",
         "scope": wire["design"]["scopes"][0]["definition"],
         "of": {"kind": "state", "value": {"kind": "after", "value": {
-            "kind": "feature", "value": wire["design"]["features"][stored]["id"]}}},
+            "kind": "feature", "value": after}}},
         "status": "current",
         "content": {"base": {"kind": "empty"}, "delta": delta}
     }]);
