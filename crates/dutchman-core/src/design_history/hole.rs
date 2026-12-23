@@ -65,6 +65,7 @@ pub(super) fn project(
         && operation.pointer("/shape/kind").and_then(Value::as_str) == Some("bore")
         && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
         && operation.get("start").is_none_or(Value::is_null);
+    let mut scoped = None;
     if let Some(targets) = operation.get("targets").filter(|targets| {
         !design_body && !infer_target && !infer_body && super::ops::stated(targets)
     }) {
@@ -77,9 +78,19 @@ pub(super) fn project(
         {
             return Err(super::ops::OTHER_COMPONENTS.into());
         }
-        super::ops::all_input_bodies(targets, feature, plan)?;
+        // SolidCraft drills every body unless the hole names the ones it is meant for.
+        scoped = super::ops::input_subset(targets, feature, plan)?;
     }
     let mut row = Map::new();
+    if let Some(bodies) = scoped
+        .as_ref()
+        .and_then(|selection| selection.pointer("/value/bodies"))
+    {
+        row.insert(
+            "targets".to_owned(),
+            json!({"kind":"bodies","value":bodies}),
+        );
+    }
     if design_body {
         row.insert("prove_design_entry".to_owned(), json!(true));
     }
@@ -101,7 +112,10 @@ pub(super) fn project(
     let positions = operation.get("positions").ok_or("it states no positions")?;
     let face = operation
         .get("start")
-        .filter(|start| !restates_sketch_plane(start, positions, feature))
+        .filter(|start| {
+            !restates_sketch_plane(start, positions, feature)
+                && !starts_on_its_sketch(start, positions, sketches)
+        })
         .map(|start| start_face(start, feature, plan));
     let aim = match direction {
         Some(direction) => Ok(Aim::Directed(direction)),
@@ -849,6 +863,58 @@ fn restates_sketch_plane(start: &Value, positions: &Value, feature: &str) -> boo
         }
 }
 
+/// Whether a hole starts on the plane of the very sketch its points are picked in. The points
+/// already lie in that plane, so the start states nothing more.
+fn starts_on_its_sketch(start: &Value, positions: &Value, sketches: &Sketches<'_>) -> bool {
+    if start.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || start.get("native").is_some()
+        || start.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || kind(positions) != Some("points")
+    {
+        return false;
+    }
+    let picks = |selection: &Value| {
+        selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let starts = picks(start);
+    let [pick] = starts.as_slice() else {
+        return false;
+    };
+    let target = pick.get("target").unwrap_or(&Value::Null);
+    let plain = pick
+        .as_object()
+        .is_some_and(|fields| fields.keys().all(|key| key == "target" || key == "native"));
+    if !plain
+        || kind(target) != Some("sketch_frame")
+        || payload(target).get("entity").and_then(Value::as_str) != Some("xy_plane")
+    {
+        return false;
+    }
+    let Some(plane) = payload(target)
+        .get("sketch")
+        .and_then(Value::as_str)
+        .and_then(|id| sketches.resolve(id))
+    else {
+        return false;
+    };
+    let points = picks(payload(positions).get("points").unwrap_or(&Value::Null));
+    !points.is_empty()
+        && points.iter().all(|point| {
+            let target = point.get("target").unwrap_or(&Value::Null);
+            let id = payload(target).as_str();
+            let sketch = match kind(target) {
+                Some("sketch") => id.and_then(|id| sketches.resolve(id)),
+                Some("sketch_entity") => id.and_then(|id| sketches.sketch_of(id)),
+                _ => None,
+            };
+            sketch == Some(plane)
+        })
+}
+
 /// Refuse selection metadata before treating a name as a whole historical face.
 fn check_start_pick(pick: &Value, target: &Value) -> Result<(), String> {
     for (field, reason) in [
@@ -879,6 +945,9 @@ fn check_start_pick(pick: &Value, target: &Value) -> Result<(), String> {
             Some("datum") => "its start face pick names a datum, not a resolved face",
             Some("feature_result") => {
                 "its start face pick names a feature result without resolved faces"
+            }
+            Some("sketch_frame") => {
+                "its start names a sketch's plane or axis that is not the plane its points lie in; not supported yet"
             }
             _ => "its start face pick does not name a face",
         }

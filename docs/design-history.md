@@ -246,6 +246,13 @@ and `transition_radius` fields and retain both in the projected transition.
 Repeated resolved body picks keep a plain-language refusal even when typed
 selection validation rejects the repeated identities first.
 
+A sheet-metal bend along a line (a fold) is written as a SolidCraft sheet fold (0.60 or newer) when
+the source states one sketch line, the angle, the radius (or a governing rule's) and the side it is
+measured on, where the bend lies against the line, which face holds the line, and which side stays.
+The base sheet must be otherwise unchanged and the line must lie on one of its two faces. A fold
+along an edge or stated by its flat length is not supported yet. A refusal of an incomplete fold
+names what the source leaves out.
+
 Some sources keep only the final body and store no evaluation for a design. Their picked edge
 ids belong to that final body, so a fillet or chamfer finds each edge on the body SolidCraft
 rebuilds just before the blend, by the line or circle the pick's witness states. Exactly one

@@ -566,14 +566,16 @@ fn project_planned<'a>(
             .iter()
             .filter(|id| plan.reads_input_topology(id))
             .filter_map(|id| {
-                if plan
+                let operation = plan
                     .features
                     .get(id)
-                    .and_then(|f| f.pointer("/definition/operation/kind"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|kind| matches!(kind, "pattern"))
-                {
-                    outputs_index.input_bodies(id)
+                    .and_then(|f| f.pointer("/definition/operation"));
+                if operation.and_then(kind) == Some("pattern") {
+                    // Only a mirror whose plane is a picked face reads that face's surface.
+                    operation
+                        .filter(|operation| pattern::mirrors_across_a_pick(operation))
+                        .and_then(|_| outputs_index.input_topology(id))
+                        .or_else(|| outputs_index.input_bodies(id))
                 } else {
                     let mut topology = outputs_index
                         .input_topology(id)
@@ -752,6 +754,7 @@ fn project_planned<'a>(
         .cloned()
         .collect();
     plan.collect_pinned_faces(&outputs_index);
+    plan.collect_made_flats(&outputs_index);
     outputs_index.release_samples();
     // Features with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated = plan
@@ -1070,6 +1073,9 @@ struct Plan<'a> {
     hole_targets: BTreeMap<String, Result<String, String>>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
+    /// The bodies each extrude or revolve changed, for one whose target names a feature that made
+    /// several bodies, or why its stored states do not show them.
+    step_changes: BTreeMap<String, Result<Vec<String>, String>>,
     /// What each of those features can have made when its own result does not tell.
     target_windows: BTreeMap<String, states::BodyWindow>,
     /// The solids around each pattern that names a seed body by its feature's result.
@@ -1093,6 +1099,9 @@ struct Plan<'a> {
     /// Steps that make construction geometry only, left out of the history.
     constructions: BTreeSet<String>,
     result_topologies: Vec<Value>,
+    /// The flat faces of the one new solid each loft made, for lofts with a section whose
+    /// source names its sketch and not the region.
+    made_flats: BTreeMap<String, Vec<states::FlatFace>>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, &'a Value>,
@@ -1140,6 +1149,23 @@ impl<'a> Plan<'a> {
                 })
             })
             .map(|id| (id.clone(), index.unique_hole_target(id)))
+            .collect();
+    }
+
+    /// Reads the stored result of every loft that makes a new solid from a section stated only
+    /// by its sketch.
+    fn collect_made_flats(&mut self, index: &states::StateIndex<'_>) {
+        self.made_flats = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features
+                    .get(*id)
+                    .and_then(|feature| feature.pointer("/definition/operation"))
+                    .is_some_and(loft::reads_made_solid)
+            })
+            .filter_map(|id| Some((id.clone(), index.new_solid_flats(id)?)))
             .collect();
     }
 
@@ -1195,6 +1221,31 @@ impl<'a> Plan<'a> {
         self.target_producers = named
             .into_iter()
             .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
+            .collect();
+        self.step_changes = self
+            .features
+            .iter()
+            .filter(|(_, feature)| {
+                matches!(
+                    feature
+                        .pointer("/definition/operation/kind")
+                        .and_then(Value::as_str),
+                    Some("extrude" | "revolve")
+                ) && feature
+                    .pointer("/definition/operation/value/output/boolean/targets/picks/value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|picks| {
+                        picks
+                            .iter()
+                            .filter_map(body::named_feature)
+                            .any(|producer| {
+                                self.target_producers
+                                    .get(producer)
+                                    .is_some_and(|made| made.len() > 1)
+                            })
+                    })
+            })
+            .map(|(id, _)| (id.clone(), index.changed_bodies(id)))
             .collect();
     }
 
@@ -1408,6 +1459,7 @@ impl<'a> Plan<'a> {
             proven_joins: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             target_producers: BTreeMap::new(),
+            step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),
             seed_solids: BTreeMap::new(),
             axis_producers: BTreeMap::new(),
@@ -1423,6 +1475,7 @@ impl<'a> Plan<'a> {
             constructions: BTreeSet::new(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
+            made_flats: BTreeMap::new(),
             positions,
             order,
             features,

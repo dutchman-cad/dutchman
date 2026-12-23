@@ -2075,6 +2075,85 @@ fn unchanged_writer_refuses_duplicate_and_cross_scope_ancestry() {
     );
 }
 
+/// `records` followed by a renamed copy of the body in it.
+fn with_second(records: &Value, from: &str) -> Value {
+    let second: Value =
+        serde_json::from_str(&records.to_string().replace(from, "synthetic:second:")).unwrap();
+    let mut both = records.clone();
+    for (arena, rows) in second.as_object().unwrap() {
+        both[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(rows.as_array().unwrap().clone());
+    }
+    both
+}
+
+fn move_body(records: &mut Value, body: &str) {
+    let point = records["points"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|point| point["id"].as_str().unwrap().starts_with(body))
+        .unwrap();
+    point["position"]["x"] = json!(23.0);
+}
+
+/// Projects a cut whose `picks` targets each name the feature that made two bodies, and
+/// returns the cut's row.
+fn cut_of_one_producer(mut wire: Value, picks: usize) -> Value {
+    let picks: Vec<_> = (0..picks)
+        .map(|n| {
+            json!({"target":{"kind":"feature_result","value":feature_id(1)},
+                "native":{"codec":"synthetic","value":{"kind":"text","value":format!("body {n}")}}})
+        })
+        .collect();
+    wire["design"]["features"][1]["definition"]["operation"]["value"]["output"]["boolean"]
+        ["targets"] =
+        json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
+    rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == feature_id(2))
+        .unwrap()["definition"]["value"]
+        .clone()
+}
+
+#[test]
+fn a_cut_naming_a_feature_of_two_bodies_takes_the_bodies_the_states_show_changed() {
+    let (first, second) = ("synthetic:earlier:", "synthetic:second:");
+    for (changed, picks) in [
+        (&[first][..], 1),
+        (&[second][..], 1),
+        (&[first, second][..], 2),
+    ] {
+        let ir = history(|earlier, _| {
+            let before = with_second(earlier, first);
+            let mut after = before.clone();
+            for body in changed {
+                move_body(&mut after, body);
+            }
+            vec![state(1, 1, &before), state(2, 2, &after)]
+        });
+        let row = cut_of_one_producer(crate::ir_wire::to_value(&ir).unwrap(), picks);
+        assert_eq!(row["kind"], "extrude", "{row}");
+        assert_eq!(row["value"]["op"], "cut");
+        if changed.len() == 2 {
+            assert_eq!(row["value"]["every_input_body"], true, "{row}");
+            assert_eq!(row["value"]["targets"], Value::Null, "{row}");
+        } else {
+            assert_eq!(
+                row["value"]["targets"]["value"]["bodies"],
+                json!([format!("{}body#0", changed[0])]),
+                "{row}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_sole_result_is_the_one_body_a_step_made_or_changed() {
     // Synthetic cubes only. The first step makes a body and the second changes it in place.
@@ -2096,6 +2175,185 @@ fn a_sole_result_is_the_one_body_a_step_made_or_changed() {
         assert_eq!(body.id, "synthetic:earlier:body#0");
         assert_eq!(body.evaluation, evaluation);
     }
+}
+
+#[test]
+fn the_current_geometry_is_the_output_state_of_the_last_step() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let geometry = with_second(
+        &serde_json::to_value(&ir.geometry).unwrap(),
+        "synthetic:cube:",
+    );
+    let mut before = geometry.clone();
+    move_body(&mut before, "synthetic:second:");
+    wire["geometry"] = geometry;
+    wire["design"]["evaluations"] = json!([state(1, 1, &before)]);
+    wire["design"]["scopes"][0]["current"] = json!([{
+        "at":{"kind":"after","value":{"kind":"feature","value":feature_id(2)}},
+        "bodies":["synthetic:cube:body#0","synthetic:second:body#0"],
+        "poses":[],"status":"current"}]);
+    let row = cut_of_one_producer(wire, 1);
+    assert_eq!(
+        row["value"]["targets"]["value"]["bodies"],
+        json!(["synthetic:second:body#0"]),
+        "{row}"
+    );
+}
+
+#[test]
+fn changed_bodies_need_both_states_and_the_same_bodies_on_each_side() {
+    for (case, reason) in [
+        ("none", "no body changed"),
+        ("missing", "state is missing"),
+        ("appeared", "appeared or vanished"),
+        ("vanished", "appeared or vanished"),
+        ("stale", "not current"),
+        ("two_outputs", "ambiguous"),
+    ] {
+        let ir = history(|earlier, _| {
+            let one = earlier.clone();
+            let both = with_second(earlier, "synthetic:earlier:");
+            let mut moved = both.clone();
+            move_body(&mut moved, "synthetic:second:");
+            match case {
+                "none" => vec![state(1, 1, &both), state(2, 2, &both)],
+                "missing" => vec![state(1, 1, &both)],
+                "appeared" => vec![state(1, 1, &one), state(2, 2, &both)],
+                "vanished" => vec![state(1, 1, &both), state(2, 2, &one)],
+                "stale" => {
+                    let mut output = state(2, 2, &moved);
+                    output["status"] = json!("stale");
+                    vec![state(1, 1, &both), output]
+                }
+                _ => vec![state(1, 1, &both), state(2, 2, &moved), state(3, 2, &both)],
+            }
+        });
+        let error = super::StateIndex::new(&ir)
+            .changed_bodies(&feature_id(2))
+            .unwrap_err();
+        assert!(error.contains(reason), "{case}: {error}");
+    }
+}
+
+/// A loft between two sketches whose sections name only their sketch, and the solid stored
+/// right after it. Each sketch holds the solid's outline, a smaller ring inside it, one side
+/// drawn twice and one drawn past its corners.
+fn loft_between_nested_rings(change: impl FnOnce(&mut Value)) -> Result<Value, String> {
+    let line = |n: u32, k: usize, a: [f64; 2], b: [f64; 2]| {
+        json!({"id": format!("test:design:sketch-entity#{n}{k}"), "sketch": sketch_id(n),
+            "definition": {"kind": "free", "value": {"kind": "line", "value": {
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}}},
+            "roles": [], "native_options": {}, "source_settings": {}})
+    };
+    let nested = |n: u32, height: f64| {
+        let (mut sketch, mut entities) = square_sketch(n, n);
+        sketch["plane"]["resolved"]["origin"]["z"] = json!(height);
+        let corners = [[3.0, 3.0], [7.0, 3.0], [7.0, 7.0], [3.0, 7.0]];
+        for k in 0..4 {
+            entities.push(line(n, 4 + k, corners[k], corners[(k + 1) % 4]));
+        }
+        entities.push(line(n, 8, [10.0, 0.0], [0.0, 0.0]));
+        entities.push(line(n, 9, [0.0, -2.0], [0.0, 9.0]));
+        (sketch, entities)
+    };
+    let section = |n: u32| {
+        json!({"form": {"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named",
+            "value": [{"target": {"kind": "native", "value": {"within": {"kind": "sketch",
+                "value": sketch_id(n)}}},
+                "native": {"codec": "test", "value": {"kind": "integer", "value": 7}}}]}}})
+    };
+    let sketch_step = |n: u32| {
+        feature(
+            n,
+            &format!("Sketch step {n}"),
+            json!({"kind": "sketch", "value": sketch_id(n)}),
+        )
+    };
+    let loft = json!({"kind": "loft", "value": {"sections": [section(1), section(2)],
+        "cross": [], "guides": [], "shape": {},
+        "output": {"body": {"kind": "solid"}, "boolean": {"kind": "new_body"}},
+        "native_options": {}, "source_settings": {}}});
+    let base = design_only(
+        vec![
+            sketch_step(1),
+            sketch_step(2),
+            feature(3, "Transition", loft),
+        ],
+        vec![nested(1, 0.0), nested(2, 10.0)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&base).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 3, &elsewhere(&base))]);
+    change(&mut wire["design"]);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let mut report = crate::Report::default();
+    let rows = crate::design_history::project(&ir, &mut report);
+    rows.and_then(|(rows, _)| {
+        rows["features"]
+            .as_array()?
+            .iter()
+            .find(|row| row["name"] == "Transition")
+            .map(|row| row["definition"]["value"].clone())
+            .filter(|definition| definition["kind"] == "loft")
+    })
+    .ok_or_else(|| format!("{report:?}"))
+}
+
+#[test]
+fn loft_sections_that_name_only_their_sketch_follow_the_stored_end_faces() {
+    let row = loft_between_nested_rings(|_| {}).unwrap();
+    for (section, n) in row["value"]["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([1, 2])
+    {
+        let profile = &section["value"];
+        assert_eq!(profile["kind"], "sketch_regions", "{row}");
+        assert_eq!(profile["value"]["sketch"], sketch_id(n));
+        let regions = profile["value"]["regions"].as_array().unwrap();
+        assert_eq!(regions.len(), 1, "{row}");
+        assert_eq!(regions[0]["kind"], "trimmed");
+        assert_eq!(regions[0]["hole_boundaries"], json!([]));
+        let mut curves: Vec<&str> = regions[0]["outer_boundary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| edge["entity"].as_str().unwrap())
+            .collect();
+        curves.sort_unstable();
+        // The side drawn twice counts once, under the first of its two ids.
+        let sides = [0, 1, 2, 3].map(|k| format!("test:design:sketch-entity#{n}{k}"));
+        assert_eq!(curves, sides, "{row}");
+    }
+}
+
+#[test]
+fn loft_sections_without_a_matching_stored_end_face_stay_refused() {
+    let refused = |change: fn(&mut Value)| loft_between_nested_rings(change).unwrap_err();
+    // No stored result, or one that is not current: the sketch alone names no region.
+    for reason in [
+        refused(|design| design["evaluations"] = json!([])),
+        refused(|design| design["evaluations"][0]["status"] = json!("stale")),
+    ] {
+        assert!(reason.contains("multiple regions"), "{reason}");
+        assert!(!reason.contains("stored result does not name"), "{reason}");
+    }
+    // The second section's plane is off the solid's end face.
+    let reason = refused(|design| {
+        design["sketches"][1]["plane"]["resolved"]["origin"]["z"] = json!(12.0);
+    });
+    assert!(
+        reason.contains("no end face in the sketch's plane"),
+        "{reason}"
+    );
+    // A side of the outline is not drawn.
+    let reason = refused(|design| {
+        let entities = design["sketch_entities"].as_array_mut().unwrap();
+        entities.retain(|entity| entity["id"] != "test:design:sketch-entity#12");
+    });
+    assert!(reason.contains("stored result does not name"), "{reason}");
 }
 
 #[test]
@@ -2200,6 +2458,8 @@ fn states_that_omit_a_history_prove_no_body_absent_or_alone() {
         assert!(index.made_by(&feature_id(1)).is_empty());
         assert!(index.consumed_by(&feature_id(2)).is_empty());
         assert_eq!(index.body_counts(&feature_id(2)), None);
+        let unproven = index.changed_bodies(&feature_id(2)).unwrap_err();
+        assert!(unproven.contains("leaves bodies out"), "{unproven}");
         assert_eq!(index.new_bodies(&feature_id(2)), None);
         // The body the state does hold stays listed, but not as the only one.
         let input = index.input_topology(&feature_id(2)).unwrap();

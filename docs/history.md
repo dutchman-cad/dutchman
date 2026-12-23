@@ -51,6 +51,7 @@ subset is imported.
     drill points on plain drilled holes, and on counterbores and countersinks for SolidCraft
     0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
     when that face contains the hole's boundary and placements;
+    a hole that names only some of the bodies, on SolidCraft 0.60 or newer;
   - sweeps, lofts, and coils;
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
     booleans;
@@ -316,7 +317,15 @@ feature still maps if every name is a different earlier feature, the names can b
 to the bodies each of those features can have made, and together they account for every body the
 feature has to work on. It is then written without a target list. Otherwise the history stops at the
 feature and the report says why. An operation that needs one particular body is not mapped from such
-a match, because which body belongs to which feature stays unknown.
+a match, because which body belongs to which feature stays unknown. A feature
+that only changed a body and made none does not name that body: the report says that it made no new
+body.
+
+An extrusion or revolution whose target names a feature that made several bodies takes the bodies that the
+source's stored states show it changed, when they are as many as its targets and each target names
+the feature of a different one. A body that appears or vanishes across the step, or a missing
+stored state, stops the history there. When the step changed only some of the bodies, it is written
+with a target list (SolidCraft 0.60 or newer).
 
 Sketch entity distances carry line lengths, point pairs, point-to-line distances, and
 spacing between parallel lines (a parallel relation plus a point-to-line dimension).
@@ -528,7 +537,8 @@ no end, so Fusion splits alike with it on and off. The piece that keeps the body
 source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
 too: their plane extends through the target body. With "Extend Splitting Tool"
 off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
-the faces reach across the body. With the setting on, a Split Body by flat
+the faces reach across the body. A target body that the source names only by a surface of one of
+its faces is that face's body. With the setting on, a Split Body by flat
 faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
 it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
 as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
@@ -641,6 +651,13 @@ shared edge and the loop's own curves no longer bound one of its profiles. So is
 whose loops cross (a nut pocket drawn over a bolt hole, both holes of the region): its hole is
 their union, and the point lies outside both.
 
+Two selected straight-sided loops whose areas partly overlap (two rectangles taken whole, one
+over a corner of the other) cover their union. Every region the lines divide them into is
+selected once, and SolidCraft makes the regions that share edges one body. When those regions
+cannot be told apart, as for loops that also run along one line, the step is refused: its
+selected profile loops overlap each other, and the area they cover together cannot be picked
+yet. Loops with arcs or circles are not tested for this.
+
 A feature that takes a whole sketch, or a list of its profile loops, treats loops inside loops
 as holes (even-odd nesting), as Fusion does: two concentric circles are a ring, not a disc. The
 selection is written as whole boundaries (outer loop and its holes). Loops that touch or cross
@@ -720,6 +737,14 @@ profiles) is not mapped yet either: the source can loft the filled outer loop wh
 read as a ring, so whether an inner loop is a hole is not known.
 A loft section that is an open curve chain (a surface loft through arcs, for example) is not
 supported yet: SolidCraft lofts take closed profiles only.
+A loft's free section or guide condition, sharp point end, unflipped section and untrimmed
+support ask for nothing more than the section itself, so they are accepted. Merging tangent
+faces changes no shape and is left to SolidCraft. Other controls are not supported yet, and the
+reason names the control and the kind of value it states: tangent, curvature, direction,
+normal-to-profile, default (except Onshape's) and unread source conditions; tangent point
+ends; seams, flipped sections, support trimming and spine points; guide tangency and
+influence; section coupling; style, rebuild, smoothing and section law; extension past the
+end sections; spines; a second direction of sections; and source settings.
 An Inventor loft from a regular polygon to a circle centered on it (two sections, no rails) can
 differ slightly in volume in SolidCraft, which matches points around a circle differently; see the
 [Inventor page](inventor.md).

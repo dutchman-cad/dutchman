@@ -13,7 +13,7 @@ use super::json::{kind, payload, vector, xyz};
 use super::ops::{profile, refuse_stated};
 use super::parameters::Binder;
 use super::sketch::Sketches;
-use super::Plan;
+use super::{native_picks, Plan};
 
 type Projection = Result<(Value, Vec<String>), String>;
 
@@ -161,12 +161,16 @@ fn seeds(
                 if states.next().is_some() {
                     return Err("its input topology is ambiguous".into());
                 }
-                let bodies = super::body::input_bodies(selection, feature, plan)?;
-                return Ok((
-                    json!([{"kind":"bodies","value":{"kind":"historical",
-                        "value":{"state":state.get("id"),"bodies":bodies}}}]),
-                    Vec::new(),
-                ));
+                let bodies = super::body::input_body_list(selection, feature, plan)?;
+                // The state says which body it is only when it holds one. Among several,
+                // the ids themselves name the bodies, as they do for a body move.
+                let held = state.get("bodies").and_then(Value::as_array);
+                let value = if held.is_some_and(|held| held.len() == 1) {
+                    json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}})
+                } else {
+                    json!({"kind":"bodies","value":bodies})
+                };
+                return Ok((json!([{"kind":"bodies","value":value}]), Vec::new()));
             }
             if let Some(producers) = result_picks(selection) {
                 let (value, dependencies) = result_seeds(selection, &producers, feature, plan)?;
@@ -512,7 +516,7 @@ fn layout(
         Some("linear") => linear(body, omitted, binder),
         Some("circular") => circular(body, binder),
         Some("path") => path(body, feature, plan, sketches, binder),
-        Some("mirror") => mirror(body),
+        Some("mirror") => mirror(body, feature, plan),
         Some("composite") => {
             let stages = body.as_array().ok_or("its pattern stages are malformed")?;
             let mut rows = Vec::with_capacity(stages.len());
@@ -520,7 +524,7 @@ fn layout(
                 let pattern = match kind(stage) {
                     Some("linear") => linear(payload(stage), Vec::new(), binder)?,
                     Some("circular") => circular(payload(stage), binder)?,
-                    Some("mirror") => mirror(payload(stage))?,
+                    Some("mirror") => mirror(payload(stage), feature, plan)?,
                     Some("scale") => json!({"kind": "scale"}),
                     _ => json!({"kind": "native"}),
                 };
@@ -906,6 +910,16 @@ fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
     })
 }
 
+/// Whether an angular run is a count over a span of one whole turn, either way round.
+fn full_turn(run: &Value, binder: &Binder<'_>) -> bool {
+    let spacing = run.get("spacing").unwrap_or(&Value::Null);
+    kind(spacing) == Some("span")
+        && payload(spacing)
+            .get("span")
+            .and_then(|span| binder.number(span).ok())
+            .is_some_and(|span| (span.abs() - TAU).abs() <= 1e-9)
+}
+
 fn circular(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
     refuse_stated(
         layout,
@@ -930,11 +944,17 @@ fn circular(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
     let axis = layout.get("axis");
     let origin = resolved(axis, "origin", "axis")?;
     let direction = resolved(axis, "direction", "axis")?;
-    let placed = run(
-        layout.get("angular").ok_or("it states no angular run")?,
-        binder,
-        "angular",
-    )?;
+    let angular = layout.get("angular").ok_or("it states no angular run")?;
+    let placed = match run(angular, binder, "angular")? {
+        // A span of a whole turn has no last instance on the first one: its instances
+        // divide the turn evenly. Any other span ends on its last instance.
+        Placed::Regular {
+            count,
+            symmetric: false,
+            ..
+        } if full_turn(angular, binder) => Placed::Fit(count),
+        placed => placed,
+    };
     let mut out = Map::new();
     out.insert("axis_origin".into(), xyz(origin));
     out.insert("axis_dir".into(), xyz(direction));
@@ -1017,9 +1037,95 @@ fn path(
         "spacing": spacing, "count": count}))
 }
 
-fn mirror(layout: &Value) -> Result<Value, String> {
+/// Whether `operation` is a mirror, or has a mirror stage, whose plane is stated only by the
+/// face picked for it.
+pub(super) fn mirrors_across_a_pick(operation: &Value) -> bool {
+    let picked = |layout: &Value| {
+        kind(layout) == Some("mirror")
+            && payload(layout).get("plane").is_some_and(|plane| {
+                plane.get("resolved").is_none_or(Value::is_null) && one_picked_face(plane).is_some()
+            })
+    };
+    let layout = operation.pointer("/value/layout").unwrap_or(&Value::Null);
+    kind(operation) == Some("pattern")
+        && match kind(layout) {
+            Some("composite") => payload(layout)
+                .as_array()
+                .is_some_and(|stages| stages.iter().any(picked)),
+            _ => picked(layout),
+        }
+}
+
+/// The one pick a plane is laid on, when the construction states nothing else.
+fn one_picked_face(plane: &Value) -> Option<&Value> {
+    if plane.as_object()?.iter().any(|(key, value)| {
+        !matches!(
+            key.as_str(),
+            "inputs" | "after" | "resolved" | "resolved_in"
+        ) && !value.is_null()
+    }) || !plane
+        .get("after")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty)
+    {
+        return None;
+    }
+    let [input] = plane.get("inputs")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let selection = input.pointer("/reference/value")?;
+    if input.pointer("/role/subject")?.as_str()? != "whole"
+        || input.pointer("/role/relation/kind")?.as_str()? != "coincident"
+        || input.get("value").is_some()
+        || kind(input.get("reference")?) != Some("picks")
+        || selection.pointer("/at/kind")?.as_str()? != "input"
+        || selection.pointer("/picks/kind")?.as_str()? != "named"
+    {
+        return None;
+    }
+    match selection.pointer("/picks/value")?.as_array()?.as_slice() {
+        [pick] => Some(pick),
+        _ => None,
+    }
+}
+
+/// The plane of the flat face a mirror picks in its own input state. The pick has to resolve
+/// to that face, and where the source also says where the face lies, the two have to agree.
+fn picked_plane(plane: &Value, feature: &str, plan: &Plan) -> Result<([f64; 3], [f64; 3]), String> {
+    let pick = one_picked_face(plane).ok_or("it states no resolved mirror plane")?;
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|state| super::implicit_input_of(state, feature));
+    let state = match (states.next(), states.next()) {
+        (Some(state), None) => state,
+        _ => return Err("it states no resolved mirror plane".to_owned()),
+    };
+    let stated = |key: &str| pick.get(key).is_some_and(|value| !value.is_null());
+    if !stated("resolved") || !stated("witness") {
+        return Err("it states no resolved mirror plane".to_owned());
+    }
+    let face = native_picks::resolve(pick, state, Some("face")).ok_or(
+        "its mirror face is not one its input holds where the source says it is, which is not supported yet",
+    )?;
+    let surface = native_picks::member_row(state, "face_geometry", "face", payload(&face))
+        .and_then(|row| row.get("surface"))
+        .ok_or("the surface of its mirror face is not stated")?;
+    if kind(surface) != Some("plane") {
+        return Err("mirroring across a face that is not flat is not supported yet".to_owned());
+    }
+    native_picks::plane(surface).ok_or_else(|| "its mirror face is not placed".to_owned())
+}
+
+fn mirror(layout: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     refuse_stated(layout, &["plane", "stitch_tolerance", "native"], &[])?;
     let plane = layout.get("plane");
+    if let Some(plane) = plane.filter(|plane| plane.get("resolved").is_none_or(Value::is_null)) {
+        let (origin, normal) = picked_plane(plane, feature, plan)?;
+        return Ok(
+            json!({"kind": "mirror", "plane_origin": xyz(origin), "plane_normal": xyz(normal)}),
+        );
+    }
     let origin = resolved(plane, "origin", "mirror plane")?;
     let normal = resolved(plane, "normal", "mirror plane")?;
     Ok(json!({"kind": "mirror", "plane_origin": xyz(origin), "plane_normal": xyz(normal)}))
@@ -1350,6 +1456,17 @@ mod tests {
         let span = json!({"kind": "span", "value": {"count": whole(3.0), "span": lit(1.0)}});
         let value = project(circular(span)).unwrap();
         assert_eq!(value["pattern"]["angles"], json!([0.0, 0.5, 1.0]));
+        // Over a whole turn the last instance does not repeat the first.
+        let turn = std::f64::consts::TAU;
+        let span = json!({"kind": "span", "value": {"count": whole(4.0), "span": lit(turn)}});
+        let value = project(circular(span)).unwrap();
+        assert_eq!(value["pattern"]["kind"], "circular");
+        assert_eq!(value["pattern"]["count"], 4);
+        assert_eq!(value["pattern"]["angle"], turn);
+        // A turn the other way keeps its direction, and both ends of its span.
+        let span = json!({"kind": "span", "value": {"count": whole(3.0), "span": lit(-1.0)}});
+        let value = project(circular(span)).unwrap();
+        assert_eq!(value["pattern"]["angles"], json!([0.0, -0.5, -1.0]));
         let fit = json!({"kind": "fit", "value": {"count": whole(6.0)}});
         let value = project(circular(fit)).unwrap();
         assert_eq!(value["pattern"]["kind"], "circular");
@@ -1653,10 +1770,101 @@ mod native_reason_tests {
             json!([{"kind":"bodies","value":{"kind":"historical",
                 "value":{"state":"input","bodies":["test:model:body#1"]}}}])
         );
+        // Beside another body the state proves nothing about names: the id itself does.
+        plan.input_topologies[0]["bodies"] = json!(["test:model:body#0", "test:model:body#1"]);
+        let (rows, _) = seeds(Some(&value), "consumer", &plan).unwrap();
+        assert_eq!(
+            rows,
+            json!([{"kind":"bodies","value":{"kind":"bodies","value":["test:model:body#1"]}}])
+        );
         value["bodies"]["picks"]["value"][0]["resolved"][0]["value"] = json!("test:model:body#2");
         assert!(seeds(Some(&value), "consumer", &plan)
             .unwrap_err()
             .contains("native body reference"));
+    }
+
+    /// A mirror across a flat face, stated as cadmpeg does for Fusion: a native pick, the face
+    /// it resolves to, and one point and the normal of that face.
+    fn mirror_across(face: &str, witness: Value) -> Value {
+        json!({"plane": {"inputs": [{
+            "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "input"}, "picks": {
+                "kind": "named", "value": [{"target": {"kind": "native", "value": {}},
+                    "native": {"codec": "f3d", "value": {"kind": "integers", "value": [3]}},
+                    "witness": witness,
+                    "resolved": [{"kind": "face", "value": face}]}]}}}}],
+            "after": [], "resolved_in": {}}})
+    }
+
+    fn plan_with_faces() -> Plan {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+            "bodies":["test:model:body#1"], "faces":["flat", "round"], "edges":[],
+            "face_geometry":[
+                {"face":"flat","reversed":false,"surface":{"kind":"plane",
+                    "origin":xyz([4.0,2.0,0.0]),"normal":xyz([0.0,-1.0,0.0]),
+                    "u_axis":xyz([1.0,0.0,0.0])}},
+                {"face":"round","reversed":false,"surface":{"kind":"cylinder",
+                    "origin":xyz([0.0,0.0,0.0]),"axis":xyz([0.0,0.0,1.0]),
+                    "ref_direction":xyz([1.0,0.0,0.0]),"radius":3.0}}]})];
+        plan
+    }
+
+    #[test]
+    fn a_mirror_takes_the_plane_of_the_face_its_input_holds() {
+        let plan = plan_with_faces();
+        let witness = json!({"point":xyz([9.0,2.0,7.0]),"direction":xyz([0.0,1.0,0.0]),
+            "curves":[]});
+        let layout = mirror_across("flat", witness);
+        assert!(mirrors_across_a_pick(
+            &json!({"kind":"pattern","value":{"layout":{"kind":"mirror","value":layout}}})
+        ));
+        assert_eq!(
+            mirror(&layout, "consumer", &plan).unwrap(),
+            json!({"kind":"mirror","plane_origin":xyz([4.0,2.0,0.0]),
+                "plane_normal":xyz([0.0,-1.0,0.0])})
+        );
+    }
+
+    #[test]
+    fn a_mirror_face_that_proves_no_plane_is_refused() {
+        let plan = plan_with_faces();
+        let on = |point: [f64; 3], direction: [f64; 3]| json!({"point":xyz(point),"direction":xyz(direction),"curves":[]});
+        let flat = on([9.0, 2.0, 7.0], [0.0, 1.0, 0.0]);
+        for (layout, reason) in [
+            // The witness lies off the resolved face, or the input holds no such face.
+            (
+                mirror_across("flat", on([9.0, 3.0, 7.0], [0.0, 1.0, 0.0])),
+                "where the source says",
+            ),
+            (
+                mirror_across("gone", json!({"curves":[]})),
+                "where the source says",
+            ),
+            (
+                mirror_across("round", on([0.0; 3], [0.0, 0.0, 1.0])),
+                "not flat",
+            ),
+            (
+                mirror_across("flat", Value::Null),
+                "no resolved mirror plane",
+            ),
+        ] {
+            let why = mirror(&layout, "consumer", &plan).unwrap_err();
+            assert!(why.contains(reason), "{why}");
+        }
+        // An offset from the face is another plane.
+        let mut moved = mirror_across("flat", flat.clone());
+        moved["plane"]["after"] = json!([{"kind":"offset"}]);
+        assert!(mirror(&moved, "consumer", &plan)
+            .unwrap_err()
+            .contains("no resolved mirror plane"));
+        // Without the state before the mirror there is no face to read.
+        assert!(mirror(&mirror_across("flat", flat), "other", &plan)
+            .unwrap_err()
+            .contains("no resolved mirror plane"));
     }
 
     #[test]

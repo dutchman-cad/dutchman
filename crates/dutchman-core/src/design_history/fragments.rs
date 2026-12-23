@@ -2,8 +2,11 @@
 use super::{scalar, text};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, f64::consts::TAU};
+#[path = "outlined.rs"]
+mod outlined;
 #[path = "separate_loops.rs"]
 mod separate;
+pub(super) use outlined::follow;
 const EPS: f64 = 1e-7;
 type P = (f64, f64);
 fn sub(a: P, b: P) -> P {

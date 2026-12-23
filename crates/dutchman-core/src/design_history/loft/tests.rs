@@ -440,17 +440,17 @@ fn each_remaining_loft_control_is_refused_by_name() {
         (
             "/shape",
             json!({"style":{"kind":"normal"}}),
-            "its loft shape style control is not supported yet",
+            "its loft shape style control (normal) is not supported yet",
         ),
         (
             "/correspondence",
             json!({}),
-            "its loft vertex correspondence control is not supported yet",
+            "its loft vertex correspondence control (empty) is not supported yet",
         ),
         (
             "/sections/0/condition",
             json!({"kind":"default"}),
-            "its loft section condition control is not supported yet",
+            "its loft section condition control (default) is not supported yet",
         ),
     ] {
         let mut doc = document();
@@ -463,6 +463,81 @@ fn each_remaining_loft_control_is_refused_by_name() {
         let stated = operand(&doc).unwrap_err();
         assert!(stated.contains(reason), "{stated}");
     }
+}
+
+#[test]
+fn controls_that_ask_for_nothing_are_accepted() {
+    let off = json!({"kind":"literal","value":false});
+    let mut doc = document();
+    let op = &mut doc["design"]["features"][2]["definition"]["operation"]["value"];
+    op["sections"][0]["condition"] = json!({"kind":"free"});
+    op["sections"][0]["flip"] = off.clone();
+    op["sections"][0]["trim_support"] = off;
+    op["sections"][1]["condition"] = json!({"kind":"free","value":{"support":{"kind":"computed"}}});
+    let row = operand(&doc).unwrap();
+    assert_eq!(row["sections"], operand(&document()).unwrap()["sections"]);
+    assert!(absent(
+        &json!({"condition":{"kind":"sharp"}}),
+        "point",
+        &["condition"]
+    )
+    .is_ok());
+    assert!(absent(&json!({"tangency":{"kind":"free"}}), "guide", &["tangency"]).is_ok());
+}
+
+#[test]
+fn a_refused_loft_control_states_its_value_kind() {
+    let on = json!({"kind":"literal","value":true});
+    for (part, key, value, reason) in [
+        (
+            "section",
+            "condition",
+            json!({"kind":"native","value":"synthetic:condition:2"}),
+            "section condition control (native synthetic:condition:2)",
+        ),
+        (
+            "section",
+            "condition",
+            json!({"kind":"normal_to_profile","value":{}}),
+            "section condition control (normal to profile)",
+        ),
+        ("section", "flip", on, "section flip control (true)"),
+        (
+            "point",
+            "condition",
+            json!({"kind":"tangent"}),
+            "point condition control (tangent)",
+        ),
+        (
+            "guide",
+            "influence",
+            json!("next_guide"),
+            "guide influence control (next guide)",
+        ),
+        (
+            "vertex",
+            "correspondence",
+            json!({"mode":{"kind":"arc_length"},"connectors":[]}),
+            "vertex correspondence control (arc length)",
+        ),
+        (
+            "shape",
+            "smoothing",
+            json!({"angle":{"kind":"parameter","value":"p"}}),
+            "shape smoothing control (angle)",
+        ),
+    ] {
+        let mut held = serde_json::Map::new();
+        held.insert(key.to_owned(), value);
+        let stated = absent(&Value::Object(held), part, &[key]).unwrap_err();
+        assert!(stated.contains(reason), "{stated}");
+    }
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"synthetic:setting":{}});
+    assert!(operand(&doc)
+        .unwrap_err()
+        .contains("source setting control (synthetic:setting)"));
 }
 
 #[test]

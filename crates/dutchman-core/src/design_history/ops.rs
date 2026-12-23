@@ -837,6 +837,16 @@ fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<V
         }
         _ => {}
     }
+    input_subset(targets, feature, plan)
+}
+
+/// The bodies `targets` names, as members of the feature's own input state, when they are only
+/// some of the bodies there. `None` when they are proven to be every body.
+pub(super) fn input_subset(
+    targets: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Option<Value>, String> {
     let Err(whole) = all_input_bodies(targets, feature, plan) else {
         return Ok(None);
     };
@@ -844,8 +854,15 @@ fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<V
     if let Some(fields) = selection.as_object_mut() {
         fields.remove("kind");
     }
-    // A list that is neither proven refuses with the reason the whole-input proof gave.
-    let bodies = super::body::input_bodies(&selection, feature, plan).map_err(|_| whole)?;
+    // A pick whose feature made several bodies is settled by the bodies the step changed.
+    let bodies = match super::body::changed_targets(targets, feature, plan) {
+        Some(proof) => match proof? {
+            Some(bodies) => bodies,
+            None => return Ok(None),
+        },
+        // A list that is neither proven refuses with the reason the whole-input proof gave.
+        None => super::body::input_body_list(&selection, feature, plan).map_err(|_| whole)?,
+    };
     let mut states = plan
         .input_topologies
         .iter()
@@ -1810,7 +1827,20 @@ pub(super) fn native_sketch_profile(
             .and_then(|id| sketches.resolve(id))
             .ok_or("reading this profile sketch reference is not supported yet")?;
         carrier(sketch, feature, plan, sketches)?;
-        let region = sketches.native_region(sketch, pick.get("witness"))?;
+        let region = match sketches.native_region(sketch, pick.get("witness")) {
+            Ok(region) => region,
+            // The solid the feature made still shows which outline of the sketch it took.
+            Err(reason) => match plan.made_flats.get(feature) {
+                Some(flats) if picks.len() == 1 && pick.get("witness").is_none() => {
+                    sketches.outlined_region(sketch, flats).map_err(|why| {
+                        format!(
+                            "{reason}; the feature's stored result does not name one either: {why}"
+                        )
+                    })?
+                }
+                _ => return Err(reason),
+            },
+        };
         let row =
             json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}});
         // Several source names can lie in one region; state it once.
@@ -5846,6 +5876,30 @@ mod boolean_target_tests {
     }
 
     #[test]
+    fn a_revolve_takes_the_changed_body_and_a_coil_refuses_it() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.positions = [("maker".to_owned(), 0), ("consumer".to_owned(), 1)].into();
+        plan.target_producers
+            .insert("maker".into(), vec!["a".into(), "b".into()]);
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":"consumer","bodies":["a","b"]})];
+        plan.step_changes
+            .insert("consumer".into(), Ok(vec!["b".into()]));
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"maker"}}]}}}});
+        assert_eq!(named_boolean_op(&output, "consumer", &plan).unwrap(), "cut");
+        assert_eq!(
+            boolean_subset(&output, "consumer", &plan).unwrap().unwrap(),
+            json!({"kind":"historical","value":{"state":"input","bodies":["b"]}})
+        );
+        let error = coil_op(&output, "consumer", &plan).unwrap_err();
+        assert!(error.contains("only some input bodies"), "{error}");
+    }
+
+    #[test]
     fn a_revolve_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
         let operation = json!({"output":{"body":{"kind":"solid"},"boolean":{"kind":"apply",
             "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
@@ -6950,6 +7004,17 @@ mod native_sketch_profile_tests {
         assert!(run(&design(), &pick).is_err());
     }
     #[test]
+    fn an_open_sketch_refuses_and_names_the_missing_boundary() {
+        let mut d = design();
+        d["sketch_entities"].as_array_mut().unwrap().pop();
+        let reason = run(&d, &selection(None)).unwrap_err();
+        assert!(
+            reason.contains("does not name its boundary curves"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn native_point_must_be_strictly_inside_and_in_the_sketch_plane() {
         for point in [[20.0, 5.0, 0.0], [0.0, 5.0, 0.0], [5.0, 5.0, 1.0]] {
             assert!(run(&design(), &selection(Some(point))).is_err());
@@ -6999,6 +7064,78 @@ mod native_sketch_profile_tests {
         d["sketch_entities"] = json!([circle("circle-a", 0.0), circle("circle-b", 1.0)]);
         assert!(run(&d, &selection(Some([0.5, 0.0, 0.0]))).is_err());
     }
+    fn spline_sketch(poles: &[[f64; 2]]) -> Value {
+        let mut knots = vec![0.0, 0.0];
+        knots.extend((0..poles.len() - 1).map(|k| k as f64));
+        knots.extend([(poles.len() - 2) as f64; 2]);
+        let points: Vec<Value> = poles.iter().map(|[u, v]| json!({"u":u,"v":v})).collect();
+        let mut d = design();
+        d["sketches"][0]["loops"] = json!([]);
+        d["sketch_entities"] = json!([
+            {"id":"spline","sketch":sketch_id(1),"construction":false,"definition":{"kind":"free",
+                "value":{"kind":"nurbs","value":{"degree":2,"knots":knots,"periodic":true,
+                    "poles":{"kind":"polynomial","points":points}}}}},
+            {"id":"through","sketch":sketch_id(1),"construction":false,"definition":{"kind":"free",
+                "value":{"kind":"point","value":{"u":0.0,"v":0.0}}}}]);
+        d
+    }
+    // Its seam lies in the middle of one side, as a smooth closed spline states it.
+    const CONVEX: [[f64; 2]; 6] = [
+        [0.0, 0.0],
+        [4.0, 0.0],
+        [4.0, 4.0],
+        [-4.0, 4.0],
+        [-4.0, 0.0],
+        [0.0, 0.0],
+    ];
+
+    #[test]
+    fn a_native_pick_of_one_convex_closed_spline_takes_its_only_region() {
+        let (row, dependencies) = run(&spline_sketch(&CONVEX), &selection(None)).unwrap();
+        assert_eq!(dependencies, vec![feature_id(1)]);
+        assert_eq!(
+            row,
+            json!({"kind":"sketch_profiles","value":{"sketch":sketch_id(1),"profiles":[0]}})
+        );
+    }
+
+    #[test]
+    fn a_native_spline_that_is_open_is_refused() {
+        let open = &CONVEX[..5];
+        assert!(run(&spline_sketch(open), &selection(None))
+            .unwrap_err()
+            .contains("ends are not proven to meet"));
+    }
+
+    #[test]
+    fn a_native_spline_that_may_cross_itself_is_refused() {
+        let bow_tie = [[0.0, 0.0], [4.0, 4.0], [4.0, 0.0], [0.0, 4.0], [0.0, 0.0]];
+        // Every turn of a star goes one way, but it goes round twice.
+        let star = [
+            [0.0, 3.0],
+            [2.0, -3.0],
+            [-3.0, 1.0],
+            [3.0, 1.0],
+            [-2.0, -3.0],
+            [0.0, 3.0],
+        ];
+        let folded = [[0.0, 0.0], [4.0, 0.0], [0.0, 0.0]];
+        for poles in [&bow_tie[..], &star[..], &folded[..]] {
+            assert!(run(&spline_sketch(poles), &selection(None))
+                .unwrap_err()
+                .contains("not proven free of self-crossings"));
+        }
+    }
+
+    #[test]
+    fn a_native_spline_with_a_witness_point_is_refused() {
+        assert!(
+            run(&spline_sketch(&CONVEX), &selection(Some([1.0, 1.0, 0.0])))
+                .unwrap_err()
+                .contains("which side of the spline")
+        );
+    }
+
     #[test]
     fn native_region_rejects_self_crossings_nested_circles_and_unstated_curves() {
         let mut d = design();

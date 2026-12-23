@@ -1007,3 +1007,73 @@ fn an_onshape_expression_beside_a_placeholder_zero_is_worked_out() {
         assert_eq!(binder.evaluated(), vec![id]);
     }
 }
+
+#[test]
+fn a_member_missing_beside_another_member_is_not_bound_to_an_unqualified_row() {
+    let missing = |rows: &[&str], wanted: &str| {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|id| scoped(id, "root", Some(5.0)))
+            .collect();
+        bound(
+            &json!({"parameters": rows}),
+            &json!({"kind":"parameter","value":wanted}),
+        )
+        .unwrap_err()
+    };
+    let alone = "f3d:model:parameter#16:f3d%3ADesign.dat707";
+    let right = "f3d:right@model:parameter#16:f3d%3ADesign.dat707";
+    let left = "f3d:left@model:parameter#16:f3d%3ADesign.dat707";
+    assert_eq!(
+        missing(&[alone, right], left),
+        format!("dimension parameter {left} is ambiguous")
+    );
+    // Identities without a stream key keep their members apart too.
+    let left = "f3d:left@model:parameter#9";
+    assert_eq!(
+        missing(&["f3d:right@model:parameter#9"], left),
+        format!("dimension parameter {left} is missing")
+    );
+    // An identity that contradicts itself names neither of its members.
+    let torn = "f3d:left@model:parameter#18:f3d%3Aright@Stream7";
+    assert_eq!(
+        missing(&["f3d:model:parameter#18:f3d%3Aright@Stream7"], torn),
+        format!("dimension parameter {torn} is missing")
+    );
+}
+
+#[test]
+fn a_member_may_be_omitted_across_stream_encodings() {
+    let encoded = "f3d:model:parameter#16:f3d%3ADesign.dat707";
+    let plain = "f3d:left@model:parameter#10:Design.dat707";
+    for (row, wanted) in [(plain, encoded), (encoded, plain)] {
+        let design = json!({"parameters": [scoped(row, "root", Some(5.0))]});
+        let found = bound(&design, &json!({"kind":"parameter","value":wanted}));
+        assert_eq!(found.unwrap().unwrap().value, 5.0, "{wanted}");
+    }
+}
+
+#[test]
+fn a_name_two_owners_share_is_refused() {
+    let owned = |id: &str, owner: Value| {
+        let mut row = scoped(id, "part", Some(2.0));
+        row["owner"] = owner;
+        row
+    };
+    let feature = |id: &str| json!({"kind":"feature","value":id});
+    let mut design = json!({
+        "features": [{"id":"a","name":"Pad"}, {"id":"b","name":"Pad"}],
+        "parameters": [owned("p1", feature("a")), owned("p2", feature("b"))]});
+    let pick = json!({"kind":"parameter","value":"Pad:Depth"});
+    assert_eq!(
+        bound(&design, &pick),
+        Err("dimension parameter Pad:Depth is ambiguous".into())
+    );
+    // An owner without a readable id never matches a feature without one.
+    design["features"] = json!([{"name":"Pad"}]);
+    design["parameters"] = json!([owned("p1", json!({"kind":"feature","value":1}))]);
+    assert_eq!(
+        bound(&design, &pick),
+        Err("dimension parameter Pad:Depth is missing".into())
+    );
+}
