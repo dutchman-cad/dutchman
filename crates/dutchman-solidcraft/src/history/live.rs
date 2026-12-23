@@ -12,10 +12,12 @@
 //! written as names before names were compared. Those stay names when no comparison is
 //! possible: there is no SolidCraft, verification is off, the evaluator gives no answer, or
 //! the check reaches its limit. When a comparison ran and differs for such a name, its number
-//! stays.
+//! stays. So do the numbers of a whole group of names that differed where the check stopped
+//! before it found which one is wrong.
 
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
+use std::ops::Range;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -293,32 +295,85 @@ impl<F: FnMut(&History, Duration) -> (Rebuilt, Duration)> Trials<'_, F> {
     }
 }
 
-/// Keeps a `group` for halving, with whether its names are known to differ. A single name
-/// known to differ is not written at all.
-fn narrow<'a>(
-    history: &mut History,
-    queue: &mut VecDeque<(&'a [Offer], bool)>,
-    group: &'a [Offer],
-    differs: bool,
-) {
-    match group {
-        [offer] if differs => {
-            if let Some(marks) = history
-                .features
-                .get_mut(offer.at)
-                .and_then(|feature| feature.get_mut(UNCHECKED))
-                .and_then(Value::as_object_mut)
-            {
-                marks.remove(&offer.key);
+/// The groups of offers, as ranges, still to be halved and those a comparison showed to differ.
+#[derive(Default)]
+struct Search {
+    /// Each with whether its names are known to differ.
+    queue: VecDeque<(Range<usize>, bool)>,
+    differing: Vec<Range<usize>>,
+}
+
+impl Search {
+    fn narrow(&mut self, group: Range<usize>, differs: bool) {
+        if differs {
+            self.differing.push(group.clone());
+        }
+        if group.len() > 1 {
+            self.queue.push_back((group, differs));
+        }
+    }
+
+    /// Halves the queued groups, the largest first. Returns whether the limit stopped it.
+    fn halve<F: FnMut(&History, Duration) -> (Rebuilt, Duration)>(
+        &mut self,
+        history: &mut History,
+        offers: &[Offer],
+        trials: &mut Trials<'_, F>,
+    ) -> bool {
+        while let Some((group, differs)) = self.queue.pop_front() {
+            let middle = group.start.saturating_add(group.len() / 2);
+            let (first, second) = (group.start..middle, middle..group.end);
+            let Some(one) = trials.write(history, offers.get(first.clone()).unwrap_or_default())
+            else {
+                return trials.at_limit();
+            };
+            if one == Verdict::Same {
+                // With the first half written, the second half's names are the group's again.
+                self.narrow(second, differs);
+                continue;
+            }
+            let Some(other) = trials.write(history, offers.get(second.clone()).unwrap_or_default())
+            else {
+                self.narrow(first, one == Verdict::Differs);
+                return trials.at_limit();
+            };
+            // Where the second half is written and the group differed, the first half differs.
+            let first_differs = one == Verdict::Differs || (differs && other == Verdict::Same);
+            self.narrow(first, first_differs);
+            if other != Verdict::Same {
+                self.narrow(second, other == Verdict::Differs);
             }
         }
-        [_] => {}
-        _ => queue.push_back((group, differs)),
+        false
+    }
+
+    /// Unmarks the names of every differing group that no smaller differing group accounts
+    /// for: a single name that differs, or a group the check could not narrow down, any of
+    /// whose names may be the one. So none of them is written without being compared.
+    fn unmark(&self, history: &mut History, offers: &[Offer]) {
+        let within = |inner: &Range<usize>, outer: &Range<usize>| {
+            inner != outer && outer.start <= inner.start && inner.end <= outer.end
+        };
+        for group in &self.differing {
+            if self.differing.iter().any(|other| within(other, group)) {
+                continue;
+            }
+            for offer in offers.get(group.clone()).unwrap_or_default() {
+                if let Some(marks) = history
+                    .features
+                    .get_mut(offer.at)
+                    .and_then(|feature| feature.get_mut(UNCHECKED))
+                    .and_then(Value::as_object_mut)
+                {
+                    marks.remove(&offer.key);
+                }
+            }
+        }
     }
 }
 
-/// Writes the offered names that compare the same, and unmarks those that differ. Returns
-/// whether the check stopped at its limit.
+/// Writes the offered names that compare the same, and unmarks those a comparison spoke
+/// against. Returns whether the check stopped at its limit.
 fn compare(
     history: &mut History,
     offers: &[Offer],
@@ -350,31 +405,11 @@ fn compare(
     if all == Verdict::Same {
         return false;
     }
-    // Groups still to be halved, the largest first.
-    let mut queue = VecDeque::new();
-    narrow(history, &mut queue, offers, all == Verdict::Differs);
-    while let Some((group, differs)) = queue.pop_front() {
-        let (first, second) = group.split_at(group.len() / 2);
-        let Some(one) = trials.write(history, first) else {
-            return trials.at_limit();
-        };
-        if one == Verdict::Same {
-            // With the first half written, the second half's names are the group's again.
-            narrow(history, &mut queue, second, differs);
-            continue;
-        }
-        let Some(other) = trials.write(history, second) else {
-            narrow(history, &mut queue, first, one == Verdict::Differs);
-            return trials.at_limit();
-        };
-        // Where the second half is written and the group differed, the first half differs.
-        let first_differs = one == Verdict::Differs || (differs && other == Verdict::Same);
-        narrow(history, &mut queue, first, first_differs);
-        if other != Verdict::Same {
-            narrow(history, &mut queue, second, other == Verdict::Differs);
-        }
-    }
-    false
+    let mut search = Search::default();
+    search.narrow(0..offers.len(), all == Verdict::Differs);
+    let limited = search.halve(history, offers, &mut trials);
+    search.unmark(history, offers);
+    limited
 }
 
 /// Writes the offered names, in at most [`REBUILDS`] rebuilds with names and in limited time
@@ -383,7 +418,8 @@ fn compare(
 ///
 /// A new name is written only where it rebuilds as its number does. A name written before
 /// names were compared (see [`offer_unchecked`]) is written too where no comparison is
-/// possible, and keeps its number where a comparison of it differs.
+/// possible or answered, and keeps its number where a comparison spoke against it: it differs,
+/// or it is in a differing group the check could not narrow down.
 pub(crate) fn settle(
     history: &mut History,
     ceiling: Duration,
@@ -1142,15 +1178,35 @@ mod tests {
         });
         assert_eq!(settled, kept(1));
         assert_eq!(radii(&history), ["a", "2 mm"]);
+    }
 
+    #[test]
+    fn the_limit_inside_a_differing_group_keeps_every_number_of_it() {
         // The check's time runs out on the first rebuild with names, before it is known which
         // of the two names differs.
         let mut history = offered_before();
         let settled = settle(&mut history, CEILING, |h, _| {
             (replay(h, Some(3.0)), CEILING)
         });
-        assert_eq!((settled.kept, settled.limited), (1, true));
-        assert_eq!(radii(&history), ["a", "2 mm"]);
+        assert_eq!((settled.kept, settled.limited), (2, true));
+        assert_eq!(radii(&history), ["2 mm", "2 mm"]);
+    }
+
+    #[test]
+    fn an_evaluator_silent_after_a_difference_keeps_every_number_of_the_group() {
+        let mut history = offered_before();
+        let mut rebuilds = 0;
+        let settled = settle(&mut history, CEILING, |_, _| {
+            rebuilds += 1;
+            let rebuilt = match rebuilds {
+                1 => body(Some(4.0)),
+                2 => body(Some(5.0)),
+                _ => Rebuilt::Unanswered,
+            };
+            (rebuilt, Duration::ZERO)
+        });
+        assert_eq!((settled, rebuilds), (kept(2), 4));
+        assert_eq!(radii(&history), ["2 mm", "2 mm"]);
     }
 
     #[test]
