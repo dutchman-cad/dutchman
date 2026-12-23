@@ -4241,12 +4241,6 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
 
-/// A join whose target bodies the source leaves unread.
-fn unread_join() -> Value {
-    json!({"kind": "apply", "op": {"kind": "join"},
-        "targets": {"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "unread"}}})
-}
-
 /// A sweep of sketch 2 along sketch 3 that states `boolean` and no body form.
 fn sweep_without_body_form(boolean: Value) -> Value {
     let mut section = whole_sketch(2);

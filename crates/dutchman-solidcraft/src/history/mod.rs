@@ -2271,10 +2271,7 @@ fn map_into(
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
-    let last_builder = features
-        .iter()
-        .take(live)
-        .rposition(|feature| builds_geometry(feature));
+    let last_builder = features.iter().take(live).rposition(builds_geometry);
     let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
