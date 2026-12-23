@@ -381,6 +381,10 @@ report schemas and field names are unchanged.
 | 3 | Partial conversion with unplaced parts or missing geometry; an output was produced and `verification.status` is `partial`. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
+A design with no geometry gives exit code 1, and no design is written. With `--json`,
+`error.message` states the reason. A design that holds only surfaces and no solid body is
+not refused for that: the surfaces it reads as bodies are written as surfaces.
+
 Disk-full failures while saving a design return code 1. A log write failure
 prints a warning on stderr and keeps the conversion's exit code, including
 code 0 for a successful conversion. The message names the output path and asks
