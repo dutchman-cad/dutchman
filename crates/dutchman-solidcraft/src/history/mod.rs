@@ -8404,19 +8404,22 @@ mod tests {
     }
 
     #[test]
-    fn an_extruded_body_a_later_feature_changes_is_still_numbered() {
+    fn an_extruded_body_a_later_feature_changes_keeps_its_name_or_is_numbered() {
         // The final model holds the body with other faces, so the extrude has no outputs. The
-        // source's name for it is only for a split that maps.
-        let model = json!({"features": [], "bodies": [{"id": "1", "name": "Base"}],
-            "feature_result_topologies": [
-                {"id": "r", "output_of": "f:extrude", "members": [{"kind": "body", "id": "1"}]}]});
-        let mut ctx = Context::testing(&model);
-        let extrude = json!({"id": "f:extrude", "outputs": []});
-        assert_eq!(
-            extrude::body_names(&extrude, &mut ctx, "new_body"),
-            Some(vec!["Body 1".to_owned()])
-        );
-        assert!(ctx.split_names.is_empty());
+        // body keeps the name the final model gives it, and a number without one.
+        for (stored, written) in [(json!("Base"), "Base"), (json!(null), "Body 1")] {
+            let model = json!({"features": [], "bodies": [{"id": "1", "name": stored}],
+                "feature_result_topologies": [
+                    {"id": "r", "output_of": "f:extrude",
+                        "members": [{"kind": "body", "id": "1"}]}]});
+            let mut ctx = Context::testing(&model);
+            let extrude = json!({"id": "f:extrude", "outputs": []});
+            assert_eq!(
+                extrude::body_names(&extrude, &mut ctx, "new_body"),
+                Some(vec![written.to_owned()])
+            );
+            assert!(ctx.split_names.is_empty());
+        }
     }
 
     #[test]
