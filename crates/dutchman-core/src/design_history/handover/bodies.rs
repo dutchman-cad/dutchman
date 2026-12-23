@@ -49,6 +49,14 @@ pub(super) fn split_body(
     row: &Value,
     raw: &Value,
 ) -> Result<Value, String> {
+    // An option nobody reads can decide which pieces stay.
+    if let Some(unread) = row.get("unread_options").and_then(Value::as_array) {
+        let names: Vec<&str> = unread.iter().filter_map(Value::as_str).collect();
+        return Err(format!(
+            "it has settings that are not read, which can decide which pieces stay: {}",
+            names.join(", ")
+        ));
+    }
     let mode = payload(raw).get("mode").unwrap_or(&Value::Null);
     let tool = row
         .get("tool")
@@ -284,6 +292,10 @@ mod tests {
         assert_eq!(out["tool"], json!({"kind":"sketch","sketch":"sketch-1"}));
         let row = json!({"tool":{"kind":"path","value":{}}});
         assert!(with_source(&plan, |source| split_body(source, "step", &row, &raw)).is_err());
+        let row =
+            json!({"tool":{"kind":"sketch","value":"sketch-1"},"unread_options":["test:side"]});
+        let why = with_source(&plan, |source| split_body(source, "step", &row, &raw)).unwrap_err();
+        assert!(why.contains("test:side"), "{why}");
     }
 
     #[test]
