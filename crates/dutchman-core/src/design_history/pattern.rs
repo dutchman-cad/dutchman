@@ -1242,11 +1242,13 @@ fn path(
 
 /// Whether `operation` is a mirror, or has a mirror stage, whose plane is stated only by the
 /// face picked for it.
-pub(super) fn mirrors_across_a_pick(operation: &Value) -> bool {
+pub(super) fn mirrors_across_a_pick(operation: &Value, feature: &str) -> bool {
     let picked = |layout: &Value| {
         kind(layout) == Some("mirror")
             && payload(layout).get("plane").is_some_and(|plane| {
-                plane.get("resolved").is_none_or(Value::is_null) && one_picked_face(plane).is_some()
+                plane.get("resolved").is_none_or(Value::is_null)
+                    && one_picked_face(plane)
+                        .is_some_and(|pick| own_default_plane(pick, feature).is_none())
             })
     };
     let layout = operation.pointer("/value/layout").unwrap_or(&Value::Null);
@@ -1290,6 +1292,53 @@ fn one_picked_face(plane: &Value) -> Option<&Value> {
         [pick] => Some(pick),
         _ => None,
     }
+}
+
+/// The normal of the default plane `pick` names, where a mirror takes it from the name alone:
+/// in a Fusion history only. Every other reader's mirror takes its plane from a picked face.
+fn own_default_plane(pick: &Value, feature: &str) -> Option<[f64; 3]> {
+    feature
+        .starts_with("f3d:")
+        .then(|| default_plane(pick))
+        .flatten()
+}
+
+/// Whether a Fusion `pick` names an origin plane of a stated component: not the mirror's own,
+/// whose planes name none.
+fn other_component_plane(pick: &Value, feature: &str) -> bool {
+    feature.starts_with("f3d:")
+        && pick.get("target").is_some_and(|target| {
+            kind(target) == Some("principal")
+                && payload(target)
+                    .get("container")
+                    .is_some_and(super::ops::stated)
+                && payload(target)
+                    .get("entity")
+                    .and_then(Value::as_str)
+                    .is_some_and(|entity| entity.ends_with("_plane"))
+        })
+}
+
+/// The default plane a mirror picks by itself: a plane through the origin of its component,
+/// which no shape has to prove. The history of a component is written in the component's own
+/// frame, so its placement moves the mirror with it.
+fn picked_default_plane(plane: &Value, feature: &str) -> Option<([f64; 3], [f64; 3])> {
+    let pick = one_picked_face(plane)?;
+    let normal = own_default_plane(pick, feature)?;
+    // Where the source also says where the picked plane lies, the two have to agree.
+    if let Some(witness) = pick.get("witness") {
+        let stated = |key: &str| witness.get(key).and_then(vector);
+        let along = |v: [f64; 3]| v.iter().zip(normal).map(|(a, b)| a * b).sum::<f64>();
+        let on_plane = stated("point").is_none_or(|point| along(point).abs() <= 1e-6);
+        let parallel = stated("direction").is_none_or(|direction| {
+            let length = direction.iter().map(|c| c * c).sum::<f64>().sqrt();
+            (along(direction).abs() - length).abs() <= 1e-9 * length
+        });
+        if !on_plane || !parallel {
+            return None;
+        }
+    }
+    Some(([0.0; 3], normal))
 }
 
 /// The plane of the flat face a mirror picks in its own input state. The pick has to resolve
@@ -1385,7 +1434,19 @@ fn mirror(layout: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     refuse_stated(layout, &["plane", "stitch_tolerance", "native"], &[])?;
     let plane = layout.get("plane");
     if let Some(plane) = plane.filter(|plane| plane.get("resolved").is_none_or(Value::is_null)) {
-        let (origin, normal) = picked_plane(plane, feature, plan)?;
+        let (origin, normal) = match picked_default_plane(plane, feature) {
+            Some(found) => found,
+            None if one_picked_face(plane)
+                .is_some_and(|pick| other_component_plane(pick, feature)) =>
+            {
+                return Err(
+                    "its mirror plane is an origin plane of another component, which is not \
+                     supported yet"
+                        .to_owned(),
+                )
+            }
+            None => picked_plane(plane, feature, plan)?,
+        };
         return Ok(
             json!({"kind": "mirror", "plane_origin": xyz(origin), "plane_normal": xyz(normal)}),
         );
@@ -1478,6 +1539,68 @@ mod tests {
             .find(|loss| loss.code.as_deref() == Some(CODE_FEATURE))
             .map_or(Value::Null, |loss| json!(loss.detail));
         (rows, detail)
+    }
+
+    #[test]
+    fn a_mirror_in_a_moved_component_keeps_the_component_s_own_origin_plane() {
+        const PART: &str = "test:design:product-definition#3";
+        let across_xy = json!({"inputs": [{"role": {"subject": "whole",
+            "relation": {"kind": "coincident"}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "input"}, "picks": {
+                "kind": "named", "value": [{"target": {"kind": "principal",
+                    "value": {"entity": "xy_plane"}}}]}}}}],
+            "after": [], "resolved_in": {}});
+        let ir = design_only(
+            vec![
+                feature(1, "Root block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Part block", extrude(2, Some(blind(6.0)), new_body())),
+                feature(
+                    3,
+                    "Mirror",
+                    pattern(
+                        of_features(&[2]),
+                        json!({"kind": "mirror", "value": {"plane": across_xy}}),
+                    ),
+                ),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        );
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        for index in [1, 2] {
+            wire["design"]["features"][index]["component"] = json!(PART);
+        }
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"id": PART, "storage": {"kind": "embedded"}, "bom_properties": {},
+                "bodies": [], "occurrences": [], "instance_bodies": []}),
+            );
+        // The component stands 40 mm up from the design's origin.
+        wire["model"]["occurrences"] = json!([{"id": "test:model:occurrence#1", "ordinal": 0,
+            "prototype": {"kind": "local", "definition": PART}, "parent": {"kind": "root"},
+            "scale": [1, 1, 1], "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,40]]}]);
+        let text = wire
+            .to_string()
+            .replace("test:design:feature#", "f3d:design:feature#");
+        let ir = crate::ir_wire::from_str(&text).unwrap();
+        let mut report = Report::default();
+        let _ = super::super::project(&ir, &mut report);
+        let wire = crate::ir_wire::to_value(&ir).unwrap();
+        let row = wire["model"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Mirror")
+            .unwrap();
+        assert_eq!(row["product_definition"], PART, "{report:?}");
+        assert_eq!(
+            row["definition"]["value"]["value"]["pattern"],
+            json!({"kind": "mirror", "plane_origin": xyz([0.0; 3]),
+                "plane_normal": xyz([0.0, 0.0, 1.0])}),
+            "{report:?}"
+        );
     }
 
     /// The pattern row's operation value, or the refusal detail.
@@ -2283,7 +2406,8 @@ mod native_reason_tests {
             "curves":[]});
         let layout = mirror_across("flat", witness);
         assert!(mirrors_across_a_pick(
-            &json!({"kind":"pattern","value":{"layout":{"kind":"mirror","value":layout}}})
+            &json!({"kind":"pattern","value":{"layout":{"kind":"mirror","value":layout}}}),
+            "f3d:model:feature#2"
         ));
         assert_eq!(
             mirror(&layout, "consumer", &plan).unwrap(),
@@ -2329,6 +2453,79 @@ mod native_reason_tests {
         assert!(mirror(&mirror_across("flat", flat), "other", &plan)
             .unwrap_err()
             .contains("no resolved mirror plane"));
+    }
+
+    #[test]
+    fn a_mirror_across_a_default_plane_takes_it_without_a_face() {
+        let across = |target: Value| {
+            let mut layout = mirror_across("flat", Value::Null);
+            layout["plane"]["inputs"][0]["reference"]["value"]["picks"]["value"] =
+                json!([{"target": target}]);
+            layout
+        };
+        let operation = |layout: Value| json!({"kind":"pattern","value":{"layout":{"kind":"mirror","value":layout}}});
+        let principal = |entity: &str| json!({"kind": "principal", "value": {"entity": entity}});
+        let plan = plan_with_faces();
+        for (entity, normal) in [
+            ("yz_plane", [1.0, 0.0, 0.0]),
+            ("xz_plane", [0.0, -1.0, 0.0]),
+            ("xy_plane", [0.0, 0.0, 1.0]),
+        ] {
+            let layout = across(principal(entity));
+            assert_eq!(
+                mirror(&layout, "f3d:model:feature#2", &plan).unwrap(),
+                json!({"kind":"mirror","plane_origin":xyz([0.0; 3]),"plane_normal":xyz(normal)})
+            );
+            assert!(!mirrors_across_a_pick(
+                &operation(layout),
+                "f3d:model:feature#2"
+            ));
+        }
+        // The source's own statement of the plane agrees or refuses.
+        let witnessed = |point: [f64; 3], direction: [f64; 3]| {
+            let mut layout = across(principal("xy_plane"));
+            layout["plane"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]["witness"] =
+                json!({"point":xyz(point),"direction":xyz(direction),"curves":[]});
+            layout
+        };
+        let agrees = witnessed([5.0, 7.0, 0.0], [0.0, 0.0, -1.0]);
+        assert!(mirror(&agrees, "f3d:model:feature#2", &plan).is_ok());
+        // Another component's origin is elsewhere, and the reason says that it is.
+        let mut other = principal("xy_plane");
+        other["value"]["container"] = json!("test:container#1");
+        assert!(mirror(&across(other), "f3d:model:feature#2", &plan)
+            .unwrap_err()
+            .contains("another component"));
+        // An axis is no plane, and an offset from the plane is another plane.
+        let mut offset = across(principal("xy_plane"));
+        offset["plane"]["after"] = json!([{"kind":"offset"}]);
+        for (layout, feature) in [
+            (across(principal("x_axis")), "f3d:model:feature#2"),
+            (offset, "f3d:model:feature#2"),
+            (
+                witnessed([0.0, 0.0, 3.0], [0.0, 0.0, 1.0]),
+                "f3d:model:feature#2",
+            ),
+            (witnessed([0.0; 3], [1.0, 0.0, 0.0]), "f3d:model:feature#2"),
+        ] {
+            assert!(mirror(&layout, feature, &plan)
+                .unwrap_err()
+                .contains("no resolved mirror plane"));
+        }
+        // Onshape's default planes stay as they were: the mirror takes a picked face.
+        let mut onshape = across(Value::Null);
+        onshape["plane"]["inputs"][0]["reference"]["value"]["picks"]["value"] = json!([{
+            "target": {"kind": "native", "value": {}},
+            "native": {"codec": "onshape", "value": {"kind": "text", "value": "JCC"}}}]);
+        for layout in [onshape, across(principal("xy_plane"))] {
+            assert!(mirrors_across_a_pick(
+                &operation(layout.clone()),
+                "onshape:model:feature#2"
+            ));
+            assert!(mirror(&layout, "onshape:model:feature#2", &plan)
+                .unwrap_err()
+                .contains("no resolved mirror plane"));
+        }
     }
 
     #[test]
