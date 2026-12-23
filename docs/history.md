@@ -67,6 +67,9 @@ to lose: the report says, at Info level, “This part holds an imported solid; t
 feature history to bring over”. A part made only of stored geometry is geometry without
 history, with no flattened-history warning.
 
+A Fusion Base Feature is imported as its body stood right after it, when a later step moved
+faces of the body. Such a step keeps the identities of the faces, so their surfaces are compared.
+
 A Fusion Base Feature holding several bodies becomes one Import at its timeline
 position when every body has a distinct, proven stored state, and later features
 can select each body. When the source stores no state of any of them, the bodies

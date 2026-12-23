@@ -3335,6 +3335,54 @@ fn a_window_ends_at_the_next_state_that_resolves() {
     }
 }
 
+/// A step that moves faces keeps their identities: only the surfaces show that the body stood
+/// elsewhere before it.
+#[test]
+fn a_body_stood_elsewhere_when_its_faces_lie_on_other_surfaces() {
+    for (moved, renumbered, renamed, expected) in [
+        (true, false, false, true),
+        (false, false, false, false),
+        (false, true, false, false),
+        (true, false, true, false),
+    ] {
+        let ir = history(|earlier, _| {
+            let mut text = serde_json::to_string(earlier).unwrap();
+            if !renamed {
+                text = text.replace("synthetic:earlier:", "synthetic:cube:");
+            }
+            let mut records: Value = serde_json::from_str(&text).unwrap();
+            let surface = records["faces"][0]["surface"].as_str().unwrap().to_owned();
+            if moved {
+                let row = records["surfaces"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|row| row["id"] == surface.as_str())
+                    .unwrap();
+                let origin = &mut row["geometry"]["value"]["origin"]["x"];
+                *origin = json!(origin.as_f64().unwrap() + 5.0);
+            }
+            if renumbered {
+                let text = records.to_string().replace(
+                    &format!("\"{surface}\""),
+                    "\"synthetic:cube:surface#again\"",
+                );
+                records = serde_json::from_str(&text).unwrap();
+            }
+            vec![state(1, 1, &records)]
+        });
+        let index = super::StateIndex::new(&ir);
+        let body = "synthetic:cube:body#0";
+        let stood = index.stood_elsewhere(&feature_id(1), &[body]);
+        assert_eq!(
+            stood.is_some_and(|stood| stood.len() == 1 && stood[0].id == body),
+            expected,
+            "moved {moved}, renumbered {renumbered}, renamed {renamed}"
+        );
+        assert!(index.stood_elsewhere(&feature_id(2), &[body]).is_none());
+    }
+}
+
 /// A state right after the first step holding the final cube proves it stood there as the
 /// design ends; one point elsewhere, or another body, proves nothing.
 #[test]
