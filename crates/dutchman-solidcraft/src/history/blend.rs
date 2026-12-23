@@ -7324,6 +7324,7 @@ mod tests {
             tangent,
             length: TAU * 2.5,
             straight: false,
+            slack: 0.0,
             circle: Some((
                 super::Circle {
                     center: circle.centre,
