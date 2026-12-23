@@ -87,7 +87,7 @@ Synthetic history fixtures that edit the legacy model view must translate captur
 states into design evaluations after generating output snapshots. Generated fixture snapshots
 may be rebuilt after edits; explicitly captured design evaluations remain authoritative.
 
-The cadmpeg pin is `7c9770badfb0e38d30461a68f60ef2f6b3acdac0`: cadmpeg 0.7.13 on its `main` branch.
+The cadmpeg pin is `dff3e1bcd79704881b7c6ce7dba216fca3323ab9`: cadmpeg 0.7.8 with fixes from our fork.
 Typed attached plates and their joining bends project to the existing edge-flange
 mapper, preserving the explicit `plate` reference and named input-edge selections.
 The mapper still requires a rectangular plate and a proven base edge; unsupported
