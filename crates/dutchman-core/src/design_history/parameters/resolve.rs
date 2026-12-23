@@ -1,4 +1,4 @@
-//! Consumer-side caches: the decoded document itself is never edited.
+//! Numbers that Dutchman works out itself. The decoded document is never edited.
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::design::dimension::{ParameterRef, RefTarget};
@@ -10,12 +10,19 @@ use serde_json::Value;
 
 use super::{kind, payload, text, MAX_RECORDS, MAX_TEXT};
 
-pub(super) fn resolve_expressions(design: &mut Value) -> BTreeSet<String> {
+/// A parameter whose number the source does not store, worked out from its expression.
+pub(super) struct Evaluation {
+    pub(super) name: String,
+    pub(super) value: f64,
+}
+
+/// The evaluated numbers by parameter id.
+pub(super) fn resolve_expressions(design: &Value) -> BTreeMap<String, Evaluation> {
     let Some(rows) = design.get("parameters").and_then(Value::as_array) else {
-        return BTreeSet::new();
+        return BTreeMap::new();
     };
     if rows.len() > MAX_RECORDS {
-        return BTreeSet::new();
+        return BTreeMap::new();
     }
     let order = super::super::timeline::order(design).ok();
     let ranks: BTreeMap<&str, usize> = order
@@ -65,38 +72,29 @@ pub(super) fn resolve_expressions(design: &mut Value) -> BTreeSet<String> {
         index.remove(&id);
     }
     let mut caches = BTreeMap::new();
-    let mut evaluated = BTreeSet::new();
+    let mut evaluated = BTreeMap::new();
     for (id, row) in &index {
-        if row.get("value").is_none_or(Value::is_null)
-            && resolve(id, &index, &ranks, &mut caches, &mut BTreeSet::new()).is_some()
+        if stated(row).is_some()
+            || resolve(id, &index, &ranks, &mut caches, &mut BTreeSet::new()).is_none()
         {
-            evaluated.insert(id.clone());
+            continue;
+        }
+        let value = caches
+            .get(id)
+            .and_then(Option::as_ref)
+            .and_then(|value| serde_json::to_value(value).ok())
+            .and_then(|value| payload(&value).as_f64())
+            .filter(|value| value.is_finite());
+        if let Some(value) = value {
+            let name = text(row, "name").unwrap_or(id).to_owned();
+            evaluated.insert(id.clone(), Evaluation { name, value });
         }
     }
-    let names = evaluated
-        .iter()
-        .filter_map(|id| {
-            let row = index.get(id)?;
-            Some(text(row, "name").unwrap_or(id).to_owned())
-        })
-        .collect();
-    if let Some(rows) = design.get_mut("parameters").and_then(Value::as_array_mut) {
-        for row in rows {
-            let Some(id) = text(row, "id") else { continue };
-            if evaluated.contains(id) {
-                if let Some(value) = caches
-                    .get(id)
-                    .and_then(Option::as_ref)
-                    .and_then(|value| serde_json::to_value(value).ok())
-                {
-                    if let Some(row) = row.as_object_mut() {
-                        row.insert("value".into(), value);
-                    }
-                }
-            }
-        }
-    }
-    names
+    evaluated
+}
+
+fn stated(row: &Value) -> Option<&Value> {
+    super::stated_value(row).filter(|value| !value.is_null())
 }
 
 fn resolve(
@@ -119,7 +117,7 @@ fn resolve(
         return None;
     }
     let result = (|| {
-        if let Some(value) = row.get("value").filter(|value| !value.is_null()) {
+        if let Some(value) = stated(row) {
             let cache = serde_json::from_value(value.clone()).ok()?;
             cache_value(&declared, &cache)?;
             return Some(cache);

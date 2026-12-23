@@ -741,3 +741,68 @@ fn measures_and_suppressed_variables_keep_the_named_refusal() {
         assert!(reason.contains("no resolved value"), "{reason}");
     }
 }
+
+#[test]
+fn a_zero_beside_an_onshape_expression_is_not_a_value() {
+    let count = |id: &str| {
+        let mut row = parameter(id, 0, None);
+        row["kind"]["value"]["length"] = json!(0);
+        row["unit"] = json!([]);
+        row["definition"]["value"] =
+            json!({"kind":"neutral","value":{"text":"3","refs":[],"measures":[]}});
+        row["value"]["value"] = json!(0.0);
+        row
+    };
+    let read_one = |row: Value| read(&document(vec![row]), "part").rows.remove(0);
+    let onshape = read_one(count("onshape:model:parameter#count"));
+    assert_eq!(onshape.entry.value, None);
+    assert_eq!(onshape.entry.expression, "3");
+    let design = json!({"parameters":[count("onshape:model:parameter#count")]});
+    let refused = bound(
+        &design,
+        &json!({"kind":"parameter","value":"onshape:model:parameter#count"}),
+    );
+    assert!(refused.is_err());
+    let other = read_one(count("other:model:parameter#count"));
+    assert_eq!(other.entry.value, Some(ParameterAmount::Number(0.0)));
+}
+
+#[test]
+fn a_length_without_a_unit_or_a_value_is_marked() {
+    let missing = |text: &str, value: Option<f64>| {
+        let mut row = parameter("gap", 0, None);
+        row["definition"]["value"]["value"]["tokens"][0]["value"] = json!(text);
+        match value {
+            Some(value) => row["value"]["value"] = json!(value),
+            None => {
+                row.as_object_mut().unwrap().remove("value");
+            }
+        }
+        read(&document(vec![row]), "part").rows[0].unit_missing
+    };
+    assert!(missing("2", None));
+    assert!(missing("(1 + 2) / 4", None));
+    assert!(!missing("2 in", None));
+    assert!(!missing("size / 2", None));
+    assert!(!missing("2", Some(50.8)));
+}
+
+#[test]
+fn an_onshape_expression_beside_a_placeholder_zero_is_worked_out() {
+    let id = "onshape:model:parameter#depth";
+    let design = |expression: &str| {
+        let mut row = neutral_parameter(id, expression, json!([]));
+        row["value"] = parameter(id, 0, None)["value"].clone();
+        row["value"]["value"] = json!(0.0);
+        json!({"parameters":[row]})
+    };
+    for (expression, expected) in [("12 mm / 2", 6.0), ("0 mm", 0.0)] {
+        let design = design(expression);
+        let binder = Binder::new(&design);
+        for (kind, sign) in [("parameter", 1.0), ("negated", -1.0)] {
+            let value = binder.number(&json!({"kind":kind,"value":id})).unwrap();
+            assert!((value - sign * expected).abs() < 1e-12, "{expression}");
+        }
+        assert_eq!(binder.evaluated(), vec![id]);
+    }
+}
