@@ -148,7 +148,8 @@ nothing is known about any of its faces. When only some are unknown, the step is
 - **`split_faces`** divides `faces` where `tool` crosses them. The body keeps its shape and only gets more faces,
   and all pieces stay. The tool is a `plane` (`step` is the step of that plane), `bodies`, `faces`, a whole
   `sketch`, or some `curves` of one. With `tool_extended`, the cut runs on past the tool's own edges until it
-  divides the faces. How a sketch reaches a face it doesn't touch isn't stated.
+  divides the faces. A `plane` always cuts as a whole plane. How a sketch reaches a face it doesn't touch isn't
+  stated.
 
 The source doesn't state how the neighbors of moved, offset, or replaced faces follow. Extending and trimming
 them until they meet is the usual way, and `shape.step` shows what came out. A move that also scales or is
@@ -205,8 +206,8 @@ of a hole as a step of its own after the hole, and then `faces` has the wall of 
 | `hand` | `right` or `left`. |
 | `modeled` | `true` when the body has the real grooves, and `false` when the thread is only a note on a smooth face. |
 | `internal` | `true` in a hole, `false` on a shaft. For a `thread` step we read it from the stored face. |
-| `length` | `full` (the whole face, or the whole depth of the hole), a `distance`, `to_faces` with an `offset`, or `standard_rule` (the source takes the length from the standard and doesn't state the number). |
-| `starts_at` | Where a `distance` counts from: `hole_start` is where the depth of the hole counts from too, and `picks` are the edges or faces the source names. |
+| `length` | `full` (the whole face, or the whole depth of the hole), a `distance`, `to_faces` with an `offset` (which side of the faces a positive offset lies on isn't stated), or `standard_rule` (the source takes the length from the standard and doesn't state the number). |
+| `starts_at` | Where a `distance` counts from: `hole_start` is where the depth of the hole counts from too, and `picks` are the edges or faces the source names. A hole says `not_stated` when the file doesn't state everything about it, because an offset start can be what's missing. |
 
 `null` and `not_stated` mean that the source states nothing. We don't look sizes up in a table of the standard, so an
 M10 thread can have a `designation` and no `pitch`. When the source states something that we can't read, the
@@ -348,8 +349,9 @@ the stored shape is `unread`, and so is one that has sheet-metal options we don'
 - **`sheet_contour_flange`** is a sheet from an open `profile` of `curves`, with a bend of `bend_radius` at
   each corner of the chain. It is extruded along `direction` with `first`, `second`, and `symmetric` as in an
   [extrude](#extrude-and-revolve), and thickened by `thickness` to one `side` of the profile. `left` and `right`
-  are seen with the sketch's `normal` pointing at you, while you walk the curves from the first toward the next
-  (`"walk": "as_listed"`). With only one curve the file doesn't say which way to walk it: `not_stated`. Whether the
+  are seen with the sketch's `normal` pointing at you, while you walk the chain: along the first curve from its
+  start to its end (an arc from `from` to `to`), and on through the others as listed (`"walk": "as_listed"`). When
+  the first curve doesn't end where the second one is, we don't know which way the walk goes: `not_stated`. Whether the
   result joins a sheet that is already there isn't stated either.
 - **`sheet_corner`** is a corner that the source keeps as a step after the step `bend`. `changes_shape` is always
   `false`: the shape after it is the same as before, so you can skip it.
@@ -376,13 +378,13 @@ the file doesn't say.
 none. `sheet_base`, `sheet_edge_flange`, `sheet_contour_flange`, and `sheet_hem` have the id of their rule in `rule`
 when the design names one.
 
-**The step's own values win.** A flange can have a bend radius of its own, so its `bend_radius` can differ from
-its rule's. Build with the step's value, and use the rule for what the step leaves `null`.
+**The step's own values win.** Build with the step's value, and use the rule for what the step leaves `null`. A base
+flange, edge flange, or contour flange that states another value than its rule is `unread` for now.
 
 | Field | Meaning |
 |---|---|
 | `id`, `name` | The rule's id, and its name when it has one. |
-| `thickness` | The thickness of the sheet, or `null`. |
+| `thickness` | The thickness of the sheet, or `null`. In a rule, `null` means that the file states nothing or that we can't read it. |
 | `bend_radius`, `bend_radius_side` | The radius of a bend, or `null`, and whether it is the `inside` or the `outside` radius of the bend. With `not_stated`, the file gives a radius but not which one. |
 | `bend_allowance` | How the flat length of a bend is found: by a `k_factor`, by a table or formula we can't describe yet (`not_described`), or `not_stated`. |
 | `k_factor` | The K-factor, counted as above, or `null`. |

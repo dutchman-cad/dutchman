@@ -6,7 +6,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::super::json::{at_input, kind, literal, payload, state_input_after, text};
+use super::super::json::{at_input, kind, literal, payload, rows, state_input_after, text};
 use super::super::{extent, ops};
 use super::geometry::{self, field3};
 use super::{bodies, loft, picks, repeat, spatial, Source};
@@ -245,7 +245,13 @@ pub(super) fn split(
             let step = text(value, "plane").ok_or("its splitting plane is not resolved")?;
             json!({"kind": "plane", "step": step})
         }
-        Some("body") => json!({"kind": "bodies", "bodies": bodies::bodies(source, id, stated)}),
+        Some("body") => {
+            let named = bodies::bodies(source, id, stated);
+            if text(&named, "stated") != Some("listed") {
+                return Err("which bodies it splits with is not known".to_owned());
+            }
+            json!({"kind": "bodies", "bodies": named})
+        }
         Some("faces") => json!({"kind": "faces",
             "faces": picked(source, id, stated, "the faces it splits with")?}),
         Some("path") => {
@@ -260,6 +266,19 @@ pub(super) fn split(
                     let sketch =
                         text(of, "sketch").ok_or("its splitting sketch is not resolved")?;
                     spatial::refuse(source, Some(sketch), "a splitting tool")?;
+                    // The row names the sketch of the first curve only.
+                    let elsewhere = rows(of, "curves").filter_map(Value::as_str).any(|curve| {
+                        source
+                            .curves
+                            .get(curve)
+                            .is_some_and(|curve| text(curve, "sketch") != Some(sketch))
+                    });
+                    if elsewhere {
+                        return Err(
+                            "its splitting curves lie in more than one sketch, which is not described yet"
+                                .to_owned(),
+                        );
+                    }
                     json!({"kind": "curves", "sketch": sketch, "curves": of.get("curves")})
                 }
                 _ => return Err("the curves it splits with are not resolved".to_owned()),
@@ -693,5 +712,32 @@ mod tests {
         assert!(run(json!({"kind": "unresolved"}))
             .unwrap_err()
             .contains("tool"));
+        // Bodies the shape before the step can't name.
+        assert!(run(json!({"kind": "body", "value": {}}))
+            .unwrap_err()
+            .contains("bodies"));
+    }
+
+    #[test]
+    fn a_split_with_curves_of_two_sketches_is_refused() {
+        let raw = json!({"kind": "split", "value": {"mode": {"kind": "by_tools",
+            "targets": selection(vec![pick("f1")])}}});
+        let row = json!({"method": {"extend": false}, "tool": {"kind": "path", "value":
+            {"kind": "sketch_curves", "value": {"sketch": "s1", "curves": ["c1", "c2"]}}}});
+        let plan = plan(&raw);
+        let other = json!({"sketch": "s2"});
+        let design = json!({});
+        let values = BTreeMap::new();
+        let unmoved = |_: &str, _: &str| true;
+        let source = Source {
+            design: &design,
+            plan: &plan,
+            unmoved: &unmoved,
+            sketches: BTreeMap::new(),
+            curves: BTreeMap::from([("c2", &other)]),
+            values: &values,
+        };
+        let why = split(&source, STEP, &row, &raw).unwrap_err();
+        assert!(why.contains("more than one sketch"), "{why}");
     }
 }

@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{self as wire, kind, payload, rows, text};
 use super::super::{ops, parameters};
-use super::geometry::{field3, number, P3};
+use super::geometry::{field3, number, point2, P2, P3};
 use super::{dimension, faces, loft, picks, steps, Source, Values};
 
 /// The most rules handed over.
@@ -253,8 +253,12 @@ pub(super) fn contour_flange(
         .get("curves")
         .and_then(Value::as_array)
         .filter(|curves| !curves.is_empty())
-        .ok_or("its profile is not a chain of curves")?
-        .len();
+        .ok_or("its profile is not a chain of curves")?;
+    let walk = if walk_settled(source, curves) {
+        "as_listed"
+    } else {
+        "not_stated"
+    };
     let direction = field3(row, "direction").ok_or("the way it is extruded is not resolved")?;
     let side = match text(row, "side") {
         Some(side @ ("left" | "right")) => side,
@@ -264,8 +268,7 @@ pub(super) fn contour_flange(
         "normal": normal(source, selected)?, "direction": direction,
         "thickness": size(source, row, "thickness", "mm", given.pointer("/thickness/value/value"),
             "thickness")?,
-        // One curve has no neighbor that says which way to walk it.
-        "side": {"side": side, "walk": if curves > 1 { "as_listed" } else { "not_stated" }},
+        "side": {"side": side, "walk": walk},
         "bend_radius": size(source, row, "inside_radius", "mm", given.pointer("/bend/radius"),
             "inside bend radius")?,
         "k_factor": number(row, "neutral_factor")});
@@ -275,6 +278,34 @@ pub(super) fn contour_flange(
         .ok_or("its construction is not stated")?;
     steps::ends(source, id, extent, given.get("extent"), None, fields)?;
     Ok(with_rule(out, given))
+}
+
+/// Whether the walk along a chain is settled. It starts along the first curve's own direction, so
+/// with more curves that one has to end where the second one is.
+fn walk_settled(source: &Source<'_>, curves: &[Value]) -> bool {
+    let ends = |curve: &Value| -> Option<[P2; 2]> {
+        let shape = source.curves.get(curve.as_str()?)?.get("geometry")?;
+        match kind(shape)? {
+            "line" => Some([point2(shape.get("start")?)?, point2(shape.get("end")?)?]),
+            "arc" => {
+                let [u, v] = point2(shape.get("center")?)?;
+                let radius = number(shape, "radius")?;
+                let at = |angle: f64| [u + radius * angle.cos(), v + radius * angle.sin()];
+                Some([
+                    at(number(shape, "start_angle")?),
+                    at(number(shape, "end_angle")?),
+                ])
+            }
+            _ => None,
+        }
+    };
+    let [first, second, ..] = curves else {
+        return true;
+    };
+    let Some(([_, [u, v]], next)) = ends(first).zip(ends(second)) else {
+        return false;
+    };
+    next.iter().any(|[x, y]| (x - u).hypot(y - v) <= 1e-6)
 }
 
 /// A corner that the source keeps as a step although it leaves the shape as it is.
@@ -490,12 +521,20 @@ mod tests {
         let sketch = json!({"id":"s1","placement":{"frame":{
             "origin":{"x":0.0,"y":0.0,"z":0.0},"normal":{"x":0.0,"y":0.0,"z":1.0},
             "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}});
+        // `a` runs into `b`, and `c` starts where `a` does.
+        let line = |from: [f64; 2], to: [f64; 2]| {
+            json!({"geometry":{"kind":"line","start":{"u":from[0],"v":from[1]},
+                "end":{"u":to[0],"v":to[1]}}})
+        };
+        let a = line([0.0, 0.0], [20.0, 0.0]);
+        let b = line([20.0, 0.0], [20.0, 15.0]);
+        let c = line([0.0, 0.0], [0.0, 15.0]);
         let source = Source {
             design: &design,
             plan,
             unmoved: &unmoved,
             sketches: BTreeMap::from([("s1", &sketch)]),
-            curves: BTreeMap::new(),
+            curves: BTreeMap::from([("a", &a), ("b", &b), ("c", &c)]),
             values: &values,
         };
         run(&source)
@@ -697,7 +736,11 @@ mod tests {
         assert_eq!(out["bend_radius"]["value"], 3.0);
         assert_eq!(out["k_factor"], 0.4);
         assert_eq!(out["rule"], "r1");
+        // One curve is walked along its own direction.
         row["construction"]["profile"]["value"]["entities"] = json!(["a"]);
+        assert_eq!(run(&row).unwrap()["side"]["walk"], "as_listed");
+        // The first curve runs away from the second.
+        row["construction"]["profile"]["value"]["entities"] = json!(["a", "c"]);
         assert_eq!(run(&row).unwrap()["side"]["walk"], "not_stated");
         for (key, reason) in [
             ("profile", "profile"),
