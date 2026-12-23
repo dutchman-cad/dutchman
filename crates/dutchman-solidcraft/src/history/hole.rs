@@ -4332,8 +4332,9 @@ mod stored_first_tests {
         });
         let mut model = slanted();
         let mut ctx = Context::testing(&model);
+        // Its place in the history is known, and nothing comes after it.
         let out = map(
-            &json!({"name":"Bore"}),
+            &json!({"name":"Bore","ordinal":1}),
             &definition,
             &mut ctx,
             &mut Report::default(),
