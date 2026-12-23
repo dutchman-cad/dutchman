@@ -3879,7 +3879,9 @@ mod open_cut_tests {
     fn mapped_open_cut(ctx: &mut Context, model: &Value, extent: Value) -> Result<Value, String> {
         let entities = model["sketch_entities"].as_array().unwrap();
         let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        let (_, mapped) = super::super::sketch::synthesized(1, "Profile", frame, entities).unwrap();
+        let id = ctx.id();
+        let (_, mapped) =
+            super::super::sketch::synthesized(id, "Profile", frame, entities).unwrap();
         ctx.sketches.insert("profile".into(), mapped);
         let definition = json!({"profile":{"kind":"sketch","value":"profile"},"op":"cut","open_side":"left","solid":true,
             "start":{"kind":"profile_plane"},"direction":{"kind":"profile_normal"},"extent":extent});
@@ -3900,7 +3902,11 @@ mod open_cut_tests {
             json!({"kind":"one_sided","side":{"termination":{"kind":"blind","length":4.0}}});
         let cut = mapped_open_cut(&mut ctx, &model, extent).unwrap();
         // The cut uses its own region sketch, so the sketch stays free for a hole.
-        assert_ne!(cut["sketch"], 1);
+        assert_ne!(json!(ctx.sketches["profile"].feature), cut["sketch"]);
+        assert!(ctx
+            .extra
+            .iter()
+            .any(|row| row["type"] == "sketch" && row["id"] == cut["sketch"]));
         assert_eq!(cut[OUTSIDE_BOUNDS]["open_side"], "left");
     }
 
