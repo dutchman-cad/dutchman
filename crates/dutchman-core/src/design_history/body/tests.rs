@@ -1162,7 +1162,7 @@ fn a_combine_says_what_is_wrong_with_the_feature_that_names_its_body() {
     plan.target_producers.insert("p0".into(), Vec::new());
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
         {"target":{"kind":"feature_result","value":"p0"}}]}});
-    let error = combine_selection(Some(&selection), "consumer", &plan).unwrap_err();
+    let error = combine_selection(Some(&selection), "consumer", &plan, input_bodies).unwrap_err();
     assert_eq!(
         error,
         "its target body is named by a feature that made no new body"

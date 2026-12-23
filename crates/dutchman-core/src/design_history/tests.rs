@@ -3739,11 +3739,7 @@ fn row_with_options(span: Value, options: Value) -> Value {
 fn a_draft_kept_in_the_source_terms_is_carried_for_the_writer_to_prove() {
     let angle = |value: f64| json!({"kind":"angle","value":lit(json!(value))});
     for value in [-0.1, 0.1] {
-        let row = row_with_options(
-            blind(3.0),
-            new_body(),
-            json!({"f3d:TaperAngle":angle(value)}),
-        );
+        let row = row_with_options(blind(3.0), json!({"f3d:TaperAngle":angle(value)}));
         assert_eq!(row["kind"], "extrude", "{row}");
         // The writer's positive draft grows, as the source's does.
         assert_eq!(row["value"]["extent"]["side"]["draft"], value);

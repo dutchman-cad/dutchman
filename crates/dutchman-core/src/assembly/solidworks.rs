@@ -633,8 +633,7 @@ mod tests {
         part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
         part.preview = Some(preview);
         for (requested, expected) in [("Short", Some(preview)), ("Tall", None)] {
-            let mut selected = part.clone();
-            select_configuration(&mut selected, requested, &mut Report::default());
+            let selected = select_configuration(&part, requested, &mut Report::default()).unwrap();
             assert!(selected.name.ends_with(&format!("[{requested}]")));
             assert_eq!(selected.display_preview(), expected, "{requested}");
         }

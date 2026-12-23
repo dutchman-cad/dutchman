@@ -1002,6 +1002,41 @@ fn the_last_of_several_cuts_without_a_region_must_leave_a_body() {
     assert!(check(false, 1).unwrap_err().contains("no recorded result"));
 }
 
+/// A volume or face count missing on either side leaves the shape unconfirmed.
+#[test]
+fn a_whole_shape_needs_every_measure_on_both_sides() {
+    let stored = verify::StoredBody {
+        lengths: Some([10.0; 3]),
+        center: [5.0; 3],
+        exact: true,
+        volume: Some(1000.0),
+        faces: Some(6),
+    };
+    let replayed = verify::Placed {
+        lengths: Some([10.0; 3]),
+        center: Some([5.0; 3]),
+        size: Some(300.0_f64.sqrt()),
+        volume: Some(1000.0),
+        faces: Some(6),
+    };
+    let whole = |stored, replayed| verify::whole_shape_matches(Some(&[stored]), Some(&[replayed]));
+    assert!(whole(stored, replayed));
+    for (volume, faces) in [(None, Some(6)), (Some(1000.0), None)] {
+        let short = verify::Placed {
+            volume,
+            faces,
+            ..replayed
+        };
+        assert!(!whole(stored, short), "replayed {volume:?} {faces:?}");
+        let short = verify::StoredBody {
+            volume,
+            faces,
+            ..stored
+        };
+        assert!(!whole(short, replayed), "stored {volume:?} {faces:?}");
+    }
+}
+
 /// Answers every design with this one body.
 #[derive(Debug)]
 struct OneBody(Value);
@@ -1028,7 +1063,7 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
         PlaceAtTheSteps,
         PlaceAtTheEnd,
     }
-    let said = |revolve: bool, holes: u32, filled: bool, known: Known| {
+    let said = |revolve: bool, holes: u32, filled: bool, known: Known, unmeasured: &str| {
         let (model, step, mut history) = stated_fixture();
         // The volume one square millimeter of the face makes, and the faces of a full body.
         let (kind, high, sweep, sides, area) = if revolve {
@@ -1044,8 +1079,9 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
         let center = [0, 1, 2].map(|k: usize| f64::midpoint(low[k], high[k]));
         let volume = |holes: u32| (100.0 - PI * f64::from(holes)) * sweep;
         let made = if filled { 0 } else { holes };
-        let body = json!({"volume_mm3": volume(made), "center_of_mass": center,
+        let mut body = json!({"volume_mm3": volume(made), "center_of_mass": center,
             "faces": sides + made, "area_mm2": area, "bbox": {"min": low, "max": high}});
+        body.as_object_mut().unwrap().remove(unmeasured);
         for feature in &mut history.features {
             feature["type"] = json!(kind);
         }
@@ -1101,18 +1137,29 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
                 Known::PlaceAtTheSteps,
                 Known::PlaceAtTheEnd,
             ] {
-                let filled = said(revolve, holes, true, known);
+                let filled = said(revolve, holes, true, known, "");
                 assert!(
                     !says_match(&filled),
                     "revolve {revolve}, {holes} holes, {known:?}: {filled}"
                 );
                 // The right body is said to match where its shape is known, and only there.
-                let right = said(revolve, holes, false, known);
+                let right = said(revolve, holes, false, known, "");
                 assert_eq!(
                     says_match(&right),
                     !matches!(known, Known::PlaceAtTheSteps | Known::PlaceAtTheEnd),
                     "revolve {revolve}, {holes} holes, {known:?}: {right}"
                 );
+            }
+            // A measure SolidCraft does not give of the rebuilt body was not compared.
+            for unmeasured in ["volume_mm3", "faces"] {
+                for filled in [true, false] {
+                    let known = Known::VolumeAtTheEnd;
+                    let said = said(revolve, holes, filled, known, unmeasured);
+                    assert!(
+                        !says_match(&said),
+                        "revolve {revolve}, {holes} holes, no {unmeasured}: {said}"
+                    );
+                }
             }
         }
     }

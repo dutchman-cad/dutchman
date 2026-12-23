@@ -410,7 +410,16 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
-    project_planned(ir, design, report).map(|(rows, projected, _)| (rows, projected))
+    let rewritten = Rewritten::default();
+    let planned = project_planned(ir, design, &rewritten, report);
+    planned.map(|(rows, projected, _)| (rows, projected))
+}
+
+/// Feature records the projection rewrites. The plan borrows them, so its caller keeps them.
+#[derive(Default)]
+struct Rewritten {
+    flat_ends: OnceCell<BTreeMap<String, Value>>,
+    every_body: OnceCell<BTreeMap<String, Value>>,
 }
 
 /// [`project_design`], with the plan the rows were built from. A design saved without history
@@ -418,6 +427,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
 fn project_planned<'a>(
     ir: &CadIr,
     design: &'a Value,
+    rewritten: &'a Rewritten,
     report: &mut Report,
 ) -> Option<(Value, Projected, Option<Plan<'a>>)> {
     if states_no_history(design) {
@@ -427,9 +437,6 @@ fn project_planned<'a>(
     if ir.design.features.is_empty() {
         return None;
     }
-    // Feature records that are rewritten below. The plan borrows them, so they outlive it.
-    let flat_ends = OnceCell::new();
-    let every_body = OnceCell::new();
     let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -551,7 +558,7 @@ fn project_planned<'a>(
         })
         .cloned()
         .collect();
-    for name in end_body::resolve(ir, &mut plan, &flat_ends) {
+    for name in end_body::resolve(ir, &mut plan, &rewritten.flat_ends) {
         report.push_coded(
             Severity::Info,
             &name,
@@ -573,7 +580,7 @@ fn project_planned<'a>(
     for (id, reason) in refusals {
         plan.order.refusals.entry(id).or_insert(reason);
     }
-    let body_targets = body_targets::settle(&mut plan, &every_body);
+    let body_targets = body_targets::settle(&mut plan, &rewritten.every_body);
     let mut out = Rows::default();
     plan.result_topologies = result_topologies;
     let named = body_targets.results(&plan.result_topologies);

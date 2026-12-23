@@ -105,7 +105,8 @@ fn every_entry_must_lead_to_an_input_body() {
         (json!([]), "resolves to no body"),
     ] {
         for read in [input_bodies, input_body_list] {
-            let refused = read(&picks(&[entries.clone()]), "consumer", &plan).unwrap_err();
+            let refused =
+                read(&picks(std::slice::from_ref(&entries)), "consumer", &plan).unwrap_err();
             assert!(refused.contains(reason), "{refused}");
         }
     }
