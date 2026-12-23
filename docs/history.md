@@ -977,3 +977,8 @@ profile plane to the stored point, and the report says so. It is not rebuilt
 when the point lies on the profile plane or on the other side of it, when the
 limit names more than one point, or when the limit has an offset or a taper. An
 extrusion can run to the next face on one side or on both.
+
+An extrusion that runs to both sides of its sketch and names one vertex reaches
+that vertex on one side and goes equally far on the other. It becomes a fixed
+length of twice the distance from the profile plane to the point, whichever side
+the point is on, and the report says so.

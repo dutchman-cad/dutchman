@@ -25,9 +25,26 @@ fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
     }
 }
 
+/// Why a symmetric span without an amount stays unsupported, in the user's words.
+fn no_symmetric_amount(limit: Option<&Value>) -> String {
+    let ends = match limit.and_then(kind) {
+        Some("to_point") => "and ends at a point",
+        Some("to_plane") => "and ends at a plane",
+        Some("to_geometry") => "and ends at a face",
+        Some("next") => "and ends at the next face",
+        Some("last") => "and ends at the last face",
+        Some("through_all") => "through the whole part",
+        _ => return "it runs to both sides, but the source does not state how far".to_owned(),
+    };
+    format!("it runs to both sides {ends}, which is not supported yet")
+}
+
 /// How much a symmetric amount spans in all, from what the source says it measures.
 fn total(span: &Value, binder: &Binder<'_>) -> Result<f64, String> {
-    let amount = binder.number(span.get("amount").ok_or("the span has no amount")?)?;
+    let amount = span
+        .get("amount")
+        .ok_or_else(|| no_symmetric_amount(span.get("limit")))?;
+    let amount = binder.number(amount)?;
     if amount <= 0.0 {
         return Err("a symmetric amount is not positive".to_owned());
     }
@@ -113,15 +130,44 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
 const NO_VERTEX_POSITION: &str =
     "a to-vertex extrude needs a resolved input vertex position; the source states none";
 
+/// A point closer to the profile plane than this, in millimeters, lies on it.
+const ON_PLANE: f64 = 1e-6;
+
 /// Replace a stored vertex endpoint with its distance from the profile plane.
 /// This uses the witness only as a point, never as a topology resolution.
+///
+/// A symmetric span names one point for both sides: one side reaches it and the other
+/// runs equally far, so the distance is the length of each side and not the total.
 pub(super) fn vertex_span(
     span: &Value,
     origin: [f64; 3],
     normal: [f64; 3],
     reversed: bool,
 ) -> Result<(Value, bool), String> {
-    let refused = "its limit construction is not supported yet";
+    if ends_at_a_symmetric_vertex(span) {
+        if !matches!(
+            span.get("measure").map(Value::as_str),
+            None | Some(Some("per_side"))
+        ) {
+            return Err(
+                "it runs to both sides of its sketch, but its limiting vertex is not stated as the end of one side"
+                    .into(),
+            );
+        }
+        let limit = span.get("limit").unwrap_or(&Value::Null);
+        // The two sides are equal, so it does not matter which one reaches the point.
+        let distance = vertex_distance(limit, origin, normal)?.abs();
+        if distance <= ON_PLANE {
+            return Err(
+                "its limiting vertex lies on the sketch plane, so it does not give a length".into(),
+            );
+        }
+        return Ok((
+            json!({"kind":"symmetric","measure":"per_side",
+                "amount":{"kind":"literal","value":distance}}),
+            true,
+        ));
+    }
     let mut span = span.clone();
     let mut changed = false;
     for (key, sign) in [("start", -1.0), ("end", 1.0)] {
@@ -129,79 +175,104 @@ pub(super) fn vertex_span(
         if kind(limit) != Some("to_point") {
             continue;
         }
-        let construction = payload(limit);
-        super::ops::refuse_stated(
-            construction,
-            &["inputs", "after", "resolved", "resolved_in"],
-            &[],
-        )?;
-        let inputs = construction
-            .get("inputs")
-            .and_then(Value::as_array)
-            .ok_or(refused)?;
-        let states_a_point = inputs
-            .iter()
-            .filter_map(|input| input.pointer("/reference/value/picks/value"))
-            .filter_map(Value::as_array)
-            .flatten()
-            .any(|pick| pick.pointer("/witness/point").is_some_and(|v| !v.is_null()));
-        if !states_a_point {
-            return Err(NO_VERTEX_POSITION.into());
-        }
-        let [input] = inputs.as_slice() else {
-            return Err(refused.into());
-        };
-        super::ops::refuse_stated(input, &["role", "reference"], &[])?;
-        if input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
-            || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
-            || construction.get("after") != Some(&json!([]))
-            || construction.get("resolved_in") != Some(&json!({}))
-        {
-            return Err(refused.into());
-        }
-        let selection = input.pointer("/reference/value").ok_or(refused)?;
-        super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
-        if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
-            return Err(refused.into());
-        }
-        let picks = selection
-            .pointer("/picks/value")
-            .and_then(Value::as_array)
-            .ok_or(refused)?;
-        let [pick] = picks.as_slice() else {
-            return Err(refused.into());
-        };
-        super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
-        let witness = pick.get("witness").ok_or(refused)?;
-        super::ops::refuse_stated(witness, &["point", "curves"], &[])?;
-        if witness.get("curves") != Some(&json!([]))
-            || pick
-                .get("resolved")
-                .is_some_and(|v| !v.is_null() && v != &json!([]))
-        {
-            return Err(refused.into());
-        }
-        let point = witness
-            .get("point")
-            .and_then(super::json::vector)
-            .ok_or(refused)?;
-        let norm = normal.into_iter().map(|x| x * x).sum::<f64>().sqrt();
-        let distance = point
-            .into_iter()
-            .zip(origin)
-            .zip(normal)
-            .map(|((p, o), n)| (p - o) * (n / norm))
-            .sum::<f64>()
-            * sign
-            * if reversed { -1.0 } else { 1.0 };
-        if !distance.is_finite() || distance <= 0.0 {
+        let distance =
+            vertex_distance(limit, origin, normal)? * sign * if reversed { -1.0 } else { 1.0 };
+        if distance <= ON_PLANE {
             return Err("its limiting vertex is not along the selected extrude side".into());
         }
-        let slot = span.get_mut(key).ok_or(refused)?;
-        *slot = json!({"kind":"amount","value":{"kind":"literal","value":distance}});
-        changed = true;
+        if let Some(slot) = span.get_mut(key) {
+            *slot = json!({"kind":"amount","value":{"kind":"literal","value":distance}});
+            changed = true;
+        }
     }
     Ok((span, changed))
+}
+
+/// Whether one stored vertex limits both sides of a symmetric span.
+fn ends_at_a_symmetric_vertex(span: &Value) -> bool {
+    kind(span) == Some("symmetric")
+        && span.get("amount").is_none()
+        && span.get("limit").and_then(kind) == Some("to_point")
+}
+
+/// Whether [`vertex_span`] has a stored vertex to replace in this span.
+pub(super) fn has_vertex(span: &Value) -> bool {
+    ends_at_a_symmetric_vertex(span)
+        || ["start", "end"]
+            .iter()
+            .any(|key| span.get(key).and_then(kind) == Some("to_point"))
+}
+
+/// The signed distance of a limit's one stored vertex from the profile plane, along its normal.
+fn vertex_distance(limit: &Value, origin: [f64; 3], normal: [f64; 3]) -> Result<f64, String> {
+    let refused = "its limit construction is not supported yet";
+    let construction = payload(limit);
+    super::ops::refuse_stated(
+        construction,
+        &["inputs", "after", "resolved", "resolved_in"],
+        &[],
+    )?;
+    let inputs = construction
+        .get("inputs")
+        .and_then(Value::as_array)
+        .ok_or(refused)?;
+    let states_a_point = inputs
+        .iter()
+        .filter_map(|input| input.pointer("/reference/value/picks/value"))
+        .filter_map(Value::as_array)
+        .flatten()
+        .any(|pick| pick.pointer("/witness/point").is_some_and(|v| !v.is_null()));
+    if !states_a_point {
+        return Err(NO_VERTEX_POSITION.into());
+    }
+    let [input] = inputs.as_slice() else {
+        return Err(refused.into());
+    };
+    super::ops::refuse_stated(input, &["role", "reference"], &[])?;
+    if input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
+        || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
+        || construction.get("after") != Some(&json!([]))
+        || construction.get("resolved_in") != Some(&json!({}))
+    {
+        return Err(refused.into());
+    }
+    let selection = input.pointer("/reference/value").ok_or(refused)?;
+    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+        return Err(refused.into());
+    }
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or(refused)?;
+    let [pick] = picks.as_slice() else {
+        return Err(refused.into());
+    };
+    super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
+    let witness = pick.get("witness").ok_or(refused)?;
+    super::ops::refuse_stated(witness, &["point", "curves"], &[])?;
+    if witness.get("curves") != Some(&json!([]))
+        || pick
+            .get("resolved")
+            .is_some_and(|v| !v.is_null() && v != &json!([]))
+    {
+        return Err(refused.into());
+    }
+    let point = witness
+        .get("point")
+        .and_then(super::json::vector)
+        .ok_or(refused)?;
+    let norm = normal.into_iter().map(|x| x * x).sum::<f64>().sqrt();
+    let distance = point
+        .into_iter()
+        .zip(origin)
+        .zip(normal)
+        .map(|((p, o), n)| (p - o) * (n / norm))
+        .sum::<f64>();
+    if !distance.is_finite() {
+        return Err("the position of its limiting vertex is not usable".into());
+    }
+    Ok(distance)
 }
 
 /// A resolved constructed plane, with axes expressed in the mapper's frame names.
@@ -665,6 +736,45 @@ mod tests {
     }
 
     #[test]
+    fn symmetric_amount_keeps_its_parameter_binding() {
+        let design = json!({"parameters":[{"id":"width-id","name":"width",
+            "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+            "value":{"kind":"number","value":6.0}}]});
+        let binder = Binder::new(&design);
+        let span = json!({"kind":"symmetric","measure":"total",
+            "amount":{"kind":"parameter","value":"width-id"}});
+        assert_eq!(total(&span, &binder).unwrap(), 6.0);
+        assert_eq!(binder.take(), vec!["width"]);
+    }
+
+    #[test]
+    fn symmetric_limits_never_invent_an_amount() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for (limit, words) in [
+            ("to_point", "ends at a point"),
+            ("to_plane", "ends at a plane"),
+            ("to_geometry", "ends at a face"),
+            ("next", "ends at the next face"),
+            ("last", "ends at the last face"),
+            ("through_all", "through the whole part"),
+            ("unread", "does not state how far"),
+        ] {
+            let span = json!({"kind":"symmetric","limit":{"kind":limit,"value":{}}});
+            for reason in [
+                extrude(&span, &binder).unwrap_err(),
+                revolve(&span, &binder).unwrap_err(),
+            ] {
+                assert!(reason.contains(words), "{reason}");
+                assert!(!reason.contains('_'), "{reason}");
+            }
+        }
+        assert!(extrude(&json!({"kind":"symmetric"}), &binder)
+            .unwrap_err()
+            .contains("does not state how far"));
+    }
+
+    #[test]
     fn symmetric_totals_must_remain_finite() {
         let span = json!({"kind": "symmetric", "measure": "per_side",
             "amount": {"kind": "literal", "value": f64::MAX}});
@@ -1038,6 +1148,55 @@ mod vertex_tests {
                 assert_eq!(mapped[key]["value"]["value"], 6.0);
             }
         }
+    }
+
+    #[test]
+    fn a_symmetric_vertex_limit_is_the_length_of_each_side() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        // The distance does not depend on the side the vertex is on, or on the direction.
+        for (z, reversed) in [(8.0, false), (8.0, true), (-4.0, false), (-4.0, true)] {
+            let span = json!({"kind":"symmetric","limit":point(z)});
+            assert!(has_vertex(&span));
+            let (mapped, changed) =
+                vertex_span(&span, [0.0, 0.0, 2.0], [0.0, 0.0, 2.0], reversed).unwrap();
+            assert!(changed);
+            let (extent, against) = extrude(&mapped, &binder).unwrap();
+            assert!(!against);
+            // 6 mm to each side: 12 mm in all, not 6 mm in all.
+            assert_eq!(extent, json!({"kind":"symmetric","side":blind(12.0)}));
+        }
+    }
+
+    #[test]
+    fn a_symmetric_vertex_limit_stated_as_the_total_is_refused() {
+        let map = |measure: Value| {
+            let span = json!({"kind":"symmetric","measure":measure,"limit":point(6.0)});
+            vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false)
+        };
+        assert!(map(json!("per_side")).is_ok());
+        for measure in [json!("total"), json!("unknown"), Value::Null] {
+            let why = map(measure).unwrap_err();
+            assert!(why.contains("not stated as the end of one side"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_symmetric_vertex_limit_on_the_sketch_plane_is_refused() {
+        for z in [0.0, 1e-9, -1e-9] {
+            let span = json!({"kind":"symmetric","limit":point(z)});
+            let why = vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false).unwrap_err();
+            assert!(why.contains("lies on the sketch plane"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_symmetric_vertex_limit_needs_one_stored_point() {
+        let mut limit = point(6.0);
+        limit["value"]["inputs"] = json!([]);
+        let span = json!({"kind":"symmetric","limit":limit});
+        let why = vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false).unwrap_err();
+        assert_eq!(why, NO_VERTEX_POSITION);
     }
 
     #[test]

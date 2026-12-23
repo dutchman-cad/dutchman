@@ -367,6 +367,41 @@ fn the_extents_the_design_states_become_the_extents_the_mapper_reads() {
 }
 
 #[test]
+fn a_symmetric_extrusion_to_a_vertex_becomes_a_fixed_length_and_says_so() {
+    let to_vertex = |z: f64| {
+        json!({"kind":"symmetric","limit":{"kind":"to_point","value":{"inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{"kind":"native"},
+                    "witness":{"point":{"x":2.0,"y":3.0,"z":z},"curves":[]}}]}}}
+        }],"after":[],"resolved_in":{}}}})
+    };
+    for z in [6.0, -6.0] {
+        let mut ir = block(Some(to_vertex(z)));
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let value = &operation(&rows(&ir)[1])["value"];
+        assert_eq!(
+            value["extent"],
+            json!({"kind":"symmetric","side":{"termination":{"kind":"blind","length":12.0}}})
+        );
+        assert!(value.get("source_vertex_limit").is_none());
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("ended at a vertex")));
+    }
+    let mut ir = block(Some(to_vertex(0.0)));
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert_eq!(operation(&rows(&ir)[1])["kind"], "native");
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("lies on the sketch plane")));
+}
+
+#[test]
 fn a_symmetric_amount_without_a_measure_is_refused_not_guessed() {
     let span = json!({"kind": "symmetric", "amount": lit(json!(4.0))});
     let mut ir = block(Some(span));
