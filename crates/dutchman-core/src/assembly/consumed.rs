@@ -340,12 +340,15 @@ pub(super) fn find(
         let removal = history.members.iter().enumerate().find_map(|(at, step)| {
             let (_, row, _) = rows.get(step.as_str())?;
             let at = at.saturating_add(1);
-            let changed_later = history
-                .members
-                .iter()
-                .skip(at)
-                .any(|step| touching.contains(step.as_str()));
-            (at > start && !changed_later && removes(row).contains(&body.as_str())).then_some(at)
+            // The scan of the later steps is the costly part.
+            (at > start
+                && removes(row).contains(&body.as_str())
+                && !history
+                    .members
+                    .iter()
+                    .skip(at)
+                    .any(|step| touching.contains(step.as_str())))
+            .then_some(at)
         });
         let Some(until) = removal.or_else(|| gone_after(ir, history, life, states, body, omits))
         else {
