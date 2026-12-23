@@ -156,10 +156,11 @@ impl Tree {
         Self::arrange(design, &bodies, || {
             let native = serde_json::to_value(&ir.native).unwrap_or_default();
             let document = json!({ "native": native });
-            crate::hidden::hidden_objects(&document)
+            let hidden: BTreeSet<String> = crate::hidden::hidden_objects(&document)
                 .into_iter()
                 .map(str::to_owned)
-                .collect()
+                .collect();
+            hidden
         })
     }
 

@@ -152,7 +152,7 @@ pub(super) fn solid(feature: &Value, binder: &Binder<'_>) -> Option<Bounds> {
 
 /// The box of what a Boolean or a compound of `shapes` makes, before its own placement.
 pub(super) fn combined(op: &str, shapes: &[&str], held: &BTreeMap<&str, Bounds>) -> Option<Bounds> {
-    let of = |shape: &&str| held.get(shape).copied();
+    let of = |shape: &&str| held.get(*shape).copied();
     match op {
         // A cut stays inside its base, and an intersection inside each of its objects.
         "cut" => shapes.first().and_then(of),
@@ -179,7 +179,7 @@ pub(super) fn all_apart(shapes: &[&str], held: &BTreeMap<&str, Bounds>) -> bool 
     if shapes.len() > MAX_COMPARED {
         return false;
     }
-    let boxes: Option<Vec<&Bounds>> = shapes.iter().map(|shape| held.get(shape)).collect();
+    let boxes: Option<Vec<&Bounds>> = shapes.iter().map(|shape| held.get(*shape)).collect();
     boxes.is_some_and(|boxes| {
         boxes.iter().enumerate().all(|(place, one)| {
             boxes
