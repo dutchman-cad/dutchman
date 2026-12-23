@@ -808,6 +808,10 @@ pub enum VersionGate {
     /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
     /// 0.51.0; the gate starts at the default target, which is inside the support window.
     CornerJoin,
+    /// Edge flanges that stop short of their edge's ends (`start_setback`, `end_setback`). The
+    /// gate starts at the default target, which is inside the support window; older targets
+    /// retain the original geometry.
+    FlangeSetBack,
     /// Body splits with unread options, kept when one replayed reading matches the recorded
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
@@ -885,6 +889,7 @@ impl VersionGate {
             | Self::StoredBodyTargets
             | Self::MeasuredSplit
             | Self::PartSplit
+            | Self::FlangeSetBack
             | Self::SheetFold
             | Self::HoleBothSides
             | Self::MirroredPartCopy

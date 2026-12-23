@@ -1180,6 +1180,46 @@ fn sheet_edges(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, S
     historical_edges(picks, feature, plan)
 }
 
+/// Where a Creo flange states the direction from the end `first` is measured at to the other.
+const SET_BACK_DIRECTION: &str = "creo:setback_direction";
+
+/// The unit direction of a Creo flange's set-backs. Its reader measures the two on the finished
+/// body, so `first` is told from `second` by a direction, not by an edge.
+fn set_back_direction(sheet: &Value) -> Result<Value, String> {
+    sheet
+        .get("native_options")
+        .and_then(|options| options.get(SET_BACK_DIRECTION))
+        .filter(|option| kind(option) == Some("vector"))
+        .and_then(|option| super::json::vector(payload(option)))
+        .and_then(|[x, y, z]| {
+            let length = (x * x + y * y + z * z).sqrt();
+            (length.is_finite() && length > 1e-9).then(|| [x / length, y / length, z / length])
+        })
+        .map(super::json::xyz)
+        .ok_or_else(|| {
+            "its flange stops short of the ends of its edge, but which distance belongs to \
+             which end was not read"
+                .into()
+        })
+}
+
+/// Whether a Creo flange has a corner of its own: a gap or a relief between its walls on two
+/// neighboring edges.
+fn has_corner(sheet: &Value) -> bool {
+    [
+        "creo:corner_gap",
+        "creo:corner_relief_diameter",
+        "creo:corner_relief_width",
+    ]
+    .iter()
+    .any(|key| {
+        sheet
+            .get("native_options")
+            .and_then(|options| options.get(key))
+            .is_some_and(|option| !option.is_null())
+    })
+}
+
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
@@ -1232,6 +1272,17 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         ],
         &[],
     )?;
+    // SolidCraft's guides give its corner gap as half of it cut from each flange, square from the
+    // corner's diagonal, and its corner relief as a size across. They don't say between which
+    // points of the walls the gap is measured, nor where the relief is centered.
+    if has_corner(sheet) {
+        return Err(
+            "its flange runs along two edges with a gap or a relief at the corner between them; \
+             this is not supported yet, because SolidCraft may measure that gap and place that \
+             relief differently"
+                .into(),
+        );
+    }
     let selection = data.get("edges").ok_or("its flange edges are missing")?;
     // An edge pick not read at all is left to the mapper, which keeps an edge only when
     // the rebuilt body matches the original. A partial or native selection is refused.
@@ -1254,15 +1305,34 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     if let Some(angle) = data.get("angle") {
         row.insert("angle".into(), json!(binder.angle(angle)?));
     }
+    // A direction without its distances: the flange is known not to span its edge.
+    let creo = feature.starts_with("creo:");
+    let directed = creo
+        && sheet
+            .get("native_options")
+            .is_some_and(|options| options.get(SET_BACK_DIRECTION).is_some());
+    const UNREAD_DISTANCES: &str =
+        "its flange stops short of the ends of its edge, but the distances were not read";
     if let Some(width) = data.get("width") {
         let width = match kind(width) {
+            Some("full") if directed => return Err(UNREAD_DISTANCES.into()),
             Some("full") => json!({"kind":"full_edge"}),
-            Some("from_ends") => json!({"kind":"from_ends",
-                "start":setback(payload(width), "first", binder)?,
-                "end":setback(payload(width), "second", binder)?}),
+            Some("from_ends") => {
+                let mut ends = json!({"kind":"from_ends",
+                    "start":setback(payload(width), "first", binder)?,
+                    "end":setback(payload(width), "second", binder)?});
+                if let (true, Some(fields)) = (creo, ends.as_object_mut()) {
+                    fields.insert("direction".into(), set_back_direction(sheet)?);
+                    // The direction was read, so it is no unread option.
+                    row.insert(READ_OPTIONS.into(), json!([SET_BACK_DIRECTION]));
+                }
+                ends
+            }
             _ => return Err("a flange spanning only part of its edge is not supported yet".into()),
         };
         row.insert("width".into(), width);
+    } else if directed {
+        return Err(UNREAD_DISTANCES.into());
     } else if feature.starts_with("onshape:") {
         // cadmpeg types only an Onshape flange its source states is not partial, and states no
         // width for it.

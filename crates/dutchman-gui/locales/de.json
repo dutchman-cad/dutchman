@@ -459,6 +459,10 @@
     "source": "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
     "text": "Die Quelldatei enthält nichts Verlässliches, mit dem sich das Volumen der konvertierten Form vergleichen lässt; deshalb wurde es nicht verglichen."
   },
+  "result.note_36": {
+    "source": "The file doesn't say how much of its edge a flange covers, so Dutchman measured it on the saved body; check it if the shape looks wrong.",
+    "text": "Die Datei gibt nicht an, welchen Teil ihrer Kante eine Lasche einnimmt, daher hat Dutchman es am gespeicherten Körper gemessen; prüfe es, falls die Form falsch aussieht."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

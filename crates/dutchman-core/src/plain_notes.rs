@@ -203,6 +203,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
         Shown::No,
     ),
+    coded(
+        "creo/feature.flange-width-inferred",
+        "The file doesn't say how much of its edge a flange covers, so Dutchman measured it on the saved body; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
     // Folders in the timeline: a way the converted design is laid out, not something lost.
     uncoded(
         "timeline folders",
