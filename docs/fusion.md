@@ -14,7 +14,9 @@ placements resolve. Mapping still depends on the resolved operands each feature 
 A loft section reported as a native profile has no resolved boundary or point for the writer
 to use. It remains a named loss, with the original shape retained. Resolved historical face
 boundaries and terminal points already have editable sketch representations; Dutchman does
-not interpret native selection identifiers.
+not interpret native selection identifiers. A profile picked inside a sketch that does not name
+its boundary curves converts only when the whole sketch proves one region; otherwise the
+report says that the curves are missing.
 A face or body pick can carry the source's own name for it beside the one face or body cadmpeg
 resolved it to. Dutchman binds it by that identity, when it is in the feature's input, for the
 faces of Delete Face, Replace Face, Move Face, Split Face, loft sections, and extrude, revolve,
