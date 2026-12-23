@@ -406,8 +406,11 @@ the most checks (body count, position, box, volume, area, then surface). This is
 diagnostic evidence, not proof that the other candidates failed the same check.
 
 Face extrusions on imported bases require a matching final source result after the
-input face is proved. An intermediate result, an unavailable check, or a measured
-mismatch keeps the final imported shape and reports
+input face is proved. A run of face extrusions on one imported base is judged by the last
+one's result, when that is the last feature that builds. Where the source records the face at
+the opposite end of an identical profile, the extrusion starts from the end that the next
+feature's face or the final shape confirms. Any other intermediate result, an unavailable
+check, or a measured mismatch keeps the final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`.
 
 History checks stay on by default and fit themselves to free memory. If a second build
