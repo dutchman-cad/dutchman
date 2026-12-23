@@ -1017,7 +1017,8 @@ and reference sketches instead of rebuilding extra regions. A later fillet may
 therefore be reported behind the earlier unresolved profile.
 
 Contour flanges map when cadmpeg supplies an open sketch chain of lines and arcs, a blind
-sweep along the sketch normal, and material on one side. Their thickness, bend radius and
+sweep along the sketch normal to one or both sides, and material on one side. One attached to edges
+of a base sheet maps to an edge flange for each bend. Their thickness, bend radius and
 supplied K-factor become a sheet rule. Unsupported contour forms keep the original geometry
 and report the reason; see [sheet-metal history](history.md#sheet-metal).
 

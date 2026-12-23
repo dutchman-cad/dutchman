@@ -11330,11 +11330,6 @@ fn contour_flanges_report_unexpressible_sections_and_keep_the_source_geometry() 
             "kept hidden beside the original, which stays the visible model",
         ),
         (
-            json!({"extent": {"kind": "symmetric", "side": {
-            "termination": {"kind": "blind", "length": 10.0}}}}),
-            "symmetric contour flange",
-        ),
-        (
             json!({"extent": {"kind": "one_sided", "side": {
             "termination": {"kind": "through_all"}}}}),
             "length ends through_all",
@@ -11609,8 +11604,8 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
         ),
         (
             "/model/features/2/definition/value/value/height_datum",
-            json!("inner_faces"),
-            "inner faces",
+            Value::Null,
+            "measured from are not given",
         ),
         (
             "/model/features/2/definition/value/value/bend_position",
@@ -11674,6 +11669,31 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
             dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]
                 ["feature_input_topologies"]
         );
+    }
+}
+
+/// The stated height runs from where the inner faces meet; the written one from where the outer
+/// faces meet, which is thickness * tan(angle / 2) further back along the flange.
+#[test]
+fn an_edge_flange_height_from_the_inner_faces_is_written_from_the_outer_faces() {
+    let _integration_test = crate::parallel_test();
+    for (degrees, height) in [(90.0_f64, 31.0), (60.0, 30.0 + 30.0_f64.to_radians().tan())] {
+        let mut model = input_edge_flange(false, "outside", degrees.to_radians(), 2.0);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][2]["definition"]["value"]["value"]["height_datum"] =
+            json!("inner_faces");
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let written = document["features"][2]["height"]
+            .as_str()
+            .and_then(|text| text.strip_suffix(" mm"))
+            .unwrap_or_else(|| panic!("{report:?}"))
+            .parse::<f64>()
+            .unwrap();
+        assert!((written - height).abs() < 1e-6, "{written} != {height}");
     }
 }
 
@@ -34381,4 +34401,614 @@ fn a_pattern_of_a_split_new_body_is_refused_by_name() {
         "{}",
         history_line(&report)
     );
+}
+
+/// A sheet-metal operation as a reader states it that has no input topology: whole sketches,
+/// edges given by their stored end points, and the rule of a document variable table.
+fn stated_sheet(kind: &str, value: Value) -> Value {
+    json!({"kind": "sheet_metal", "value": {"kind": {"kind": kind, "value": value},
+        "native_options": {}, "source_settings": {}}})
+}
+
+fn stated_length(value: f64) -> Value {
+    json!({"kind": "literal", "value": value})
+}
+
+fn stated_whole_sketch() -> Value {
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+        {"target": {"kind": "sketch", "value": "se:design:sketch#1"}}]}})
+}
+
+/// A straight contour flange of 10 mm on both sides of its sketch together, along `extent`. The
+/// sketch lies `level` mm up the example cube, so the flange is the cube. `lines` of the square
+/// are its profile.
+fn both_sided_contour(lines: usize, level: f64, extent: Value) -> Model {
+    let model = design_cube(
+        vec![design_feature(
+            1,
+            "Contour",
+            stated_sheet(
+                "contour_flange",
+                json!({"profile": stated_whole_sketch(),
+                    "extent": extent,
+                    "thickness": {"kind": "one_side", "value": {
+                        "value": stated_length(10.0), "side": {"kind": "left"}}},
+                    "bend": {"radius": stated_length(1.0), "radius_side": "inside"},
+                    "vertex_bends": []}),
+            ),
+        )],
+        &[(1, 1)],
+        None,
+    );
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(lines);
+    wire["design"]["sketches"][0]["plane"]["resolved"]["origin"]["z"] = json!(level);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+fn symmetric_width(total: f64) -> Value {
+    json!({"kind": "symmetric", "amount": stated_length(total), "measure": "total"})
+}
+
+fn unequal_width() -> Value {
+    design_span(design_amount(3.0), design_amount(7.0))
+}
+
+#[test]
+fn a_contour_flange_on_both_sides_of_a_whole_sketch_is_one_sweep() {
+    let _integration_test = crate::parallel_test();
+    let writer =
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
+    // The same width to each side keeps the profile sketch where it is.
+    let (document, report) = convert(&both_sided_contour(1, 5.0, symmetric_width(10.0)), &writer);
+    let flange = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "sheet_contour")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert_eq!(flange["symmetric"], true);
+    assert_eq!(flange["distance"], "5 mm");
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("design-history/sheet-metal-assumed")));
+
+    let (document, report) = convert(&both_sided_contour(1, 3.0, unequal_width()), &writer);
+    let features = document["features"].as_array().unwrap();
+    let flange = features
+        .iter()
+        .find(|feature| feature["type"] == "sheet_contour")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    let profile = features
+        .iter()
+        .find(|feature| feature["id"] == flange["sketch"])
+        .unwrap();
+    assert_eq!(
+        profile["plane"]["plane"]["origin"],
+        json!([0.0, 0.0, 0.0]),
+        "{profile}"
+    );
+    assert_eq!(flange["distance"], "10 mm");
+    assert_eq!(flange["flip"], true);
+    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+        == Some("design-history/sheet-metal-assumed")
+        && loss.detail.contains("both sides of the profile")));
+}
+
+#[test]
+fn a_contour_flange_of_a_closed_whole_sketch_keeps_the_original() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &both_sided_contour(4, 5.0, symmetric_width(10.0)),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("closed profile"),
+        "{report:?}"
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "import" && feature["suppressed"] == false));
+}
+
+#[test]
+fn solidcraft_builds_a_contour_flange_on_both_sides_as_the_original() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    for (level, extent) in [(5.0, symmetric_width(10.0)), (3.0, unequal_width())] {
+        let (_, report) = convert(
+            &both_sided_contour(1, level, extent),
+            &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
+        );
+        assert!(
+            history_line(&report).contains("verified against the original in SolidCraft"),
+            "{report:?}"
+        );
+    }
+}
+
+/// A 1 mm base tab under a rule with a relief and no radius side, and a flange on the edge
+/// from `start` to (10, 0) of its far face.
+fn stored_edge_flange(start: f64) -> Model {
+    let rule = "se:design:sheet-metal-rule#1";
+    let point = |x: f64| json!({"x": x, "y": 0.0, "z": 1.0});
+    let model = design_cube(
+        vec![
+            design_feature(
+                1,
+                "Tab",
+                stated_sheet(
+                    "wall",
+                    json!({"profile": stated_whole_sketch(), "thickness": stated_length(1.0),
+                        "side": "along", "rule": rule}),
+                ),
+            ),
+            design_feature(
+                2,
+                "Flange",
+                stated_sheet(
+                    "flange",
+                    json!({"edges": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                            "target": {"kind": "native", "value": {}},
+                            "witness": {"direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                                "endpoints": [point(start), point(10.0)], "curves": []}}]}},
+                        "height": {"kind": "distance", "value": stated_length(15.0)},
+                        "angle": stated_length(std::f64::consts::FRAC_PI_2),
+                        "width": {"kind": "full"}, "bend": {"radius_side": "inside"},
+                        "height_datum": "outer_sharp", "position": "material_outside",
+                        "rule": rule}),
+                ),
+            ),
+        ],
+        &[(1, 1)],
+        None,
+    );
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["sheet_metal_rules"] = json!([{"id": rule,
+        "scope": "se:design:product-definition#1", "thickness": stated_length(1.0),
+        "bend": {"radius": stated_length(2.0), "relief": {
+            "width": stated_length(1.0), "depth": stated_length(1.0)}},
+        "allowance": {"kind": "k_factor", "value": stated_length(0.33)},
+        "native_options": {}, "source_settings": {}}]);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_flange_edge_given_by_its_stored_ends_is_found_on_the_rebuilt_tab() {
+    let _integration_test = crate::parallel_test();
+    let writer =
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
+    let (document, report) = convert(&stored_edge_flange(0.0), &writer);
+    let flange = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "sheet_flange")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert_eq!(flange["edges"], json!([[5.0, 0.0, 1.0]]));
+    assert_eq!(flange["radius"], "2 mm");
+    assert_eq!(flange["height"], "15 mm");
+    assert_eq!(document["sheet"]["rules"][0]["k_factor"], "0.33");
+    for assumption in ["inside radius", "bend relief"] {
+        assert!(
+            report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some("design-history/sheet-metal-assumed")
+                && loss.detail.contains(assumption)),
+            "{report:?}"
+        );
+    }
+    // Ends that are not the ends of a rebuilt edge select nothing.
+    let (document, report) = convert(&stored_edge_flange(1.0), &writer);
+    assert!(
+        history_line(&report).contains("vertices or tangent differ"),
+        "{report:?}"
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "sheet_flange"));
+}
+
+/// A sketch of a stated sheet: its plane's origin, x axis and normal, and its open or closed
+/// curves as wire geometry.
+type StatedSketch = ([f64; 3], [f64; 3], [f64; 3], Vec<Value>);
+
+fn stated_line(a: [f64; 2], b: [f64; 2]) -> Value {
+    json!({"kind": "line", "value": {
+        "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+}
+
+fn stated_lines(corners: &[[f64; 2]]) -> Vec<Value> {
+    corners
+        .windows(2)
+        .map(|pair| stated_line(pair[0], pair[1]))
+        .collect()
+}
+
+/// A design of `features`, each on its own sketch of `sketches`, in a document with one sheet
+/// rule: 1 mm thick, a 2 mm bend radius whose side is not stated, and a relief.
+fn stated_design(features: Vec<Value>, sketches: &[StatedSketch]) -> Model {
+    let owners: Vec<(u32, u32)> = (1..).zip(1..).take(sketches.len()).collect();
+    let model = design_cube(features, &owners, None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut entities = Vec::new();
+    for (index, (origin, x, normal, curves)) in sketches.iter().enumerate() {
+        let vector = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+        let ([ax, ay, az], [nx, ny, nz]) = (*x, *normal);
+        let y = [ny * az - nz * ay, nz * ax - nx * az, nx * ay - ny * ax];
+        wire["design"]["sketches"][index]["plane"]["resolved"] = json!({
+            "origin": vector(*origin), "x_axis": vector(*x), "y_axis": vector(y),
+            "z_axis": vector(*normal)});
+        for (k, curve) in curves.iter().enumerate() {
+            entities.push(
+                json!({"id": format!("se:design:sketch-entity#{}{k}", index + 1),
+                "sketch": format!("se:design:sketch#{}", index + 1),
+                "definition": {"kind": "free", "value": curve},
+                "roles": [], "native_options": {}, "source_settings": {}}),
+            );
+        }
+    }
+    wire["design"]["sketch_entities"] = Value::Array(entities);
+    wire["design"]["sheet_metal_rules"] = json!([{"id": "se:design:sheet-metal-rule#1",
+        "scope": "se:design:product-definition#1", "thickness": stated_length(1.0),
+        "bend": {"radius": stated_length(2.0), "relief": {"width": stated_length(1.0)}},
+        "native_options": {}, "source_settings": {}}]);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+fn stated_profile(sketch: u32) -> Value {
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+        {"target": {"kind": "sketch", "value": format!("se:design:sketch#{sketch}")}}]}})
+}
+
+const XY: ([f64; 3], [f64; 3], [f64; 3]) = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+
+/// A contour flange as Solid Edge states a base one: no thickness, only a code for its side.
+fn coded_contour(side: i64, width: f64, curves: Vec<Value>) -> (Value, StatedSketch) {
+    let mut operation = stated_sheet(
+        "contour_flange",
+        json!({"profile": stated_profile(1), "extent": symmetric_width(width),
+            "bend": {"radius": stated_length(2.0), "radius_side": "inside"},
+            "vertex_bends": []}),
+    );
+    operation["value"]["native_options"] = json!({
+        "solidedge:thickness_side":
+            {"kind": "integer", "value": {"kind": "literal", "value": side}},
+        "solidedge:neutral_factor": {"kind": "real", "value": stated_length(0.33)}});
+    let (origin, x, normal) = XY;
+    (
+        design_feature(1, "Contour", operation),
+        (origin, x, normal, curves),
+    )
+}
+
+/// The written design of `model` with its rebuilt steps live, whatever they build.
+fn live_design(model: &Model) -> (Vec<u8>, Value, Report) {
+    let writer = SolidCraftWriter::new()
+        .evaluator(std::sync::Arc::new(RecordedEvaluator::default()))
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::detected(
+            &Verification::Auto,
+        )));
+    let (bytes, report) = written_with(model, &writer);
+    let document = serde_json::from_reader(
+        ZipArchive::new(Cursor::new(&bytes))
+            .unwrap()
+            .by_name("document.json")
+            .unwrap(),
+    )
+    .unwrap();
+    (bytes, document, report)
+}
+
+/// SolidCraft builds one body of `expected` mm3 from the rebuilt steps of `model`.
+fn assert_live_volume(cli: &Path, model: &Model, expected: f64) {
+    let (bytes, _, report) = live_design(model);
+    let volume = volumes(cli, &bytes);
+    assert_eq!(volume.len(), 1, "{volume:?}: {report:?}");
+    assert!(
+        (volume[0] - expected).abs() / expected < dutchman_solidcraft::VOLUME_TOLERANCE,
+        "{volume:?}, not {expected}: {report:?}"
+    );
+}
+
+/// A quarter of the ring between the radii 2 mm and 3 mm: a 90 degree bend, for each mm of width.
+const BEND_AREA: f64 = std::f64::consts::FRAC_PI_4 * (9.0 - 4.0);
+
+#[test]
+fn a_contour_flange_without_a_thickness_takes_it_from_the_document_rule() {
+    let _integration_test = crate::parallel_test();
+    let (feature, sketch) = coded_contour(
+        2,
+        12.0,
+        stated_lines(&[[0.0, 0.0], [10.0, 0.0], [10.0, 20.0]]),
+    );
+    let (_, document, report) = live_design(&stated_design(vec![feature], &[sketch]));
+    let flange = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "sheet_contour")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert_eq!(flange["flip"], true);
+    assert_eq!(flange["symmetric"], true);
+    assert_eq!(flange["distance"], "6 mm");
+    let rule = &document["sheet"]["rules"][0];
+    assert_eq!(rule["thickness"], "1 mm");
+    assert_eq!(rule["bend_radius"], "2 mm");
+    assert_eq!(rule["k_factor"], "0.33");
+    for assumption in ["only in the sheet-metal rule", "side code 2"] {
+        assert!(
+            report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some("design-history/sheet-metal-assumed")
+                && loss.detail.contains(assumption)),
+            "{assumption}: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn solidcraft_builds_a_contour_flange_on_the_side_its_code_gives() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let corner = || stated_lines(&[[0.0, 0.0], [10.0, 0.0], [10.0, 20.0]]);
+    // A line of 10 mm, then a quarter arc of 5 mm that turns left. The arc is listed first.
+    let curved = || {
+        vec![
+            json!({"kind": "arc", "value": {"center": {"u": 10.0, "v": 5.0}, "radius": 5.0,
+                "start": -std::f64::consts::FRAC_PI_2, "end": 0.0}}),
+            stated_line([0.0, 0.0], [10.0, 0.0]),
+        ]
+    };
+    let quarter = std::f64::consts::FRAC_PI_4;
+    for (side, curves, section) in [
+        // Left of the lines is inside the corner: the lines are the outer faces, so each flat
+        // loses the 3 mm outer radius.
+        (2, corner(), 7.0 + 17.0 + BEND_AREA),
+        // Right of them is outside: each flat loses the 2 mm inner radius.
+        (1, corner(), 8.0 + 18.0 + BEND_AREA),
+        (2, curved(), 10.0 + quarter * (25.0 - 16.0)),
+        (1, curved(), 10.0 + quarter * (36.0 - 25.0)),
+    ] {
+        let (feature, sketch) = coded_contour(side, 12.0, curves);
+        assert_live_volume(
+            &cli,
+            &stated_design(vec![feature], &[sketch]),
+            section * 12.0,
+        );
+    }
+}
+
+/// A plate of 10 x 1 x 12 mm as a contour flange, and a slot of 2 mm cut through its width.
+fn cut_contour() -> Model {
+    let (feature, sketch) = coded_contour(2, 12.0, stated_lines(&[[0.0, 0.0], [10.0, 0.0]]));
+    let (origin, x, normal) = XY;
+    let slot = stated_lines(&[
+        [2.0, -1.0],
+        [4.0, -1.0],
+        [4.0, 2.0],
+        [2.0, 2.0],
+        [2.0, -1.0],
+    ]);
+    let through = json!({"kind": "through_all"});
+    stated_design(
+        vec![
+            feature,
+            design_feature(
+                2,
+                "Slot",
+                design_extrude(
+                    2,
+                    design_span(through.clone(), through),
+                    json!({"kind": "apply", "op": {"kind": "cut"}}),
+                ),
+            ),
+        ],
+        &[sketch, (origin, x, normal, slot)],
+    )
+}
+
+#[test]
+fn a_through_all_cut_after_a_contour_flange_is_written() {
+    let _integration_test = crate::parallel_test();
+    let (_, document, report) = live_design(&cut_contour());
+    assert!(
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "extrude" && feature["operation"] == "cut"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_cuts_through_the_width_of_a_contour_flange() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    assert_live_volume(&cli, &cut_contour(), (10.0 - 2.0) * 12.0);
+}
+
+/// A 10 x 10 x 1 mm tab and a contour flange attached to `edges` of its far face. The profile
+/// runs through `corners` on the plane x = 0, whose axes are y and z of the model.
+fn attached_contour(edges: &[([f64; 3], [f64; 3])], side: &str, corners: &[[f64; 2]]) -> Model {
+    let rule = "se:design:sheet-metal-rule#1";
+    let point = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+    let picks: Vec<Value> = edges
+        .iter()
+        .map(|(a, b)| {
+            json!({"target": {"kind": "native", "value": {}},
+                "witness": {"direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                    "endpoints": [point(*a), point(*b)], "curves": []}})
+        })
+        .collect();
+    let (origin, x, normal) = XY;
+    stated_design(
+        vec![
+            design_feature(
+                1,
+                "Tab",
+                stated_sheet(
+                    "wall",
+                    json!({"profile": stated_profile(1), "thickness": stated_length(1.0),
+                        "side": "along", "rule": rule}),
+                ),
+            ),
+            design_feature(
+                2,
+                "Attached",
+                stated_sheet(
+                    "contour_flange",
+                    json!({"profile": stated_profile(2),
+                        "edges": {"at": {"kind": "input"},
+                            "picks": {"kind": "named", "value": picks}},
+                        "width": {"kind": "full"},
+                        "thickness": {"kind": "one_side", "value": {
+                            "value": stated_length(1.0), "side": {"kind": side}}},
+                        "bend": {"radius": stated_length(2.0), "radius_side": "inside",
+                            "relief": {"width": stated_length(1.0)}},
+                        "vertex_bends": [], "rule": rule}),
+                ),
+            ),
+        ],
+        &[
+            (
+                origin,
+                x,
+                normal,
+                stated_lines(&[
+                    [0.0, 0.0],
+                    [10.0, 0.0],
+                    [10.0, 10.0],
+                    [0.0, 10.0],
+                    [0.0, 0.0],
+                ]),
+            ),
+            (
+                [0.0; 3],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                stated_lines(corners),
+            ),
+        ],
+    )
+}
+
+const FRONT: ([f64; 3], [f64; 3]) = ([0.0, 0.0, 1.0], [10.0, 0.0, 1.0]);
+const BACK: ([f64; 3], [f64; 3]) = ([10.0, 10.0, 1.0], [0.0, 10.0, 1.0]);
+/// 15 mm up from the front edge.
+const UP: [[f64; 2]; 2] = [[0.0, 1.0], [0.0, 16.0]];
+/// 15 mm up from the front edge, 12 mm away from the tab, and 10 mm up again.
+const STEPPED: [[f64; 2]; 4] = [[0.0, 1.0], [0.0, 16.0], [-12.0, 16.0], [-12.0, 26.0]];
+
+fn attached_flanges(document: &Value) -> Vec<&Value> {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "sheet_flange")
+        .collect()
+}
+
+#[test]
+fn a_contour_flange_attached_to_edges_is_an_edge_flange_for_each_bend() {
+    let _integration_test = crate::parallel_test();
+    let (_, document, report) = live_design(&attached_contour(&[FRONT, BACK], "left", &UP));
+    let flanges = attached_flanges(&document);
+    assert_eq!(flanges.len(), 1, "{}", history_line(&report));
+    assert_eq!(flanges[0]["name"], "Attached");
+    assert_eq!(
+        flanges[0]["edges"],
+        json!([[5.0, 0.0, 1.0], [5.0, 10.0, 1.0]])
+    );
+    assert_eq!(flanges[0]["position"], "material_outside");
+    assert_eq!(flanges[0]["height"], "16 mm");
+    assert_eq!(flanges[0]["angle"], "90 deg");
+    assert_eq!(flanges[0]["radius"], "2 mm");
+    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+        == Some("design-history/sheet-metal-assumed")
+        && loss.detail.contains("bend relief")));
+
+    let (_, document, report) = live_design(&attached_contour(&[FRONT], "left", &STEPPED));
+    let flanges = attached_flanges(&document);
+    assert_eq!(flanges.len(), 3, "{}", history_line(&report));
+    assert_eq!(flanges[0]["name"], "Attached (bend 1)");
+    assert_eq!(flanges[2]["name"], "Attached");
+    // The second bend turns away from the tab, so its inside is the outer face of the first.
+    assert_eq!(flanges[1]["edges"], json!([[5.0, -1.0, 16.0]]));
+    assert_eq!(flanges[2]["edges"], json!([[5.0, -12.0, 16.0]]));
+}
+
+#[test]
+fn an_attached_contour_flange_away_from_its_edge_keeps_the_original() {
+    let _integration_test = crate::parallel_test();
+    for (edges, corners, reason) in [
+        (
+            vec![FRONT],
+            vec![[3.0, 1.0], [3.0, 16.0]],
+            "doesn't start at an end of its first edge",
+        ),
+        (
+            vec![([1.0, 0.0, 1.0], [10.0, 0.0, 1.0])],
+            UP.to_vec(),
+            "vertices or tangent differ",
+        ),
+    ] {
+        let (_, document, report) = live_design(&attached_contour(&edges, "left", &corners));
+        assert!(
+            history_line(&report).contains(reason),
+            "{}",
+            history_line(&report)
+        );
+        assert!(attached_flanges(&document).is_empty());
+    }
+}
+
+#[test]
+fn solidcraft_builds_attached_contour_flanges_of_the_stated_section() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    for (edges, side, corners, section) in [
+        // Outside the edge: the inside radius takes 2 mm of the tab and of the line.
+        (vec![FRONT], "left", UP.to_vec(), 8.0 + 13.0 + BEND_AREA),
+        // Above the tab: the outside radius takes 3 mm of the tab.
+        (vec![FRONT], "right", UP.to_vec(), 7.0 + 13.0 + BEND_AREA),
+        // On two opposite edges at once.
+        (
+            vec![FRONT, BACK],
+            "left",
+            UP.to_vec(),
+            6.0 + 2.0 * (13.0 + BEND_AREA),
+        ),
+        // The first line loses 2 mm at the tab and 3 mm at the next bend, the second 3 mm and
+        // 2 mm, and the last 2 mm.
+        (
+            vec![FRONT],
+            "left",
+            STEPPED.to_vec(),
+            8.0 + 10.0 + 7.0 + 8.0 + 3.0 * BEND_AREA,
+        ),
+    ] {
+        assert_live_volume(
+            &cli,
+            &attached_contour(&edges, side, &corners),
+            section * 10.0,
+        );
+    }
 }

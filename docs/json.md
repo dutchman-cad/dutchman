@@ -3075,6 +3075,14 @@ maps on sheet walls, contour flanges, edge flanges, and their referenced sheet r
 Those rebuilt features require a successful geometry comparison with the original;
 an unavailable or differing replay keeps the original geometry visible.
 
+The Info code `design-history/sheet-metal-assumed`, with the feature name as subject, says how
+a base flange, contour flange, or edge flange was read where the source doesn't state a value or
+SolidCraft can't keep it: a bend radius taken as the inside radius, a bend relief or neutral
+factor that isn't kept, a thickness taken from the document's sheet-metal rule, a thickness side code
+read along the profile's lines, or a contour flange with a different width to each side of its
+profile written as one sweep from a copy of the profile. One entry is given per reading. The rebuilt geometry must match the original
+before the feature is kept live.
+
 Loft native-option maps also emit `design-history/native-options-unread` at info severity.
 The subject names the loft, and the detail lists the option keys and states that rebuilt
 geometry requires verification. This note does not assert that verification succeeded;

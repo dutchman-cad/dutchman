@@ -179,6 +179,8 @@ const SUBJECT: &str = "design history";
 
 /// An extrude ends at a constructed plane, whose stored position replaces its construction.
 pub const CODE_PLANE_LIMIT_FIXED: &str = "design-history/plane-limit-fixed";
+/// A reading of a sheet-metal step that the source does not state, or cannot be kept.
+pub const CODE_SHEET_ASSUMED: &str = "design-history/sheet-metal-assumed";
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
 /// Final body identities that could not be attached to timeline producers.
@@ -1540,9 +1542,30 @@ impl Rows {
                     .pointer("/value/unread_source_settings_count")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                let assumptions: Vec<String> = definition
+                    .pointer("/value/assumptions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                let read_options = definition
+                    .get_mut("value")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|fields| fields.remove(sheet::READ_OPTIONS))
+                    .unwrap_or(Value::Null);
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
+                    for assumption in assumptions {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            CODE_SHEET_ASSUMED,
+                            assumption,
+                        );
+                    }
                     let options = payload(operation)
                         .get("native_options")
                         .and_then(Value::as_object)
@@ -1569,7 +1592,15 @@ impl Rows {
                             _ => "sheet-metal native",
                         };
                         let keys = options
-                            .map(|options| options.keys().cloned().collect::<Vec<_>>().join(", "))
+                            .map(|options| {
+                                options
+                                    .keys()
+                                    .filter(|key| !sheet::is_read(&read_options, key))
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .filter(|keys| !keys.is_empty())
                             .unwrap_or_else(|| "sheet-metal rule options".to_owned());
                         report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; rebuilt geometry must match the original"));
                     }

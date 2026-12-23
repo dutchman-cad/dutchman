@@ -619,11 +619,15 @@ You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file 
 
 Sheet-metal history includes base flanges (not of symmetric thickness) and full-edge flanges
 on an unchanged rectangular base sheet. An edge flange needs its own CADIR input topology
-with edge midpoint, tangent, and end vertices; each midpoint must identify exactly one edge
-of the rebuilt base sheet. Fixed outer-face heights, angles between zero and 180 degrees,
-inside/outside bend placement, and positive bend radii map. Inner-face heights, partial widths,
-object-ended heights, adjacent/tangent bend placement, and picks on already modified sheets
-keep the geometry and report the reason. Final-body edges alone never select a flange.
+with edge midpoint, tangent, and end vertices, or a straight edge whose two end points the
+source stores with the pick, as Solid Edge does. Each edge must be exactly one whole edge
+of the rebuilt base sheet, and a flange found by stored end points must also rebuild the original
+shape. Fixed heights, angles between zero and 180 degrees, inside/outside bend placement, and
+positive bend radii map. SolidCraft measures a flange height from where the outer faces meet, so
+a height measured from the inner faces is written as the equal outer height, without a link to
+its parameter. A stated K-factor must be the base sheet's. Partial widths, object-ended heights,
+adjacent/tangent bend placement, and picks on already modified sheets keep the geometry and
+report the reason. Final-body edges alone never select a flange.
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
 stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's
@@ -640,11 +644,30 @@ and reports the unsupported shape. Hems keep geometry: CADIR specifies developed
 outer face, and rolled, teardrop, and unresolved hem forms are not supported yet. A sheet-metal
 corner that cadmpeg proves leaves its body unchanged (a single flange's corner, with nothing to
 relieve) needs no SolidCraft feature and is counted as not needed. Contour flanges map when
-cadmpeg supplies one open chain of sketch lines and arcs, one blind distance along the sketch
-normal, and material on the left or right. Thickness,
-inside bend radius and any supplied K-factor become a separate sheet rule. Centered,
-symmetric, two-sided, drafted, object-ended, oblique, and closed-profile contour flanges keep
-the source geometry and report the reason. Unfold/refold history and corner relief that
+cadmpeg supplies one open chain of sketch lines and arcs (listed in order, or as one whole
+sketch), blind distances along the sketch normal, and material on the left or right. Thickness,
+inside bend radius, and any supplied K-factor become a separate sheet rule. A symmetric
+width is one sweep to both sides of the profile, on SolidCraft 0.60.0 or newer. A width that differs
+to each side is one sweep from a copy of the profile at the far side; editing the original profile
+sketch doesn't change the copy, and such a flange stays editable only when it rebuilds the
+original shape. When a Solid Edge flange gives no thickness, Dutchman uses the thickness of the
+document's one sheet-metal rule and the flange's own thickness side code, read along the way the
+profile's lines were drawn; a profile without a line, or a document with several rules, keeps the
+geometry. A through-all cut can follow a contour flange when that flange made the only body so far.
+
+A contour flange attached to edges of a base sheet becomes one SolidCraft edge flange for each bend
+of its profile, on SolidCraft 0.60.0 or newer: the first on the picked edges, each next one on the end of
+the flange before it. The profile must be straight lines that start at an end of the first edge,
+square to it, and the flange must run along the whole of each edge, all on one face of the sheet. It bends
+with its own inside radius and unfolds by the rule of the sheet. The rebuilt shape must match the
+original. A profile with an arc, one that only extends the sheet, and one attached to the end of
+another flange aren't supported yet.
+
+A contour flange with its thickness centered
+on the profile, or a drafted, object-ended, oblique, or closed-profile one, keeps
+the source geometry and reports the reason. A sheet rule that doesn't say which bend radius it
+gives is read as giving the inside radius, and a bend relief is left out where the bend runs over a
+whole edge. The report notes each such reading, and the rebuilt shape must match the original. Unfold/refold history and corner relief that
 changes geometry are not supported yet; sheet rules keep SolidCraft's defaults for relief
 settings. The report names the first feature that stops the history; the original geometry
 is still converted.
