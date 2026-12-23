@@ -299,8 +299,8 @@ fn hundreds_of_copies_without_a_part_are_one_report_line() {
 
 const TOOL: &str = "f3d:model:component#tool";
 
-/// A tool holding a finger, placed inside two different components, so that the second tool's
-/// finger is built from the first's while the tool itself is not. `joint` is the tool's own.
+/// A tool holding a finger, placed inside two different components. Each component builds a tool
+/// of its own, so `joint`, which is the tool's, is written once in each and stays inside it.
 fn two_parents(mut joint: Value) {
     let (part, mut wire) = nested_wire(false, None);
     let finger = "f3d:model:occurrence#finger";
@@ -351,14 +351,21 @@ fn two_parents(mut joint: Value) {
     };
     let (assembly, notes) = local_components(&model).unwrap().unwrap();
     assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(assembly.joints.len(), 1, "{:?}", assembly.joints);
-    let joint = &assembly.joints[0];
-    let (outer, inner) = if joint.a.len() < joint.b.len() {
-        (&joint.a, &joint.b)
-    } else {
-        (&joint.b, &joint.a)
-    };
-    assert!(inner.starts_with(outer), "{joint:?}");
+    assert_eq!(assembly.joints.len(), 2, "{:?}", assembly.joints);
+    let tools: Vec<_> = assembly
+        .joints
+        .iter()
+        .map(|joint| {
+            let (outer, inner) = if joint.a.len() < joint.b.len() {
+                (&joint.a, &joint.b)
+            } else {
+                (&joint.b, &joint.a)
+            };
+            assert!(inner.starts_with(outer), "{joint:?}");
+            outer
+        })
+        .collect();
+    assert_ne!(tools[0], tools[1], "{:?}", assembly.joints);
 }
 
 fn own_origin_joint() -> Value {
