@@ -841,7 +841,7 @@ fn connector_impl(
     }
     let resolved = value
         .get("resolved")
-        .ok_or("where it connects its parts can't be read yet")?;
+        .ok_or("which parts it connects can't be read yet")?;
     let mut matrix = [[0.0; 4]; 3];
     for (column, name) in ["x_axis", "y_axis", "z_axis", "origin"].iter().enumerate() {
         let vector = field(resolved, name)?;

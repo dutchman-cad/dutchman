@@ -84,7 +84,7 @@ fn incomplete_second_joint_discards_the_complete_prefix_and_keeps_the_reason() {
     assert_eq!(result.source, Source::Declined);
     assert!(result.rows.is_empty(), "{:?}", result.rows);
     assert!(
-        matches!(result.fallback,Some(Fallback::Incomplete(reason)) if reason.contains("resolved"))
+        matches!(result.fallback,Some(Fallback::Incomplete(reason)) if reason.contains("which parts it connects"))
     );
 }
 #[test]
@@ -887,7 +887,7 @@ fn a_connector_without_its_frame_is_left_out_with_a_readable_reason() {
     let result = connector_impl(&connector, "assembly", &BTreeMap::new(), true);
     assert_eq!(
         result.unwrap_err(),
-        "where it connects its parts can't be read yet"
+        "which parts it connects can't be read yet"
     );
 }
 
