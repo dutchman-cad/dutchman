@@ -589,4 +589,3 @@ def compare_original(rebuilt, original):
         if repeat_expected is None:
             raise
         compare_measured(rebuilt, original, repeat_expected)
-
