@@ -1015,11 +1015,23 @@ first and last walls stop short. SolidCraft doesn't miter the bends at a closed 
 does; the comparison with the original decides whether that matters. A flange on one edge, or on
 edges that don't meet, leaves the rule as it is, and so do other sources.
 
+A Solid Edge closed corner is written on SolidCraft 0.69.0 or newer, when its stored edge is one
+edge across the thickness at a corner of the base sheet and exactly two flanges meet there, both
+at 90 degrees. SolidCraft has no step for it. The gap becomes the gap of the sheet's rule, which
+SolidCraft measures across the corner's diagonal (the source's gap times the square root of 2),
+and the later flange takes the corner relief. A round relief is SolidCraft's round relief of the
+same diameter, and a square centered on the point where the bend centerlines meet is its
+rectangular relief. No relief, the intersect treatment, and a square with no offset cut nothing,
+and are written as a tear. These are fixed numbers, and the corner step can't be suppressed on its
+own. The rebuilt shape must match the original. A square with another offset, a U, V or mitered
+relief, overlapping walls, a second gap on one sheet and a second relief on one flange are refused
+with the reason. A corner seam from another program isn't written.
+
 A contour flange with its thickness centered
 on the profile, or a drafted, object-ended, oblique, or closed-profile one, keeps
 the source geometry and reports the reason. A sheet rule that doesn't say which bend radius it
 gives is read as giving the inside radius, and a bend relief is left out where the bend runs over a
-whole edge. The report notes each such reading, and the rebuilt shape must match the original. Unfold/refold history and corner relief that
+whole edge. The report notes each such reading, and the rebuilt shape must match the original. Unfold/refold history and other corner relief that
 changes geometry are not supported yet; sheet rules keep SolidCraft's defaults for relief
 settings. The report names the first feature that stops the history; the original geometry
 is still converted.

@@ -1206,8 +1206,8 @@ enum Mapped {
     Nothing,
     /// This SolidCraft feature.
     Feature(Value),
-    /// Written with an earlier feature (an attached plate's bend).
-    Consumed,
+    /// Written with an earlier feature (an attached plate's bend, a closed corner), and why.
+    Consumed(&'static str),
 }
 
 impl History {
@@ -3550,13 +3550,10 @@ fn map_into(
                     },
                 ));
             }
-            Ok(Mapped::Consumed) => {
+            Ok(Mapped::Consumed(how)) => {
                 history.mapped += 1;
                 history.not_needed += 1;
-                out.push(outcome(
-                    FeatureStatus::NotNeeded,
-                    Some("mapped with its plate".to_owned()),
-                ));
+                out.push(outcome(FeatureStatus::NotNeeded, Some(how.to_owned())));
             }
             Ok(Mapped::Feature(mut mapped)) => {
                 if let Some(fields) = mapped.as_object_mut() {
@@ -6934,6 +6931,10 @@ fn map_feature(
         }
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding, report),
+        Some("sheet_metal_closed_corner") => {
+            sheet::closed_corner(feature, definition, ctx, preceding, report)
+                .map(|()| Mapped::Consumed("written with its flanges"))
+        }
         Some("sheet_metal_base_flange") => {
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
         }
@@ -6956,7 +6957,7 @@ fn map_feature(
                 .and_then(Value::as_str)
                 .is_some_and(|id| ctx.consumed_bends.contains(id)) =>
         {
-            Ok(Mapped::Consumed)
+            Ok(Mapped::Consumed("mapped with its plate"))
         }
         Some("sheet_metal_bend") => Err(sheet::bend_refusal()),
         Some("stored_geometry") if feature.pointer("/source_properties/design_reference").is_some() => {
@@ -9241,7 +9242,7 @@ mod tests {
         let stored = json!({"id": "f#1", "ordinal": 0, "name": "Composite1", "suppressed": false, "outputs": outputs, "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}, "dependencies": [], "source_properties": {}, "source_content": []});
         match map_feature(&stored, &mut ctx, &mut Report::default(), &mut Vec::new())? {
             Mapped::Feature(mapped) => Ok(mapped),
-            Mapped::Nothing | Mapped::Consumed => Err("mapped to nothing".to_owned()),
+            Mapped::Nothing | Mapped::Consumed(_) => Err("mapped to nothing".to_owned()),
         }
     }
 

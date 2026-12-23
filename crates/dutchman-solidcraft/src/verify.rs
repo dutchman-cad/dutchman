@@ -812,6 +812,9 @@ pub enum VersionGate {
     /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
     /// 0.51.0; the gate starts at the default target, which is inside the support window.
     CornerJoin,
+    /// Solid Edge's closed corner, written as the corner gap of a sheet rule and the corner
+    /// relief of an edge flange. New history starts at the newest release.
+    ClosedCorner,
     /// Body splits with unread options, kept when one replayed reading matches the recorded
     /// bodies. The gate starts at the default target, which is inside the support window;
     /// older targets keep the original geometry.
@@ -893,6 +896,7 @@ impl VersionGate {
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::ClosedCorner => SolidCraftVersion::V0_69_0,
             Self::HollowCoil => SolidCraftVersion::V0_60_0,
             Self::UnequalRevolve
             | Self::CrossSketchPath
