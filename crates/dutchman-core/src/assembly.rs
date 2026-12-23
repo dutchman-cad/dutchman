@@ -9948,6 +9948,98 @@ mod tests {
     }
 
     #[test]
+    fn each_component_keeps_the_parameters_of_its_own_steps() {
+        // A root component with a body and a step of its own beside a component with another,
+        // each step with a parameter, and one user parameter both use.
+        let model = repeated_sketch_part([0.0, 0.0], selected_layout_profile());
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let (root, block) = ("f3d:model:component#root", "f3d:model:component#block");
+        let (step, extrude) = (
+            "synthetic:model:feature#rootstep",
+            "synthetic:model:feature#extrude",
+        );
+        let body = wire["model"]["product_definitions"][0]["bodies"].clone();
+        wire["geometry"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "synthetic:model:body#root", "kind": "general"}));
+        wire["model"]["product_definitions"] = json!([
+            {"id": block, "kind": "part", "bodies": body, "bom_properties": {}},
+            {"id": root, "kind": "part", "bodies": ["synthetic:model:body#root"],
+                "bom_properties": {}, "storage": {"kind": "file", "document": {}},
+                "occurrences": [], "instance_bodies": []}
+        ]);
+        for feature in wire["design"]["features"].as_array_mut().unwrap() {
+            feature["component"] = json!(block);
+        }
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": step,
+            "definition": {"operation": {"kind": "native", "value": {"kind": "test:operation",
+                "native_options": {}, "source_settings": {}}}}}));
+        wire["design"]["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "feature", "value": step}));
+        let id = |name: &str| format!("f3d:model:parameter#{name}");
+        let parameter = |name: &str, owner: Option<&str>, uses: Option<&str>| {
+            let (text, refs) = match uses {
+                Some(other) => (
+                    "$0",
+                    json!([{"target": {"kind": "parameter", "value": id(other)}}]),
+                ),
+                None => ("1[mm]", json!([])),
+            };
+            let mut row = json!({"id": id(name), "name": name,
+                "native_options": {}, "source_settings": {},
+                "scope": "synthetic:fixture:definition#file", "position": 0,
+                "unit": [{"symbol": "mm", "power": 1}],
+                "value": {"kind": "number", "value": 1.0},
+                "kind": {"kind": "quantity",
+                    "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+                "definition": {"kind": "expression", "value": {"kind": "neutral",
+                    "value": {"text": text, "refs": refs, "measures": []}}}});
+            if let Some(owner) = owner {
+                row["owner"] = json!({"kind": "feature", "value": owner});
+            }
+            row
+        };
+        let mut taper = parameter("taper", Some(extrude), None);
+        taper["position"] = json!(1);
+        let mut follows = parameter("follows", Some(extrude), Some("depth"));
+        follows["position"] = json!(2);
+        wire["design"]["parameters"] = json!([
+            parameter("width", None, None),
+            parameter("length", Some(extrude), Some("width")),
+            taper,
+            follows,
+            parameter("depth", Some(step), Some("width")),
+        ]);
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
+            ..model
+        };
+        let document = placed_document(&model);
+        let names = |body: &str, owner| {
+            let part = only(&model, &document, &[body], owner, "Slice".to_owned()).unwrap();
+            let read: BTreeSet<String> = crate::design_history::parameters(&part.ir)
+                .into_iter()
+                .map(|parameter| parameter.entry.name)
+                .collect();
+            read.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names("synthetic:model:body#root", HistoryOwner::Definition(root)),
+            ["depth", "width"]
+        );
+        assert_eq!(
+            names("synthetic:model:body#part", HistoryOwner::Definition(block)),
+            ["depth", "follows", "length", "taper", "width"]
+        );
+    }
+
+    #[test]
     fn historical_face_metadata_carries_the_sketch_and_preserves_the_face_fallback() {
         let selection = json!({"kind": "historical_faces", "value": {"state": "synthetic:model:state#input", "faces": ["synthetic:model:face#top"], "native": ["synthetic cap"]}});
         let mut model = repeated_sketch_part([100.0, 10.0], selection.clone());

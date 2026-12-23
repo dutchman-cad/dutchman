@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::parameter::{DesignParameter, ParameterOwner};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Design;
 use cadmpeg_ir::ids::ProductDefinitionId;
@@ -16,13 +17,48 @@ use serde_json::{json, Value};
 
 use crate::placement::Placement3x4;
 
-/// Keep parameter bindings from the design itself even when the projected parameter table
-/// declines a scope. Parameter IDs are opaque: stream paths and member qualifiers remain part
-/// of the identity. Follow parameter expressions too, without copying unrelated parameters.
+/// Keep the parameters of the slice's features, and parameter bindings from the design itself
+/// even when the projected parameter table declines a scope. Parameter IDs are opaque: stream
+/// paths and member qualifiers remain part of the identity. Follow parameter expressions too,
+/// without copying unrelated parameters.
+///
+/// A Fusion parameter goes with the feature that owns it. A slice that holds no component of its
+/// own starts with every parameter, and one whose owner stayed in another component would make
+/// the parameter table decline the whole scope, so it is dropped here unless the slice names it.
+/// One that the slice names becomes a parameter of the scope.
 pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), String> {
     if source.parameters.len() > 100_000 {
         return Err("the design has too many parameter records".into());
     }
+    let features: BTreeSet<String> = slice
+        .features
+        .iter()
+        .map(|feature| feature.id.as_str().to_owned())
+        .collect();
+    // Whether the feature that owns a Fusion parameter is in the slice, when one owns it.
+    let held = |parameter: &DesignParameter| match &parameter.owner {
+        Some(ParameterOwner::Feature(owner)) if parameter.id.as_str().starts_with("f3d:") => {
+            Some(features.contains(owner.as_str()))
+        }
+        _ => None,
+    };
+    slice
+        .parameters
+        .retain(|parameter| held(parameter) != Some(false));
+    let present: BTreeSet<String> = slice
+        .parameters
+        .iter()
+        .map(|parameter| parameter.id.as_str().to_owned())
+        .collect();
+    slice.parameters.extend(
+        source
+            .parameters
+            .iter()
+            .filter(|parameter| {
+                held(parameter) == Some(true) && !present.contains(parameter.id.as_str())
+            })
+            .cloned(),
+    );
     let parameters: BTreeMap<_, _> = source
         .parameters
         .iter()
@@ -54,6 +90,14 @@ pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), Stri
         .iter()
         .filter(|parameter| kept.contains(parameter.id.as_str()))
         .cloned()
+        .map(|mut parameter| {
+            if held(&parameter) == Some(false) {
+                parameter.owner = None;
+                // Its place among its owner's parameters says nothing among the scope's.
+                parameter.position = None;
+            }
+            parameter
+        })
         .collect();
     Ok(())
 }

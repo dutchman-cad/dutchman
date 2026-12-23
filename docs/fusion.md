@@ -1508,8 +1508,10 @@ discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
 
-Component history keeps the design parameters its features reference, including their
-parameter dependencies, even when the complete parameter table cannot be projected.
+Component history keeps the design parameters its features own or reference, including their
+parameter dependencies, even when the complete parameter table cannot be projected. A
+parameter that several components use is written once. The report names each design
+parameter that no written component history keeps.
 Bindings use the full parameter identity, including member-document qualifiers and source
 paths; similarly named parameters in other components are not substitutes. A binding still
 needs a resolved numeric value.
