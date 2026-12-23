@@ -8862,7 +8862,7 @@ mod tests {
             connector("beside"),
             connector("part"),
         );
-        let (kept, notes) = super::joints(&[&row], &paths, &worlds, &none);
+        let (kept, _, notes) = super::joints(&[&row], &paths, &worlds, &none);
         assert!(kept.is_empty(), "{kept:?}");
         assert_eq!(
             notes[0].text,
@@ -8876,7 +8876,7 @@ mod tests {
             "it grounds a component inside one placed more than once"
         );
         paths.insert("mid", located(&[0, 3], &[1, 3], &[1]));
-        let (kept, notes) = super::joints(&[&row], &paths, &worlds, &none);
+        let (kept, _, notes) = super::joints(&[&row], &paths, &worlds, &none);
         assert_eq!((&kept[0].a, &kept[0].b), (&vec![0, 0], &vec![0, 3]));
         assert_eq!(notes[0].text, format!("joint 1: {WHOLE_COPY}"));
     }
