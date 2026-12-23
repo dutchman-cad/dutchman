@@ -1464,6 +1464,10 @@ fn local_components_in_document(
         );
     }
     note_suppressed(&tree.suppressed, report);
+    note_refused_histories(
+        slices.refused.lock().map(|r| r.clone()).unwrap_or_default(),
+        report,
+    );
     if tree.placed != occurrences.len() {
         return Err(
             "some components are placed inside components the design does not place".to_owned(),
@@ -4507,6 +4511,29 @@ fn inserted_designs<'a>(occurrences: &[&'a Value]) -> BTreeMap<&'a str, &'a str>
     out
 }
 
+/// Says which components came across as geometry alone because their history could not be
+/// sliced out of the design, and why: a component's history is never left out silently.
+fn note_refused_histories(mut refused: Vec<slicing::Refused>, report: &mut Report) {
+    if refused.is_empty() {
+        return;
+    }
+    refused.sort();
+    refused.dedup_by(|a, b| a.id == b.id);
+    let shown: Vec<&str> = refused.iter().take(3).map(|r| r.name.as_str()).collect();
+    let first = refused.first().map_or("", |r| r.why.as_str());
+    report.push_coded(
+        Severity::Degraded,
+        "components",
+        "history/component-slice-refused",
+        format!(
+            "the history of {} component(s) is left out and their geometry is written alone ({}{}): {first}",
+            refused.len(),
+            shown.join(", "),
+            if refused.len() > shown.len() { ", ..." } else { "" }
+        ),
+    );
+}
+
 /// The name of the design an external occurrence inserts, as the file stores it with the
 /// inserted design's file name.
 fn inserted_design_name<'v>(document: &'v Value, occurrence: &Value) -> Option<&'v str> {
@@ -4560,7 +4587,21 @@ fn only_indexed(
 ) -> Result<Model, String> {
     match slice(model, slices, bodies, owner, name.clone(), true) {
         Ok(part) => Ok(part),
-        Err(_) => slice(model, slices, bodies, owner, name, false),
+        Err(why) => {
+            let (id, shown) = match owner {
+                HistoryOwner::Definition(id) => (id.to_owned(), name.clone()),
+                HistoryOwner::Root => (String::new(), "the design's own bodies".to_owned()),
+                HistoryOwner::Unknown => (name.clone(), name.clone()),
+            };
+            if let Ok(mut refused) = slices.refused.lock() {
+                refused.push(slicing::Refused {
+                    name: shown,
+                    id,
+                    why,
+                });
+            }
+            slice(model, slices, bodies, owner, name, false)
+        }
     }
 }
 
