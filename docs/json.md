@@ -3297,6 +3297,11 @@ possible split it keeps the target unread. A later hole also keeps it unread whe
 or intersection could have split the body. Where only holes could have split it, Dutchman
 assumes that no later hole removes one of the pieces completely.
 
+A Creo body is the solid that its steps build, and its pieces don't have to touch. A Creo join,
+cut, hole or mirrored copy therefore starts no body, and a later step, a cut included, still
+takes that one body. An intersection, or more saved bodies than the steps start, keeps the
+target unread as above.
+
 The Info code `design-history/plane-limit-fixed`, with the feature name as subject, says
 that an extrude ends at a plane made from other geometry or placement steps. The plane
 keeps its stored position; the link to what it was made from is not kept.

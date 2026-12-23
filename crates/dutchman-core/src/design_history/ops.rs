@@ -1510,6 +1510,7 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
                 let boolean = operation.pointer("/value/output/boolean")?;
                 match (kind(boolean)?, boolean.get("op").and_then(kind)) {
                     ("new_body", _) => bodies.count = bodies.count.checked_add(1)?,
+                    ("apply", Some("join" | "cut")) if bodies.count == 1 && keeps_one_body(id) => {}
                     ("apply", Some("join" | "cut" | "intersect")) if bodies.count == 1 => {
                         bodies.may_split = true;
                         bodies.split_by_boolean = true;
@@ -1518,50 +1519,50 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
                 }
             }
             "fillet" | "chamfer" if bodies.count == 1 => {}
-            "hole" if bodies.count == 1 => bodies.may_split = true,
-            "pattern" if bodies.count == 1 => {
-                bodies.split_by_boolean |= mirrored_change(id, operation, plan)?;
-                bodies.may_split = true;
-            }
+            "hole" if bodies.count == 1 => bodies.may_split |= !keeps_one_body(id),
+            "pattern" if bodies.count == 1 && mirrors_a_change(id, operation, plan)? => {}
             _ => return None,
         }
     }
     Some(bodies)
 }
 
-/// A Creo mirrored copy repeats a join, a cut or a hole on the body its source changed, so it
-/// starts no body and may leave that one body in pieces. The result says whether a Boolean is
-/// repeated. `None` where the step is another pattern, or a seed is another step.
-fn mirrored_change(id: &str, operation: &Value, plan: &Plan) -> Option<bool> {
+/// Whether the body of a join, a cut or a hole stays one body where the step leaves separate
+/// pieces. In Creo a body is the solid that its steps build, and it can hold pieces that don't
+/// touch: only a step that makes a body starts another one.
+fn keeps_one_body(id: &str) -> bool {
+    id.starts_with("creo:")
+}
+
+/// Whether a step is a Creo mirrored copy that repeats joins, cuts and holes on the body its
+/// sources changed, so it starts no body. `None` where a source has no operation that is read.
+fn mirrors_a_change(id: &str, operation: &Value, plan: &Plan) -> Option<bool> {
     let layout = operation.pointer("/value/layout").and_then(kind);
-    if !id.starts_with("creo:") || layout != Some("mirror") {
-        return None;
+    if !keeps_one_body(id) || layout != Some("mirror") {
+        return Some(false);
     }
     let seeds = operation
         .pointer("/value/seeds/features/picks/value")?
-        .as_array()
-        .filter(|seeds| !seeds.is_empty())?;
-    let mut by_boolean = false;
+        .as_array()?;
     for seed in seeds {
         let source = seed.pointer("/target/value")?.as_str()?;
         if plan.positions.get(source)? >= plan.positions.get(id)? {
-            return None;
+            return Some(false);
         }
         let source = step_operation(source, plan)?;
-        match kind(source)? {
-            "hole" => {}
-            "extrude" | "revolve" | "sweep" | "loft"
-                if matches!(
-                    source.pointer("/value/output/boolean/op").and_then(kind),
-                    Some("join" | "cut")
-                ) =>
-            {
-                by_boolean = true;
-            }
-            _ => return None,
+        let changes = match kind(source)? {
+            "hole" => true,
+            "extrude" | "revolve" | "sweep" | "loft" => matches!(
+                source.pointer("/value/output/boolean/op").and_then(kind),
+                Some("join" | "cut")
+            ),
+            _ => false,
+        };
+        if !changes {
+            return Some(false);
         }
     }
-    Some(by_boolean)
+    Some(!seeds.is_empty())
 }
 
 fn step_operation<'p>(id: &str, plan: &'p Plan) -> Option<&'p Value> {
@@ -8214,6 +8215,54 @@ mod timeline_body_tests {
         for op in ["cut", "intersect"] {
             assert!(!takes(&consumer(earlier.clone(), &extrude(unread(op)), 1)));
         }
+    }
+
+    /// `design` with every step under a Creo identity.
+    fn in_creo(mut design: Plan<'_>) -> Plan<'_> {
+        let creo = |id: String| match id.strip_prefix("step") {
+            Some(at) => format!("creo:model:feature#{at}"),
+            None => id,
+        };
+        design.positions = std::mem::take(&mut design.positions)
+            .into_iter()
+            .map(|(id, at)| (creo(id), at))
+            .collect();
+        design.owners = std::mem::take(&mut design.owners)
+            .into_iter()
+            .map(|(id, owner)| (creo(id), owner))
+            .collect();
+        design.features = std::mem::take(&mut design.features)
+            .into_iter()
+            .map(|(id, row)| (creo(id), row))
+            .collect();
+        design
+    }
+
+    #[test]
+    fn a_creo_body_stays_one_body_after_joins_cuts_and_holes() {
+        let hole = || step(json!({"kind":"hole","value":{}}));
+        let earlier = vec![block(), extrude(unread("join")), hole(), hole()];
+        for op in ["join", "cut"] {
+            let own = extrude(unread(op));
+            let design = in_creo(consumer(earlier.clone(), &own, 1));
+            assert!(takes(&design), "{op}");
+            let output = json!({"boolean": unread(op)});
+            let settled = settle_sole_body(&output, "hole", &design);
+            assert_eq!(operation_of(&settled), Ok(Some(op)));
+        }
+        let cut = extrude(unread("cut"));
+        // The same steps of another source can leave two bodies.
+        assert!(!takes(&consumer(earlier.clone(), &cut, 1)));
+        // More saved bodies than the steps start, a second body, and an intersection.
+        assert!(!takes(&in_creo(consumer(earlier.clone(), &cut, 2))));
+        let two = vec![block(), extrude(unread("join")), block()];
+        assert!(!takes(&in_creo(consumer(two, &cut, 2))));
+        let common = vec![block(), extrude(unread("intersect"))];
+        assert!(!takes(&in_creo(consumer(common, &cut, 1))));
+        // A stored state still decides.
+        let mut stored = in_creo(consumer(earlier, &cut, 1));
+        stored.input_topologies = vec![json!({"input_of":"hole","bodies":["a","b"]})];
+        assert!(!takes(&stored));
     }
 
     #[test]
