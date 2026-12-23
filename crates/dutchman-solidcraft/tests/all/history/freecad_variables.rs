@@ -164,3 +164,42 @@ fn a_changed_variable_changes_every_body_that_uses_it() {
         );
     }
 }
+
+/// `log`, signs before powers, powers in a row, and a whole-number property are all read
+/// differently by the two programs. FreeCAD saved ln(100), 4, 64, 10,000, and 3
+/// (`freecad-variable-formulas.py`), and gives the block 3801.034 mm³.
+#[test]
+fn a_variable_formula_gives_the_value_freecad_saved() {
+    let _integration_test = crate::parallel_test();
+    let (doc, report) = convert(
+        &plate("freecad-variable-formulas.FCStd"),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let params = doc["params"].as_array().unwrap();
+    for (name, expr) in [
+        ("Base", "100"),
+        ("Natural", "ln(Base)"),
+        ("Squared", "(-2) ^ 2"),
+        ("Tower", "(2 ^ 3) ^ 2"),
+        ("Flipped", "(-Base) ^ 2"),
+        ("Count", "round(Base / 40)"),
+        (
+            "Thick",
+            "(Natural + Squared) * 1 mm + Tower * 0.1 mm + Flipped * 0.0001 mm + Count * 1 mm",
+        ),
+    ] {
+        let row = params.iter().find(|p| p["name"] == name);
+        assert!(row.is_some(), "{name}: {params:?}");
+        assert_eq!(row.unwrap()["expr"], expr, "{name}: {:?}", report.losses());
+    }
+}
+
+#[test]
+fn a_variable_formula_gives_the_volume_freecad_gives() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let saved = written(&plate("freecad-variable-formulas.FCStd")).0;
+    let found = volumes(&cli, &saved);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!((found[0] - 3801.034_037_197_618).abs() < 0.01, "{found:?}");
+}

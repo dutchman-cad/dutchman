@@ -227,6 +227,11 @@ project root selection and recursive resolution; no third-party design supplied 
 and an embedded cube reference. It covers matching a local holder's neutral source name
 to a saved sub-assembly file when choosing project roots.
 
+`freecad-variable-formulas.FCStd` was made the same way by `freecad-variable-formulas.py`: a
+20 × 10 mm block whose thickness comes from variables that FreeCAD and SolidCraft would read
+differently as written. FreeCAD gives it 3801.034 mm³. Its SHA-256 is
+`cbb3985cf733acde84886053a671530027088ceee0d690645fa8b8e051a9ac66`.
+
 ## Onshape bundles
 
 `onshape-plate-fillet.onshape-bundle`, `onshape-revolve.onshape-bundle`,
