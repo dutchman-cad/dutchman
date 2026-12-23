@@ -138,6 +138,7 @@ fn fixed_parts(ir: &CadIr, roots: &[&str], sites: &Sites, out: &mut Mates) {
                 frame_a: site.world,
                 frame_b: FACING,
                 suppressed: false,
+                conflicting: false,
                 motion: Motion::Rigid,
                 flip: false,
             }),
@@ -229,6 +230,7 @@ fn joint(
         frame_a,
         frame_b,
         suppressed,
+        conflicting: false,
         motion,
         flip,
     };
