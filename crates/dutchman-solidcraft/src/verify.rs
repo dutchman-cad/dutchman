@@ -743,7 +743,7 @@ pub enum VersionGate {
     /// A tapped hole's tolerance class (`thread_class`), first stored by SolidCraft 0.43.0.
     HoleThreadClass,
     /// Fillets and chamfers that blend only their listed edges (`tangent_chain: false`). Only
-    /// Onshape blends need it, so it does not count towards an installed release's history notice.
+    /// Onshape and refused Solid Edge blends need it, so it does not count towards an installed release's history notice.
     BlendListedEdges,
     /// Fillets with a setback on each face (`type: two_distance`). New work targets SolidCraft 0.68
     /// and newer; older targets retain the original geometry.

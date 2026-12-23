@@ -546,6 +546,12 @@ set records that cannot be read or that disagree and do not pair with the groups
 curvature-continuous and weighted fillets that stop the history carry the Degraded loss
 `history/fillet-construction-unresolved`. A chamfer group with a tangency weight is refused.
 
+Solid Edge stores every edge a round or chamfer takes. When SolidCraft refuses such a blend
+because its tangent chains reach past those edges, the blend is tried again with only its listed
+edges (`tangent_chain: false`, targets 0.60 or newer) and reported with the Degraded loss
+`history/blend-listed-edges`. This needs more than one edge, and does not apply to a
+variable-radius fillet.
+
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
 result before that geometry is removed. A wire owned by an earlier mapped sketch resolves
@@ -717,9 +723,10 @@ not mapped: the report says so ("it cuts or intersects a body, and no earlier fe
 history builds one") instead of SolidCraft refusing the history when it replays it.
 
 A through-all cut can also follow joins, cuts, holes, fillets, chamfers, and patterns
-or mirrors of joins, cuts, or holes, as long as the history has one original solid
-body. It is not rebuilt after a second new body, a pattern of whole bodies, or a step
-that Dutchman cannot follow.
+or mirrors of joins, cuts, holes, fillets, or chamfers, as long as the history has one original
+solid body. In a Solid Edge part that ends as one body it can also follow a pattern or mirror of
+the first protrusion, because the copies are all part of that body. It is not rebuilt after a
+second new body, a pattern of whole bodies, or a step that Dutchman cannot follow.
 
 An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
 with both. A pattern of such an extrude that makes a new body is not supported yet.

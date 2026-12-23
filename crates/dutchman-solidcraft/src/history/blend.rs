@@ -562,6 +562,45 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
     Ok(())
 }
 
+/// What SolidCraft adds to the refusal of a blend when the tangent chains it ran the blend along
+/// reach past the picked edges.
+const CHAIN_HINT: &str = "with it off, tangent_chain: false, only the picked edges are blended";
+
+/// Makes the blend of `features` that SolidCraft refused in `why` for its tangent chains blend
+/// only its listed edges, and says where it is. `None`, with nothing changed, for another
+/// refusal; for a variable fillet, whose radius law needs the chain; and for a blend of one edge,
+/// which does not show that its source lists the edges of a chain itself.
+pub(crate) fn blend_listed_edges(features: &mut [Value], why: &str) -> Option<usize> {
+    if !why.contains(CHAIN_HINT) {
+        return None;
+    }
+    let at = features.iter().position(|feature| {
+        feature
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| why.starts_with(&format!("feature \"{name}\" failed:")))
+    })?;
+    let fields = features.get_mut(at)?.as_object_mut()?;
+    let blend = matches!(
+        fields.get("type").and_then(Value::as_str),
+        Some("fillet" | "chamfer")
+    );
+    let variable = fields
+        .get("style")
+        .and_then(|style| style.get("type"))
+        .and_then(Value::as_str)
+        == Some("variable");
+    let several = fields
+        .get("edges")
+        .and_then(Value::as_array)
+        .is_some_and(|edges| edges.len() > 1);
+    if !blend || variable || !several || fields.contains_key("tangent_chain") {
+        return None;
+    }
+    fields.insert("tangent_chain".to_owned(), json!(false));
+    Some(at)
+}
+
 /// Check before mapping any group: deduplication must not discard a tangent continuation,
 /// and retaining both groups would blend an edge the first group has already replaced.
 /// Equal propagation settings keep the existing folding and deduplication behavior.
@@ -5195,6 +5234,34 @@ mod tests {
                 super::prove(&pending, &vec![("A".to_owned(), vec![edge(wrong)])], &[]).is_err()
             );
         }
+    }
+
+    #[test]
+    fn a_blend_refused_for_its_tangent_chains_takes_its_listed_edges_only() {
+        let why = "feature \"Round\" failed: synthetic: a blend past its faces (tangent \
+            propagation blended the picked edges' tangent chain with them; with it off, \
+            tangent_chain: false, only the picked edges are blended)";
+        let round = json!({"name": "Round", "type": "fillet", "edges": [[0, 0, 0], [1, 0, 0]],
+            "style": {"type": "constant"}});
+        let mut features = vec![json!({"name": "Base", "type": "extrude"}), round.clone()];
+        assert_eq!(super::blend_listed_edges(&mut features, why), Some(1));
+        assert_eq!(features[1]["tangent_chain"], false);
+        // Once is all there is to try.
+        assert_eq!(super::blend_listed_edges(&mut features, why), None);
+        for (key, value) in [
+            ("edges", json!([[0, 0, 0]])),
+            ("style", json!({"type": "variable"})),
+            ("type", json!("hole")),
+        ] {
+            let mut other = round.clone();
+            other[key] = value;
+            let mut features = vec![other.clone()];
+            assert_eq!(super::blend_listed_edges(&mut features, why), None);
+            assert_eq!(features, [other]);
+        }
+        let mut features = vec![round];
+        let another = "feature \"Round\" failed: the blend is larger than its faces";
+        assert_eq!(super::blend_listed_edges(&mut features, another), None);
     }
 
     #[test]

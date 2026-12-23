@@ -62,6 +62,7 @@ mod thin_loft;
 mod thread;
 mod wire;
 
+pub(crate) use blend::blend_listed_edges;
 pub(crate) use extrude::{
     is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
     OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,

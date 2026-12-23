@@ -991,6 +991,14 @@ fn map_ends(
         );
     }
     let operation = first_body(operation(definition.get("op"))?, ctx);
+    // A Solid Edge part that ends as one body keeps every copy of its first protrusion in that
+    // body, so a cut through every body cuts the source's one.
+    let one_body = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("solidedge:"))
+        && ctx.arena("bodies").len() == 1;
+    let sole_unnamed_seed = |preceding: &[Value]| unnamed_seed(preceding, one_body);
     if operation == "cut"
         && extent.get("through_all").and_then(Value::as_bool) == Some(true)
         && ctx.named_bodies.is_empty()
@@ -1643,8 +1651,9 @@ pub(super) fn result_only() -> super::blend::Pending {
 }
 
 /// Prove that every written solid operation acts on the sole original seed.
-/// Datums are resolved separately and add no written timeline feature.
-fn sole_unnamed_seed(preceding: &[Value]) -> bool {
+/// Datums are resolved separately and add no written timeline feature. With `one_body`, the
+/// source keeps the copies of that seed in its one body, so repeating the seed is allowed.
+fn unnamed_seed(preceding: &[Value], one_body: bool) -> bool {
     let mut seeded = false;
     for (index, feature) in preceding.iter().enumerate() {
         match feature.get("type").and_then(Value::as_str) {
@@ -1677,7 +1686,9 @@ fn sole_unnamed_seed(preceding: &[Value]) -> bool {
                         let Some(candidate) = matches.next() else {
                             return false;
                         };
-                        matches.next().is_none() && repeat_preserves_body(candidate)
+                        matches.next().is_none()
+                            && (repeat_preserves_body(candidate)
+                                || one_body && opens_body(candidate))
                     })
                 {
                     return false;
@@ -1689,9 +1700,17 @@ fn sole_unnamed_seed(preceding: &[Value]) -> bool {
     seeded
 }
 
+fn opens_body(feature: &Value) -> bool {
+    matches!(
+        feature.get("type").and_then(Value::as_str),
+        Some("extrude" | "revolve")
+    ) && feature.get("operation").and_then(Value::as_str) == Some("new_body")
+}
+
 fn repeat_preserves_body(feature: &Value) -> bool {
     match feature.get("type").and_then(Value::as_str) {
-        Some("hole") => true,
+        // A blend repeated on other edges changes the bodies that hold them and makes none.
+        Some("hole" | "fillet" | "chamfer") => true,
         Some("extrude" | "revolve") => matches!(
             feature.get("operation").and_then(Value::as_str),
             Some("join" | "cut")
@@ -3091,6 +3110,7 @@ mod tests {
 
     #[test]
     fn unnamed_seed_accepts_only_body_preserving_histories() {
+        let sole_unnamed_seed = |preceding: &[Value]| super::unnamed_seed(preceding, false);
         let seed = json!({"type":"extrude", "operation":"new_body", "name":"Seed"});
         let join = json!({"type":"extrude", "operation":"join", "name":"Join"});
         let cut = json!({"type":"extrude", "operation":"cut", "name":"Cut"});
@@ -3151,6 +3171,17 @@ mod tests {
             assert!(!sole_unnamed_seed(&[seed.clone(), json!({"type":kind})]));
         }
         assert!(!sole_unnamed_seed(&[]));
+
+        for kind in ["fillet", "chamfer"] {
+            assert!(sole_unnamed_seed(&[
+                seed.clone(),
+                json!({"type":kind, "name":"Round"}),
+                json!({"type":"pattern", "features":["Round"]})
+            ]));
+        }
+        let repeated = [seed, json!({"type":"pattern", "features":["Seed"]})];
+        assert!(super::unnamed_seed(&repeated, true));
+        assert!(!sole_unnamed_seed(&repeated));
     }
 
     #[test]
