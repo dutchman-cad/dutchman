@@ -2462,6 +2462,25 @@ pub(super) fn earlier_results(
                 producers.insert(producer);
             }
         }
+        // A step's result also lists the bodies it only changed. The one that made this body
+        // is the one that did not have it before.
+        if producers.len() > 1 {
+            producers.retain(|producer| !held_before(&body, producer, plan));
+        }
+        // One split or pattern can make several bodies, and its result need not list each.
+        // The stored states around it can still prove the step where this one first appears.
+        if producers.is_empty() {
+            producers.extend(
+                plan.creation_producers
+                    .get(&body)
+                    .map(String::as_str)
+                    .filter(|producer| {
+                        plan.positions
+                            .get(*producer)
+                            .is_some_and(|position| position < consumer)
+                    }),
+            );
+        }
         if producers.len() != 1 {
             return Err(refusal.into());
         }
@@ -2473,6 +2492,16 @@ pub(super) fn earlier_results(
         json!({"kind":"generated","value":{"bodies":references}}),
         dependencies,
     ))
+}
+
+/// Whether the stored shape before `feature` already holds `body`.
+fn held_before(body: &str, feature: &str, plan: &Plan) -> bool {
+    plan.input_topologies
+        .iter()
+        .filter(|state| super::implicit_input_of(state, feature))
+        .filter_map(|state| state.get("bodies").and_then(Value::as_array))
+        .flatten()
+        .any(|held| held.as_str() == Some(body))
 }
 
 /// Resolve an earlier producer to its unique stored body.

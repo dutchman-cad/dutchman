@@ -409,3 +409,59 @@ fn a_flat_face_is_found_in_a_state_that_shares_its_lists() {
     // The face lies at z = 4.
     assert_eq!(row["value"]["tool"]["value"]["origin"]["z"], 4.0);
 }
+
+/// The body the split cuts, as its row names it.
+fn cut_body(change: impl FnOnce(&mut Plan)) -> Result<Value, String> {
+    run_with(&split(datum_tool(), all()), &design(), change)
+        .map(|(row, _)| row["value"]["targets"]["value"]["bodies"].clone())
+}
+
+#[test]
+fn a_split_body_is_named_by_the_step_that_made_it_not_by_one_that_changed_it() {
+    // The later step's result lists the block too, and so does the shape before that step.
+    let listed = |plan: &mut Plan| {
+        plan.result_topologies[1]["members"] =
+            json!([{"kind": "body", "id": "block"}, {"kind": "body", "id": "wall"}]);
+    };
+    let bodies = cut_body(|plan| {
+        listed(plan);
+        plan.input_topologies
+            .push(json!({"id": "earlier", "input_of": WALL, "bodies": ["block"]}));
+    });
+    assert_eq!(
+        bodies.unwrap(),
+        json!([{"feature": BLOCK, "local_id": "block"}])
+    );
+    // Without that shape, either step can have made it.
+    assert!(cut_body(listed)
+        .unwrap_err()
+        .contains("no single earlier step that made it"));
+}
+
+#[test]
+fn a_split_body_is_named_by_the_step_where_it_first_appears() {
+    // One earlier step made two bodies, and its stored result lists only the other one.
+    let unlisted = |plan: &mut Plan| {
+        plan.result_topologies =
+            vec![json!({"output_of": BLOCK, "members": [{"kind": "body", "id": "other half"}]})];
+    };
+    let bodies = cut_body(|plan| {
+        unlisted(plan);
+        plan.creation_producers
+            .insert("block".to_owned(), BLOCK.to_owned());
+    });
+    assert_eq!(
+        bodies.unwrap(),
+        json!([{"feature": BLOCK, "local_id": "block"}])
+    );
+    assert!(cut_body(unlisted)
+        .unwrap_err()
+        .contains("no single earlier step that made it"));
+    // A step after the split can't have made it.
+    assert!(cut_body(|plan| {
+        unlisted(plan);
+        plan.creation_producers
+            .insert("block".to_owned(), SPLIT.to_owned());
+    })
+    .is_err());
+}
