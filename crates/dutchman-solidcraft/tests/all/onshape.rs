@@ -408,6 +408,196 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
     assert!(found_step);
 }
 
+/// A box between two corners, in metres, as a rollback `bodydetails` body states it: each face
+/// lists its boundary counterclockwise seen from outside. The face at the high z is `top`.
+fn stored_box(id: &str, low: [f64; 3], high: [f64; 3]) -> Value {
+    let xyz = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});
+    // Bit k of a corner's number picks the high side of axis k.
+    let corner = |n: usize| {
+        std::array::from_fn(|axis| {
+            if n >> axis & 1 == 1 {
+                high[axis]
+            } else {
+                low[axis]
+            }
+        })
+    };
+    let faces = [
+        ("bottom", [0, 2, 3, 1], [0.0, 0.0, -1.0]),
+        ("top", [4, 5, 7, 6], [0.0, 0.0, 1.0]),
+        ("front", [0, 1, 5, 4], [0.0, -1.0, 0.0]),
+        ("back", [2, 6, 7, 3], [0.0, 1.0, 0.0]),
+        ("left", [0, 4, 6, 2], [-1.0, 0.0, 0.0]),
+        ("right", [1, 3, 7, 5], [1.0, 0.0, 0.0]),
+    ];
+    let mut edges = std::collections::BTreeMap::new();
+    let faces: Vec<Value> = faces
+        .iter()
+        .map(|(name, corners, normal)| {
+            let coedges: Vec<Value> = (0..4)
+                .map(|at| {
+                    let (from, to): (usize, usize) = (corners[at], corners[(at + 1) % 4]);
+                    let (first, last) = (from.min(to), from.max(to));
+                    let edge = format!("edge{first}{last}");
+                    let (start, end): ([f64; 3], [f64; 3]) = (corner(first), corner(last));
+                    let axis = (first ^ last).trailing_zeros() as usize;
+                    let mut direction = [0.0; 3];
+                    direction[axis] = 1.0;
+                    edges.insert(
+                        edge.clone(),
+                        json!({"id": edge, "vertices": [format!("v{first}"), format!("v{last}")],
+                            "curve": {"type": "LINE", "origin": xyz(start),
+                                "direction": xyz(direction)},
+                            "geometry": {"startPoint": xyz(start), "endPoint": xyz(end)}}),
+                    );
+                    json!({"edgeId": edge, "orientation": from == first})
+                })
+                .collect();
+            json!({"id": name, "orientation": true,
+                "surface": {"type": "PLANE", "origin": xyz(corner(corners[0])),
+                    "normal": xyz(*normal)},
+                "loops": [{"isOuter": true, "coedges": coedges}]})
+        })
+        .collect();
+    let vertices: Vec<Value> = (0..8)
+        .map(|n| json!({"id": format!("v{n}"), "point": xyz(corner(n))}))
+        .collect();
+    let edges: Vec<Value> = edges.into_values().collect();
+    json!({"id": id, "type": "SOLID", "faces": faces, "edges": edges, "vertices": vertices})
+}
+
+/// The plate as a custom feature makes its lower half: a 20 x 10 x 1 mm box, then a sketch on
+/// the box's top face and an extrude that joins the upper half.
+fn custom_plate() -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
+    let mut input = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
+    let mut bundle = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut write = |name: &str, data: &[u8]| {
+        bundle
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        bundle.write_all(data).unwrap();
+    };
+    for i in 0..input.len() {
+        let mut member = input.by_index(i).unwrap();
+        let name = member.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        if name.ends_with("bodydetails/2.json") {
+            // The states before the sketch and before the extrude: the box alone.
+            let state = json!({"btType": "BTExportModelBodiesResponse-734",
+                "microversionId": {"theId": "synthetic-microversion"},
+                "bodies": [stored_box("base", [0.0; 3], [0.02, 0.01, 0.001])]});
+            let state = serde_json::to_vec(&state).unwrap();
+            write("partstudios/studio/bodydetails/1.json", &state);
+            data = state;
+        } else if name.ends_with("bodydetails/index.json") {
+            data = serde_json::to_vec(&json!([1, 2])).unwrap();
+        } else if name.ends_with("features.json") {
+            let mut response: Value = serde_json::from_slice(&data).unwrap();
+            let mut sketch = response["features"][0].clone();
+            sketch["parameters"][0]["queries"] =
+                json!([{"btType": "BTMIndividualQuery-138", "deterministicIds": ["top"]}]);
+            sketch["plane"] = json!({"origin": {"x": 0, "y": 0, "z": 0.001},
+                "normal": {"x": 0, "y": 0, "z": 1}, "x": {"x": 1, "y": 0, "z": 0}});
+            let mut join = response["features"][1].clone();
+            let parameters = join["parameters"].as_array_mut().unwrap();
+            for parameter in parameters.iter_mut() {
+                if parameter["parameterId"] == "operationType" {
+                    parameter["value"] = json!("ADD");
+                } else if parameter["parameterId"] == "depth" {
+                    parameter["expression"] = json!("1 mm");
+                }
+            }
+            parameters.push(json!({"parameterId": "booleanScope", "queries": [
+                {"btType": "BTMIndividualQuery-138", "deterministicIds": ["base"]}]}));
+            response["features"] = json!([
+                {"btType": "BTMFeature-134", "featureId": "custom", "name": "Custom base",
+                    "suppressed": false, "namespace": "synthetic",
+                    "featureType": "fixtureCustom", "parameters": []},
+                sketch,
+                join,
+            ]);
+            response["rollbackIndex"] = json!(3);
+            data = serde_json::to_vec(&response).unwrap();
+        }
+        write(&name, &data);
+    }
+    bundle.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_custom_feature_keeps_its_stored_body_and_the_steps_on_it() {
+    let _integration_test = crate::parallel_test();
+    let mut report = Report::default();
+    let model = dutchman_core::read_bytes(
+        Format::OnshapeBundle,
+        Path::new("synthetic.onshape-bundle"),
+        &custom_plate(),
+        &mut report,
+    )
+    .unwrap();
+    let host = Arc::new(Measurements {
+        step: model.source_step.clone().unwrap(),
+        calls: Mutex::default(),
+        mismatch: "",
+    });
+    let mut output = Vec::new();
+    SolidCraftWriter::new()
+        .evaluator(host)
+        .target_version(Some(SolidCraftVersion::default()))
+        .write(&model, &mut output, &mut report)
+        .unwrap();
+    let outcome = report.outcome().unwrap();
+    let statuses: Vec<_> = outcome.features.iter().map(|row| row.status).collect();
+    assert_eq!(
+        statuses,
+        [
+            FeatureStatus::Frozen,
+            FeatureStatus::Mapped,
+            FeatureStatus::Mapped
+        ],
+        "{:?}",
+        report.losses()
+    );
+    let doc = document(&output);
+    let features = doc["features"].as_array().unwrap();
+    let kinds: Vec<_> = features
+        .iter()
+        .map(|feature| feature["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds[..3], ["import", "sketch", "extrude"], "{doc}");
+    assert_eq!(features[0]["name"], "Custom base");
+    // The fixed body is the stored box as a closed solid: it reaches 1 mm, not the plate's 2 mm.
+    let blob = features[0]["step_blob"].as_str().unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(&output)).unwrap();
+    let mut step = String::new();
+    archive
+        .by_name(blob)
+        .unwrap()
+        .read_to_string(&mut step)
+        .unwrap();
+    assert!(step.contains("MANIFOLD_SOLID_BREP"), "{step}");
+    let heights: Vec<f64> = step
+        .split("CARTESIAN_POINT")
+        .skip(1)
+        .filter_map(|point| {
+            let z = point.split('(').nth(2)?.split(')').next()?;
+            z.split(',').nth(2)?.trim().parse().ok()
+        })
+        .collect();
+    let highest = heights.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    assert!((highest - 1.0).abs() < 1e-9, "{highest}");
+    // The loss that names the custom feature stays.
+    assert!(report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("onshape/history.not-supported")
+            && loss
+                .detail
+                .contains("custom FeatureScript feature Custom base")
+    }));
+}
+
 #[test]
 fn export_step_is_the_reference_and_body_mismatches_preserve_it() {
     let _integration_test = crate::parallel_test();
