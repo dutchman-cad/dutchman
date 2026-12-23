@@ -64,7 +64,9 @@ studio, part binding, or stored placement cannot be used; other instances contin
 `onshape/assembly.mates-not-supported` counts the mates that become no joint; their parts
 keep their saved positions. The `joints` losses name each one, and each limit left out.
 In an assembly, `onshape/history.option-not-supported` names a Part Studio step whose option the
-codec's history leaves out; that studio's history stops at the step. No report fields or schema
+codec's history leaves out; that studio's history stops at the step.
+`onshape/history.step-not-supported` names a step of the codec's history that Dutchman does not
+convert from Onshape, with the reason; the history stops at that step. No report fields or schema
 versions change.
 
 Onshape bundles add the format identifier `onshape_bundle` and extension

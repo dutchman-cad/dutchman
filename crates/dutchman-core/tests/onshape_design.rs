@@ -1070,3 +1070,70 @@ fn a_whole_sketch_of_crossing_outlines_stays_editable_and_a_bow_tie_does_not() {
     let bow_tie = [[0.0, 0.0], [0.01, 0.01], [0.0, 0.01], [0.01, 0.0]];
     assert_eq!(extruded_profile(&with_outlines(&[&bow_tie])), None);
 }
+
+#[test]
+fn a_step_that_is_not_converted_from_onshape_is_refused_in_cadmpegs_history() {
+    let cases = [
+        ("sweep", None, "sweeps from Onshape"),
+        ("cPlane", None, "planes added in Onshape"),
+        ("sheetMetalStart", None, "sheet metal from Onshape"),
+        ("shell", None, "picked Onshape faces"),
+        (
+            "fillet",
+            Some(("filletType", "FACE")),
+            "fillets on picked Onshape faces",
+        ),
+        (
+            "extrude",
+            Some(("bodyType", "THIN")),
+            "thin walls from Onshape",
+        ),
+        (
+            "extrude",
+            Some(("endBound", "UP_TO_NEXT")),
+            "ends at the next face",
+        ),
+        (
+            "hole",
+            Some(("style", "UNKNOWN")),
+            "this Onshape hole style",
+        ),
+    ];
+    let refused = |bytes: &[u8]| {
+        let mut report = Report::default();
+        let model = dutchman_core::read_onshape_codec(
+            std::path::Path::new("synthetic.onshape-bundle"),
+            bytes,
+            &mut report,
+        )
+        .unwrap();
+        let details: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some("onshape/history.step-not-supported"))
+            .map(|loss| loss.detail.clone())
+            .collect();
+        (
+            details,
+            serde_json::to_string(&model.ir.design.features).unwrap(),
+        )
+    };
+    assert!(refused(&plate("MODEL")).0.is_empty());
+    for (kind, parameter, reason) in cases {
+        let bytes = changed(&plate("MODEL"), |path, value| {
+            if path.ends_with("/features.json") {
+                let feature = &mut value["features"][1];
+                feature["featureType"] = json!(kind);
+                if let Some((id, setting)) = parameter {
+                    let rows = feature["parameters"].as_array_mut().unwrap();
+                    rows.retain(|row| row["parameterId"] != id);
+                    rows.push(json!({"parameterId": id, "value": setting}));
+                }
+            }
+        });
+        let (details, features) = refused(&bytes);
+        assert_eq!(details.len(), 1, "{kind}: {details:?}");
+        assert!(details[0].contains(reason), "{kind}: {details:?}");
+        assert!(features.contains(reason), "{kind}: {features}");
+    }
+}

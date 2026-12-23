@@ -1119,6 +1119,61 @@ fn refuse_left_out_options(
     ir: &mut cadmpeg_ir::CadIr,
     steps: &[crate::onshape::shared::LeftOutOption],
 ) -> Result<(), Error> {
+    let steps: Vec<_> = steps
+        .iter()
+        .map(|step| RefusedStep {
+            feature: &step.feature,
+            name: Some(&step.step),
+            reason: format!(
+                "cadmpeg's history leaves out its option {}, which is not supported yet",
+                step.option
+            ),
+        })
+        .collect();
+    refuse_named_steps(ir, &steps)
+}
+
+/// The one gate on cadmpeg's Onshape history: every step the source states that is not
+/// converted is refused here, whatever cadmpeg read of it, and named in the report.
+#[cfg(feature = "onshape")]
+fn refuse_unsupported_steps(
+    bytes: &[u8],
+    ir: &mut cadmpeg_ir::CadIr,
+    report: &mut Report,
+) -> Result<(), Error> {
+    let found = crate::onshape::shared::unsupported_steps(bytes)?;
+    let steps: Vec<_> = found
+        .iter()
+        .map(|step| RefusedStep {
+            feature: &step.feature,
+            name: step.own.then_some(step.step.as_str()),
+            reason: step.reason.to_owned(),
+        })
+        .collect();
+    refuse_named_steps(ir, &steps)?;
+    for step in &found {
+        report.push_coded_at(
+            Stage::Decode,
+            Severity::Degraded,
+            format!("step \"{}\"", step.step),
+            "onshape/history.step-not-supported",
+            format!("step \"{}\" is not converted: {}", step.step, step.reason),
+        );
+    }
+    Ok(())
+}
+
+/// A step of the design layer to refuse, as its source names it.
+#[cfg(feature = "onshape")]
+struct RefusedStep<'a> {
+    feature: &'a str,
+    /// Finds the step where no row carries its feature id.
+    name: Option<&'a str>,
+    reason: String,
+}
+
+#[cfg(feature = "onshape")]
+fn refuse_named_steps(ir: &mut cadmpeg_ir::CadIr, steps: &[RefusedStep<'_>]) -> Result<(), Error> {
     if steps.is_empty() {
         return Ok(());
     }
@@ -1129,35 +1184,35 @@ fn refuse_left_out_options(
     };
     for step in steps {
         // The id names one step. A display name can name several, or none when it is empty.
-        let key = cadmpeg_ir::ids::IdentityKey::encode_key_text(&step.feature).to_string();
+        let key = cadmpeg_ir::ids::IdentityKey::encode_key_text(step.feature).to_string();
         let same = |row: &serde_json::Value| {
             let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
             text("id").is_some_and(|id| crate::design_history::names_step(id, &key))
-                || text("native_ref") == Some(step.feature.as_str())
+                || text("native_ref") == Some(step.feature)
         };
         let known = rows.iter().any(same);
-        let reason = format!(
-            "cadmpeg's history leaves out its option {}, which is not supported yet",
-            step.option
-        );
         for row in rows.iter_mut() {
             let name = row.get("name").and_then(serde_json::Value::as_str);
             let meant = if known {
                 same(row)
             } else {
-                name == Some(step.step.as_str())
+                step.name.is_some() && name == step.name
             };
             if !meant {
                 continue;
             }
+            let stated =
+                serde_json::json!({"kind":"text","value":{"kind":"literal","value":&step.reason}});
             if let Some(settings) = row
                 .pointer_mut("/definition/operation/value/source_settings")
                 .and_then(serde_json::Value::as_object_mut)
             {
-                settings.insert(
-                    "dutchman:projection_refusal".into(),
-                    serde_json::json!({"kind":"text","value":{"kind":"literal","value":&reason}}),
-                );
+                settings.insert("dutchman:projection_refusal".into(), stated);
+            } else if let Some(operation) = row.pointer_mut("/definition/operation") {
+                // An operation with nowhere to hold the reason becomes a native step.
+                *operation = serde_json::json!({"kind":"native","value":{
+                    "kind":"dutchman:validation-refused","native_options":{},
+                    "source_settings":{"dutchman:validation_reason":stated}}});
             }
         }
     }
@@ -1519,6 +1574,8 @@ fn decode_native(
     }));
     if format == Format::OnshapeBundle {
         preserve_onshape_refusals(&mut ir, report)?;
+        #[cfg(feature = "onshape")]
+        refuse_unsupported_steps(bytes, &mut ir, report)?;
     }
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);

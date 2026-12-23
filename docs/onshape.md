@@ -12,6 +12,10 @@ has an operand the codec doesn't support yet. A bundle with stored rollback bodi
 A feature with a named missing-evidence diagnostic stops editable replay at that feature;
 earlier features remain editable. An unscoped diagnostic alone does not stop history.
 Malformed containers and resource limits do not trigger the legacy reader.
+Some steps of the codec's history are not converted: sheet metal, sweeps, added planes, steps on
+picked faces, thin walls, ends up to the next face, and the hole settings the legacy reader
+refuses. History stops at such a step, and the report names it
+(`onshape/history.step-not-supported`).
 An **Assembly** bundle that states complete rollback evidence keeps its subassemblies. Otherwise,
 and when the codec refuses the bundle, the legacy reader reads it and places every part at its
 position in the whole assembly, without subassemblies.
@@ -199,7 +203,7 @@ before construction, including when several midpoints share a sketch.
 | Simple spline | Polynomial planar CADIR NURBS | Non-periodic, non-rational curves with complete knots and control points, stored whole or as a segment over the whole knot range; the writer retains its own knot and degree limits. A trimmed spline segment is not supported yet. |
 | Constraints | Horizontal, vertical, fixed, parallel, perpendicular, tangent, equal, concentric, coincident loci, coincidence with the Origin point, midpoint, offsets, and circular and linear sketch patterns | See [Sketch relations](#sketch-relations). A dropped relation gets `onshape/sketch.constraint-not-supported`, keeps the solved geometry, and names its source kind and reason. |
 | Dimensions | Length, distance between loci, radius, diameter, angle, and CADIR parameters | Complete dimensioned expressions, numeric quantities with explicit supported units and bounded arithmetic using earlier Part Studio variables are accepted. Diameter dimensions use `length`. Driven dimensions and expressions needing FeatureScript evaluation are reported. |
-| Solid extrude | Blind, through all, up to a planar face (at a slant to the sketch from SolidCraft 0.44); NEW/ADD/REMOVE/INTERSECT | Whole resolved sketch or explicit sketch-region boundaries, positive or reversed normal, symmetric blind distance split equally about the sketch plane (Onshape's depth is the total). Up to next needs exact stored-target coverage and first intersection. Thin walls need stored controls and a proved body scope, as below. A draft angle is written for a profile proven to have no inner loops; Onshape states nothing about how holes taper, so a drafted profile with holes is not supported yet. Symmetric with another bound, Boolean scopes with a body that has no single earlier step that made it, second direction, non-blind offset starts, a chosen extrude direction, flat-pattern extrudes, surface bodies, and other bounds are not supported yet: such an extrude keeps its original shape and the report says why. The legacy reader does not read drafts. |
+| Solid extrude | Blind, through all, up to a planar face (at a slant to the sketch from SolidCraft 0.44); NEW/ADD/REMOVE/INTERSECT | Whole resolved sketch or explicit sketch-region boundaries, positive or reversed normal, symmetric blind distance split equally about the sketch plane (Onshape's depth is the total). Up to next needs exact stored-target coverage and first intersection. Thin walls are not supported yet. A draft angle is written for a profile proven to have no inner loops; Onshape states nothing about how holes taper, so a drafted profile with holes is not supported yet. Symmetric with another bound, Boolean scopes with a body that has no single earlier step that made it, second direction, non-blind offset starts, a chosen extrude direction, flat-pattern extrudes, surface bodies, and other bounds are not supported yet: such an extrude keeps its original shape and the report says why. The legacy reader does not read drafts. |
 | Solid revolve | Full or one-direction angle about a resolved straight input edge, or about a construction line of the profile's sketch, which stays the revolve's axis in SolidCraft | Other bounds, a second end, and other body types are not supported yet by the legacy reader. One-direction geometry still passes the writer's side proof. |
 | Split (parts) | One part cut by a plane, by a flat face, or by a surface extruded from an open sketch line or chain of lines and arcs; both sides or one side kept | Becomes a SolidCraft Split, followed by a Remove for a side Onshape discards or a surface it uses up. Needs a SolidCraft 0.69.0 or newer target. Keeping one side needs a flat cut. The part can come from an earlier step that made several parts, such as a split or a pattern, as long as the stored states show which step made it. A surface the stored states leave out is read from the surface extrude the file names for it, when that extrude sweeps one curve. Several parts or tools at once, other curved surfaces, a splitting surface changed after its sketch was swept, and extending past an arc are not supported yet. When the stored result lies on the other side than the one the step keeps, the history stops there instead of choosing. |
 | Split (faces) | None | Stops with the reason. |
@@ -267,15 +271,8 @@ units (millimeters, centimeters, meters, inches, or feet) are retained for displ
 while evaluated lengths remain in millimeters. Feature properties identify
 symmetric parameters measured over the total span.
 
-Thin extrusions map explicit sketch-curve selections from `wallShape` in the stored
-`MODEL` domain. `midplane`, `flipWall`, `oppositeDirection`, and the active thickness
-values must be present and consistent. Symmetric walls use `thickness`; equal
-`thickness1` and `thickness2` offsets use their summed symmetric thickness. Stored
-line directions and closed-carrier senses determine the side. Modifying operations
-must select the sole body at that feature's rollback through `booleanScope`; NEW
-has no Boolean targets. Missing or contradictory data retains
-`onshape/extrude.thin-not-supported` and final STEP geometry. No area or sampled
-point chooses a side or a body.
+Thin extrusions from Onshape are not supported yet. The step keeps the original shape and the
+report names it.
 
 Open, one-sided walls retain directed left/right construction in the reader.
 Writing those directional sides to SolidCraft is not supported yet; inspect the

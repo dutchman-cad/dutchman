@@ -795,6 +795,96 @@ pub(super) fn dropped_by_codec(feature: &Value) -> Option<&'static str> {
     }
 }
 
+/// Why a step of cadmpeg's history is not converted, from the step as the source states it.
+/// These are steps that Dutchman's own reader does not convert.
+pub(super) fn not_converted(feature: &Value) -> Option<&'static str> {
+    let kind = text(feature, "featureType").ok()?;
+    let on = |key| enabled(feature, key) != Ok(false);
+    let ends_next = |key| value(feature, key) == Some("UP_TO_NEXT");
+    match kind {
+        kind if kind.starts_with("sheetMetal") => {
+            Some("sheet metal from Onshape is not supported yet")
+        }
+        "sweep" => Some("sweeps from Onshape are not supported yet"),
+        "cPlane" => Some("planes added in Onshape are not supported yet"),
+        "shell" | "draft" | "thicken" | "offsetSurface" | "moveFace" | "deleteFace"
+        | "replaceFace" | "modifyFillet" => {
+            Some("steps on picked Onshape faces are not supported yet")
+        }
+        "fillet" if value(feature, "filletType").is_some_and(|form| form != "EDGE") => {
+            Some("fillets on picked Onshape faces are not supported yet")
+        }
+        _ if value(feature, "bodyType") == Some("THIN") => {
+            Some("thin walls from Onshape are not supported yet")
+        }
+        _ if ends_next("endBound")
+            || (on("hasSecondDirection") && ends_next("secondDirectionBound")) =>
+        {
+            Some("an Onshape step that ends at the next face is not supported yet")
+        }
+        "hole" => hole_not_converted(feature),
+        _ => None,
+    }
+}
+
+/// The hole settings that [`map`] and [`hole`] refuse from the record alone.
+fn hole_not_converted(feature: &Value) -> Option<&'static str> {
+    let on = |key| enabled(feature, key) != Ok(false);
+    if [
+        "hasSecondDirection",
+        "hasDraft",
+        "hasSecondDirectionDraft",
+        "hasOffset",
+        "isVariable",
+        "isPartial",
+        "allowEdgeOverflow",
+        "symmetric",
+        "oppositeDirection",
+    ]
+    .into_iter()
+    .any(on)
+    {
+        return Some("this Onshape hole has a setting that is not supported yet");
+    }
+    if value(feature, "startStyle") == Some("PLANE") {
+        return Some("an Onshape hole that starts at a plane is not supported yet");
+    }
+    let tables = rows(feature, "parameters").ok()?.iter().any(|p| {
+        p.get("parameterId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("standard") && id != "standardTappedOrClearance")
+    });
+    if tables {
+        return Some("this Onshape hole standard table is not supported yet");
+    }
+    let standard = parameter(feature, "standardTappedOrClearance")
+        .ok()
+        .and_then(|p| p.get("value"))
+        .filter(|v| !v.is_null())
+        .map(|v| v.get("type").and_then(Value::as_str));
+    let tapped = match standard {
+        None | Some(Some("Clearance")) => false,
+        Some(Some("Tapped")) => true,
+        Some(_) => return Some("this Onshape hole standard type is not supported yet"),
+    };
+    if on("isTapped") && !tapped {
+        return Some("a tapped Onshape hole without a thread standard is not supported yet");
+    }
+    if !matches!(
+        value(feature, "style"),
+        Some("SIMPLE" | "C_BORE" | "C_SINK")
+    ) {
+        return Some("this Onshape hole style is not supported yet");
+    }
+    if !matches!(
+        value(feature, "endStyle"),
+        Some("THROUGH" | "THROUGH_ALL" | "BLIND")
+    ) {
+        return Some("this Onshape hole end is not supported yet");
+    }
+    None
+}
+
 pub(super) fn map(
     feature: &Value,
     ordinal: usize,
