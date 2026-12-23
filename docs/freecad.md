@@ -419,10 +419,12 @@ A feature that makes several bodies at once, or that fits no body, keeps the par
 A part whose history cannot be rebuilt is kept as an embedded STEP solid or surface in a
 Body. Examples include unresolved source selections, intersect operations, fixed-orientation,
 guided, twisted, scaled, or binormal sweeps and lofts, lofts ending at a point, extrudes from
-or to a point or face or with taper, counterbored, countersunk, or face-ended holes, coils
+or to a point or face that the source does not resolve, counterbored, countersunk, or face-ended holes, coils
 about an axis other than Z, two-direction patterns, and combines across bodies. The report gives one result per source feature, including the reason each feature
 was not rebuilt. `--import-only` keeps every part as STEP and leaves out joints.
 Assemblies retain placements and rebuild supported joints as described below.
+A tapered pad keeps its profile at the drawn size on the sketch plane, so it rebuilds
+with its taper angle where the target SolidCraft release can write it.
 Pattern counts are limited to 10,000. Solid lines drawn corner to
 corner across a profile taken whole (a center rectangle's diagonals, when the source does
 not mark them construction) are left out of the padded profile, which is the same region.

@@ -3157,6 +3157,80 @@ fn non_origin_taper_neutral_planes_remain_refused() {
         .contains("neutral plane"));
 }
 
+/// A one-feature pad under a source format's feature id, with its extent or taper.
+fn source_pad(prefix: &str, edit: impl FnOnce(&mut Value)) -> (CadIr, String) {
+    let id = format!("{prefix}:design:feature#Pad");
+    let mut op = extrude(1, Some(blind(10.0)), new_body());
+    edit(&mut op);
+    let ir = design_only(
+        vec![
+            feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+            json!({"id":id,"name":"Pad","definition":{"operation":op}}),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    (ir, id)
+}
+
+#[test]
+fn a_freecad_taper_runs_from_the_drawn_profile() {
+    for end in [-0.1, 0.1] {
+        for (prefix, boolean, stated) in [
+            ("fcstd", new_body(), true),
+            ("fcstd", cut(), false),
+            ("test", new_body(), false),
+        ] {
+            let (ir, id) = source_pad(prefix, |op| {
+                op["value"]["output"] = output(boolean);
+                op["value"]["draft"] = json!({"end":lit(json!(end)),"holes":{"kind":"with_outer"}});
+            });
+            let rows = rows(&ir);
+            let pad = rows.iter().find(|row| row["id"] == id).unwrap();
+            if stated {
+                assert_eq!(operation(pad)["kind"], "extrude");
+                assert_eq!(operation(pad)["value"]["extent"]["side"]["draft"], -end);
+            } else {
+                // A pocket, or another format, leaves the neutral plane unknown.
+                assert_eq!(operation(pad)["kind"], "native");
+                assert!(operation(pad)["value"]["projection_reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("neutral plane"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_datum_plane_limit_ends_the_extrude_on_its_frame() {
+    let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    let plane = json!({"kind":"datum","value":{"element":{"kind":"plane","value":{
+        "inputs":[],"after":[],"resolved_in":{},"resolved":{"origin":xyz([0.0,0.0,12.0]),
+        "normal":xyz([0.0,0.0,1.0]),"x_axis":xyz([1.0,0.0,0.0])}}},
+        "native_options":{},"source_settings":{}}});
+    let target = json!({"at":{"kind":"input"},"native":["UpToFace"],
+        "picks":{"kind":"named","value":[{"target":{"kind":"datum",
+        "value":{"feature":feature_id(2)}}}]}});
+    let span = json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"to_geometry","value":{"target":target}}});
+    let ir = design_only(
+        vec![
+            feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Limit", plane),
+            feature(3, "Pad", extrude(1, Some(span), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let rows = rows(&ir);
+    let pad = rows.iter().find(|row| row["id"] == feature_id(3)).unwrap();
+    assert_eq!(operation(pad)["kind"], "extrude", "{pad}");
+    let termination = &operation(pad)["value"]["extent"]["side"]["termination"];
+    assert_eq!(termination["kind"], "to_plane");
+    assert_eq!(termination["plane"]["origin"]["z"], 12.0);
+}
+
 #[test]
 fn synthetic_history_scope_has_a_real_product_definition() {
     let ir = design_with_parameters(
