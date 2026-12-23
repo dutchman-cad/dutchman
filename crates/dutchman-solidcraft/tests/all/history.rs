@@ -13932,7 +13932,7 @@ fn curved_end_state_and_membership_limits() {
             }
             "absent member" => {
                 states[0]["faces"] = json!([]);
-                "no resolved input face or witness"
+                "not a unique member of the input topology"
             }
             _ => {
                 let mut members: Vec<_> = (0..10_001)

@@ -1244,7 +1244,9 @@ witnesses leave the feature blocked with a reason.
 Extrude face origins and face limits use resolved face identities only when they
 belong to the feature's stored input topology (the evaluation after its preceding
 feature). Native picks whose identities changed, and witness-only picks, can instead
-name a unique input face with exactly matching stored surface geometry. Ambiguous
+name a unique input face with exactly matching stored surface geometry. A resolved
+face that the input topology does not hold exactly once, on a pick without a witness,
+is refused as not a unique member of the input topology. Ambiguous
 or differing witnesses and picks with neither an input identity nor a witness stay
 as geometry with a named reason; bare picks still need cadmpeg#3611. This proof
 applies to both `origin.faces` and the start and end of a span. It never searches

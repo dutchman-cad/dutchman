@@ -917,6 +917,34 @@ fn design_history_duplicate_evaluation_ids_keep_first_record() {
     assert_eq!(*duplicate.state, original);
 }
 
+// The projection once copied every stored state's geometry to JSON before reading the timeline.
+#[test]
+fn the_history_view_leaves_stored_geometry_out_and_projects_the_same_rows() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let view = crate::design_history::history_view(&ir).unwrap();
+    let mut complete = serde_json::to_value(&ir.design).unwrap();
+    let project = |design: &Value| {
+        let mut report = crate::Report::default();
+        let (rows, written) =
+            crate::design_history::project_design(&ir, design, &mut report).unwrap();
+        (rows, written, format!("{report:?}"))
+    };
+    let expected = project(&complete);
+    assert_eq!(project(&view), expected);
+    let input = &expected.0["feature_input_topologies"][0];
+    assert_eq!(input["input_of"], json!(feature_id(2)));
+    assert!(!input["faces"].as_array().unwrap().is_empty());
+    // Everything but the geometry stays.
+    for evaluation in complete["evaluations"].as_array_mut().unwrap() {
+        assert!(evaluation
+            .as_object_mut()
+            .unwrap()
+            .remove("content")
+            .is_some());
+    }
+    assert_eq!(view, complete);
+}
+
 #[test]
 fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
     // Generated cubes with generic identities; no imported design or timing bound.
