@@ -608,6 +608,43 @@ pub(super) fn planar_points(
     points_on(feature, value, ctx, true)
 }
 
+/// One point on each face an offset moves: [`planar_points`], and on a round face the point
+/// its stated surface proves ([`stated`]).
+pub(super) fn offset_points(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+) -> Result<Vec<V3>, String> {
+    let ids = value
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|ids| !ids.is_empty() && ids.len() <= FACES);
+    let Some(ids) = ids else {
+        return planar_points(feature, value, ctx);
+    };
+    let mut points = Vec::new();
+    for id in ids {
+        let one = json!({"state": value.get("state"), "faces": [id]});
+        match planar_points(feature, &one, ctx) {
+            Err(why) if why == MOVE_NOT_FLAT => {
+                let faces = boundaries(feature, &one, ctx)?;
+                let [face] = faces.as_slice() else {
+                    return Err(BAD.to_owned());
+                };
+                let surface = super::faces::historical_carrier(ctx, feature, Some(&one))
+                    .and_then(|row| row.get("surface"))
+                    .ok_or_else(|| why.clone())?;
+                match stated::point(face, surface) {
+                    Some(point) => points.push(point),
+                    None => points.push(stated::beside(feature, &one, ctx)?.ok_or(why)?),
+                }
+            }
+            found => points.extend(found?),
+        }
+    }
+    Ok(points)
+}
+
 /// Preserve the planar pick, or pick one whole periodic cylinder. A full cylinder's
 /// two rims prove its carrier without an artificial parameter seam in the source.
 pub(super) fn transform_points(
@@ -747,9 +784,10 @@ fn points_on(
             )
         };
         points.push(match (found, surface) {
-            (Err(why), Some(surface)) if why == NOT_ROUND => {
-                stated::point(face, surface).ok_or(why)?
-            }
+            (Err(why), Some(surface)) if why == NOT_ROUND => match stated::point(face, surface) {
+                Some(point) => point,
+                None => stated::beside(feature, &one, ctx)?.ok_or(why)?,
+            },
             (found, _) => found?,
         });
     }
@@ -3982,6 +4020,133 @@ mod tests {
         // The upper arc runs the other way round, so the outline is not that of one piece.
         let around = round_point(&piece(quarter - TAU), cone(), false);
         assert_eq!(around.unwrap_err(), NOT_ROUND);
+    }
+
+    /// An arc of radius `radius` about `center`, from `a` toward `b` (square unit vectors),
+    /// over a quarter turn.
+    fn quarter_row(center: V3, a: V3, b: V3, radius: f64) -> Value {
+        let at = |turn: f64| {
+            add(
+                center,
+                add(scale(a, radius * turn.cos()), scale(b, radius * turn.sin())),
+            )
+        };
+        let middle = TAU / 8.0;
+        json!({"start": xyz(at(0.0)), "end": xyz(at(TAU / 4.0)), "interior": xyz(at(middle)),
+            "tangent": xyz(add(scale(a, -middle.sin()), scale(b, middle.cos())))})
+    }
+
+    /// The point for a face whose boundary `rows` it runs forward, or backward where
+    /// `backward` says so, on the outward side of `surface`.
+    fn sided_point(
+        rows: &[Value],
+        surface: Option<Value>,
+        backward: &[bool],
+        offset: bool,
+    ) -> Result<V3, String> {
+        let edges: Vec<Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(k, row)| {
+                let mut row = row.clone();
+                row["edge"] = json!(format!("edge{k}"));
+                row["faces"] = json!(["face"]);
+                row
+            })
+            .collect();
+        let uses: Vec<Value> = backward
+            .iter()
+            .enumerate()
+            .map(|(k, backward)| json!({"edge": format!("edge{k}"), "reversed": backward}))
+            .collect();
+        let mut geometry = json!({"face": "face", "surface": surface, "reversed": false});
+        if !uses.is_empty() {
+            geometry["coedges"] = json!(uses);
+        }
+        let model = json!({"feature_input_topologies": [{"id": "before", "input_of": "step",
+            "faces": ["face"], "edge_geometry": edges, "face_geometry": [geometry]}]});
+        let feature = json!({"id": "step"});
+        let selection = json!({"state": "before", "faces": ["face"]});
+        let ctx = Context::testing(&model);
+        let points = if offset {
+            offset_points(&feature, &selection, &ctx)
+        } else {
+            interior_points(&feature, &selection, &ctx)
+        };
+        points.map(|points| points[0])
+    }
+
+    /// A quarter of a quarter of a ring: a fillet round a curved corner.
+    fn ring_patch() -> ([Value; 4], Option<Value>) {
+        let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        (
+            [
+                quarter_row([0.0; 3], x, y, 12.0),
+                quarter_row([0.0, 10.0, 0.0], y, z, 2.0),
+                quarter_row([0.0, 0.0, 2.0], x, y, 10.0),
+                quarter_row([10.0, 0.0, 0.0], x, z, 2.0),
+            ],
+            surface("torus", json!({"major_radius": 10.0, "minor_radius": 2.0})),
+        )
+    }
+
+    fn on_the_ring_patch(p: V3) -> bool {
+        let out = p[0].hypot(p[1]) - 10.0;
+        (out.hypot(p[2]) - 2.0).abs() < 1e-9 && p[0] > 0.0 && p[1] > 0.0 && p[2] > 0.0 && out > 0.0
+    }
+
+    #[test]
+    fn a_torus_face_takes_its_point_beside_an_edge_on_the_side_it_lies_on() {
+        let (rows, ring) = ring_patch();
+        let found = sided_point(&rows, ring.clone(), &[false, false, true, true], false).unwrap();
+        assert!(on_the_ring_patch(found), "{found:?}");
+        // The same edges run the other way round bound the rest of the ring.
+        let rest = sided_point(&rows, ring.clone(), &[true, true, false, false], false).unwrap();
+        assert!(!on_the_ring_patch(rest), "{rest:?}");
+        let unsided = sided_point(&rows, ring, &[], false).unwrap_err();
+        assert_eq!(unsided, NOT_ROUND);
+    }
+
+    #[test]
+    fn a_sphere_inside_one_circle_is_the_side_its_face_runs_about() {
+        let rim = [closed_circle_row(4.0, 3.0)];
+        let ball = surface("sphere", json!({"radius": 5.0}));
+        let cap = sided_point(&rim, ball.clone(), &[false], false).unwrap();
+        assert!(cap[2] > 3.0 && (norm(cap) - 5.0).abs() < 1e-9, "{cap:?}");
+        let rest = sided_point(&rim, ball.clone(), &[true], false).unwrap();
+        assert!(rest[2] < 3.0, "{rest:?}");
+        // An offset moves such a face as well, and says why when it has no point.
+        let moved = sided_point(&rim, ball.clone(), &[false], true).unwrap();
+        assert!(moved[2] > 3.0, "{moved:?}");
+        assert_eq!(
+            sided_point(&rim, ball, &[], true).unwrap_err(),
+            MOVE_NOT_FLAT
+        );
+    }
+
+    #[test]
+    fn a_sided_face_gives_no_point_off_its_surface_or_on_a_spline() {
+        let rim = [closed_circle_row(4.0, 3.0)];
+        let other = surface("sphere", json!({"radius": 6.0}));
+        let spline = surface("nurbs", json!({}));
+        for unproven in [other, spline] {
+            let reason = sided_point(&rim, unproven, &[false], false).unwrap_err();
+            assert_eq!(reason, NOT_ROUND);
+        }
+    }
+
+    #[test]
+    fn an_offset_of_a_whole_round_band_takes_the_point_of_its_surface() {
+        let rims = [ring_row(4.0, TAU, -3.0), ring_row(4.0, TAU, 3.0)];
+        let tube = surface("cylinder", json!({"radius": 4.0}));
+        assert_at(sided_point(&rims, tube, &[], true), [-4.0, 0.0, 0.0]);
+    }
+
+    /// A whole circle of `radius` at height `z` that runs counter-clockwise about the z axis,
+    /// with the tangent at its far point, as a sampled state states it.
+    fn closed_circle_row(radius: f64, z: f64) -> Value {
+        json!({"start": xyz([radius, 0.0, z]), "end": xyz([radius, 0.0, z]),
+            "interior": xyz([-radius, 0.0, z]), "tangent": xyz([0.0, -1.0, 0.0])})
     }
 
     #[test]

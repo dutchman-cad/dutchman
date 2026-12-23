@@ -5039,7 +5039,7 @@ fn prove_blend_inputs(
                 .face
                 .as_ref()
                 .and_then(|face| face.transform_refusal)
-                .map_or(reason, str::to_owned)
+                .map_or_else(|| reason.clone(), |what| format!("{what}: {reason}"))
         });
         // A last blend whose edges the proof cannot pin down: measure the nearby rebuilt edges.
         let proven = match proven {
