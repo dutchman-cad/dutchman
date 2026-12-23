@@ -67,7 +67,8 @@ The joint is written without limits, and the report says why, when only one side
 saved position lies outside them, they span a full turn or more and fit the angle in several
 turns, or the mate also has a value that can't be read yet. A mate whose parts aren't saved where
 it would hold them is left out. A mate may join parts in different subassemblies. Parts and
-subassemblies that the assembly fixes are held to the design; the report counts any fixed
+subassemblies that the root assembly fixes are held to the design. A part that is fixed inside a
+subassembly is not, because the subassembly may move; the report counts those, and any fixed
 instance that was left out of the assembly.
 
 ### Local bundle contents

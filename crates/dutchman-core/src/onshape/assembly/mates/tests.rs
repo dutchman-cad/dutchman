@@ -371,6 +371,46 @@ fn unread_values_leave_the_limits_out() {
 
 #[test]
 fn a_fixed_part_is_held_to_the_design() {
+    let ir = with_fixed(&["onshape:model:occurrence#inner"]);
+    let (mates, _) = placed(&ir, turned(0.0, 10.0, 7.0));
+    assert_eq!(mates.joints.len(), 2);
+    assert!(mates.joints[1].a.is_empty());
+    assert_eq!(mates.joints[1].b, [0]);
+    assert_eq!(mates.joints[1].motion, Motion::Rigid);
+    assert_eq!(mates.notes.len(), 1);
+    assert!(mates.notes[0]
+        .text
+        .starts_with("fixed instances not held in place: 1;"));
+}
+
+#[test]
+fn a_part_fixed_inside_a_sub_assembly_is_not_held_to_the_design() {
+    // Both parts are placed. The inner one is not an occurrence of the root assembly, also when
+    // the design was read as one flat list of parts.
+    const INNER: &str = "onshape:model:occurrence#inner";
+    let ir = with_fixed(&[INNER]);
+    for path in [vec![1, 0], vec![2]] {
+        let sites: Sites = [(A, vec![0]), (B, vec![1]), (INNER, path)]
+            .into_iter()
+            .map(|(id, path)| {
+                let world = turned(0.0, if id == B { 10.0 } else { 0.0 }, 0.0);
+                (id.to_owned(), Some(Site { path, world }))
+            })
+            .collect();
+        let mates = read(&ir, &[ROOT], &sites);
+        let held: Vec<_> = mates.joints.iter().filter(|j| j.a.is_empty()).collect();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].b, [0]);
+        assert_eq!(mates.notes.len(), 1);
+        assert!(mates.notes[0]
+            .text
+            .starts_with("fixed instances not held in place: 1;"));
+    }
+}
+
+/// A slider mate whose root assembly places A and B and fixes A. The `inner` occurrences are fixed
+/// too, but the root assembly does not place them itself.
+fn with_fixed(inner: &[&str]) -> CadIr {
     let mut ir = mate(SLIDER, Vec::new(), false);
     let mut root = cadmpeg_ir::products::ProductDefinition::new(
         typed(json!(ROOT)),
@@ -390,21 +430,13 @@ fn a_fixed_part_is_held_to_the_design() {
         roots: Vec::new(),
         active_configuration: None,
         active_arrangements: Default::default(),
-        occurrences: BTreeMap::from([
-            (typed(json!(A)), fixed.clone()),
-            (typed(json!("onshape:model:occurrence#inner")), fixed),
-        ]),
+        occurrences: std::iter::once(&A)
+            .chain(inner)
+            .map(|id| (typed(json!(id)), fixed.clone()))
+            .collect(),
         current: Vec::new(),
         unproduced: Default::default(),
         unstated: None,
     });
-    let (mates, _) = placed(&ir, turned(0.0, 10.0, 7.0));
-    assert_eq!(mates.joints.len(), 2);
-    assert!(mates.joints[1].a.is_empty());
-    assert_eq!(mates.joints[1].b, [0]);
-    assert_eq!(mates.joints[1].motion, Motion::Rigid);
-    assert_eq!(mates.notes.len(), 1);
-    assert!(mates.notes[0]
-        .text
-        .starts_with("fixed instances not held in place: 1;"));
+    ir
 }

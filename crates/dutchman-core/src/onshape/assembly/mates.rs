@@ -108,14 +108,15 @@ pub(crate) fn read(ir: &CadIr, roots: &[&str], sites: &Sites) -> Mates {
         }
     });
     if !out.joints.is_empty() {
-        fixed_parts(ir, sites, &mut out);
+        fixed_parts(ir, roots, sites, &mut out);
     }
     out
 }
 
 /// Holds each part or sub-assembly the root assembly fixes to the design, so its joints move
-/// the other parts.
-fn fixed_parts(ir: &CadIr, sites: &Sites, out: &mut Mates) {
+/// the other parts. One fixed inside a sub-assembly is fixed only to that sub-assembly, which may
+/// itself move.
+fn fixed_parts(ir: &CadIr, roots: &[&str], sites: &Sites, out: &mut Mates) {
     let mut unheld = 0_usize;
     for id in ir
         .design
@@ -125,7 +126,11 @@ fn fixed_parts(ir: &CadIr, sites: &Sites, out: &mut Mates) {
         .filter(|(_, state)| state.grounded == Some(true))
         .map(|(id, _)| id)
     {
-        match sites.get(id.as_str()).and_then(Option::as_ref) {
+        let direct = ir.model.product_definitions.iter().any(|product| {
+            roots.contains(&product.id.as_str()) && product.occurrences.contains(id)
+        });
+        let site = sites.get(id.as_str()).and_then(Option::as_ref);
+        match site.filter(|_| direct) {
             Some(site) => out.joints.push(Joint {
                 as_built_group: false,
                 a: Vec::new(),
@@ -142,7 +147,8 @@ fn fixed_parts(ir: &CadIr, sites: &Sites, out: &mut Mates) {
     if unheld > 0 {
         out.notes.push(JointNote {
             text: format!(
-                "fixed instances not held in place: {unheld}; each was left out of the assembly"
+                "fixed instances not held in place: {unheld}; each is inside a sub-assembly or \
+                 was left out of the assembly"
             ),
             family: None,
         });
