@@ -7977,7 +7977,7 @@ mod tests {
                     }
                 }
             }
-            model.ir = crate::test_products::read(&typed);
+            *model.ir = crate::test_products::read(&typed);
         }
         let mut document = placed_document(&model);
         let top = json!({"id": TOP, "bodies": [], "storage": {"kind": "file"}});
@@ -8037,7 +8037,7 @@ mod tests {
                 json!({"kind": "evaluation", "value": first_state})
             ),
         ]);
-        model.ir = crate::test_products::read(&typed);
+        *model.ir = crate::test_products::read(&typed);
         let slices = slicing::Index::value(&document).unwrap();
         let part = slice(
             &model,

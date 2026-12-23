@@ -2565,7 +2565,7 @@ fn ruled_loft_through_three_sections() -> Model {
 fn a_ruled_loft_through_three_sections_is_a_loft_per_pair_and_mirrors_whole() {
     let _integration_test = crate::parallel_test();
     let mut model = ruled_loft_through_three_sections();
-    model.ir = common::legacy::append_pattern(
+    *model.ir = common::legacy::append_pattern(
         &model.ir,
         "f3d:model:feature#4",
         "Copy",
@@ -19584,7 +19584,7 @@ fn a_translated_offset_on_the_same_slanted_face_is_scaled_to_the_normal() {
             let termination = &mut ended_definition(&mut wire)["extent"]["side"]["termination"];
             termination["offset"] = json!(offset);
             termination["offset_kind"] = json!("translated");
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             let (document, report) = convert(&model, &writer);
             assert!(
                 history_line(&report).starts_with("4 of 4 features rebuilt"),
@@ -19704,7 +19704,7 @@ fn tilted_extrude(degrees: f64, origin: [f64; 3], direction: &str, extent: &Valu
     let definition = ended_definition(&mut wire);
     definition["direction"] = json!({"kind": direction});
     definition["extent"] = extent.clone();
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -19848,7 +19848,7 @@ fn a_wrong_translated_offset_does_not_pass_the_source_body_check() {
         let mut model = tilted_extrude(30.0, [3.0, 1.0, 6.0], "profile_normal", &extent);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         ended_definition(&mut wire)["op"] = json!("join");
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &model,
             &replaying(&cli)
@@ -19872,7 +19872,7 @@ fn a_translated_offset_from_a_curved_face_needs_the_source_body() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]
             ["termination"]["offset"] = json!(0.5);
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(&model, &trim_extent_writer());
         assert_partial(&document, &report, 1);
         let line = history_line(&report);

@@ -1030,7 +1030,7 @@ pub(crate) fn prepare_history(
         return prepare(part);
     };
     let mut visited = part.clone();
-    visited.ir = ir.as_ref().clone();
+    visited.ir = ir.as_ref().clone().into();
     visited
         .configuration_geometry
         .remove(dutchman_core::WITH_VISITING_STEPS);
