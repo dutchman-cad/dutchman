@@ -1690,3 +1690,85 @@ fn a_picked_sketch_point_gives_the_axis_of_a_hole() {
     );
     assert_eq!(sketches.point_in_model("test:design:sketch-entity#9"), None);
 }
+
+/// A plane construction through `origin` with `normal`.
+fn end_plane(origin: [f64; 3], normal: [f64; 3], x_axis: [f64; 3]) -> Value {
+    json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
+        "resolved": {"origin": xyz(origin), "normal": xyz(normal), "x_axis": xyz(x_axis)}}})
+}
+
+#[test]
+fn a_hole_to_a_plane_square_to_its_axis_takes_the_distance_from_each_start() {
+    let level = |z: f64| end_plane([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    // From the sketch plane at z = 10 down to z = 4.
+    let row = hole_row(hole(bore(4.0), |hole| hole["extent"] = level(4.0)));
+    assert_eq!(
+        row["value"]["extent"],
+        json!({"kind": "blind", "length": 6.0})
+    );
+    assert_eq!(row["value"]["plane_end"], true);
+    // A placed hole measures from its own position, 2 mm under the sketch.
+    let placed = |hole: &mut Value| {
+        hole["positions"] = json!({"kind": "placed", "value": [
+            {"inputs": [], "after": [], "resolved_in": {}, "resolved": xyz([5.0, 5.0, 8.0])}]});
+    };
+    let row = hole_row(hole(bore(4.0), |hole| {
+        placed(hole);
+        hole["extent"] = level(4.0);
+    }));
+    assert_eq!(
+        row["value"]["extent"],
+        json!({"kind": "blind", "length": 4.0})
+    );
+    assert_eq!(
+        row["value"]["placements"][0]["position"],
+        xyz([5.0, 5.0, 8.0])
+    );
+    let why = refusal(hole(bore(4.0), |hole| hole["extent"] = level(12.0)));
+    assert!(why.contains("not ahead"), "{why}");
+    let why = refusal(hole(bore(4.0), |hole| {
+        hole["extent"] = end_plane([0.0, 0.0, 4.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    }));
+    assert!(why.contains("parallel to the hole axis"), "{why}");
+    let why = refusal(hole(bore(4.0), |hole| {
+        hole["extent"] = end_plane([0.0, 0.0, 4.0], [0.6, 0.0, 0.8], [0.0, 1.0, 0.0]);
+    }));
+    assert!(why.contains("aslant"), "{why}");
+}
+
+#[test]
+fn a_solid_edge_hole_of_fixed_depth_to_both_sides_runs_from_its_placed_start() {
+    let mut operation = hole_side(json!({"kind": "text", "value": lit(json!("both"))}));
+    let value = &mut operation["value"];
+    value["positions"] = json!({"kind": "placed", "value": [
+        {"inputs": [], "after": [], "resolved_in": {}, "resolved": xyz([5.0, 5.0, 8.0])}]});
+    value["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))});
+    value["thread"] = json!({"standard": {"standard": "M5"}});
+    value["native_options"]["solidedge:thread-depth"] =
+        json!({"kind": "length", "value": lit(json!(2.0))});
+    let mut feature_row = feature(2, "Hole", operation);
+    feature_row["id"] = json!("solidedge:model:feature#2");
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature_row,
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    super::super::project(&ir, &mut Report::default());
+    let model = crate::ir_wire::to_value(&ir).unwrap();
+    let row = model["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "solidedge:model:feature#2")
+        .unwrap()["definition"]["value"]["value"]
+        .clone();
+    assert!(row.get("both_sides").is_none());
+    assert_eq!(row["extent"], json!({"kind": "blind", "length": 6.0}));
+    assert_eq!(row["placements"][0]["position"], xyz([5.0, 5.0, 8.0]));
+    let specification = &row["shape"]["construction"]["value"]["specification"];
+    assert_eq!(specification["designation"], "M5");
+    assert_eq!(specification["depth"], json!({"kind": "blind"}));
+}

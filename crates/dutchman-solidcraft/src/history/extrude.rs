@@ -1214,7 +1214,17 @@ fn map_ends(
             if let Some(targets) = targets {
                 fields.insert(OUTSIDE_TARGETS.to_owned(), json!(targets));
             }
-            if let Some(bounds) = outside_bounds {
+            if let Some(mut bounds) = outside_bounds {
+                // The copies of the first protrusion are parts of the source's one body.
+                if open_side.is_some()
+                    && operation == "cut"
+                    && one_body
+                    && sole_unnamed_seed(preceding)
+                {
+                    if let Some(region) = bounds.as_object_mut() {
+                        region.insert(crate::verify::ONE_SOURCE_BODY.to_owned(), json!(true));
+                    }
+                }
                 fields.insert(OUTSIDE_BOUNDS.to_owned(), bounds);
             }
             fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
@@ -4316,7 +4326,7 @@ fn replace_region(
     let crossing_selection = copy
         .as_object_mut()
         .and_then(|fields| fields.remove(OUTSIDE_PROFILES));
-    let bounds = copy
+    let mut bounds = copy
         .as_object_mut()
         .and_then(|fields| fields.remove(OUTSIDE_BOUNDS))
         .ok_or(refused)?;
@@ -4337,6 +4347,14 @@ fn replace_region(
         .get_mut(at)
         .and_then(Value::as_object_mut)
         .ok_or(refused)?;
+    // The rebuilt region cuts the same bodies.
+    let one_body = cut
+        .get(OUTSIDE_BOUNDS)
+        .and_then(|old| old.get(crate::verify::ONE_SOURCE_BODY))
+        .cloned();
+    if let (Some(mark), Some(region)) = (one_body, bounds.as_object_mut()) {
+        region.insert(crate::verify::ONE_SOURCE_BODY.to_owned(), mark);
+    }
     if bounds.get("open_side").is_some() {
         cut.insert(
             "profiles".to_owned(),
@@ -4773,6 +4791,51 @@ mod open_cut_tests {
             .iter()
             .any(|row| row["type"] == "sketch" && row["id"] == cut["sketch"]));
         assert_eq!(cut[OUTSIDE_BOUNDS]["open_side"], "left");
+    }
+
+    #[test]
+    fn an_open_cut_of_a_one_body_part_takes_every_mirrored_part_of_it() {
+        for (bodies, id, marked) in [
+            (json!([{"id":"body"}]), "solidedge:model:feature#2", true),
+            (
+                json!([{"id":"body"},{"id":"other"}]),
+                "solidedge:model:feature#2",
+                false,
+            ),
+            (json!([{"id":"body"}]), "f3d:design:feature#2", false),
+        ] {
+            let mut model = open_cut_model();
+            model["bodies"] = bodies;
+            let mut ctx = Context::testing(&model);
+            let entities = model["sketch_entities"].as_array().unwrap();
+            let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let sketch = ctx.id();
+            let (_, mapped) =
+                super::super::sketch::synthesized(sketch, "Profile", frame, entities).unwrap();
+            ctx.sketches.insert("profile".into(), mapped);
+            let definition = json!({"profile":{"kind":"sketch","value":"profile"},"op":"cut",
+                "open_side":"left","solid":true,"start":{"kind":"profile_plane"},
+                "direction":{"kind":"profile_normal"},
+                "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":4.0}}}});
+            let preceding = [
+                json!({"type":"extrude","operation":"new_body","name":"Seed"}),
+                json!({"type":"mirror","features":["Seed"]}),
+            ];
+            let cut = map(
+                &json!({"id":id,"name":"Cut","ordinal":2}),
+                &definition,
+                &mut ctx,
+                &preceding,
+            )
+            .unwrap();
+            assert_eq!(
+                cut[OUTSIDE_BOUNDS]
+                    .get(crate::verify::ONE_SOURCE_BODY)
+                    .is_some(),
+                marked,
+                "{id}"
+            );
+        }
     }
 
     #[test]

@@ -408,6 +408,14 @@ the sketch to force it. Disjoint parallel segments can likewise retain a uniquel
 endpoint pair when their source value identifies it. Infinite reference axes never gain
 artificial endpoint dimensions.
 
+Solid Edge states a driving sketch dimension as a number on the sketch. It becomes a
+SolidCraft dimension at the value the sketch has. One that the sketch does not measure, or
+that the other constraints already fix, is left out, as is one in a sketch with constraints
+Dutchman cannot check; one line per sketch says how many. The stored geometry does not move.
+A Solid Edge named variable keeps its name (made usable for SolidCraft where it must be), and
+a fillet radius, chamfer setback, shell thickness, hole size or counterbore size bound to it
+is written as that name where SolidCraft rebuilds the same bodies with it.
+
 A feature keeps the parameter that sets it: a blind extrude distance and a partial revolve
 angle take the parameter the source feature owns for that value (as `abs()` of it when the
 source signs it) when exactly one matches. A sketch lying parallel to an origin plane at the
@@ -780,6 +788,12 @@ or mirrors of joins, cuts, holes, fillets, or chamfers, as long as the history h
 solid body. In a Solid Edge part that ends as one body it can also follow a pattern or mirror of
 the first protrusion, because the copies are all part of that body. It is not rebuilt after a
 second new body, a pattern of whole bodies, or a step that Dutchman cannot follow.
+An open profile cut of such a part that states no target takes from every one of those
+copies its region meets.
+
+An open profile cut that states no target, with several bodies before it, is otherwise written
+only when the region of a single straight line meets the box of exactly one of them. If not,
+the step is refused and the report names the bodies the region may meet.
 
 An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
 with both. A pattern of such an extrude that makes a new body is not supported yet.
@@ -1615,6 +1629,20 @@ so does a counterbore, countersink, or thread when no replay shows the side it d
 sides can run through all, or to the next face when the stored cylindrical walls prove where
 each side ends; a side without a wall gets no hole. A fixed depth to both sides, an end at a
 chosen face, and older targets keep the original geometry, with a reason.
+
+A Solid Edge hole that starts away from its sketch starts at the point the file states, for
+SolidCraft 0.60 and newer: Dutchman writes one hole for each point and measures its depth from
+there. Where a point already lies on a face, the replay shows it and the hole is written as a
+plain hole there. Without a replay the history stops at the hole. A hole that ends on a plane
+square to its axis gets the depth to that plane, which then no longer follows the plane; a
+slanted plane keeps the original geometry.
+
+A hole at sketch points starts on its sketch plane, also inside the material, and SolidCraft
+drills it against the sketch normal there. Where a Solid Edge hole drills along the normal and
+no earlier step proves the material side, the replay shows the side and Dutchman flips the hole
+where needed; without a replay the history stops at the hole. A Solid Edge hole of fixed depth
+to both sides without a counterbore or countersink is one hole from the start the reader states,
+with the whole length. A thread on it keeps no stated thread length.
 
 Planar solid cuts with a stated left or right open profile material side use extensions
 and helper boundary lines to close one chain of lines, arcs, and splines. A
