@@ -5061,7 +5061,7 @@ mod tests {
         }]}}})];
         let framed = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
         assert_eq!(
-            joint(&framed[0], &paths, &worlds, &BTreeMap::new()).unwrap_err(),
+            super::joint(&framed[0], &paths, &worlds, &BTreeMap::new()).unwrap_err(),
             "it joins a component the design does not place"
         );
     }
