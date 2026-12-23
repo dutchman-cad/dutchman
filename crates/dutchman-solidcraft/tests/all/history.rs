@@ -6934,6 +6934,131 @@ fn solidcraft_drills_a_radial_hole_into_a_cylinder() {
     );
 }
 
+/// What a hole along -X removes from an upright shaft of radius `shaft` when its axis passes
+/// the shaft's axis at `beside`: the hole has radius `bore` and runs from `bottom` (an x) to
+/// `top`, or to the shaft's surface where `top` is none. Across the hole, `y = beside + bore
+/// sin t`, its section is `2 bore cos t` tall, and the material along X is what the chord
+/// `[-s, s]`, `s = sqrt(shaft^2 - y^2)`, shares with `[bottom, top]`. Simpson over `t`.
+fn removed_beside_the_axis(
+    shaft: f64,
+    beside: f64,
+    bore: f64,
+    bottom: f64,
+    top: Option<f64>,
+) -> f64 {
+    const STEPS: u32 = 100_000;
+    let half = std::f64::consts::FRAC_PI_2;
+    let step = std::f64::consts::PI / f64::from(STEPS);
+    let sum: f64 = (0..=STEPS)
+        .map(|i| {
+            let t = -half + f64::from(i) * step;
+            let y = beside + bore * t.sin();
+            let s = (shaft * shaft - y * y).sqrt();
+            let length = (top.map_or(s, |top| s.min(top)) - bottom.max(-s)).max(0.0);
+            let weight = if i == 0 || i == STEPS {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            weight * length * 2.0 * bore * bore * t.cos() * t.cos()
+        })
+        .sum();
+    sum * step / 3.0
+}
+
+/// A hole entering a round face beside its axis is placed on a tilted surface: part of its rim
+/// lies above the plane through the placement that is square to the hole. A hole cut only
+/// forward from the placement would leave that sliver. SolidCraft cuts from the surface and
+/// measures the depth from the placement, so the writer passes the placement through.
+#[test]
+fn a_hole_beside_the_axis_of_a_shaft_leaves_no_sliver() {
+    let _integration_test = crate::parallel_test();
+    const SHAFT: f64 = 10.0;
+    const HEIGHT: f64 = 20.0;
+    const BESIDE: f64 = 6.0;
+    const BORE: f64 = 2.0;
+    const RECESS: f64 = 3.0;
+    let entry = (SHAFT * SHAFT - BESIDE * BESIDE).sqrt();
+
+    let shaft_with_hole = |depth: Option<f64>, counterbore: Option<f64>| {
+        let model = historical_hole(true, directed([entry, BESIDE, 10.0], [-1.0, 0.0, 0.0]));
+        let mut wire = unshared_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["definition"]["value"] = json!({"kind": "primitive", "value": {
+            "solid": {"kind": "cylinder", "radius": SHAFT, "height": HEIGHT,
+                "angle": std::f64::consts::TAU},
+            "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            "op": "new_body"}});
+        // The wall of the shaft in place of the small cylinder `historical_entry` states.
+        for row in wire["model"]["feature_input_topologies"][0]["edge_geometry"]
+            .as_array_mut()
+            .unwrap()
+        {
+            let seam = row["start"]["z"] != row["end"]["z"];
+            for key in ["start", "interior", "end"] {
+                let across = !seam && key == "interior";
+                let z = row[key]["z"].as_f64().unwrap() * HEIGHT / 10.0;
+                row[key] = json!({"x": if across { -SHAFT } else { SHAFT }, "y": 0.0, "z": z});
+            }
+            row.as_object_mut().unwrap().remove("carrier");
+        }
+        let hole = &mut wire["model"]["features"][3]["definition"]["value"]["value"];
+        hole["shape"]["diameter"] = json!(2.0 * BORE);
+        if let Some(depth) = depth {
+            hole["extent"] = json!({"kind": "blind", "length": depth});
+            hole["bottom"] = json!({"kind": "flat"});
+        }
+        if let Some(recess) = counterbore {
+            hole["shape"]["construction"]["value"]["kind"] =
+                json!({"kind": "counterbore", "diameter": 2.0 * RECESS, "depth": recess});
+        }
+        Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+            ..model
+        }
+    };
+
+    let whole = std::f64::consts::PI * SHAFT * SHAFT * HEIGHT;
+    let cli = curved_hole_cli();
+    for (depth, counterbore) in [(None, None), (Some(5.0), None), (Some(5.0), Some(2.0))] {
+        let case = format!("depth {depth:?}, counterbore {counterbore:?}");
+        let bottom = depth.map_or(-SHAFT, |depth| entry - depth);
+        // What the hole removes when it is cut from `top` down.
+        let removed = |top: Option<f64>| {
+            let bore = removed_beside_the_axis(SHAFT, BESIDE, BORE, bottom, top);
+            counterbore.map_or(bore, |recess: f64| {
+                let floor = entry - recess;
+                bore + removed_beside_the_axis(SHAFT, BESIDE, RECESS, floor, top)
+                    - removed_beside_the_axis(SHAFT, BESIDE, BORE, floor, top)
+            })
+        };
+        let want = removed(None);
+        let sliver = removed(Some(entry));
+        // Dutchman's volume check refuses a rebuild that keeps the sliver on this shaft.
+        assert!(
+            (want - sliver) / (whole - want) > dutchman_solidcraft::VOLUME_TOLERANCE,
+            "{case}: {want} vs {sliver}"
+        );
+
+        let model = shaft_with_hole(depth, counterbore);
+        let hole = mapped_hole(&model).unwrap();
+        assert_eq!(hole["position"], json!([entry, BESIDE, 10.0]), "{case}");
+        assert_eq!(hole["direction"], json!([-1.0, 0.0, 0.0]), "{case}");
+        let Some(cli) = &cli else { continue };
+        let (bytes, report) = written_with(&model, &replaying(cli));
+        assert!(
+            history_line(&report).starts_with("4 of 4 features rebuilt"),
+            "{case}: {}",
+            history_line(&report)
+        );
+        let got = volumes(cli, &bytes);
+        assert_eq!(got.len(), 1, "{case}: {got:?}");
+        let cut = whole - got[0];
+        assert!((cut - want).abs() < 1e-6, "{case}: {cut} vs {want}");
+    }
+}
+
 #[test]
 fn a_hole_can_select_sketch_points_or_circle_centers() {
     let _integration_test = crate::parallel_test();
