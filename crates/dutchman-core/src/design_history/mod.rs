@@ -204,7 +204,43 @@ pub struct Projected {
 /// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
 /// An absent or unreadable timeline alone is insufficient evidence.
 pub fn without_design_history(ir: &CadIr) -> bool {
-    serde_json::to_value(&ir.design).is_ok_and(|design| states_no_history(&design))
+    history_design(ir).is_ok_and(|design| states_no_history(&design))
+}
+
+/// The design layer as the history readers see it. An evaluation is there for what it
+/// evaluates only: its stored records are read typed, and their JSON is many times their size.
+fn history_design(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    let source = &ir.design;
+    // Every field is named, so that an arena cadmpeg adds cannot be left out unnoticed.
+    let mut design = serde_json::to_value(cadmpeg_ir::document::Design {
+        scopes: source.scopes.clone(),
+        containers: source.containers.clone(),
+        features: source.features.clone(),
+        sketches: source.sketches.clone(),
+        sketch_entities: source.sketch_entities.clone(),
+        sketch_constraints: source.sketch_constraints.clone(),
+        spatial_sketches: source.spatial_sketches.clone(),
+        spatial_sketch_entities: source.spatial_sketch_entities.clone(),
+        spatial_sketch_constraints: source.spatial_sketch_constraints.clone(),
+        parameters: source.parameters.clone(),
+        spreadsheets: source.spreadsheets.clone(),
+        sheet_metal_rules: source.sheet_metal_rules.clone(),
+        programs: source.programs.clone(),
+        configurations: source.configurations.clone(),
+        arrangements: source.arrangements.clone(),
+        publications: source.publications.clone(),
+        evaluations: Vec::new(),
+        names: source.names.clone(),
+    })?;
+    let evaluations = source
+        .evaluations
+        .iter()
+        .map(|evaluation| Ok(json!({"of": serde_json::to_value(&evaluation.of)?})))
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    if let Some(fields) = design.as_object_mut() {
+        fields.insert("evaluations".to_owned(), Value::Array(evaluations));
+    }
+    Ok(design)
 }
 
 /// [`without_design_history`] for a design already serialized.
@@ -282,7 +318,7 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
 
 /// Zero-based source timeline ordinals for anonymous validation diagnostics.
 pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
-    serde_json::to_value(&ir.design)
+    history_design(ir)
         .ok()
         .and_then(|design| timeline::order(&design).ok())
         .map(|order| {
@@ -310,9 +346,12 @@ thread_local! {
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     #[cfg(test)]
     PROJECTION_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let design = serde_json::to_value(&ir.design).ok()?;
+    let design = history_design(ir).ok()?;
     project_design(ir, &design, report)
 }
+
+/// How many sampled input states are kept while pinned selections are read.
+const PINNED_SAMPLES: usize = 3;
 
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
@@ -404,6 +443,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .collect();
     // Blends may pin their picks to a specific historical input position. Keep those
     // separate from the implicit input so a missing pin cannot use a nearby state.
+    // Sets and blends may pin a few positions in turn, so more than one sample is kept.
+    outputs_index.keep_samples(PINNED_SAMPLES);
     for id in &plan.order.members {
         let Some(operation) = plan
             .features
@@ -437,6 +478,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    outputs_index.release_samples();
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
         .order
@@ -650,7 +692,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             format!("{unbound} final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colors are not bound to those rows"),
         );
     }
-    out.finish(report, &plan)
+    // The last read of the stored states: free them before the rows are assembled.
+    drop(outputs_index);
+    out.finish(report, plan)
 }
 
 /// The history the design states, ahead of any row.
@@ -1625,7 +1669,8 @@ impl Rows {
         self.features.push(row);
     }
 
-    fn finish(self, report: &mut Report, plan: &Plan<'_>) -> Option<(Value, Projected)> {
+    /// Assembles the rows. They are moved: `json!` would copy every one of them.
+    fn finish(self, report: &mut Report, plan: Plan<'_>) -> Option<(Value, Projected)> {
         if self.features.is_empty() {
             return None;
         }
@@ -1635,17 +1680,32 @@ impl Rows {
             unprojected: self.unprojected,
         };
         let constraints = sketch::constraints(plan.design, &self.sketches);
-        let rows = json!({
-            "sketch_constraints": constraints,
-            "feature_input_topologies": plan.input_topologies,
-            "feature_result_topologies": plan.result_topologies,
-            "features": self.features,
-            "sketches": self.sketches,
-            "sketch_entities": self.entities,
-            "spatial_sketches": self.spatial_sketches,
-            "spatial_sketch_entities": self.spatial_entities,
-            "spatial_sketch_constraints": self.spatial_constraints,
-        });
+        let rows: serde_json::Map<String, Value> = [
+            ("sketch_constraints", Value::from(constraints)),
+            (
+                "feature_input_topologies",
+                Value::from(plan.input_topologies),
+            ),
+            (
+                "feature_result_topologies",
+                Value::from(plan.result_topologies),
+            ),
+            ("features", Value::from(self.features)),
+            ("sketches", Value::from(self.sketches)),
+            ("sketch_entities", Value::from(self.entities)),
+            ("spatial_sketches", Value::from(self.spatial_sketches)),
+            (
+                "spatial_sketch_entities",
+                Value::from(self.spatial_entities),
+            ),
+            (
+                "spatial_sketch_constraints",
+                Value::from(self.spatial_constraints),
+            ),
+        ]
+        .into_iter()
+        .map(|(name, rows)| (name.to_owned(), rows))
+        .collect();
         if self.rolled_back > 0 {
             report.push_coded(
                 Severity::Degraded,
@@ -1667,7 +1727,7 @@ impl Rows {
                 written.features, written.sketches
             ),
         );
-        Some((rows, written))
+        Some((Value::Object(rows), written))
     }
 }
 

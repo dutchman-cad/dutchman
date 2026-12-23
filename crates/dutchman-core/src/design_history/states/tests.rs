@@ -1330,3 +1330,57 @@ fn name_entries_are_read_once_for_every_feature_and_scope() {
     assert!(index.named_outputs(&feature_id(3)).is_empty());
     assert!(index.named_outputs(&feature_id(4)).is_empty());
 }
+
+#[test]
+fn finishing_the_rows_moves_them_instead_of_copying_them() {
+    let ir = history(|_, _| Vec::new());
+    let design = crate::design_history::history_design(&ir).unwrap();
+    let mut plan = crate::design_history::Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id": "input"})];
+    let input = plan.input_topologies[0]["id"].as_str().unwrap().as_ptr();
+    let mut out = crate::design_history::Rows::default();
+    out.features.push(json!({"id": "feature"}));
+    let feature = out.features[0]["id"].as_str().unwrap().as_ptr();
+    let (rows, _) = out.finish(&mut crate::Report::default(), plan).unwrap();
+    assert_eq!(
+        rows["feature_input_topologies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .as_ptr(),
+        input
+    );
+    assert_eq!(
+        rows["features"][0]["id"].as_str().unwrap().as_ptr(),
+        feature
+    );
+}
+
+#[test]
+fn the_history_readers_get_no_stored_records_of_an_evaluation() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let read = crate::design_history::history_design(&ir).unwrap();
+    let mut stated = serde_json::to_value(&ir.design).unwrap();
+    for evaluation in stated["evaluations"].as_array_mut().unwrap() {
+        *evaluation = json!({"of": evaluation["of"]});
+    }
+    assert_eq!(read, stated);
+}
+
+#[test]
+fn samples_are_kept_only_as_far_as_the_room_given() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let index = super::StateIndex::new(&ir);
+    let first = index.resolve(&ir.design.evaluations[0]).unwrap();
+    let second = index.resolve(&ir.design.evaluations[1]).unwrap();
+    let held = || index.sampled.borrow().len();
+    let one = index.sampled_input(&first);
+    index.sampled_input(&second);
+    assert_eq!(held(), 1);
+    index.keep_samples(2);
+    assert_eq!(index.sampled_input(&first), one);
+    assert_eq!(held(), 2);
+    index.sampled_input(&second);
+    assert_eq!(held(), 2);
+    index.release_samples();
+    assert_eq!(held(), 0);
+}

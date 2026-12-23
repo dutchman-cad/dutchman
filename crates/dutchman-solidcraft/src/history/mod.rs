@@ -1225,6 +1225,8 @@ pub(crate) struct Context<'a> {
     source: Option<&'a Model>,
     source_parameters: std::rc::Rc<OnceCell<Vec<crate::source_params::DesignParameter>>>,
     states: Option<std::rc::Rc<dutchman_core::design_history::states::StateIndex<'a>>>,
+    /// The order of the source's feature rows, projected once for all of its blends.
+    blend_order: std::rc::Rc<OnceCell<dutchman_core::FeatureOrder>>,
     /// The CADIR `model` object.
     model: &'a Value,
     /// Current topology, separate from the model records on CADIR v11.
@@ -1317,6 +1319,7 @@ impl<'a> Context<'a> {
     fn set_source(&mut self, source: &'a Model) {
         self.source = Some(source);
         self.source_parameters = Default::default();
+        self.blend_order = Default::default();
         self.states = Some(std::rc::Rc::new(
             dutchman_core::design_history::states::StateIndex::new(&source.ir),
         ));
@@ -1336,6 +1339,7 @@ impl<'a> Context<'a> {
             source: None,
             source_parameters: Default::default(),
             states: None,
+            blend_order: Default::default(),
             model,
             geometry: &Value::Null,
             design: &Value::Null,
@@ -2134,6 +2138,14 @@ fn map_into(
     let mut document = dutchman_core::ir_wire::to_value_with_report(&model.ir, report)
         .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
+    // The rows as projected, before this mapper reshapes them. The Onshape reader's own rows
+    // stand in their place in the view, so they are not these.
+    let projected_order = model.ir.native.namespace("onshape").is_none().then(|| {
+        let rows = document
+            .pointer("/model/features")
+            .and_then(Value::as_array);
+        dutchman_core::FeatureOrder::from_rows(rows.map_or(&[], Vec::as_slice))
+    });
     restore_sketch_feature_profiles(&mut document, &model.ir);
     let source_ir = &model.ir;
     if let Some(model) = document.get_mut("model") {
@@ -2151,6 +2163,10 @@ fn map_into(
     // Base imports use their explicit tool output; face-selection proofs continue
     // to read the original sampled input rows in `wire`.
     ctx.set_source(base_source.as_ref().unwrap_or(model));
+    // A source with other stored states is another model, projected when a blend asks.
+    if let (None, Some(order)) = (&base_source, projected_order) {
+        ctx.blend_order = std::rc::Rc::new(OnceCell::from(order));
+    }
     ctx.design = document.get("design").unwrap_or(&Value::Null);
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;

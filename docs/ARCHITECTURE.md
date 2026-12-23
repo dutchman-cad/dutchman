@@ -331,8 +331,8 @@ A join whose target body the file doesn't name takes it from the stored states j
 after the step, when exactly one body changed between them. Only such joins read the stored states
 for this; every other step skips them, because comparing them takes minutes in a large design.
 
-One projection serializes the design once and every reader borrows that copy, because it holds the
-stored states of the whole history. The index over those states (`design_history/states.rs`) lists
+One projection serializes the design once and every reader borrows that copy. An evaluation is in it
+for what it evaluates only: the stored states of the whole history are read typed. The index over those states (`design_history/states.rs`) lists
 names, evaluations and the faces of the final geometry by id only. It is built once for each
 projection and dropped with it.
 
