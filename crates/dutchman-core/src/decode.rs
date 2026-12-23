@@ -4153,7 +4153,10 @@ fn keep_unread_control(rows: &mut [serde_json::Value], detail: &str) {
         .iter_mut()
         .filter(|row| row.get("name").and_then(serde_json::Value::as_str) == Some(subject))
     {
-        let Some(reason) = crate::design_history::unread_control(detail, row) else {
+        let Some(reason) = crate::design_history::unread_control(detail, row)
+            .map(str::to_owned)
+            .or_else(|| crate::design_history::unstored_control(detail, row))
+        else {
             continue;
         };
         if let Some(settings) = row
