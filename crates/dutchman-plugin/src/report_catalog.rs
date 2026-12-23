@@ -301,7 +301,11 @@ mod tests {
                     assert_ne!(translated, english, "{locale:?}: {english}");
                 }
                 for name in kept(english) {
-                    assert!(translated.contains(name), "{locale:?} {name}: {translated}");
+                    // German joins a name into a compound with hyphens.
+                    assert!(
+                        translated.contains(name) || translated.contains(&name.replace(' ', "-")),
+                        "{locale:?} {name}: {translated}"
+                    );
                 }
             }
         }
