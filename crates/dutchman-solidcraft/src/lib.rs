@@ -2237,7 +2237,21 @@ impl SolidCraftWriter {
                     // A Fusion design states the bodies step by step, so each step stands on
                     // its own: a later one that agrees says nothing about a region before it.
                     let rows = walked.as_ref().map(|walk| walk.confirmed.clone());
-                    if !confirmed && unconfirmed_stop(mapping, &rows.unwrap_or_default()) {
+                    // Where the source states every body it has at this point and the replay
+                    // holds more, a whole sketch may have built one the source doesn't have.
+                    let surplus = !history.unconfirmed.is_empty()
+                        && history::stored_states::steps(history)
+                            .last()
+                            .and_then(|(_, row)| history.stored_states.get(row))
+                            .zip(bodies.as_ref())
+                            .is_some_and(|(stored, bodies)| {
+                                stored.complete
+                                    && !stored.may_be_short
+                                    && stored.bodies.len() < bodies.len()
+                            });
+                    if (!confirmed || surplus)
+                        && unconfirmed_stop(mapping, &rows.unwrap_or_default())
+                    {
                         continue;
                     }
                     // Matching centers cannot tell the two sides of a sheet apart.
