@@ -244,9 +244,11 @@ pairs of ends.
 A thin wall rebuilds as a shell when each open face lies on a plane that finds exactly one face
 of the rebuilt body. If the file has an open face that is not read, the step is not mapped.
 
-An extrude or cutout whose sketch closes no region isn't sent to SolidCraft, which would refuse
-it. This is the case for a profile the source closes against existing faces, such as a rib or a
-side-closed cutout, which isn't supported yet. Dutchman checks the sketch's lines and arcs first.
+An open profile with a stated material side rebuilds as described in
+[Holes and open profiles](history.md#holes-and-open-profiles). Any other extrude or cutout whose
+sketch closes no region isn't sent to SolidCraft, which would refuse it. This is the case for an
+open profile without a stated side and for one that makes a new body, which aren't supported yet.
+Dutchman checks the sketch's lines and arcs first.
 When they provably close nothing, the original geometry is kept from that step on, and the report
 says "its profile sketch is open", with the number of free curve ends. SolidCraft still decides
 about a sketch with curves Dutchman can't judge (a spline or text, say), curves that might cross,
