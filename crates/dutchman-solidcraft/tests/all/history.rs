@@ -1331,8 +1331,8 @@ fn loft_sections_with_matching_round_holes_keep_inner_boundaries() {
                 ["value"]["value"]["regions"][0]["holes"] = json!([]);
         }
         if case == "point" {
-            wire["model"]["features"][2]["definition"]["value"]["value"]["sections"][1]["value"] =
-                json!({"kind":"point","value":{"x":5.0,"y":5.0,"z":20.0}});
+            wire["model"]["features"][2]["definition"]["value"]["value"]["sections"][1] =
+                loft_section(json!({"kind":"point","value":{"x":5.0,"y":5.0,"z":20.0}}));
         }
         let (document, report) = convert(
             &cube_model(&wire),
