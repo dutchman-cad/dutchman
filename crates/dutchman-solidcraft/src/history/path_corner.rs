@@ -1,10 +1,12 @@
 //! Sharp corners of a sweep path whose profile is not drawn square to it.
 //!
-//! Past a sharp corner the source sweeps the section that lies in the corner's mitre plane.
-//! SolidCraft keeps the profile at the angle it has where the path starts, and fills the gap
-//! that leaves at the corner with faces of its own. Both build one solid when the profile is
-//! square to the path or the path is smooth; otherwise the walls and the end face past the
-//! corner differ, by less than the check of the finished body can tell on a slender part.
+//! A stored Fusion body with such a profile goes on past the corner with the section that lies in
+//! the corner's mitre plane. SolidCraft keeps the profile at the angle it has where the path
+//! starts, and fills the gap that leaves at the corner with faces of its own. The walls and the
+//! end face past the corner then differ, by less than the check of the finished body can tell on a
+//! slender part. That body's path also has splines, so it does not show which of the two decides.
+//! A profile square to a path of straight lines ends square to it in both programs, and a smooth
+//! path has no corner to differ at.
 
 use serde_json::Value;
 
