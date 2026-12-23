@@ -33518,3 +33518,277 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         history_line(&report)
     );
 }
+
+// Synthetic boxes from cadmpeg's public cube example, placed by body transforms.
+// Every fixture is read through the CADIR reader; written containers are only read.
+fn unread_split_fixture(z: &[f64], recorded: bool, later: bool, unread: bool) -> Model {
+    let pick = |kind: &str, value: Value| {
+        json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":kind,"value":value}}]}})
+    };
+    let base = design_extrude(
+        1,
+        design_span(json!({"kind":"at_origin"}), design_amount(10.0)),
+        json!({"kind":"new_body"}),
+    );
+    let plane = json!({"kind":"datum","value":{
+        "element":{"kind":"plane","value":{"inputs":[],"after":[],"resolved_in":{},
+            "resolved":{"origin":{"x":0.0,"y":0.0,"z":5.0},
+                "normal":{"x":0.0,"y":0.0,"z":1.0},
+                "x_axis":{"x":1.0,"y":0.0,"z":0.0}}}},
+        "native_options":{},"source_settings":{}}});
+    let options = if unread {
+        json!({"test:unread_side":{"kind":"bool","value":{"kind":"literal","value":true}}})
+    } else {
+        json!({})
+    };
+    let split = json!({"kind":"split","value":{"native_options":options,"source_settings":{},
+        "mode":{"kind":"by_tools","targets":pick("body",json!("synthetic:cube:body#0")),
+            "tools":{"kind":"geometry","tools":pick("feature_result",json!("se:design:feature#2")),
+                "extend":{"kind":"off"}},"method":{"kind":"intersect"}}}});
+    let mut features = vec![
+        design_feature(1, "Block", base.clone()),
+        design_feature(2, "Plane", plane),
+        design_feature(3, "Split", split),
+    ];
+    let sketches = if later {
+        features.push(design_feature(
+            4,
+            "Later block",
+            design_extrude(
+                2,
+                design_span(json!({"kind":"at_origin"}), design_amount(10.0)),
+                json!({"kind":"new_body"}),
+            ),
+        ));
+        vec![(1, 1), (2, 4)]
+    } else {
+        vec![(1, 1)]
+    };
+    let model = design_cube(features, &sketches, None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let cube = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+    let mut records = cube["geometry"].clone();
+    for rows in records.as_object_mut().unwrap().values_mut() {
+        *rows = json!([]);
+    }
+    for (n, z) in z.iter().enumerate() {
+        let prefix = if n == 0 {
+            "synthetic:cube:".to_owned()
+        } else {
+            format!("synthetic:half{n}:")
+        };
+        let mut piece: Value = serde_json::from_str(
+            &cube["geometry"]
+                .to_string()
+                .replace("synthetic:cube:", &prefix),
+        )
+        .unwrap();
+        piece["bodies"][0]["transform"] = json!([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.5, z]
+        ]);
+        for (arena, rows) in piece.as_object().unwrap() {
+            records[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().iter().cloned());
+        }
+    }
+    wire["geometry"] = records.clone();
+    if recorded {
+        wire["design"]["evaluations"] = json!([{
+            "id":"se:design:evaluation#split", "scope":"se:design:product-definition#1",
+            "status":"current", "of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":"se:design:feature#3"}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],
+                "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]);
+    }
+    let mut ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    // State the base producer explicitly; a final body identity alone cannot name
+    // an earlier rebuilt body. The split target must use the normal identity path.
+    use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+    use cadmpeg_ir::design::refs::EntityRef;
+    let mut names = ir.design.names.entries().clone();
+    names.insert(
+        EntityRef::Body(ir.geometry.bodies[0].id.clone()),
+        NameEntry {
+            name: Some(TopoName::Generated {
+                kind: NameKind::Body,
+                feature: ir
+                    .design
+                    .features
+                    .iter()
+                    .find(|feature| feature.name.as_deref() == Some("Block"))
+                    .unwrap()
+                    .id
+                    .clone(),
+                role: Some(GenerationRole::Body),
+                generator: None,
+                index: None,
+            }),
+            native: None,
+        },
+    );
+    ir.design.names = names.into();
+    // Serialize and read the complete fixture, including producer provenance.
+    let ir = dutchman_core::ir_wire::from_value(serde_json::to_value(ir).unwrap()).unwrap();
+    Model { ir, ..model }
+}
+
+fn has_unread_split_note(report: &Report) -> bool {
+    report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("history/split-options-unread")
+            && loss.severity == Severity::Info
+    })
+}
+
+#[test]
+fn split_unread_options_no_verify_keeps_the_named_refusal() {
+    let _integration_test = crate::parallel_test();
+    let model = unread_split_fixture(&[5.0], true, false, true);
+    let (doc, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(!has_unread_split_note(&report));
+    assert!(history_line(&report).contains("split native_options is not supported yet"));
+    assert!(!types(&doc).iter().any(|(kind, _)| kind == "split"));
+}
+
+#[test]
+fn split_unread_options_accept_only_the_matching_side_and_final_state() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = split_history_cli() else {
+        return;
+    };
+    for (z, recorded) in [(0.0, true), (5.0, true), (5.0, false)] {
+        let model = unread_split_fixture(&[z], recorded, false, true);
+        let (doc, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
+        );
+        assert!(has_unread_split_note(&report), "{}", history_line(&report));
+        assert!(types(&doc)
+            .iter()
+            .any(|(kind, suppressed)| kind == "split" && !suppressed));
+        assert!(types(&doc)
+            .iter()
+            .any(|(kind, suppressed)| kind == "remove" && !suppressed));
+    }
+}
+
+#[test]
+fn split_unread_options_refuse_wrong_position_count_and_missing_state() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = split_history_cli() else {
+        return;
+    };
+    for model in [
+        unread_split_fixture(&[20.0], true, false, true),
+        unread_split_fixture(&[0.0, 5.0, 20.0], true, false, true),
+        unread_split_fixture(&[5.0], false, true, true),
+    ] {
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
+        );
+        assert!(!has_unread_split_note(&report));
+        assert!(
+            history_line(&report).contains("split native_options is not supported yet"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn split_unread_options_refuse_ambiguous_recorded_states() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = split_history_cli() else {
+        return;
+    };
+    let mut model = unread_split_fixture(&[5.0], true, false, true);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut second = wire["design"]["evaluations"][0].clone();
+    second["id"] = json!("se:design:evaluation#other");
+    wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::With(cli)),
+    );
+    assert!(!has_unread_split_note(&report));
+    assert!(history_line(&report).contains("split native_options is not supported yet"));
+}
+
+#[test]
+fn split_empty_options_keep_the_unverified_mapping_path() {
+    let _integration_test = crate::parallel_test();
+    let model = unread_split_fixture(&[0.0, 5.0], true, false, false);
+    let (doc, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        types(&doc).iter().any(|(kind, _)| kind == "split"),
+        "{}",
+        history_line(&report)
+    );
+    assert!(!has_unread_split_note(&report));
+}
+
+#[test]
+fn split_unread_options_accept_a_complete_two_piece_state() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = split_history_cli() else {
+        return;
+    };
+    let model = unread_split_fixture(&[0.0, 5.0], true, false, true);
+    let (doc, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::With(cli)),
+    );
+    assert!(has_unread_split_note(&report), "{}", history_line(&report));
+    assert!(types(&doc)
+        .iter()
+        .any(|(kind, suppressed)| kind == "split" && !suppressed));
+}
+
+#[test]
+fn split_unread_options_compare_the_immediate_state_before_later_geometry() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = split_history_cli() else {
+        return;
+    };
+    let mut model = unread_split_fixture(&[5.0], true, true, true);
+    // The recorded split half differs from the final stored cube. Looking at the
+    // final solid instead of the immediate evaluation could not prove either side.
+    model.ir.geometry = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::With(cli)),
+    );
+    assert!(has_unread_split_note(&report), "{}", history_line(&report));
+}
+
+#[test]
+fn split_unread_options_refuse_a_target_without_side_removal() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = split_history_cli() else {
+        return;
+    };
+    let model = unread_split_fixture(&[5.0], true, false, true);
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::With(cli))
+            .target_version(Some("0.18.2".parse().unwrap())),
+    );
+    assert!(!has_unread_split_note(&report));
+    assert!(history_line(&report).contains("split native_options is not supported yet"));
+}

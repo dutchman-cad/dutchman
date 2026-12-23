@@ -2355,6 +2355,45 @@ impl history::infer::Host for Measuring<'_, '_> {
         }
     }
 
+    fn recorded_fit(&mut self, prefix: &history::History, recorded: &Model) -> history::infer::Fit {
+        use history::infer::{Fit, Measure};
+        let writer = self.writer;
+        if writer.memory_refusal().is_some() {
+            return Fit::Unknown;
+        }
+        let Ok(cli) = writer.selected_evaluator(&writer.verification) else {
+            return Fit::Unknown;
+        };
+        let _measuring = self.progress.map(|p| p.measuring());
+        // The recorded bodies alone, in the frame the replay is built in.
+        let mut alone = prefix.clone();
+        alone.features.clear();
+        let designs =
+            step::restate_for_imports(recorded, &mut Report::default()).and_then(|step| {
+                Ok((
+                    writer.history_design(recorded, &alone, &step, Live::Original, false)?,
+                    writer.history_design(self.model, prefix, self.step, Live::History, false)?,
+                ))
+            });
+        let Ok((original, replay)) = designs else {
+            return Fit::Unknown;
+        };
+        match verify::compare_recorded(
+            cli.as_ref(),
+            writer.timeout,
+            &replay,
+            &original,
+            solid_bodies(recorded),
+        ) {
+            verify::Outcome::Matches => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            }),
+            verify::Outcome::Differs(why) => Fit::Differs(why),
+            verify::Outcome::Unverified(_) => Fit::Unknown,
+        }
+    }
+
     fn fit(
         &mut self,
         prefix: &history::History,
