@@ -800,6 +800,10 @@ pub enum VersionGate {
     /// unmirrored body. The gate starts at the default target, which is inside the support
     /// window.
     MirroredPartCopy,
+    /// Lofts of a thin wall between two open sections, written as a loft between two closed
+    /// section sketches. New work, so it starts at the default target, inside the support
+    /// window; older targets keep the original geometry.
+    ThinLoft,
 }
 
 impl VersionGate {
@@ -836,9 +840,10 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin | Self::HoleBothSides | Self::MirroredPartCopy => {
-                SolidCraftVersion::V0_60_0
-            }
+            Self::CornerJoin
+            | Self::HoleBothSides
+            | Self::MirroredPartCopy
+            | Self::ThinLoft => SolidCraftVersion::V0_60_0,
         }
     }
 

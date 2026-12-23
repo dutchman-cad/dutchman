@@ -50,6 +50,7 @@ mod sketch;
 mod spatial;
 mod sweep;
 mod thin;
+mod thin_loft;
 mod thread;
 mod wire;
 
