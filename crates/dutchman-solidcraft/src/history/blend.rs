@@ -1733,13 +1733,16 @@ fn named_face(value: &Value, ctx: &Context) -> Result<NamedFace, String> {
     if super::operation_kind(feature) != Some("extrude") {
         return Err("its generated blend face producer is not an extrusion; face provenance for that feature is not supported yet".to_owned());
     }
-    let (_, sketch, _, _) = sweep(feature, ctx)?;
+    let (_, sketch, direction, _) = sweep(feature, ctx)?;
     // These are the cap and wall names assigned by SolidCraft's extrusion
-    // builder. A side role without a generator denotes the whole wall family;
+    // builder. The cap on the sketch plane is the start whichever way the
+    // extrusion runs; the far cap is the top along the sketch normal and the
+    // bottom against it. A side role without a generator denotes the whole wall family;
     // only unique adjacency can choose a member of that family.
     let (suffix, family) = match value.pointer("/role/kind").and_then(Value::as_str) {
-        Some("start") => ("bottom", false),
-        Some("end") => ("top", false),
+        Some("start") => ("start", false),
+        Some("end") if dot(direction, sketch.normal) > 0.0 => ("top", false),
+        Some("end") => ("bottom", false),
         Some("side") => ("side:", true),
         _ => {
             return Err(
@@ -7480,6 +7483,7 @@ mod tests {
 
     #[test]
     fn generated_face_queries_require_an_earlier_replayed_producer() {
+        let reversed = model(json!({"kind":"reversed_profile_normal"}));
         let model = model(json!({"kind":"profile_normal"}));
         let mut ctx = Context::testing(&model);
         ctx.sketches.insert(
@@ -7508,7 +7512,16 @@ mod tests {
             .matches("F7:top"));
         assert!(super::named_face(&face("start"), &ctx)
             .unwrap()
-            .matches("F7:bottom"));
+            .matches("F7:start"));
+        // Against the sketch normal the far cap has another name, the near one keeps its own.
+        let mut against = Context::testing(&reversed);
+        against.sketches = ctx.sketches.clone();
+        against.feature_ids = ctx.feature_ids.clone();
+        for (role, name) in [("start", "F7:start"), ("end", "F7:bottom")] {
+            let query = super::named_face(&face(role), &against).unwrap();
+            assert!(query.matches(name), "{role}");
+            assert!(!query.matches("F7:top"), "{role}");
+        }
         assert!(super::named_face(&face("side"), &ctx)
             .unwrap()
             .matches("F7:side:l1"));
