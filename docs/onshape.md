@@ -404,7 +404,6 @@ their stages and subjects:
 | Loss | What to check or do next |
 |---|---|
 | `onshape/history.not-supported` | Read the feature's reason. Unsupported features, selections, or missing placement evidence can stop history; inspect the final shape and retained prefix. |
-| `onshape/sketch.drawn-size` | The solved sketches could not be read, so sketch curves keep the sizes they were drawn with. Check the sketch sizes before editing. |
 | `onshape/sketch.constraint-not-supported` | A relation was dropped; solved sketch curves remain. Review the named constraint before editing. |
 | `onshape/history.part-not-matched` | Some part names and colors could not be paired with source features. Older bundles may need fetching again. |
 | `onshape/history.variable-evaluated` | The named value was written as its evaluated number; it no longer follows edits to the source variable. |
