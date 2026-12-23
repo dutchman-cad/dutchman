@@ -43187,10 +43187,11 @@ fn object_offset_face_start_and_blind_end_follow_the_face_from_either_side() {
         let (extent, _, case) = face_extrude_from_bottom(outward, |definition| {
             definition["start"]["offset"] = json!(2.0);
         });
-        let from: [f64; 3] = serde_json::from_value(extent["from"].clone()).unwrap();
-        assert!(from[2].abs() < 1e-9, "{case}: {extent}");
-        // Along the written sketch normal, which is `outward`: 2 mm to the start, 5 mm on.
-        assert_eq!(extent["start_offset"], "2 mm", "{case}");
+        // A parallel object start is written entirely along the written sketch normal, which
+        // is `outward`: from the face in z = 10 to the plane 2 mm past z = 0, then 5 mm on.
+        assert!(extent.get("from").is_none(), "{case}: {extent}");
+        let start = if outward > 0.0 { "-8 mm" } else { "12 mm" };
+        assert_eq!(extent["start_offset"], start, "{case}");
         assert_eq!(extent["direction"], "positive", "{case}");
         assert_eq!(extent["distance"], "5 mm", "{case}");
     }
