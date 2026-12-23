@@ -337,3 +337,88 @@ fn a_mirror_of_a_surface_and_a_solid_step_is_the_stop() {
         "{stops:?}"
     );
 }
+
+/// A sheet extrusion of sketch `n` into a body of its own.
+fn sheet(n: u32) -> Value {
+    let mut operation = extrude(n, Some(blind(4.0)), new_body());
+    operation["value"]["output"]["body"] = json!({"kind": "sheet"});
+    operation
+}
+
+fn pick_of(target: Value) -> Value {
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{"target": target}]}})
+}
+
+/// The curve where the results of features 2 and 3 meet.
+fn meeting_curve() -> Value {
+    let result = |n| pick_of(json!({"kind": "feature_result", "value": feature_id(n)}));
+    json!({"kind": "curve", "value": {
+        "definition": {"kind": "intersection", "value": {"first": result(2), "second": result(3)}},
+        "native_options": {}, "source_settings": {}}})
+}
+
+/// A sweep of sketch 1 along one straight edge within feature 4.
+fn sweep_along_the_curve() -> Value {
+    let mut section =
+        pick_of(json!({"kind": "sketch", "value": super::super::tests::sketch_id(1)}));
+    section["kind"] = json!("profile");
+    let edge = json!({"target": {"kind": "native",
+            "value": {"within": {"kind": "feature", "value": feature_id(4)}}},
+        "witness": {"endpoints": [{"x": 0.0, "y": 0.0, "z": 0.0}, {"x": 0.0, "y": 0.0, "z": 8.0}]}});
+    json!({"kind": "sweep", "value": {
+        "section": section,
+        "path": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [edge]}},
+        "controls": {}, "guides": [], "limits": {},
+        "output": {"body": {"kind": "solid"},
+            "boolean": {"kind": "apply", "op": {"kind": "join"}}},
+        "native_options": {}, "source_settings": {}}})
+}
+
+#[test]
+fn sheets_that_only_a_meeting_curve_reads_are_left_out_and_the_sweep_takes_its_edges() {
+    let ir = part(
+        vec![
+            feature(2, "First sheet", sheet(1)),
+            feature(3, "Second sheet", sheet(1)),
+            feature(4, "Meeting curve", meeting_curve()),
+            feature(5, "Rib", sweep_along_the_curve()),
+        ],
+        blind(2.0),
+    );
+    let (kinds, rows, report) = projected(&ir);
+    assert!(stops(&report).is_empty(), "{report:?}");
+    assert_eq!(
+        notes(&report),
+        ["First sheet", "Second sheet", "Meeting curve"]
+    );
+    assert_eq!(kind_of(&kinds, "Rib"), "sweep");
+    let rib = rows.iter().find(|row| row["name"] == "Rib").unwrap();
+    let path = &rib["definition"]["value"]["value"]["path"];
+    assert_eq!(path["kind"], "wire_edges", "{rib}");
+    assert_eq!(path["value"]["edges"][0]["kind"], "line");
+}
+
+#[test]
+fn a_sheet_that_another_step_reads_or_none_reads_is_not_construction() {
+    // Nothing reads the only sheet, so it stays a surface of the part.
+    let ir = part(vec![feature(2, "Lone sheet", sheet(1))], blind(2.0));
+    let (kinds, _, report) = projected(&ir);
+    assert!(notes(&report).is_empty(), "{report:?}");
+    assert_eq!(kind_of(&kinds, "Lone sheet"), "extrude");
+
+    // A later extent also names the first sheet, so only the second is left out.
+    let ir = part(
+        vec![
+            feature(2, "First sheet", sheet(1)),
+            feature(3, "Second sheet", sheet(1)),
+            feature(4, "Meeting curve", meeting_curve()),
+        ],
+        to_native_face(&feature_id(2)),
+    );
+    let (_, _, report) = projected(&ir);
+    assert_eq!(
+        notes(&report),
+        ["Second sheet", "Meeting curve"],
+        "{report:?}"
+    );
+}

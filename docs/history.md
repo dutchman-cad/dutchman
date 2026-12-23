@@ -18,6 +18,18 @@ level. Three conditions apply:
 - The rebuilt part matches the original. Until that check passes, the history stays hidden
   beside the original shape.
 
+The curve where two sets of faces meet is construction geometry as well: it is a wire and
+changes no body. A surface extruded into a body of its own is left out only when such a
+construction step reads it and no other step does; a surface that nothing reads stays a
+surface of the part.
+
+A sweep path picked as edges of such a curve needs neither the curve nor its surfaces, because
+each pick states its own line or circular arc. The edges must be one unbranched chain, or one
+full circle. They become a 3D sketch in front of the sweep, and the
+rebuilt part is compared with the original as for any sweep. An arc runs counter-clockwise
+about its circle's axis from its first stated end to its second. Other edge shapes, a branch,
+a gap, and a guide rail picked this way keep the original geometry, with the reason.
+
 A cut, join, intersection, or hole can name its target bodies by the steps that made them, with
 no stored body between the steps. Dutchman follows those bodies through the timeline:
 

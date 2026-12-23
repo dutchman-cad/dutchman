@@ -217,6 +217,7 @@ pub(crate) fn map(
 
     let constraints = modern.then(|| constraints::map(sketch_id, &subject, &builder, ctx, report));
 
+    let mut out = sketch_feature(id, &name, &builder);
     ctx.spatial.insert(
         sketch_id.to_owned(),
         Mapped {
@@ -224,21 +225,6 @@ pub(crate) fn map(
             wires: builder.shapes,
         },
     );
-    let mut out = json!({
-        "id": id,
-        "name": name,
-        "type": "sketch",
-        "suppressed": false,
-        "plane": {"type": "origin", "name": "XY"},
-        "sketch": {
-            "points": [{"id": "origin", "pos": [0.0, 0.0], "fixed": true}],
-            "curves": [],
-            "constraints": [],
-            "counters": {"q": builder.points, "w": builder.lines},
-            "view": {"three_d": true},
-            "wires": builder.wires,
-        },
-    });
     if let Some(constraints) = constraints {
         if let Some(sketch) = out.get_mut("sketch").and_then(Value::as_object_mut) {
             if let Some(counters) = sketch
@@ -286,6 +272,39 @@ pub(super) fn ends(geometry: &Value) -> Result<Option<[super::circular_section::
         at: p,
         along: along(p),
     })))
+}
+
+/// The SolidCraft 3D sketch feature holding the builder's wires.
+fn sketch_feature(id: u64, name: &str, builder: &Builder) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "type": "sketch",
+        "suppressed": false,
+        "plane": {"type": "origin", "name": "XY"},
+        "sketch": {
+            "points": [{"id": "origin", "pos": [0.0, 0.0], "fixed": true}],
+            "curves": [],
+            "constraints": [],
+            "counters": {"q": builder.points, "w": builder.lines},
+            "view": {"three_d": true},
+            "wires": builder.wires,
+        },
+    })
+}
+
+/// A 3D sketch feature of `edges`, each in the geometry form of a spatial sketch entity, and
+/// the wires it holds in their order. Every edge must be written.
+pub(super) fn path_sketch(id: u64, edges: &[Value]) -> Result<(Value, Vec<String>), String> {
+    let mut builder = Builder::default();
+    for edge in edges {
+        entity_geometry("path", edge, &mut builder)?;
+    }
+    let wires = builder
+        .shapes
+        .remove("path")
+        .ok_or("its path has no curves")?;
+    Ok((sketch_feature(id, &format!("Path{id}"), &builder), wires))
 }
 
 /// The wires one entity's `geometry` becomes, or why none.

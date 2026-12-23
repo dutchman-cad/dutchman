@@ -73,6 +73,7 @@ pub mod states;
 mod sweep;
 pub(crate) mod timeline;
 mod whole_sketches;
+mod wire_path;
 
 #[cfg(test)]
 pub(crate) mod tests;

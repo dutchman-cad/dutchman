@@ -71,6 +71,19 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 .to_owned(),
         );
     }
+    // Edges that a construction curve's picks state become a 3D sketch of their own.
+    let wire_edges =
+        if definition.pointer("/path/kind").and_then(Value::as_str) == Some("wire_edges") {
+            Some(
+                definition
+                    .pointer("/path/value/edges")
+                    .and_then(Value::as_array)
+                    .filter(|edges| !edges.is_empty())
+                    .ok_or("its path is malformed")?,
+            )
+        } else {
+            None
+        };
     let (path_sketch, path, edges) = if topological {
         if !crate::VersionGate::TopologicalEdges.supported(ctx.target_version) {
             return Err("sweep paths of input edges need SolidCraft 0.44 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -96,6 +109,8 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         let (sketch, path) = chain(definition.pointer("/path/value"), ctx)?;
         (Some(sketch), path, None)
+    } else if wire_edges.is_some() {
+        (None, Vec::new(), None)
     } else {
         let (sketch, path) = curves(definition.get("path"), ctx, "path")?;
         let path = path.into_iter().map(Value::from).collect();
@@ -237,6 +252,15 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     };
 
     ctx.topological_replay_required |= topological;
+    let (path_sketch, path) = match wire_edges {
+        Some(wire_edges) => {
+            let sketch = ctx.id();
+            let (feature, wires) = super::spatial::path_sketch(sketch, wire_edges)?;
+            ctx.extra.push(feature);
+            (Some(sketch), wires.into_iter().map(Value::from).collect())
+        }
+        None => (path_sketch, path),
+    };
     let id = ctx.id();
     ctx.builds = true;
     let mut out = plain(
@@ -647,8 +671,27 @@ pub(super) fn plain(id: u64, name: &str, sketch: u64, profiles: Value, operation
 
 #[cfg(test)]
 mod construction_tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn construction_curve_edges_become_a_3d_sketch_of_their_own() {
+        let point = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        let edges = [
+            json!({"kind":"line","start":point(0.0,0.0,0.0),"end":point(10.0,0.0,0.0)}),
+            json!({"kind":"arc","center":point(10.0,0.0,5.0),"normal":point(0.0,-1.0,0.0),
+                "reference_direction":point(0.0,0.0,-1.0),"radius":5.0,
+                "start_angle":0.0,"end_angle":std::f64::consts::FRAC_PI_2}),
+        ];
+        let (sketch, wires) = super::super::spatial::path_sketch(7, &edges).unwrap();
+        assert_eq!(sketch["id"], 7);
+        assert_eq!(sketch["type"], "sketch");
+        assert_eq!(sketch["sketch"]["view"]["three_d"], true);
+        assert_eq!(wires, ["w1", "w2"]);
+        assert!(sketch["sketch"]["wires"][1]["arc"].is_object());
+        let spline = [json!({"kind":"native","native_kind":"x"})];
+        assert!(super::super::spatial::path_sketch(8, &spline).is_err());
+    }
 
     #[test]
     fn spatial_unknown_extra_curves_cannot_choose_a_path() {
