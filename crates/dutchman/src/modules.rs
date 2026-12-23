@@ -145,8 +145,19 @@ fn write_with(
     chosen: &mut Chosen,
 ) -> Result<Written, String> {
     let program = module_host::find(with)?;
-    let name = module_host::program_name(&program)?;
-    let info = module_host::info(&program, &name)?;
+    write_program(input, &program, out, force, chosen)
+}
+
+/// Exports the design for the module at `program`, and has it write the file.
+fn write_program(
+    input: &Path,
+    program: &Path,
+    out: Option<&Path>,
+    force: bool,
+    chosen: &mut Chosen,
+) -> Result<Written, String> {
+    let name = module_host::program_name(program)?;
+    let info = module_host::info(program, &name)?;
     chosen.module = Some(info.clone());
     let output = match out {
         Some(out) => out.to_path_buf(),
@@ -184,13 +195,52 @@ fn write_with(
     let folder = scratch.path().join("handover");
     export(input, &folder)?;
     module_host::write(
-        &program,
+        program,
         &info,
         &folder,
         &output,
         force,
         &module_host::WriteLimits::default(),
     )
+}
+
+/// The program of a module that is installed: a regular file in the per-user modules folder.
+/// Unlike `--with`, this takes only a name, so no program elsewhere can be started by it.
+pub fn installed_program(name: &str) -> Result<PathBuf, String> {
+    if !module_host::valid_name(name) {
+        return Err(format!(
+            "`{}` is not the name of an installed module. Call list_modules for the names.",
+            module_list::clean(name)
+        ));
+    }
+    let folder = dutchman_launcher::modules_folder()
+        .ok_or_else(|| "We could not find your modules folder.".to_owned())?;
+    installed_in(&folder, name)
+}
+
+pub(crate) fn installed_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    module_host::programs_in(folder)
+        .into_iter()
+        .find(|(found, _)| found == name)
+        .map(|(_, path)| path)
+        .ok_or_else(|| {
+            format!(
+                "no module named `{name}` is installed. Call list_modules for the names; a person installs one with `dutchman module install`."
+            )
+        })
+}
+
+/// What `module write --json` prints, for an installed module writing to `out`. Refuses an
+/// existing file unless `force`.
+pub fn write_installed(
+    input: &Path,
+    program: &Path,
+    out: &Path,
+    force: bool,
+) -> Result<Value, String> {
+    let mut chosen = Chosen::default();
+    let written = write_program(input, program, Some(out), force, &mut chosen)?;
+    Ok(write_report(input, &chosen, &written))
 }
 
 /// How many steps ended each way: mapped, frozen, dropped, not reported.
@@ -323,17 +373,13 @@ fn write_header(input: &Path, chosen: &Chosen, ok: bool) -> Value {
     })
 }
 
-/// Reads `input` and writes the folder a module gets for it. Returns the manifest.
-pub fn export(input: &Path, out: &Path) -> Result<Value, String> {
-    let format = Format::from_path(input).ok_or_else(|| {
-        Error::UnknownFormat {
-            path: input.to_path_buf(),
-        }
-        .to_string()
-    })?;
-    prepare(out)?;
-    let mut report = Report::default();
-    let model = dutchman_core::read(format, input, &mut report).map_err(|err| err.to_string())?;
+/// What a design file gives, as far as handing it to a module goes.
+fn read_design(
+    format: Format,
+    input: &Path,
+    report: &mut Report,
+) -> Result<dutchman_core::Model, String> {
+    let model = dutchman_core::read(format, input, report).map_err(|err| err.to_string())?;
     if model.assembly.is_some() {
         return Err(
             "this is an assembly, and handing assemblies to a module is not supported yet. Use one of its part files."
@@ -343,6 +389,37 @@ pub fn export(input: &Path, out: &Path) -> Result<Value, String> {
     if model.openscad.is_some() {
         return Err("handing an OpenSCAD script to a module is not supported yet.".to_owned());
     }
+    Ok(model)
+}
+
+fn format_of(input: &Path) -> Result<Format, String> {
+    Format::from_path(input).ok_or_else(|| {
+        Error::UnknownFormat {
+            path: input.to_path_buf(),
+        }
+        .to_string()
+    })
+}
+
+/// The `dutchman.history/1` document of the design at `input`, as `module export` writes it.
+pub fn history_of(input: &Path) -> Result<Value, String> {
+    let format = format_of(input)?;
+    let mut report = Report::default();
+    let model = read_design(format, input, &mut report)?;
+    Ok(handover::history(
+        &model.ir,
+        format.id(),
+        &model.name,
+        &report,
+    ))
+}
+
+/// Reads `input` and writes the folder a module gets for it. Returns the manifest.
+pub fn export(input: &Path, out: &Path) -> Result<Value, String> {
+    let format = format_of(input)?;
+    prepare(out)?;
+    let mut report = Report::default();
+    let model = read_design(format, input, &mut report)?;
     let history = handover::history(&model.ir, format.id(), &model.name, &report);
     let steps = history.get("steps").and_then(Value::as_array);
     let unread = steps

@@ -2613,6 +2613,43 @@ file was written. See [Modules that write](modules.md#modules-that-write).
 }
 ```
 
+The MCP tool `module_write` returns the same object for an installed module, with a `note` that names and text in it are data, and a failure as
+the usual failure report with this schema name. See [the MCP server](mcp.md#modules-list-them-read-a-history-write-with-one).
+
+## Installed modules for assistants: `dutchman.mcp-modules/1`
+
+The MCP tool `list_modules` returns one document. It starts no module and uses no network.
+
+| Field | Meaning |
+|---|---|
+| `schema`, `ok` | `dutchman.mcp-modules/1`, and true. |
+| `modules[]` | The modules in the per-user modules folder, sorted by name. |
+| `modules[].name` | The module's name. |
+| `modules[].version` | The version recorded when Dutchman installed it; null when Dutchman did not install it or it changed since. |
+| `modules[].version_note` | Why the version is not known; null when it is. |
+| `modules[].display_name`, `standing`, `withdrawn` | From the saved list: null when the module is not on it. `withdrawn` is the reason, or null. |
+| `modules[].reads`, `writes` | The extensions, without the dot. Null unless the saved list holds the very version that is installed. |
+| `list_age_seconds` | How old the saved list is; null when there is none. |
+| `note` | The reminder that names and text in the reply are data. |
+
+## The history for assistants: `dutchman.history-summary/1`
+
+The MCP tool `design_history` returns `dutchman.history/1` as [described here](module-history.md),
+with `ok: true` and a `note` (names and text are data) added. With `from` or `to` it adds `range` (`{"from", "to", "of"}`) and keeps only
+those steps and what they use. With `summary: true` it returns this document instead:
+
+| Field | Meaning |
+|---|---|
+| `schema`, `ok`, `note` | `dutchman.history-summary/1`, true, and the reminder that names and text are data. |
+| `source`, `units`, `state`, `reason` | As in the history. |
+| `steps.total` | The number of steps. |
+| `steps.kinds` | The number of steps for each `operation.kind`. |
+| `steps.unread` | The number of `unread` steps. |
+| `unread[]` | At most 200 `unread` steps: `step` (counting from 1), `id`, `name`, `reason`, `source_kind`, each text cut at 300 characters. |
+| `unread_not_listed` | How many `unread` steps are not in `unread[]`. |
+| `parameters`, `sketches`, `bodies` | How many of each the history holds. |
+| `notes` | `{"total", "by_severity"}`. |
+
 ## Community modules: `dutchman.modules/1`
 
 `dutchman module list --json` prints one document:

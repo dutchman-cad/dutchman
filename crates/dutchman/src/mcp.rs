@@ -205,7 +205,7 @@ fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value,
                      inspect to see what a file would carry across, contents to list its \
                      bodies, features, and parameters with what maps, convert for one file, \
                      convert_all for many. Paths are on the machine running this server; give \
-                     absolute paths. Use diagnose_narrow for anonymous local failure narrowing and rebuild recipes; no diagnostic tool sends files.",
+                     absolute paths. Use list_modules and design_history to see the installed modules and a design's feature history, and module_write to write a design with an installed module. Use diagnose_narrow for anonymous local failure narrowing and rebuild recipes; no diagnostic tool sends files.",
                     dutchman_core::Format::supported_names()
                 ),
             }))
@@ -250,6 +250,18 @@ fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value,
                 }
                 "compare_step" => (compare_step(arguments), "dutchman.compare-step/1"),
                 "doctor" => (doctor_tool(arguments), crate::doctor::SCHEMA),
+                "list_modules" => (
+                    module_tools::list_modules(arguments),
+                    module_tools::MODULES_SCHEMA,
+                ),
+                "design_history" => (
+                    module_tools::design_history(arguments),
+                    "dutchman.history/1",
+                ),
+                "module_write" => (
+                    module_tools::module_write(arguments),
+                    crate::modules::WRITE_SCHEMA,
+                ),
 
                 "extract_repro" => (extract_repro(arguments), crate::diagnose::bundle::SCHEMA),
                 "verify_repro" => (verify_repro(arguments), crate::diagnose::bundle::SCHEMA),
@@ -675,6 +687,7 @@ fn tools() -> Value {
     ]);
     if let Some(list) = listed.as_array_mut() {
         list.extend(diagnostic_tools());
+        list.extend(module_tools::tools());
     }
     listed
 }
@@ -2148,6 +2161,9 @@ mod pace_options_tests {
         }
     }
 }
+
+#[path = "mcp_modules.rs"]
+mod module_tools;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
