@@ -1124,6 +1124,60 @@ pub(crate) fn xyz(v: [f64; 3]) -> Value {
     json!({"x": v[0], "y": v[1], "z": v[2]})
 }
 
+/// The text entity `n` of sketch `sketch`, with no letters stored.
+pub(crate) fn sketch_text(n: u32, sketch: u32) -> Value {
+    json!({"id": format!("test:design:sketch-entity#text{n}"), "sketch": sketch_id(sketch),
+        "definition": {"kind": "defined", "value": {"form": {"kind": "text", "value": {
+            "text": {"content": "AB", "height": lit(json!(5.0))}}}}},
+        "roles": [], "native_options": {}, "source_settings": {}})
+}
+
+#[test]
+fn a_moved_datum_states_its_place_and_not_how_it_was_made() {
+    // A quarter turn around z, then 10 along x.
+    let by = [
+        [0.0, -1.0, 0.0, 10.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let mut made = construction(json!({"origin": xyz([2.0, 3.0, 4.0]),
+        "normal": xyz([1.0, 0.0, 0.0]), "x_axis": xyz([0.0, 1.0, 0.0])}));
+    made["inputs"] = json!([{"role": {"subject": "whole", "relation": {"kind": "coincident"}},
+        "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [
+                {"target": {"kind": "datum", "value": {"feature": feature_id(9)}}}]}}}}]);
+    let moved = super::datum::moved(&datum(1, "Plane", "plane", made), &by).unwrap();
+    let element = &moved["definition"]["operation"]["value"]["element"];
+    assert_eq!(element["kind"], "plane");
+    assert_eq!(element["value"]["inputs"], json!([]));
+    assert_eq!(
+        element["value"]["resolved"],
+        json!({"origin": xyz([7.0, 2.0, 4.0]), "normal": xyz([0.0, 1.0, 0.0]),
+            "x_axis": xyz([-1.0, 0.0, 0.0])})
+    );
+    assert_eq!(moved["id"], feature_id(1));
+    let _: cadmpeg_ir::design::feature::Feature = serde_json::from_value(moved).unwrap();
+
+    let axis = datum(
+        2,
+        "Axis",
+        "axis",
+        construction(json!({"origin": xyz([2.0, 3.0, 4.0]), "direction": xyz([1.0, 0.0, 0.0])})),
+    );
+    let moved = super::datum::moved(&axis, &by).unwrap();
+    assert_eq!(
+        moved["definition"]["operation"]["value"]["element"]["value"]["resolved"],
+        json!({"origin": xyz([7.0, 2.0, 4.0]), "direction": xyz([0.0, 1.0, 0.0])})
+    );
+    // A plane whose position the design does not state can't be placed.
+    let mut open = datum(3, "Plane", "plane", construction(json!({})));
+    open["definition"]["operation"]["value"]["element"]["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    assert!(super::datum::moved(&open, &by).is_err());
+}
+
 pub(crate) fn datum(n: u32, name: &str, element: &str, construction: Value) -> Value {
     let value = if element == "points" {
         json!([construction])

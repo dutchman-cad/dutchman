@@ -600,9 +600,10 @@ targets keep the original geometry with a named version reason.
 ### Split Body history
 
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
-plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
-no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
-source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
+plane, of the Split's own component or
+[taken over from another](#planes-and-sketches-of-other-components). "Extend Splitting Tool" is
+ignored there: a plane has no end, so Fusion splits alike with it on and off. The piece that
+keeps the body's name in the source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
 too: their plane extends through the target body. With "Extend Splitting Tool"
 off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
 the faces reach across the body. With the setting on, a Split Body by flat
@@ -706,6 +707,22 @@ still need additional decoding in cadmpeg.
 
 Reference sketches are mapped from the sketch, feature, and parameter data alone, built once per
 conversion: on the Voron V1.8 that takes the peak from 11.0 GB to 8.7 GB, with the same output.
+
+## Planes and sketches of other components
+
+A step can use a plane, axis, point, or sketch that another component or the design's root holds,
+when a part is designed in the context of its assembly. Dutchman brings it into the part, moved
+from its component's coordinates into the part's by where both components are placed:
+
+- **A plane, axis, or point** comes with its position only. How it was made stays with the
+  component that made it.
+- **A sketch** keeps its dimensions when they use nothing but its own curves. Otherwise its curves
+  come in fixed, and the report says so.
+
+When the position isn't certain, the history stops at the step and the report says why. For a
+plane, axis, or point that is when either component is placed more than once, isn't placed, or is
+scaled or mirrored, or when a later joint or captured position can have moved the components
+since. For a sketch, see [the rules for each component's history](#components).
 
 ## Sketch text
 
