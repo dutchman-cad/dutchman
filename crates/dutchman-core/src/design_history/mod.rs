@@ -45,6 +45,7 @@ mod json;
 mod loft;
 mod ops;
 mod parameters;
+mod part_tree;
 mod pattern;
 mod plane;
 mod primitive;
@@ -189,6 +190,10 @@ pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
+/// A hidden FreeCAD Part object that no shown object uses.
+pub const CODE_UNUSED_OBJECT: &str = "design-history/unused-object";
+/// A FreeCAD Part object that only holds one other object, so no row stands for it.
+pub const CODE_GROUPED_OBJECT: &str = "design-history/grouped-object";
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,6 +318,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     if ir.design.features.is_empty() {
         return None;
     }
+    let mut tree = part_tree::Tree::read(ir, design);
+    let arranged = tree.as_mut().map(|tree| std::mem::take(&mut tree.design));
+    let design = arranged.as_ref().unwrap_or(design);
     let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -327,6 +335,18 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             return None;
         }
     };
+    if let Some(tree) = tree {
+        plan.order.refusals.extend(tree.refusals.clone());
+        for name in &tree.unused {
+            report.push_coded(
+                Severity::Info,
+                name,
+                CODE_UNUSED_OBJECT,
+                "left out of the history: it is hidden, and no shown object uses it",
+            );
+        }
+        plan.part_tree = Some(tree);
+    }
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
@@ -452,6 +472,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
     }).collect();
+    if let Some(tree) = &plan.part_tree {
+        plan.result_topologies.extend(tree.results.iter().cloned());
+    }
     let mut design = design.clone();
     // Attached sketches may pick a linked plane rather than carry a second
     // copy of its solved frame. Give the sketch reader the same proven plane.
@@ -530,7 +553,26 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             );
             continue;
         }
-        plan.feature(id, &sketches, &binder, &mut out, report);
+        let steps = plan.part_tree.as_ref().and_then(|tree| tree.steps.get(id));
+        if let Some(steps) = steps {
+            plan.tree_steps(id, &steps.before, &mut out, report);
+        }
+        if steps.is_some_and(|steps| steps.grouped) {
+            report.push_coded(
+                Severity::Info,
+                plan.features
+                    .get(id)
+                    .and_then(|feature| text(feature, "name"))
+                    .unwrap_or(id),
+                CODE_GROUPED_OBJECT,
+                "needs no step of its own: it only holds one other object",
+            );
+        } else {
+            plan.feature(id, &sketches, &binder, &mut out, report);
+        }
+        if let Some(steps) = steps {
+            plan.tree_steps(id, &steps.after, &mut out, report);
+        }
     }
     // Sketches outside the timeline remain reference geometry. Their owning
     // feature supplies identity, not an invented position in editable history.
@@ -605,6 +647,15 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     let mut bound = BTreeSet::new();
     for row in &mut out.features {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
+            if let Some(made) = plan
+                .part_tree
+                .as_ref()
+                .and_then(|tree| tree.outputs.get(id))
+            {
+                bound.extend(made.iter().cloned());
+                row["outputs"] = json!(made);
+                continue;
+            }
             // Stored geometry names the bodies it holds in its own operation.
             let held = plan
                 .features
@@ -699,6 +750,8 @@ struct Plan {
     /// scopes. A feature of a design of one scope that states no component has none, as the
     /// root's history has none.
     owners: BTreeMap<String, Option<String>>,
+    /// The steps of a FreeCAD Part document, whose objects form a tree.
+    part_tree: Option<part_tree::Tree>,
 }
 
 impl Plan {
@@ -845,7 +898,32 @@ impl Plan {
             sketch_features,
             owned,
             owners,
+            part_tree: None,
         })
+    }
+
+    /// Writes the rows a Part document's tree adds beside the row of the object `owner`.
+    fn tree_steps(
+        &self,
+        owner: &str,
+        steps: &[part_tree::Step],
+        out: &mut Rows,
+        report: &mut Report,
+    ) {
+        for step in steps {
+            let header = Header {
+                id: step.id.clone(),
+                name: step.name.clone(),
+                suppressed: None,
+                rolled_back: false,
+                native_ref: None,
+                bound: Vec::new(),
+                owner: self.owners.get(owner).cloned().flatten(),
+            };
+            let operation = json!({"kind": kind(&step.definition)});
+            let built = Ok((step.definition.clone(), step.dependencies.clone()));
+            out.operation_feature(header, &operation, built, report);
+        }
     }
 
     /// The feature the consumer's single stored input state follows, when it states one.
@@ -1134,7 +1212,11 @@ impl Plan {
                         .map(|_| (json!({"kind":"stored_geometry","value":{}}), Vec::new()))
                         .map_err(Clone::clone)
                 }),
-            None => ops::project(&normalized, id, self, sketches, binder),
+            None => self
+                .part_tree
+                .as_ref()
+                .and_then(|tree| tree.steps.get(id)?.operation.clone())
+                .map_or_else(|| ops::project(&normalized, id, self, sketches, binder), Ok),
         };
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
