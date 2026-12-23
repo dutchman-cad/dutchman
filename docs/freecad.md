@@ -99,6 +99,44 @@ container.
   targets, and unproven revolution sweep sides stop the history; the original geometry
   stays visible, and the report names the first blocker.
   [Other PartDesign steps](#other-partdesign-steps) says what else maps.
+- **Part workbench objects**, when the document holds no PartDesign Body or assembly beside
+  them: boxes, cylinders, cones, spheres, and tori; `Cut`, `Fuse`, `Common`, and `MultiFuse`;
+  `Extrusion` and `Revolution` of a sketch; and `Compound`. Each keeps its sizes on its own
+  step. See [Part workbench trees](#part-workbench-trees).
+
+Hidden container visibility takes precedence over a child's own shown flag, including
+nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.
+
+Unused binders and datum helpers do not block feature history. They are reported as
+`not_needed`, with an Info note: `helper not converted: nothing uses it`. Suppressed later
+features do not count as consumers. A used datum point or coordinate system needs no
+separate feature when the dependent sketch carries its resolved plane or a pattern carries
+resolved axes. Resolved datum constructions can carry earlier helpers in the same way.
+Other uses keep the history flattened with a specific placement reason.
+A simple binder over a resolved construction plane can likewise be carried in its attached
+sketches. A binder used by a later feature remains a blocker when its source geometry
+reference is not resolved; the report says `a binder used by a later feature is not mapped yet`.
+A linked copy in another modeling root keeps the earlier primary history as a partial
+history; the other root retains its original geometry.
+
+MultiTransforms containing resolved mirrors require a target of SolidCraft 0.25 patch 1 or newer
+when a stage patterns or mirrors an earlier stage. Older targets report
+`needs SolidCraft 0.25 patch 1 or newer` and keep the original geometry. Single-stage mirrors
+and patterns still map on every supported target. These MultiTransforms keep their stage
+order as a chain of SolidCraft
+mirror and pattern features. Each stage repeats the complete instance set from the previous
+stage. Full-turn polar patterns with a repeated seed endpoint keep every distinct location
+once. Replay checks body count, volume, and area against the stored original; a chain that
+cannot reproduce it falls back to geometry with the replay reason. Unresolved mirror planes,
+body-seeded composite mirrors, and progressively scaled stages remain unsupported.
+An attempted replay that cannot finish also keeps the original geometry for these chains;
+with verification off or no usable CLI, history remains unverified.
+
+Some polar patterns referring to the document's Z axis currently receive another axis or
+an incorrect endpoint from the decoder. These do not have verified editable history yet.
+Replay differences and unfinished replay checks of repeated full-turn endpoints fall back
+to geometry, as reported. With verification off or no usable CLI, history remains unverified.
+The endpoint mapping does not repair a misdecoded axis or instance set.
 
 ### Other PartDesign steps
 
@@ -139,11 +177,6 @@ and the report says which version to choose. A pad or pocket that ends at a face
   older than SolidCraft 0.60, the history stops at the first step that could reach both Bodies.
   In a part of an assembly, a Boolean with another Body stops that part's history.
 
-- **Part workbench objects**, when the document holds no PartDesign Body or assembly beside
-  them: boxes, cylinders, cones, spheres, and tori; `Cut`, `Fuse`, `Common`, and `MultiFuse`;
-  `Extrusion` and `Revolution` of a sketch; and `Compound`. Each keeps its sizes on its own
-  step. See [Part workbench trees](#part-workbench-trees).
-
 ### Assembly workbench joints
 
 | FreeCAD joint | In SolidCraft |
@@ -178,40 +211,6 @@ and the report says which version to choose. A pad or pocket that ends at a face
 
 The report names each joint it leaves out or changes by its name in FreeCAD, such as
 `joint "Lid hinge"`. The parts stay where the file places them.
-
-Hidden container visibility takes precedence over a child's own shown flag, including
-nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.
-
-Unused binders and datum helpers do not block feature history. They are reported as
-`not_needed`, with an Info note: `helper not converted: nothing uses it`. Suppressed later
-features do not count as consumers. A used datum point or coordinate system needs no
-separate feature when the dependent sketch carries its resolved plane or a pattern carries
-resolved axes. Resolved datum constructions can carry earlier helpers in the same way.
-Other uses keep the history flattened with a specific placement reason.
-A simple binder over a resolved construction plane can likewise be carried in its attached
-sketches. A binder used by a later feature remains a blocker when its source geometry
-reference is not resolved; the report says `a binder used by a later feature is not mapped yet`.
-A linked copy in another modeling root keeps the earlier primary history as a partial
-history; the other root retains its original geometry.
-
-MultiTransforms containing resolved mirrors require a target of SolidCraft 0.25 patch 1 or newer
-when a stage patterns or mirrors an earlier stage. Older targets report
-`needs SolidCraft 0.25 patch 1 or newer` and keep the original geometry. Single-stage mirrors
-and patterns still map on every supported target. These MultiTransforms keep their stage
-order as a chain of SolidCraft
-mirror and pattern features. Each stage repeats the complete instance set from the previous
-stage. Full-turn polar patterns with a repeated seed endpoint keep every distinct location
-once. Replay checks body count, volume, and area against the stored original; a chain that
-cannot reproduce it falls back to geometry with the replay reason. Unresolved mirror planes,
-body-seeded composite mirrors, and progressively scaled stages remain unsupported.
-An attempted replay that cannot finish also keeps the original geometry for these chains;
-with verification off or no usable CLI, history remains unverified.
-
-Some polar patterns referring to the document's Z axis currently receive another axis or
-an incorrect endpoint from the decoder. These do not have verified editable history yet.
-Replay differences and unfinished replay checks of repeated full-turn endpoints fall back
-to geometry, as reported. With verification off or no usable CLI, history remains unverified.
-The endpoint mapping does not repair a misdecoded axis or instance set.
 
 ### Part workbench trees
 
