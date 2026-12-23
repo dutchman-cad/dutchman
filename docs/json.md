@@ -3104,6 +3104,13 @@ after are exactly equal and it has no consumers. Its detail is "the feature was
 left out because it makes no solid geometry; its complete stored states before
 and after are equal". The subject is the feature name.
 
+A FreeCAD Part document's history can add two Info notes, each with the object's name as
+subject. `design-history/unused-object` says that a hidden object was left out of the history
+because no shown object uses it. `design-history/grouped-object` says that an object needs no
+step of its own because it only holds one other object. The rows Dutchman adds for a copy, a
+placement, or a second part of a Boolean have the object's id followed by `/copy/`,
+`/placement/`, or `/part/`.
+
 Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys
 on the feature and its rule without listing their values. The rebuilt geometry
