@@ -93,6 +93,13 @@ uses the surface stops the history, and its reason names the surface. Other cons
 still stop the history until cadmpeg states that they make a construction body only. See
 [Feature history](history.md) for the full rule.
 
+A body the file marks as construction geometry stays in the design, hidden. The mark names one
+body by its node and its partition. When the rebuilt history lacks only such bodies, because no
+step builds them, the history imports them as hidden shape and is compared with the original
+again. Every body must then match, so a missing or wrong design body still stops the history.
+The report says how many bodies no step builds. A mark that names no one body hides nothing, and
+the report counts it.
+
 ## Part copies
 
 A part copy brings in the body of another part and keeps a link to that part's file. When later

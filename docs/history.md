@@ -23,6 +23,11 @@ changes no body. A surface extruded into a body of its own is left out only when
 construction step reads it and no other step does; a surface that nothing reads stays a
 surface of the part.
 
+A Solid Edge body that the file marks as construction geometry is kept hidden. When a full
+rebuild lacks only such bodies because no step builds them, the history imports them as hidden
+shape and is compared with the original again. Its steps are kept only if every body then
+matches. A rebuild that lacks some of these bodies and builds others is not covered.
+
 A sweep path picked as edges of such a curve needs neither the curve nor its surfaces, because
 each pick states its own line or circular arc. The edges must be one unbranched chain, or one
 full circle. They become a 3D sketch in front of the sweep, and the
@@ -842,7 +847,9 @@ they don't follow later edits of the source's own sketches. Sections can have an
 up to 50 lines, but both need the same number, lie in parallel planes, and run in the same
 directions line by line. Other thin lofts keep the original geometry with the reason. The thickness
 is laid out in the section planes, so the rebuilt body must match the original; without that check
-the original stays visible. This needs SolidCraft 0.69 or newer.
+the original stays visible. This needs SolidCraft 0.69 or newer. Where the two outlines differ (one
+leg is longer, for example), SolidCraft stores a bend that both share as a free-form face, not as a
+cylinder, so a check against an original with cylindrical bends can refuse the rebuild.
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
 and text without solved outlines still prevent history replay.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension

@@ -3157,12 +3157,48 @@ impl SolidCraftWriter {
         None
     }
 
+    /// [`Self::check_forms`], and for a replay short of bodies one more with the construction
+    /// bodies that no step holds imported into the history. `history` takes that Import only
+    /// when its comparison matches.
+    #[allow(clippy::too_many_arguments)]
+    fn check_replay(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        step: &str,
+        written: &[u8],
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &mut Report,
+    ) -> Result<verify::Outcome, Error> {
+        let mut first = Report::default();
+        let outcome = self.check_forms(model, history, step, written, progress, &mut first)?;
+        // A replay short of bodies may lack only construction bodies that no step builds. The
+        // same comparison with those added decides: every design body must still match.
+        if matches!(&outcome, verify::Outcome::Differs(why) if why.contains(" bodies replayed, ")) {
+            if let Some((mut kept, note)) = history::base::with_construction(history, model) {
+                let written = self.history_design(model, &kept, step, Live::History, false)?;
+                let mut second = Report::default();
+                let retried =
+                    self.check_forms(model, &mut kept, step, &written, progress, &mut second)?;
+                if matches!(retried, verify::Outcome::Matches) {
+                    *history = kept;
+                    report.append(second);
+                    report.push(Severity::Info, HISTORY, note);
+                    return Ok(retried);
+                }
+            }
+        }
+        report.append(first);
+        Ok(outcome)
+    }
+
     /// [`Self::check`], and when a history with an Inventor loft from a polygon to a circle
     /// differs in volume from the original, a second one with the circle written as a spline
     /// ([`history::spline_loft`]). `history` takes the spline only when that replay matches;
     /// otherwise it and `report` are as after the first. The choice changes the written file, so
     /// it has no time limit of its own: a slow computer must not choose differently.
-    fn check_replay(
+    #[allow(clippy::too_many_arguments)]
+    fn check_forms(
         &self,
         model: &Model,
         history: &mut history::History,
