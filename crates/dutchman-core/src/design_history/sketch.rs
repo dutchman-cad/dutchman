@@ -2640,6 +2640,7 @@ mod undirected_arc_tests {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod native_helper_tests {
     use super::*;
