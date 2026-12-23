@@ -1982,3 +1982,141 @@ fn unchanged_writer_refuses_duplicate_and_cross_scope_ancestry() {
         None
     );
 }
+
+/// `records` followed by a renamed copy of the body in it.
+fn with_second(records: &Value, from: &str) -> Value {
+    let second: Value =
+        serde_json::from_str(&records.to_string().replace(from, "synthetic:second:")).unwrap();
+    let mut both = records.clone();
+    for (arena, rows) in second.as_object().unwrap() {
+        both[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(rows.as_array().unwrap().clone());
+    }
+    both
+}
+
+fn move_body(records: &mut Value, body: &str) {
+    let point = records["points"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|point| point["id"].as_str().unwrap().starts_with(body))
+        .unwrap();
+    point["position"]["x"] = json!(23.0);
+}
+
+/// Projects a cut whose `picks` targets each name the feature that made two bodies, and
+/// returns the cut's row.
+fn cut_of_one_producer(mut wire: Value, picks: usize) -> Value {
+    let picks: Vec<_> = (0..picks)
+        .map(|n| {
+            json!({"target":{"kind":"feature_result","value":feature_id(1)},
+                "native":{"codec":"synthetic","value":{"kind":"text","value":format!("body {n}")}}})
+        })
+        .collect();
+    wire["design"]["features"][1]["definition"]["operation"]["value"]["output"]["boolean"]
+        ["targets"] =
+        json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
+    rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == feature_id(2))
+        .unwrap()["definition"]["value"]
+        .clone()
+}
+
+#[test]
+fn a_cut_naming_a_feature_of_two_bodies_takes_the_bodies_the_states_show_changed() {
+    let (first, second) = ("synthetic:earlier:", "synthetic:second:");
+    for (changed, picks) in [
+        (&[first][..], 1),
+        (&[second][..], 1),
+        (&[first, second][..], 2),
+    ] {
+        let ir = history(|earlier, _| {
+            let before = with_second(earlier, first);
+            let mut after = before.clone();
+            for body in changed {
+                move_body(&mut after, body);
+            }
+            vec![state(1, 1, &before), state(2, 2, &after)]
+        });
+        let row = cut_of_one_producer(crate::ir_wire::to_value(&ir).unwrap(), picks);
+        assert_eq!(row["kind"], "extrude", "{row}");
+        assert_eq!(row["value"]["op"], "cut");
+        if changed.len() == 2 {
+            assert_eq!(row["value"]["every_input_body"], true, "{row}");
+            assert_eq!(row["value"]["targets"], Value::Null, "{row}");
+        } else {
+            assert_eq!(
+                row["value"]["targets"]["value"]["bodies"],
+                json!([format!("{}body#0", changed[0])]),
+                "{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_current_geometry_is_the_output_state_of_the_last_step() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let geometry = with_second(
+        &serde_json::to_value(&ir.geometry).unwrap(),
+        "synthetic:cube:",
+    );
+    let mut before = geometry.clone();
+    move_body(&mut before, "synthetic:second:");
+    wire["geometry"] = geometry;
+    wire["design"]["evaluations"] = json!([state(1, 1, &before)]);
+    wire["design"]["scopes"][0]["current"] = json!([{
+        "at":{"kind":"after","value":{"kind":"feature","value":feature_id(2)}},
+        "bodies":["synthetic:cube:body#0","synthetic:second:body#0"],
+        "poses":[],"status":"current"}]);
+    let row = cut_of_one_producer(wire, 1);
+    assert_eq!(
+        row["value"]["targets"]["value"]["bodies"],
+        json!(["synthetic:second:body#0"]),
+        "{row}"
+    );
+}
+
+#[test]
+fn changed_bodies_need_both_states_and_the_same_bodies_on_each_side() {
+    for (case, reason) in [
+        ("none", "no body changed"),
+        ("missing", "state is missing"),
+        ("appeared", "appeared or vanished"),
+        ("vanished", "appeared or vanished"),
+        ("stale", "not current"),
+        ("two_outputs", "ambiguous"),
+    ] {
+        let ir = history(|earlier, _| {
+            let one = earlier.clone();
+            let both = with_second(earlier, "synthetic:earlier:");
+            let mut moved = both.clone();
+            move_body(&mut moved, "synthetic:second:");
+            match case {
+                "none" => vec![state(1, 1, &both), state(2, 2, &both)],
+                "missing" => vec![state(1, 1, &both)],
+                "appeared" => vec![state(1, 1, &one), state(2, 2, &both)],
+                "vanished" => vec![state(1, 1, &both), state(2, 2, &one)],
+                "stale" => {
+                    let mut output = state(2, 2, &moved);
+                    output["status"] = json!("stale");
+                    vec![state(1, 1, &both), output]
+                }
+                _ => vec![state(1, 1, &both), state(2, 2, &moved), state(3, 2, &both)],
+            }
+        });
+        let error = super::StateIndex::new(&ir)
+            .changed_bodies(&feature_id(2))
+            .unwrap_err();
+        assert!(error.contains(reason), "{case}: {error}");
+    }
+}

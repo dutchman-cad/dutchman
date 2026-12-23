@@ -3426,6 +3426,51 @@ mod open_cut_tests {
     }
 
     #[test]
+    fn a_cut_of_proven_bodies_names_them() {
+        let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let entities: Vec<Value> = (0..4)
+            .map(|k| {
+                let (a, b) = (corners[k], corners[(k + 1) % 4]);
+                json!({"id":format!("line{k}"),"sketch":"profile","geometry":{"kind":"line",
+                    "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
+            })
+            .collect();
+        let model = json!({"sketches":[{"id":"profile","placement":{"kind":"resolved","frame":{
+                "origin":{"x":0.0,"y":0.0,"z":0.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0},
+                "normal":{"x":0.0,"y":0.0,"z":1.0}}}}],
+            "sketch_entities":entities,"features":[]});
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let cut = |proven: Option<&str>, version: crate::SolidCraftVersion| {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = version;
+            ctx.named_bodies = vec![
+                ("first".into(), "Body 1".into()),
+                ("second".into(), "Body 2".into()),
+            ];
+            let (_, mapped) =
+                super::super::sketch::synthesized(1, "Profile", frame, &entities).unwrap();
+            ctx.sketches.insert("profile".into(), mapped);
+            let mut definition = json!({"profile":{"kind":"sketch","value":"profile"},"op":"cut",
+                "solid":true,"start":{"kind":"profile_plane"},"direction":{"kind":"profile_normal"},
+                "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":4.0},"draft":0.0}}});
+            if let Some(body) = proven {
+                definition["targets"] = json!({"kind":"bodies","value":[body]});
+            }
+            map(&json!({"id":"cut","ordinal":1}), &definition, &mut ctx, &[])
+        };
+        let newest = crate::SolidCraftVersion::default();
+        assert_eq!(
+            cut(Some("second"), newest).unwrap()["targets"],
+            json!(["Body 2"])
+        );
+        assert!(cut(None, newest).unwrap().get("targets").is_none());
+        let unnamed = cut(Some("third"), newest).unwrap_err();
+        assert!(unnamed.contains("has not named"), "{unnamed}");
+        let old = cut(Some("second"), crate::SolidCraftVersion::V0_45_0).unwrap_err();
+        assert!(old.contains("before SolidCraft 0.60.0"), "{old}");
+    }
+
+    #[test]
     fn full_l_cut_row_maps_and_rebuilds_after_body_growth() {
         let entities = vec![
             json!({"id":"first","sketch":"profile","geometry":{"kind":"line","start":{"u":-1.0,"v":0.0},"end":{"u":0.0,"v":0.0}}}),

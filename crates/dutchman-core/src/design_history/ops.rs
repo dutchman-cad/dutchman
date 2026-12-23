@@ -778,8 +778,15 @@ fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<V
     if let Some(fields) = selection.as_object_mut() {
         fields.remove("kind");
     }
-    // A list that is neither proven refuses with the reason the whole-input proof gave.
-    let bodies = super::body::input_bodies(&selection, feature, plan).map_err(|_| whole)?;
+    // A pick whose feature made several bodies is settled by the bodies the step changed.
+    let bodies = match super::body::changed_targets(targets, feature, plan) {
+        Some(proof) => match proof? {
+            Some(bodies) => bodies,
+            None => return Ok(None),
+        },
+        // A list that is neither proven refuses with the reason the whole-input proof gave.
+        None => super::body::input_bodies(&selection, feature, plan).map_err(|_| whole)?,
+    };
     let mut states = plan
         .input_topologies
         .iter()
@@ -4871,6 +4878,30 @@ mod boolean_target_tests {
         assert!(extrude_op(&output, "consumer", &plan)
             .unwrap_err()
             .contains("ambiguous"));
+    }
+
+    #[test]
+    fn a_revolve_takes_the_changed_body_and_a_coil_refuses_it() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.positions = [("maker".to_owned(), 0), ("consumer".to_owned(), 1)].into();
+        plan.target_producers
+            .insert("maker".into(), vec!["a".into(), "b".into()]);
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":"consumer","bodies":["a","b"]})];
+        plan.step_changes
+            .insert("consumer".into(), Ok(vec!["b".into()]));
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"maker"}}]}}}});
+        assert_eq!(named_boolean_op(&output, "consumer", &plan).unwrap(), "cut");
+        assert_eq!(
+            boolean_subset(&output, "consumer", &plan).unwrap().unwrap(),
+            json!({"kind":"historical","value":{"state":"input","bodies":["b"]}})
+        );
+        let error = coil_op(&output, "consumer", &plan).unwrap_err();
+        assert!(error.contains("only some input bodies"), "{error}");
     }
 
     #[test]

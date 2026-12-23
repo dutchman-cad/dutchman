@@ -960,6 +960,77 @@ impl<'a> StateIndex<'a> {
         Ok(target.clone())
     }
 
+    /// The input bodies a step changed, read from the stored states on each side of it. A body
+    /// that appears or vanishes across the step leaves the answer open.
+    pub(super) fn changed_bodies(&self, feature: &str) -> Result<Vec<String>, String> {
+        let missing = "its input or output state is missing";
+        let place = self.outputs.places.get(feature).ok_or(missing)?;
+        if self.evaluations.any_stale(place.scope) {
+            return Err("a stored state of its component is not current".into());
+        }
+        let input = self.step_state(place, false)?;
+        let output = self.step_state(place, true)?;
+        let old = body_records(input.records()).ok_or(missing)?;
+        let new = body_records(output.records()).ok_or(missing)?;
+        if !old.keys().eq(new.keys()) {
+            return Err("a body appeared or vanished across the step".into());
+        }
+        let changed: Vec<String> = old
+            .iter()
+            .filter(|(id, records)| new.get(*id) != Some(*records))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if changed.is_empty() {
+            return Err("the stored states show no body changed by this step".into());
+        }
+        Ok(changed)
+    }
+
+    /// The state just before a step, or just after it. Only steps that never change a body
+    /// may lie between the step and the state read.
+    fn step_state(&self, place: &Place<'a>, after: bool) -> Result<Rc<ResolvedState>, String> {
+        let missing = || "its input or output state is missing".to_owned();
+        let side = if after { "output" } else { "input" };
+        let scope = place.scope;
+        let mut at = if after { &place.after } else { &place.before };
+        for _ in 0..=self.outputs.places.len() {
+            if self.evaluations.at(scope, at).is_some() {
+                return self
+                    .sole_current_state(scope, at, side)
+                    .map(|stored| stored.state.clone());
+            }
+            if let [current] = scope.current.as_slice() {
+                if after && current.at == *at && current.status == EvaluationStatus::Current {
+                    return self
+                        .ir
+                        .resolved_current_state(&scope.definition, at)
+                        .map(Rc::new)
+                        .map_err(|_| missing());
+                }
+            }
+            let (_, neighbour) = self
+                .outputs
+                .places
+                .iter()
+                .find(|(id, other)| {
+                    other.scope.definition == scope.definition
+                        && self.outputs.bodyless.contains(id.as_str())
+                        && if after {
+                            other.before == *at
+                        } else {
+                            other.after == *at
+                        }
+                })
+                .ok_or_else(missing)?;
+            at = if after {
+                &neighbour.after
+            } else {
+                &neighbour.before
+            };
+        }
+        Err(missing())
+    }
+
     /// The only stored state of `scope` at `position`, when it is current.
     fn sole_current_state(
         &self,

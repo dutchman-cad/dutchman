@@ -837,6 +837,101 @@ fn match_producers(
     Ok(())
 }
 
+/// The bodies of a Boolean whose targets name a feature that made several bodies: those the
+/// stored states show the step changed, when each pick is a different one of them. A step
+/// changes only its targets, so as many changed bodies as picks are all of the targets.
+/// `Ok(None)` is every input body, which needs no list. `None` when this proof does not apply.
+pub(super) fn changed_targets(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Option<Result<Option<Vec<String>>, String>> {
+    let changed = plan.step_changes.get(feature)?;
+    let mut selection = value.clone();
+    if let Some(fields) = selection.as_object_mut() {
+        if fields.get("kind").and_then(Value::as_str) == Some("selected") {
+            fields.remove("kind");
+        }
+    }
+    let (_, held, picks) = input_picks(&selection, feature, plan).ok()?;
+    let producers = picks
+        .iter()
+        .map(|pick| {
+            super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])
+                .ok()?;
+            named_feature(pick).filter(|_| pick.get("witness").is_none())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let several = producers
+        .iter()
+        .filter_map(|producer| plan.target_producers.get(*producer))
+        .map(Vec::len)
+        .find(|made| *made > 1)?;
+    Some(
+        match_changed(&producers, changed, feature, held, plan).map_err(|why| {
+            format!("its target body is named by a feature that made {several} bodies, and {why}")
+        }),
+    )
+}
+
+fn match_changed(
+    producers: &[&str],
+    changed: &Result<Vec<String>, String>,
+    feature: &str,
+    held: &[Value],
+    plan: &Plan,
+) -> Result<Option<Vec<String>>, String> {
+    let changed = changed.as_ref().map_err(Clone::clone)?;
+    if producers.len() > MAX_MATCHED_PRODUCERS {
+        return Err(format!(
+            "at most {MAX_MATCHED_PRODUCERS} targets can be matched to their bodies"
+        ));
+    }
+    if producers.len() != changed.len() {
+        return Err(format!(
+            "its targets name {} bodies while the stored states show {} changed by this step",
+            producers.len(),
+            changed.len()
+        ));
+    }
+    if !changed
+        .iter()
+        .all(|body| held.iter().any(|v| v.as_str() == Some(body)))
+    {
+        return Err("a body this step changed is not in its input".into());
+    }
+    let mut candidates = Vec::with_capacity(producers.len());
+    for &producer in producers {
+        if !comes_earlier(producer, feature, plan) {
+            return Err("that feature does not come earlier".into());
+        }
+        let made = plan
+            .target_producers
+            .get(producer)
+            .ok_or("another feature it names has no stored result")?;
+        candidates.push(
+            changed
+                .iter()
+                .enumerate()
+                .filter(|(_, body)| made.contains(body))
+                .map(|(at, _)| at)
+                .collect::<Vec<_>>(),
+        );
+    }
+    let mut taken = vec![None; changed.len()];
+    for pick in 0..candidates.len() {
+        if !assign(
+            pick,
+            &candidates,
+            &mut vec![false; changed.len()],
+            &mut taken,
+        ) {
+            return Err("the bodies this step changed are not the ones its targets name".into());
+        }
+    }
+    Ok((changed.len() != held.len()).then(|| changed.clone()))
+}
+
 /// One augmenting path of a bipartite matching: gives `pick` a body, moving earlier picks to
 /// other bodies of their own where needed.
 fn assign(
