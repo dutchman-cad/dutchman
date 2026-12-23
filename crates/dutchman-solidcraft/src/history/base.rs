@@ -1408,8 +1408,8 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
 
 /// Replace an exactly resolved input inventory with the retained Adjust result.
 pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_58_0 {
-        return Err("Adjust pattern result imports need SolidCraft 0.58 or newer; keep the original geometry for this target".into());
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("Adjust pattern result imports need SolidCraft 0.60 or newer; keep the original geometry for this target".into());
     }
     require_history_version(ctx)?;
     let feature_id = feature

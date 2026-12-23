@@ -486,8 +486,10 @@ fn shell_direction(
     check: &mut Check<'_>,
 ) -> Result<Mapped, String> {
     const UNRESOLVED: &str = "its shell direction is not resolved";
-    if ctx.target_version < crate::SolidCraftVersion::V0_58_3 {
-        return Err(UNRESOLVED.to_owned());
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err(format!(
+            "{UNRESOLVED}: finding it in the stored body needs SolidCraft 0.60 or newer"
+        ));
     }
     let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
     if let Some(bodies) = stored.as_mut() {

@@ -437,7 +437,7 @@ fn map_ends(
             definition.pointer("/start/kind").and_then(Value::as_str),
             None | Some("profile_plane" | "offset_profile_plane")
         )
-        && crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version)
+        && ctx.target_version >= crate::SolidCraftVersion::V0_60_0
     {
         let termination = definition.pointer("/extent/side/termination");
         if let Some(termination) = termination.filter(|t| {
@@ -640,8 +640,8 @@ fn map_ends(
                 .to_owned(),
         );
     }
-    if object_ends && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
-        return Err("an extrude of a face to or from an object is not mapped yet on this target; choose SolidCraft 0.52 or newer".to_owned());
+    if object_ends && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("an extrude of a face to or from an object is not mapped yet on this target; choose SolidCraft 0.60 or newer".to_owned());
     }
     // The blind distance of the first side keeps the parameter that sets it, so editing the
     // parameter lengthens that side.
@@ -1086,7 +1086,7 @@ fn map_ends(
             if targets.is_some()
                 && !crate::VersionGate::StoredBodyTargets.supported(ctx.target_version)
             {
-                return Err("an extrude that combines with only some bodies needs SolidCraft 0.57 or newer to name them; kept the final geometry".to_owned());
+                return Err("an extrude that combines with only some bodies needs SolidCraft 0.60 or newer to name them; kept the final geometry".to_owned());
             }
             // One Boolean has one target list: the typed one, else the projected one.
             match targets {
@@ -2583,9 +2583,9 @@ fn plane_end(point: V3, offset: f64, ctx: &Context) -> Result<Side, String> {
     if !ctx.builds {
         return Ok(Side::ToPlane(point, offset));
     }
-    if !crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version) {
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
         return Err(
-            "a normal-offset plane extent requires SolidCraft 0.46 or newer; choose a newer target"
+            "a normal-offset plane extent requires SolidCraft 0.60 or newer; choose a newer target"
                 .into(),
         );
     }

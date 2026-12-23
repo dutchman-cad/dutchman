@@ -652,7 +652,7 @@ its wires; one given by native selection records is reported and keeps the origi
 
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
 sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
-may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.45
+may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.60
 or newer. Guide rails, surface sweeps, and 3D sketches across several sketches keep the original geometry.
 Taper, explicit right or round corners,
 changing sections, tangent-path extension, and post-sweep simplification keep the original

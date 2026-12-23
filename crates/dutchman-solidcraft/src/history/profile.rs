@@ -998,13 +998,7 @@ pub(super) fn keep_holes(
     let (Some(row), Some(mapped)) = (ctx.row("sketches", sketch), ctx.sketches.get(sketch)) else {
         return;
     };
-    let entities = sketch_entities(ctx, sketch);
-    let demoted = super::crossing::demoted(
-        row,
-        &entities,
-        ctx.arena("features"),
-        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
-    );
+    let (entities, demoted) = demoted_curves(row, ctx, sketch);
     let solid: Vec<&Value> = entities
         .into_iter()
         .filter(|entity| profile_curve(entity))
@@ -1868,12 +1862,12 @@ fn expand_enclosing_loops(regions: &[Value], ctx: &Context, sketch: &str) -> Opt
     )
 }
 
-/// Whether a loop of these whole-loop regions (outer or hole) runs along part of a line of the
-/// sketch that is written solid.
-fn shares_an_edge(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
-    let Some(row) = ctx.row("sketches", sketch) else {
-        return false;
-    };
+/// The curves of a sketch, and which of them are written as construction.
+fn demoted_curves<'a>(
+    row: &Value,
+    ctx: &'a Context,
+    sketch: &str,
+) -> (Vec<&'a Value>, super::crossing::Demoted) {
     let entities = sketch_entities(ctx, sketch);
     let demoted = super::crossing::demoted(
         row,
@@ -1881,6 +1875,16 @@ fn shares_an_edge(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
         ctx.arena("features"),
         crate::VersionGate::PinchedRegion.supported(ctx.target_version),
     );
+    (entities, demoted)
+}
+
+/// Whether a loop of these whole-loop regions (outer or hole) runs along part of a line of the
+/// sketch that is written solid.
+fn shares_an_edge(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
+    let Some(row) = ctx.row("sketches", sketch) else {
+        return false;
+    };
+    let (entities, demoted) = demoted_curves(row, ctx, sketch);
     let demoted: BTreeSet<String> = demoted.crossing.into_iter().chain(demoted.stray).collect();
     regions.iter().any(|region| {
         let holes = region

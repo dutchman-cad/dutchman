@@ -3376,7 +3376,7 @@ mod typed_tests {
     #[test]
     fn each_flange_position_has_its_own_solidcraft_name() {
         let new = crate::SolidCraftVersion::V0_60_0;
-        let old = crate::SolidCraftVersion::V0_58_3;
+        let old = "0.59.0".parse().unwrap();
         for (position, name) in [
             ("inside", "inside"),
             ("material_outside", "material_outside"),

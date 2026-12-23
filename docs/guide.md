@@ -1897,7 +1897,7 @@ loop list (at most three loops). Only a unique complete-shape match replaces the
 face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
 measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
 `history/profile-selection-confirmed`. On
-SolidCraft 0.52 and newer a face profile can also start at another face and end
+SolidCraft 0.60 and newer a face profile can also start at another face and end
 at a face or a parallel work plane. Older targets keep the original geometry
 and report `history/face-extrude-object`. So does an object end after a starting
 face with an offset.

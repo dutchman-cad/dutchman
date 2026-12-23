@@ -726,7 +726,8 @@ pub enum VersionGate {
     ThinExtrude,
     /// Sweep paths selected from proven input edges.
     TopologicalEdges,
-    /// A sweep path joining the curves of several sketches, first stored by SolidCraft 0.45.0.
+    /// A sweep path joining the curves of several sketches. SolidCraft has stored one since 0.45.0;
+    /// the gate starts at the default target, which is inside the support window.
     CrossSketchPath,
     /// Explicit flat tips compensate for changed entry-recess angle handling.
     EntryRecessTip,
@@ -749,9 +750,8 @@ pub enum VersionGate {
     /// and newer; older targets retain the original geometry.
     TwoDistanceFillet,
     /// Join, cut and intersect extrudes whose source names only some bodies as targets. SolidCraft
-    /// has accepted extrude `targets` by body name since 0.44 (see `ScopedBodies`), and no 0.57
-    /// release note changes that: 0.57.0 is only the oldest release of the support window, which
-    /// `scripts/check-version-gates.py` requires for new gates. Older targets retain the original
+    /// has accepted extrude `targets` by body name since 0.44 (see `ScopedBodies`); the gate starts
+    /// at the default target, which is inside the support window. Older targets retain the original
     /// geometry.
     StoredBodyTargets,
     /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
@@ -854,7 +854,7 @@ impl VersionGate {
             Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
-            Self::MoveBody | Self::CrossSketchPath => SolidCraftVersion::V0_45_0,
+            Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
@@ -871,7 +871,6 @@ impl VersionGate {
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
             Self::SignedRevolve | Self::UnequalRevolve => SolidCraftVersion::V0_60_0,
             Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
-            Self::StoredBodyTargets => SolidCraftVersion::V0_57_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
@@ -882,6 +881,8 @@ impl VersionGate {
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin
+            | Self::CrossSketchPath
+            | Self::StoredBodyTargets
             | Self::MeasuredSplit
             | Self::PartSplit
             | Self::SheetFold
@@ -992,11 +993,6 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
-    /// First release that imports the retained result of an adjusted pattern.
-    pub const V0_58_0: Self = Self([0, 58, 0]);
-
-    /// Oldest release supported by shell-direction inference.
-    pub const V0_58_3: Self = Self([0, 58, 3]);
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 
@@ -1009,10 +1005,6 @@ impl SolidCraftVersion {
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
-
-    /// Oldest release of the support window when extrudes that combine with only the bodies their
-    /// source names were added; no 0.57 feature is involved.
-    pub const V0_57_0: Self = Self([0, 57, 0]);
 
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);

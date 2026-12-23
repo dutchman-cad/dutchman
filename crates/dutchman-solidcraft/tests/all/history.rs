@@ -14322,7 +14322,7 @@ fn a_flange_outside_its_edge_keeps_the_geometry_for_an_older_solidcraft() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_58_3));
+        .target_version(Some("0.59.0".parse().unwrap()));
     let flange = |position| {
         let model = input_edge_flange(false, position, std::f64::consts::FRAC_PI_2, 2.0);
         convert(&model, &writer)
@@ -17215,6 +17215,11 @@ fn displaced_draft_requires_a_source_checkpoint() {
     assert!(history_line(&report).contains("stored source result edge checkpoint"));
 }
 
+/// A target that writes the end planes proven from stored states.
+fn proven_end_writer() -> SolidCraftWriter {
+    trim_extent_writer().target_version(Some("0.60.0".parse().unwrap()))
+}
+
 fn trim_extent_writer() -> SolidCraftWriter {
     SolidCraftWriter::new()
         .verification(Verification::Off)
@@ -17788,7 +17793,7 @@ fn axial_cylinder_join(start: f64, stored: Option<(&str, &[f64])>) -> Model {
 fn axial_cylinder_extent(start: f64) -> Value {
     let (document, report) = convert(
         &axial_cylinder_join(start, Some(("current", &[16.0][..]))),
-        &trim_extent_writer(),
+        &proven_end_writer(),
     );
     assert!(
         history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -17855,7 +17860,7 @@ fn an_extrude_along_its_terminal_cylinder_without_a_proven_end_is_refused() {
     ] {
         for start in [0.0, 4.0] {
             let (document, report) =
-                convert(&axial_cylinder_join(start, stored), &trim_extent_writer());
+                convert(&axial_cylinder_join(start, stored), &proven_end_writer());
             let row = &report.outcome().unwrap().features[2];
             assert_eq!(
                 row.status,
@@ -26750,9 +26755,9 @@ fn face_extrudes_start_on_their_own_proven_profile_face() {
         0,
     );
     for (offset, target, mapped) in [
-        (0.0, "0.52.0", true),
-        (1.0, "0.51.2", false),
-        (0.0, "0.51.2", false),
+        (0.0, "0.60.0", true),
+        (1.0, "0.59.0", false),
+        (0.0, "0.59.0", false),
     ] {
         let model = face_extrude(true, |definition| {
             definition["start"] = json!({"kind":"from_face", "offset":offset,
@@ -33050,7 +33055,7 @@ fn a_boolean_with_stored_targets_combines_with_only_the_bodies_it_names() {
     for operation in ["join", "cut", "intersect"] {
         let model = stored_target_extrude(operation, cube.clone());
         // Without a source check the inferred scope stays off; the stored targets name it.
-        let (feature, report) = scoped_feature(&model, "0.57.0");
+        let (feature, report) = scoped_feature(&model, "0.60.0");
         assert_eq!(
             feature["targets"],
             json!(["unit cube"]),
@@ -33063,11 +33068,11 @@ fn a_boolean_with_stored_targets_combines_with_only_the_bodies_it_names() {
         );
 
         // Older targets cannot name bodies: the final geometry is kept, with the reason.
-        let (feature, report) = scoped_feature(&model, "0.52.0");
+        let (feature, report) = scoped_feature(&model, "0.59.0");
         assert!(feature.is_null(), "{operation}: {feature}");
         assert!(
             format!("{report:?}").contains(
-                "an extrude that combines with only some bodies needs SolidCraft 0.57 or newer"
+                "an extrude that combines with only some bodies needs SolidCraft 0.60 or newer"
             ),
             "{report:?}"
         );
@@ -33146,7 +33151,7 @@ fn stored_targets_that_name_no_body_are_never_applied_to_every_body() {
         json!({"kind": "unread"}),
     ] {
         let model = stored_target_extrude("cut", picks.clone());
-        let (feature, report) = scoped_feature(&model, "0.57.0");
+        let (feature, report) = scoped_feature(&model, "0.60.0");
         assert!(feature.is_null(), "{picks}: {feature} {report:?}");
     }
 }
@@ -33225,7 +33230,7 @@ fn stored_target_bodies_that_do_not_resolve_keep_the_final_geometry_with_the_rea
         ),
     ] {
         let model = stored_target_extrude("cut", json!({"kind": "named", "value": picks}));
-        let (feature, report) = scoped_feature(&model, "0.57.0");
+        let (feature, report) = scoped_feature(&model, "0.60.0");
         assert!(feature.is_null(), "{feature}");
         let reason = format!("its target bodies are not resolved: {why}");
         assert!(format!("{report:?}").contains(&reason), "{report:?}");
@@ -44396,7 +44401,7 @@ fn object_offset_face_start_with_offset_refuses_an_object_end() {
     });
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some("0.52.0".parse().unwrap()));
+        .target_version(Some("0.60.0".parse().unwrap()));
     let (_, report) = convert(&model, &writer);
     assert!(report
         .losses()
@@ -44558,7 +44563,7 @@ fn object_offset_normal_planes_and_curved_refusals() {
         termination["offset_kind"] = json!("distance");
         termination["offset"] = json!(2.0);
         let model = cube_model(&wire);
-        let (document, report) = convert(&model, &trim_extent_writer());
+        let (document, report) = convert(&model, &proven_end_writer());
         if let Some(surface) = expected {
             assert!(
                 history_line(&report).contains(&format!("normal offset of a {surface}")),
@@ -44573,6 +44578,14 @@ fn object_offset_normal_planes_and_curved_refusals() {
                 .find(|f| f["name"] == "Face extent")
                 .unwrap();
             assert!(row["extent"].get("distance").is_some(), "{row}");
+            let older = proven_end_writer().target_version(Some("0.59.0".parse().unwrap()));
+            let (_, report) = convert(&model, &older);
+            assert!(
+                history_line(&report)
+                    .contains("a normal-offset plane extent requires SolidCraft 0.60 or newer"),
+                "{}",
+                history_line(&report)
+            );
             assert!(row["extent"].get("to_offset").is_none());
         }
     }
@@ -44601,7 +44614,7 @@ fn a_normal_offset_without_a_face_boundary_follows_the_travel() {
                 let termination = &mut step["extent"]["side"]["termination"];
                 termination["offset_kind"] = json!("distance");
                 termination["offset"] = json!(offset);
-                let (document, report) = convert(&cube_model(&wire), &trim_extent_writer());
+                let (document, report) = convert(&cube_model(&wire), &proven_end_writer());
                 let row = document["features"]
                     .as_array()
                     .unwrap()
@@ -44673,7 +44686,7 @@ fn a_stored_result_settles_the_side_of_an_end_offset() {
     for (top, distance) in [(19.0, "19 mm"), (13.0, "13 mm")] {
         let (document, report) = convert(
             &unsettled_offset_join(Some(("current", &[top][..]))),
-            &trim_extent_writer(),
+            &proven_end_writer(),
         );
         let row = document["features"]
             .as_array()
@@ -44704,7 +44717,7 @@ fn an_end_offset_whose_side_no_stored_result_proves_is_refused() {
         ),
         (Some(("stale", &[19.0][..])), "is not current"),
     ] {
-        let (document, report) = convert(&unsettled_offset_join(stored), &trim_extent_writer());
+        let (document, report) = convert(&unsettled_offset_join(stored), &proven_end_writer());
         let row = &report.outcome().unwrap().features[2];
         assert_eq!(
             row.status,
