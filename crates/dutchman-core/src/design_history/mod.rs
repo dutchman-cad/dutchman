@@ -793,6 +793,9 @@ struct Plan<'a> {
     /// to a feature that is neither earlier in its scope nor later in its timeline.
     pinned_faces: BTreeMap<(String, String), states::PinnedState>,
     proven_joins: BTreeMap<String, String>,
+    /// The bodies each step that removes bodies took out of the model, as the states around it
+    /// show, for the steps that pick a body the source does not resolve.
+    removed_bodies: BTreeMap<String, Vec<String>>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
     /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
@@ -1202,6 +1205,7 @@ impl<'a> Plan<'a> {
             input_topologies_by_feature: BTreeMap::new(),
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
+            removed_bodies: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             hole_changes: BTreeMap::new(),
             hole_wires: BTreeMap::new(),

@@ -1015,6 +1015,22 @@ impl<'a> StateIndex<'a> {
         bodies(self, place.scope, &earlier)
     }
 
+    /// The bodies `feature` took out of the model, when the states stored around it show that it
+    /// did nothing else to the list of bodies.
+    pub(super) fn removed_bodies(&self, feature: &str) -> Option<Vec<String>> {
+        let place = self.outputs.places.get(feature)?;
+        let before = self.held_before(place)?;
+        let (_, after, _) = bodies(self, place.scope, &place.after)?;
+        if !after.keys().all(|id| before.contains(id)) {
+            return None;
+        }
+        let removed: Vec<String> = before
+            .into_iter()
+            .filter(|id| !after.contains_key(id))
+            .collect();
+        (!removed.is_empty()).then_some(removed)
+    }
+
     /// The bodies the model holds right before `feature`, or `None` when no stored state says.
     /// Sketches and datums before the step store no state of their own and change no body, so the
     /// state after the step before them is the input.

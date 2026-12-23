@@ -128,6 +128,10 @@ from the input state instead where the older rule reaches it, from SolidCraft 0.
 pick with no resolved identity names nothing: unless the picks are proven to be every input
 body, the extrude stops the history.
 
+A step that removes bodies can pick one only by a number of the source. It is then the body that
+the state before the step holds and the state after it does not. The step stops the history when
+the number of such bodies is not the number of different picks.
+
 A target body keeps the name of the step that made it. The bodies a step makes are those its
 stored end state holds and the state before it does not. After a sketch or a work plane, which
 store no state, the state before is the one of the last step that changed a body.

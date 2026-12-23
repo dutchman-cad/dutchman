@@ -292,13 +292,14 @@ pub(super) fn project(
                 Some(mode) => return Err(format!("body removal mode {mode} is not supported yet")),
                 None => return Err("its body removal retain mode is missing".into()),
             }
-            let bodies = input_bodies(
-                value
-                    .get("bodies")
-                    .ok_or("its removed bodies are not given")?,
-                feature,
-                plan,
-            )?;
+            let picked = value
+                .get("bodies")
+                .ok_or("its removed bodies are not given")?;
+            let bodies = input_bodies(picked, feature, plan).or_else(|reason| {
+                removed_as_picked(picked, feature, plan)
+                    .map(<[String]>::to_vec)
+                    .ok_or(reason)
+            })?;
             let state = plan
                 .input_topologies
                 .iter()
@@ -1102,6 +1103,43 @@ fn check_count(picks: &[Value]) -> Result<(), String> {
         1..=10_000 => Ok(()),
         _ => Err("its body selection holds more than 10000 picks".into()),
     }
+}
+
+/// Whether a pick names a body only by the source's own id.
+fn is_unread(pick: &Value) -> bool {
+    pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+        && ["resolved", "witness", "context", "domain"]
+            .iter()
+            .all(|key| !pick.get(*key).is_some_and(super::ops::stated))
+        && pick.get("native").is_some_and(super::ops::stated)
+}
+
+/// Whether an operation removes picked bodies, at least one of which the source leaves unread.
+pub(super) fn removes_an_unread_body(operation: &Value) -> bool {
+    kind(operation) == Some("delete_bodies")
+        && operation
+            .pointer("/value/bodies/picks/value")
+            .and_then(Value::as_array)
+            .is_some_and(|picks| picks.iter().any(is_unread))
+}
+
+/// The bodies a removal took out of the model, when its picks name as many different bodies and
+/// say nothing else about them. A pick then can only be one of these, and their order is of no
+/// use to a removal.
+fn removed_as_picked<'a>(value: &Value, feature: &str, plan: &'a Plan) -> Option<&'a [String]> {
+    let removed = plan.removed_bodies.get(feature)?;
+    let (_, held, picks) = input_picks(value, feature, plan).ok()?;
+    let distinct: BTreeSet<String> = picks
+        .iter()
+        .filter(|pick| is_unread(pick))
+        .filter_map(|pick| pick.get("native").map(Value::to_string))
+        .collect();
+    (distinct.len() == picks.len()
+        && picks.len() == removed.len()
+        && removed
+            .iter()
+            .all(|id| held.iter().any(|body| body.as_str() == Some(id))))
+    .then_some(removed.as_slice())
 }
 
 /// Resolve operands against the consumer's exact stored evaluation. Native text is
