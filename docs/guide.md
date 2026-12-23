@@ -446,7 +446,8 @@ Dutchman wrote it, `LEVEL: SUBJECT: MESSAGE` with the code first in the subject,
 report always keeps every note, with the sentence added as `summary`
 ([JSON report](json.md)). A note without a plain sentence yet prints as before. For a Creo part, a
 sentence that starts "Dutchman worked out" means the file doesn't state that value: it was
-derived from the finished shape or assumed, so check what the sentence names. The sentences
+derived from the finished shape or assumed, so check what the sentence names. When
+Dutchman couldn't tell an edge or left out a surface, it didn't guess one. The sentences
 live in one table, `PLAIN_NOTES` in `crates/dutchman-core/src/plain_notes.rs`. Beside an
 editable history that was not checked, the text report says what "unverified" means (SolidCraft
 did not replay it and compare the result with the original shape; it is not a warning that the

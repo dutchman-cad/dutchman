@@ -89,3 +89,6 @@ Dutchman worked out which parameter sets a size in a step; check that size befor
 Dutchman worked out the shape or an edge of a face; check the part for gaps or faces that look wrong.
 The file's length unit couldn't be read, so Dutchman used millimeters; check one size you know.
 A step that was already deleted in the source was left out; there is nothing to do.
+Dutchman couldn't tell every edge a fillet or chamfer is on; check its edges and add any that are missing.
+Dutchman worked out which size is the gap and which is the relief at a flange corner; check both if it looks wrong.
+A surface between two curves couldn't be confirmed, so it was left out; check the part for missing faces or gaps.

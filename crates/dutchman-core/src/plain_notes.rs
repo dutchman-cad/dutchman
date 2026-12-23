@@ -147,10 +147,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "Some sketch dimensions couldn't be read and may be missing; add any you need again in SolidCraft.",
         Shown::Yes,
     ),
-    // Creo: values the reader worked out from the finished shape or assumed, because the file
-    // doesn't state them. A row names its whole code, so a later code about something that
-    // couldn't be read is not called worked out. The reader's note doesn't say whether the
-    // result matches the source, so no sentence does.
+    // Creo: mostly values the reader worked out from the finished shape or assumed, because the
+    // file doesn't state them; a row about something unread or left out says so above it. A row
+    // names its whole code, so a later code about something that couldn't be read is not called
+    // worked out. The reader's note doesn't say whether the result matches the source, so no
+    // sentence does.
     coded(
         "creo/feature.blend-edge-inferred",
         "Dutchman worked out the edges or the size of a fillet or chamfer; check both if the shape looks wrong.",
@@ -164,6 +165,17 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     coded(
         "creo/feature.round-sweep-assumed",
         "Dutchman worked out the edges or the size of a fillet or chamfer; check both if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    // Not worked out: the file's two edge lists disagree, or some listed edges can't be found.
+    coded(
+        "creo/feature.blend-edges-contradicted",
+        "Dutchman couldn't tell every edge a fillet or chamfer is on; check its edges and add any that are missing.",
+        Shown::Yes,
+    ),
+    coded(
+        "creo/feature.blend-edges-unnamed",
+        "Dutchman couldn't tell every edge a fillet or chamfer is on; check its edges and add any that are missing.",
         Shown::Yes,
     ),
     // A later section of a loft, not a fillet: keep it apart from `blend-edge-inferred`.
@@ -210,6 +222,12 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     coded(
         "creo/feature.flange-dimension-roles-assumed",
         "Dutchman worked out the size, angle, or material side of a flange or flat wall; check it if the part looks wrong.",
+        Shown::Yes,
+    ),
+    // Both sizes are in the file; only which one is which was worked out.
+    coded(
+        "creo/feature.flange-corner-inferred",
+        "Dutchman worked out which size is the gap and which is the relief at a flange corner; check both if it looks wrong.",
         Shown::Yes,
     ),
     coded(
@@ -280,6 +298,12 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     coded(
         "creo/geometry.ruled-line-rail-parameter-assumed",
         "Dutchman worked out the shape or an edge of a face; check the part for gaps or faces that look wrong.",
+        Shown::Yes,
+    ),
+    // Left out, not worked out.
+    coded(
+        "creo/geometry.ruled-spline-unconfirmed",
+        "A surface between two curves couldn't be confirmed, so it was left out; check the part for missing faces or gaps.",
         Shown::Yes,
     ),
     coded(
@@ -561,14 +585,17 @@ mod tests {
         assert_eq!(wire.shown, Shown::Yes);
     }
 
-    /// The Creo codes for values the reader worked out or assumed that have a sentence.
+    /// The Creo codes that have a sentence.
     const CREO_WITH_SENTENCE: &[&str] = &[
         "creo/feature.blend-edge-inferred",
+        "creo/feature.blend-edges-contradicted",
+        "creo/feature.blend-edges-unnamed",
         "creo/feature.blend-section-axes-inferred",
         "creo/feature.chamfer-distance-assumed",
         "creo/feature.deleted-record-omitted",
         "creo/feature.dimension-binding-inferred",
         "creo/feature.flange-angle-assumed",
+        "creo/feature.flange-corner-inferred",
         "creo/feature.flange-dimension-roles-assumed",
         "creo/feature.hole-depth-computed",
         "creo/feature.hole-direction-assumed",
@@ -591,11 +618,15 @@ mod tests {
         "creo/geometry.length-unit-assumed",
         "creo/geometry.periodic-twin-carrier-assumed",
         "creo/geometry.ruled-line-rail-parameter-assumed",
+        "creo/geometry.ruled-spline-unconfirmed",
     ];
 
-    /// Those left out on purpose: they are about dimensions and tolerances noted on the model,
-    /// which the converted design doesn't have.
+    /// Those left out on purpose. The number a component file was saved under only counts its
+    /// saves: it changes nothing in the converted design, and there is nothing to check. The
+    /// others are about dimensions and tolerances noted on the model, which the converted design
+    /// doesn't have.
     const CREO_LEFT_OUT: &[&str] = &[
+        "creo/assembly.member-save-number-inferred",
         "creo/pmi.angular-unit-assumed",
         "creo/pmi.attribute-unit-assumed",
         "creo/pmi.datum-definition-slot-assumed",
@@ -643,6 +674,27 @@ mod tests {
         assert!(sentence("creo/feature.blend-section-axes-inferred").contains("loft"));
         // A code of the same family that says something else keeps its own words.
         assert!(row_for(Some("creo/feature.blend-unread"), "", "").is_none());
+    }
+
+    #[test]
+    fn a_creo_note_about_something_unread_does_not_say_it_was_worked_out() {
+        let sentence = |code| row_for(Some(code), "", "").unwrap().sentence;
+        let edges = sentence("creo/feature.blend-edges-contradicted");
+        assert_eq!(edges, sentence("creo/feature.blend-edges-unnamed"));
+        assert_ne!(edges, sentence("creo/feature.blend-edge-inferred"));
+        assert!(edges.contains("couldn't tell"), "{edges}");
+        let surface = sentence("creo/geometry.ruled-spline-unconfirmed");
+        assert!(surface.contains("left out"), "{surface}");
+        for sentence in [edges, surface] {
+            assert!(!sentence.contains("worked out"), "{sentence}");
+        }
+        // The corner's own two sizes, not the size of the flange.
+        let corner = sentence("creo/feature.flange-corner-inferred");
+        assert!(corner.contains("gap") && corner.contains("relief"));
+        assert_ne!(
+            corner,
+            sentence("creo/feature.flange-dimension-roles-assumed")
+        );
     }
 
     #[test]

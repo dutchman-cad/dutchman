@@ -610,6 +610,29 @@ mod tests {
     }
 
     #[test]
+    fn creo_notes_lead_with_their_whole_sentence_in_both_languages() {
+        for code in [
+            "creo/feature.blend-edges-contradicted",
+            "creo/feature.blend-edges-unnamed",
+            "creo/feature.flange-corner-inferred",
+            "creo/geometry.ruled-spline-unconfirmed",
+        ] {
+            let mut report = Report::default();
+            report.push_coded(Severity::Degraded, code, code, "1 raw reader message");
+            let sentence = dutchman_core::row_for(Some(code), code, "")
+                .unwrap()
+                .sentence;
+            let value = host(&report, false);
+            assert_eq!(value["items"][0]["title"], sentence, "{code}");
+            // The German title has the same limit, so its catalog row must fit it too.
+            let expected = report_catalog::text(sentence, report_catalog::Locale::German);
+            assert_ne!(expected, sentence, "{code}");
+            let german = report_catalog::translate(&value, report_catalog::Locale::German);
+            assert_eq!(german["items"][0]["title"], expected, "{code}");
+        }
+    }
+
+    #[test]
     fn late_severe_losses_survive_item_and_byte_compaction() {
         let mut report = Report::default();
         for _ in 0..4096 {
