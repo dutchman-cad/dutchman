@@ -597,7 +597,7 @@ fn operation(
                 "profile":profile,"thickness":binder.number(data.get("thickness").ok_or("its attached-plate thickness is missing")?)?,
                 "side":side,"attachment":attachment}}))
         }
-        Some("bend") if data.get("line").is_some() => fold(data, sketches, binder, plan),
+        Some("bend") if data.get("line").is_some() => fold(data, feature, sketches, binder, plan),
         Some("bend") | Some("attached_bend") => {
             super::ops::refuse_stated(
                 data,
@@ -616,7 +616,10 @@ fn operation(
             stated_rule(data, feature, &mut json!({}), plan, binder)?;
             let plate =
                 text(data, "plate").ok_or("its attached bend plate reference is missing")?;
-            let attachment = attachment(data, feature, plan, binder)?;
+            let attachment = match attachment(data, feature, plan, binder) {
+                Ok(edges) => edges,
+                Err(reason) => plate_attachment(plate, feature, plan, binder).ok_or(reason)?,
+            };
             let mut row = json!({"plate":plate,"attachment":attachment,
                 "inside_radius":binder.number(data.get("inside_radius").ok_or("its attached bend inside_radius is missing")?)?});
             if data.get("transition_form").is_some() || data.get("transition_radius").is_some() {
@@ -917,6 +920,34 @@ fn solved_contour(
         );
     }
     Ok((sketch.to_owned(), entities))
+}
+
+/// The edges a bend joins, proven in the input state of its plate. A source can store the plate
+/// and its bend as one change: the state between them then holds the finished flange, and the
+/// edge both attach to is gone. Only a bend that follows its plate directly and states the
+/// plate's own selection takes them.
+fn plate_attachment(plate: &str, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Option<Value> {
+    if plan.input_after(feature) != Some(plate) {
+        return None;
+    }
+    let stated = |id: &str, expected: &str| {
+        let record = plan.features.get(id)?;
+        let sheet = record.pointer("/definition/operation/value/kind")?;
+        (matches!(super::suppressed(record), Ok(None | Some(false)))
+            && kind(sheet) == Some(expected))
+        .then(|| sheet.pointer("/value/attachment"))
+        .flatten()
+    };
+    let selection = stated(plate, "attached_plate")?;
+    if stated(feature, "attached_bend") != Some(selection) {
+        return None;
+    }
+    let data = super::native_picks::normalize(
+        &json!({"attachment":selection}),
+        plate,
+        &plan.whole_inputs(plate),
+    );
+    attachment(&data, plate, plan, binder).ok()
 }
 
 // Require named, local sketch operands before using the shared region proof.
@@ -1312,6 +1343,7 @@ fn fold_missing(data: &Value) -> Vec<&'static str> {
 // The row keeps CADIR's words; the writer turns them into directions from the base sheet.
 fn fold(
     data: &Value,
+    feature: &str,
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
     plan: &Plan,
@@ -1385,7 +1417,7 @@ fn fold(
         .sketch_of(entity)
         .ok_or("its fold line is not in a sketch of this design")?;
     let mut operands = json!({});
-    rule(data, &mut operands, plan, binder)?;
+    rule(data, feature, &mut operands, plan, binder)?;
     let angle = binder.number(data.get("angle").ok_or("its fold angle is missing")?)?;
     let (radius, radius_side) = match data.get("radius").filter(|v| !v.is_null()) {
         Some(radius) => (

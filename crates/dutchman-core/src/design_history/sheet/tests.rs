@@ -847,6 +847,82 @@ fn attached_options_require_complete_exact_typed_duplicates() {
 // A plate or bend as Inventor states it: native picks proven by their witnesses, and options
 // that repeat the typed operands before those proofs.
 #[test]
+fn a_bend_stored_as_one_change_with_its_plate_takes_the_plates_edges() {
+    let point = |x: f64| json!({"x":x,"y":0.0,"z":0.0});
+    let attachment = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"inventor","value":{"kind":"integers","value":[1]}},
+        "witness":{"point":point(2.0),"direction":{"x":1.0,"y":0.0,"z":0.0},
+            "endpoints":[point(0.0),point(4.0)],"curves":[]}}]}});
+    let plate = sheet(
+        "attached_plate",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+            "thickness":{"kind":"literal","value":1.0},"side":"along","attachment":attachment}),
+    );
+    let bend = sheet(
+        "attached_bend",
+        json!({"plate":feature_id(2),"attachment":attachment,
+            "inside_radius":{"kind":"literal","value":2.0}}),
+    );
+    // The state before the plate holds the edge. The one after it is the finished flange,
+    // where that edge is gone.
+    let states = [
+        json!({"id":"before-plate","input_of":feature_id(2),"edges":["test:edge#joined"],
+            "edge_geometry":[{"edge":"test:edge#joined","start":point(0.0),"end":point(4.0),
+                "interior":point(2.0),"tangent":{"x":1.0,"y":0.0,"z":0.0},"curve_kind":"line"}]}),
+        json!({"id":"finished","input_of":feature_id(3),"input_after":feature_id(2),
+            "edges":["test:edge#outer"],
+            "edge_geometry":[{"edge":"test:edge#outer","start":point(-9.0),"end":point(9.0),
+                "interior":point(5.0),"tangent":{"x":1.0,"y":0.0,"z":0.0},"curve_kind":"line"}]}),
+    ];
+    let run = |plate: &Value, bend: &Value, states: &[Value]| {
+        let mut d = design();
+        d["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"feature","value":feature_id(3)}));
+        d["features"][1]["definition"]["operation"]["value"] = plate.clone();
+        d["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":feature_id(3),
+            "definition":{"operation":{"kind":"sheet_metal","value":bend}}}));
+        let mut plan = Plan::new(&d).unwrap();
+        plan.input_topologies = states.to_vec();
+        super::super::ops::project(
+            &json!({"kind":"sheet_metal","value":bend}),
+            &feature_id(3),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+    let (row, _) = run(&plate, &bend, &states).unwrap();
+    assert_eq!(row["kind"], "sheet_metal_bend");
+    assert_eq!(row["value"]["plate"], feature_id(2));
+    assert_eq!(row["value"]["attachment"]["value"]["state"], "before-plate");
+    assert_eq!(
+        row["value"]["attachment"]["value"]["edges"],
+        json!(["test:edge#joined"])
+    );
+
+    // A plate that states another edge, one with a step between, and one whose own state does
+    // not hold the edge prove nothing about the bend.
+    let reason = "its flange does not select whole named input edges";
+    let mut other = plate.clone();
+    other["kind"]["value"]["attachment"]["picks"]["value"][0]["native"]["value"]["value"] =
+        json!([2]);
+    assert_eq!(run(&other, &bend, &states).unwrap_err(), reason);
+    let mut between = states.clone();
+    between[1]["input_after"] = json!("test:design:feature#between");
+    assert_eq!(run(&plate, &bend, &between).unwrap_err(), reason);
+    let mut absent = states.clone();
+    absent[0]["edges"] = json!(["test:edge#outer"]);
+    absent[0]["edge_geometry"] = states[1]["edge_geometry"].clone();
+    assert_eq!(run(&plate, &bend, &absent).unwrap_err(), reason);
+}
+
+#[test]
 fn repeated_options_and_witnessed_native_picks_reach_the_attached_rows() {
     let d = design();
     let point = |x: f64, y: f64| json!({"x":x,"y":y,"z":0.0});
