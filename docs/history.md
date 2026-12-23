@@ -30,7 +30,9 @@ history, with no flattened-history warning.
     0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
     when that face contains the hole's boundary and placements;
   - sweeps, lofts, and coils; a coil of hollow round section that makes a new body becomes two
-    features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer;
+    features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer; a flat spiral
+    of a sketched section becomes a sweep along an equation curve
+    ([details](#coils-and-flat-spirals));
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
     booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
@@ -622,6 +624,31 @@ When a typed thin extrusion disagrees with its model-history projection, its ref
 names the field (for example, profile/curves, direction, span/extent, boolean, or
 options). The final geometry is kept when that disagreement prevents editable history.
 
+### Coils and flat spirals
+
+Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
+including a parameter resolved to zero. The report records the parameter binding;
+later changes to that taper parameter do not carry over. Non-zero taper, unread
+angles and growth taper remain unsupported.
+
+Flat spirals that state pitch and turns map to an editable equation-curve sweep on
+SolidCraft 0.60 and newer. Pitch and turns keep their feature parameters; one without a
+readable parameter, or whose parameter is named `t` like the curve's own variable, keeps its
+value and the report says so. The section must lie in a plane through the axis and be drawn with lines, arcs and circles.
+Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
+axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
+0.01 mm. The point count is fixed when the file is written, so a large later increase of
+turns or pitch loosens the curve. The sweep keeps its section normal to the path rather than
+radial. Geometry verification uses the existing tolerances; without source geometry, the
+estimated wall thickness error must fit the existing length tolerance.
+
+Inventor's flat start and end options must be off and its flat and transition angles zero;
+options of other namespaces stay unread. A join with unread input targets joins the one body
+that a stored input state holds. It can make a new body only when its scope has no earlier
+possible body-producing step and no stored input state holds a body. Earlier unread steps or
+imported bodies keep the refusal, as do cut and intersect with unread targets. Replay and
+geometry verification still apply.
+
 ## Sheet metal
 
 You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file whether a part is sheet metal, and converts it the same way as any other part.
@@ -1023,25 +1050,3 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
-
-Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
-including a parameter resolved to zero. The report records the parameter binding;
-later changes to that taper parameter do not carry over. Non-zero taper, unread
-angles and growth taper remain unsupported.
-
-Flat spirals that state pitch and turns map to an editable equation-curve sweep on
-SolidCraft 0.60 and newer. Pitch and turns retain their feature parameter bindings. The
-section must lie in a plane through the axis and be drawn with lines, arcs and circles.
-Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
-axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
-0.01 mm. The point count is fixed when the file is written, so a large later increase of
-turns or pitch loosens the curve. The sweep keeps its section normal to the path rather than
-radial. Geometry verification uses the existing tolerances; without source geometry, the
-estimated wall thickness error must fit the existing length tolerance.
-
-Inventor's flat start and end options must be off and its flat and transition angles zero;
-options of other namespaces stay unread. A join with unread input targets joins the one body
-that a stored input state holds. It can make a new body only when its scope has no earlier
-possible body-producing step and no stored input state holds a body. Earlier unread steps or
-imported bodies keep the refusal, as do cut and intersect with unread targets. Replay and
-geometry verification still apply.

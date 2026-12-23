@@ -823,7 +823,10 @@ Conical helices report
 `conical helical sweeps are not supported yet: SolidCraft's sketch-profile coil
 has no radial growth or cone angle` in `history.features[].reason`. Dimensions without
 feature parameter bindings produce a `Degraded` loss saying their resolved values were
-kept. These use existing schema fields.
+kept. A coil whose zero taper comes from a parameter gets the `Degraded` loss
+`design-history/helix-taper-resolved`: later changes to that parameter do not carry over.
+A flat spiral is written as a sweep for targets 0.60 or newer; its `reason` says when a
+target is older or the spiral can't be written. These use existing schema fields.
 
 For holes, a blocked feature's `reason` names the unsupported entry form, placement, or end
 (for example, `a hole ending at the last encountered face is not mapped yet`). A tapped hole

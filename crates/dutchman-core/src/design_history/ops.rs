@@ -645,7 +645,8 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
 
 /// The operation of a helical sweep. A join with unread targets follows the extrusion rule:
 /// it joins the one body a stored input state holds, and it makes a new body only when the
-/// timeline has no earlier possible body producer and no stored input state holds a body. A source without stored states has no empty state to show.
+/// timeline has no earlier possible body producer and no stored input state holds a body. A source
+/// without stored states has no empty state to show.
 pub(super) fn scoped_op(
     output: &Value,
     feature: &str,

@@ -3294,6 +3294,109 @@ fn helical_turn_parameters_drive_the_replayed_coil() {
     );
 }
 
+/// A flat spiral of a 2 mm round section that starts 10 mm from the axis: 5 mm pitch, 2 turns.
+fn spiral_history(left: bool) -> Model {
+    let model = helical_history(|d| {
+        d["op"] = json!("new_body");
+        d["construction"]["law"] = json!("pitch_turns_angle");
+        d["construction"]["travel"] = json!({"kind": "radial", "height": 10.0});
+        d["construction"]["turns"] = json!(2.0);
+        d["construction"]["left_handed"] = json!(left);
+    });
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    m["sketches"][0]["placement"]["frame"]["normal"] = json!({"x": 0.0, "y": -1.0, "z": 0.0});
+    m["parameters"][2]["expression"] = json!("2");
+    m["parameters"][2]["value"]["value"] = json!(2.0);
+    let mut model = model;
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn flat_spirals_become_equation_curve_sweeps_or_keep_the_original_for_older_targets() {
+    let _integration_test = crate::parallel_test();
+    let model = spiral_history(false);
+    let writer = |version| {
+        SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(version))
+    };
+    let (document, report) = convert(
+        &model,
+        &writer(dutchman_solidcraft::SolidCraftVersion::V0_60_0),
+    );
+    let features = document["features"].as_array().unwrap();
+    let sweep = features
+        .iter()
+        .find(|feature| feature["type"] == "sweep")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    let path = features
+        .iter()
+        .find(|feature| feature["id"] == sweep["path_sketch"])
+        .unwrap();
+    let equation = &path["sketch"]["equations"][0]["degrees"];
+    assert_eq!(equation["end"], "2 * pi * (Turns)");
+    assert_eq!(
+        equation["x"],
+        "(10 mm + (Pitch) * t / (2 * pi)) * cos(t rad)"
+    );
+    let (document, report) = convert(
+        &model,
+        &writer(dutchman_solidcraft::SolidCraftVersion::V0_54_0),
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|feature| feature["type"] != "sweep"));
+    assert!(
+        history_line(&report).contains("spiral sweeps need SolidCraft 0.60 or newer"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_flat_spiral_replays_with_its_length_hand_and_parameters() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = helix_cli() else { return };
+    if !dutchman_solidcraft::VersionGate::SpiralSweep.supported(
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+    ) {
+        eprintln!("skipped: flat spirals need SolidCraft 0.60 or newer");
+        return;
+    }
+    // The volume of the wire is its section times the length of the spiral.
+    let wire = |pitch: f64, turns: f64| {
+        let b = pitch / std::f64::consts::TAU;
+        let steps = 10_000;
+        let h = std::f64::consts::TAU * turns / f64::from(steps);
+        let length: f64 = (0..steps)
+            .map(|i| (10.0 + b * h * (f64::from(i) + 0.5)).hypot(b) * h)
+            .sum();
+        std::f64::consts::PI * length
+    };
+    for left in [false, true] {
+        let bytes = written(&spiral_history(left)).0;
+        for (name, value, expected) in [
+            ("Turns", "2", wire(5.0, 2.0)),
+            ("Turns", "1", wire(5.0, 1.0)),
+            ("Pitch", "4 mm", wire(4.0, 2.0)),
+        ] {
+            let found = volumes(&cli, &with_param(&bytes, name, value));
+            assert_eq!(found.len(), 1);
+            assert!(
+                (found[0] / expected - 1.0).abs() < 1e-2,
+                "{name} {value}: {found:?} / {expected}"
+            );
+        }
+        let quarter = evaluated(&cli, &with_param(&bytes, "Turns", "0.25"));
+        let y = quarter["bodies"][0]["center_of_mass"][1].as_f64().unwrap();
+        assert_eq!(y.is_sign_negative(), left, "{quarter}");
+    }
+}
+
 #[test]
 fn helical_handedness_and_reversal_replay_on_the_correct_side_of_the_axis() {
     let _integration_test = crate::parallel_test();
