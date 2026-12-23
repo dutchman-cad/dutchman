@@ -3302,7 +3302,12 @@ impl SolidCraftWriter {
             match again {
                 Some(again)
                     if again.mapping.result.is_ok()
-                        && history::remedy::holds(&again.mapping.features, row, &remedy) =>
+                        && history::remedy::holds(
+                            &again.mapping.features,
+                            row,
+                            &remedy,
+                            again.compared(),
+                        ) =>
                 {
                     built = again;
                 }
@@ -3598,6 +3603,16 @@ pub(crate) struct BuiltHistory {
     pub(crate) checked: Option<verify::Outcome>,
     /// What the check of a partial history found.
     pub(crate) partial: Option<Check>,
+}
+
+impl BuiltHistory {
+    /// Whether the rows say which steps were confirmed: the whole history matches the original,
+    /// or the check of a partial one marked each step it could not confirm. A whole history that
+    /// could not be measured marks none, so its rows prove nothing.
+    fn compared(&self) -> bool {
+        matches!(self.checked, Some(verify::Outcome::Matches))
+            || matches!(self.partial, Some(Check::Partial(_)))
+    }
 }
 
 /// An extrude written with the whole of a sketch with several profiles, which the check

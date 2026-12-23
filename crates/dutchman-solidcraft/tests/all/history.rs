@@ -46313,6 +46313,8 @@ fn a_step_stays_blocked_when_its_frozen_shape_is_not_proven() {
 struct HealingEvaluator {
     measured: MeasuringEvaluator,
     heals_from: usize,
+    /// Runs out of time on every design with a face deletion it heals.
+    times_out: bool,
 }
 
 impl dutchman_solidcraft::SolidCraftEvaluator for HealingEvaluator {
@@ -46340,6 +46342,9 @@ impl dutchman_solidcraft::SolidCraftEvaluator for HealingEvaluator {
                     "invalid input: Delete Face: the neighbouring faces do not close the gap"})
             })
             .collect::<Vec<_>>();
+        if self.times_out && refused.is_empty() && deleted_faces(&document).is_some() {
+            return Err("it did not finish in time".to_owned());
+        }
         result["timeline"] = json!(refused);
         Ok(result)
     }
@@ -46444,6 +46449,7 @@ fn convert_healing(model: &Model, heals_from: usize) -> (Value, Report) {
         &SolidCraftWriter::new().evaluator(std::sync::Arc::new(HealingEvaluator {
             measured: MeasuringEvaluator::default(),
             heals_from,
+            times_out: false,
         })),
     )
 }
@@ -46511,6 +46517,26 @@ fn a_deletion_solidcraft_refuses_keeps_its_stored_body_and_the_steps_on_it() {
             history_line(&report)
         );
     }
+}
+
+#[test]
+fn a_widened_deletion_that_no_check_compared_is_not_kept_as_rebuilt() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{Frozen, Mapped};
+    // SolidCraft closes over all three faces, but can't be asked whether the body is right.
+    let evaluator = HealingEvaluator {
+        measured: MeasuringEvaluator::default(),
+        heals_from: 3,
+        times_out: true,
+    };
+    let (document, report) = convert(
+        &face_deletion(3, true),
+        &SolidCraftWriter::new().evaluator(std::sync::Arc::new(evaluator)),
+    );
+    let outcome = report.outcome().unwrap();
+    let statuses: Vec<_> = outcome.features.iter().map(|row| row.status).collect();
+    assert_eq!(statuses, [Mapped, Mapped, Frozen, Mapped], "{report:?}");
+    assert_eq!(deleted_faces(&document), None, "{document}");
 }
 
 #[test]

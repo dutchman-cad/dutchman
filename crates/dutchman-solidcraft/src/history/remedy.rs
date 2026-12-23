@@ -75,10 +75,18 @@ fn refused_in_replay(reason: &str) -> bool {
 }
 
 /// Whether a history written with `remedy` keeps the step of row `row`: rebuilt and measured
-/// against the state stored after it, or kept as that state's body.
-pub(crate) fn holds(features: &[FeatureOutcome], row: usize, remedy: &Remedy) -> bool {
+/// against the source, or kept as the body stored after it. Without `compared`, no check says
+/// which steps match, so more faces than were picked are not taken on trust.
+pub(crate) fn holds(
+    features: &[FeatureOutcome],
+    row: usize,
+    remedy: &Remedy,
+    compared: bool,
+) -> bool {
     features.get(row).is_some_and(|step| match remedy {
-        Remedy::RemovedFaces => step.status == FeatureStatus::Mapped && !step.body_unchecked,
+        Remedy::RemovedFaces => {
+            compared && step.status == FeatureStatus::Mapped && !step.body_unchecked
+        }
         Remedy::StoredBody(_) => step.status == FeatureStatus::Frozen,
     })
 }
