@@ -410,7 +410,11 @@ impl<'a> Sketches<'a> {
                         }
                         Ok(_) => {}
                         Err(reason) => {
-                            self.require_rings_or_dividers(sketch, &filtered, reason)?;
+                            if let Err(reason) =
+                                self.require_rings_or_dividers(sketch, &filtered, reason)
+                            {
+                                self.require_every_region(sketch, &filtered, reason)?;
+                            }
                             continue;
                         }
                     }
@@ -513,6 +517,31 @@ impl<'a> Sketches<'a> {
         let geometries = self.boundary_geometries(sketch, boundary)?;
         fragments::meets_only_at_ends(&geometries)?;
         fragments::whole_loops(boundary, &geometries, false)
+    }
+
+    /// Whether a whole-sketch pick of rings that cross each other stays the whole sketch: the
+    /// rings are proved to fill one outline, and the source takes every region between the
+    /// crossings. Onshape's whole-sketch query does. Another program may leave out the area
+    /// where two rings overlap, and the design does not say which it means. Any other
+    /// arrangement keeps the `reason` of its refusal.
+    fn require_every_region(
+        &self,
+        sketch: &str,
+        boundary: &Value,
+        reason: String,
+    ) -> Result<(), String> {
+        let crossed = boundary.as_array().is_some_and(|edges| edges.len() <= 1024)
+            && self
+                .boundary_geometries(sketch, boundary)
+                .and_then(|geometries| fragments::crossed_outline(boundary, &geometries))
+                .is_ok();
+        if !crossed {
+            return Err(reason);
+        }
+        if sketch.starts_with("onshape:") {
+            return Ok(());
+        }
+        Err("the outlines of its sketch cross, and the design does not say which of the regions between the crossings it takes; this is not supported yet".into())
     }
 
     fn boundary_geometries(
@@ -3643,5 +3672,223 @@ mod native_helper_tests {
             let (row, _, _) = sketches.build(&super::super::tests::sketch_id(1)).unwrap();
             assert_eq!(row["profiles"].as_array().unwrap().len(), 1);
         }
+    }
+}
+
+/// Sketches whose curves cross, as Onshape cuts them into regions.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod crossed_sketch_tests {
+    use super::*;
+    use std::f64::consts::{PI, TAU};
+
+    const ONSHAPE: &str = "onshape:model:sketch#s";
+
+    fn entity(id: &str, geometry: Value) -> Value {
+        json!({"id":id,"construction":false,"definition":{"kind":"free","value":geometry}})
+    }
+
+    fn line(id: &str, start: (f64, f64), end: (f64, f64)) -> Value {
+        entity(
+            id,
+            json!({"kind":"line","value":{"start":{"u":start.0,"v":start.1},
+                "end":{"u":end.0,"v":end.1}}}),
+        )
+    }
+
+    fn circle(id: &str, u: f64, radius: f64) -> Value {
+        entity(
+            id,
+            json!({"kind":"circle","value":{"center":{"u":u,"v":0.},"radius":radius}}),
+        )
+    }
+
+    fn ring(name: &str, corners: &[(f64, f64)]) -> Vec<Value> {
+        corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(index, (start, end))| line(&format!("{name}{index}"), *start, *end))
+            .collect()
+    }
+
+    fn rectangle(name: &str, low: (f64, f64), high: (f64, f64)) -> Vec<Value> {
+        ring(name, &[low, (high.0, low.1), high, (low.0, high.1)])
+    }
+
+    /// A design of one sketch. Every Onshape sketch also states points.
+    fn design(sketch: &str, mut entities: Vec<Value>) -> Value {
+        entities.push(entity(
+            "point",
+            json!({"kind":"point","value":{"u":0.,"v":0.}}),
+        ));
+        for entity in &mut entities {
+            entity["sketch"] = json!(sketch);
+        }
+        json!({"sketches":[{"id":sketch}],"sketch_entities":entities})
+    }
+
+    fn pick(target: Value) -> Value {
+        json!({"picks":{"kind":"named","value":[{"target":target}]}})
+    }
+
+    fn whole(sketch: &str, entities: Vec<Value>) -> Result<Value, String> {
+        let selection = pick(json!({"kind":"sketch","value":sketch}));
+        let design = design(sketch, entities);
+        let sketches = Sketches::new(&design);
+        let selected = sketches.profile_selection(&selection, sketch)?;
+        Ok(sketches.selected_regions(&selected, sketch, true))
+    }
+
+    /// The pieces of the one region picked, by curve, with their parameter ranges.
+    fn region(entities: Vec<Value>, outer: &[(&str, u64, u64)]) -> BTreeMap<String, [f64; 2]> {
+        let outer: Vec<Value> = outer
+            .iter()
+            .map(|(id, index, count)| json!({"entity":id,"fragment":{"index":index,"count":count}}))
+            .collect();
+        let selection = pick(json!({"kind":"sketch_region","value":{"sketch":ONSHAPE,
+            "region":{"outer":outer,"holes":[]}}}));
+        let design = design(ONSHAPE, entities);
+        let sketches = Sketches::new(&design);
+        let selected = sketches.profile_selection(&selection, ONSHAPE).unwrap();
+        let selected = sketches.selected_regions(&selected, ONSHAPE, true);
+        let regions = selected["value"]["regions"].as_array().unwrap();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0]["kind"], "trimmed");
+        assert_eq!(regions[0]["hole_boundaries"], json!([]));
+        regions[0]["outer_boundary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|piece| {
+                let range = &piece["parameter_range"];
+                (
+                    piece["entity"].as_str().unwrap().to_owned(),
+                    [range[0].as_f64().unwrap(), range[1].as_f64().unwrap()],
+                )
+            })
+            .collect()
+    }
+
+    fn assert_pieces(found: &BTreeMap<String, [f64; 2]>, expected: &[(&str, [f64; 2])]) {
+        assert_eq!(found.len(), expected.len());
+        for (id, range) in expected {
+            let piece = found[*id];
+            assert!(
+                (piece[0] - range[0]).abs() < 1e-9 && (piece[1] - range[1]).abs() < 1e-9,
+                "{id}: {piece:?} is not {range:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_region_of_crossing_curves_is_bounded_by_pieces() {
+        // Radius 5 and centers 6 apart: the circles cross at u = 3, v = 4 and -4.
+        let circles = || vec![circle("a", 0., 5.), circle("b", 6., 5.)];
+        let half = 4f64.atan2(3.);
+        let near_side = ("b", [PI - half, PI + half]);
+        assert_pieces(
+            &region(circles(), &[("a", 1, 2), ("b", 0, 2)]),
+            &[("a", [TAU - half, TAU + half]), near_side],
+        );
+        // The first circle without the lens.
+        assert_pieces(
+            &region(circles(), &[("a", 0, 2), ("b", 0, 2)]),
+            &[("a", [half, TAU - half]), near_side],
+        );
+        // A 10 by 10 square cut at u = 4 by a line from v = -2 to 12, left part selected.
+        let mut cut = rectangle("s", (0., 0.), (10., 10.));
+        cut.push(line("cut", (4., -2.), (4., 12.)));
+        assert_pieces(
+            &region(
+                cut,
+                &[("s0", 0, 2), ("cut", 1, 3), ("s2", 1, 2), ("s3", 0, 1)],
+            ),
+            &[
+                ("s0", [0., 0.4]),
+                ("cut", [2. / 14., 12. / 14.]),
+                ("s2", [0.6, 1.]),
+                ("s3", [0., 1.]),
+            ],
+        );
+    }
+
+    #[test]
+    fn crossing_outlines_stay_a_whole_sketch_pick() {
+        let overlapping = || {
+            [
+                rectangle("a", (0., 0.), (12., 7.)),
+                rectangle("b", (9., 3.), (17., 15.)),
+            ]
+            .concat()
+        };
+        let plus = [
+            rectangle("a", (0., 4.), (10., 6.)),
+            rectangle("b", (4., 0.), (6., 10.)),
+        ]
+        .concat();
+        let mut round = rectangle("a", (0., -5.), (10., 5.));
+        round.push(circle("b", 10., 3.));
+        for (outlines, name) in [
+            (overlapping(), "rectangles"),
+            (plus, "plus"),
+            (vec![circle("a", 0., 5.), circle("b", 6., 5.)], "circles"),
+            (round, "rectangle and circle"),
+        ] {
+            assert_eq!(
+                whole(ONSHAPE, outlines),
+                Ok(json!({"kind":"sketch","value":ONSHAPE})),
+                "{name}"
+            );
+        }
+        // Only Onshape's whole-sketch query is known to take the overlap too.
+        assert!(whole("test:design:sketch#1", overlapping())
+            .unwrap_err()
+            .contains("does not say which of the regions"));
+    }
+
+    #[test]
+    fn crossings_that_prove_no_outline_keep_their_refusal() {
+        let bow_tie = || ring("t", &[(0., 0.), (10., 10.), (0., 10.), (10., 0.)]);
+        let bars = [
+            rectangle("a", (0., 1.), (10., 2.)),
+            rectangle("b", (0., 8.), (10., 9.)),
+            rectangle("c", (1., 0.), (2., 10.)),
+            rectangle("d", (8., 0.), (9., 10.)),
+        ]
+        .concat();
+        let mut inside = [
+            rectangle("a", (0., -7.), (22., 7.)),
+            rectangle("b", (18., 1.), (33., 16.)),
+        ]
+        .concat();
+        inside.push(circle("c", 8., 2.));
+        for (outlines, name) in [
+            (bow_tie(), "bow tie"),
+            (
+                [bow_tie(), rectangle("a", (5., 2.), (20., 4.))].concat(),
+                "bow tie across a rectangle",
+            ),
+            (bars, "a gap between the bars"),
+            (inside, "a circle inside"),
+            (
+                vec![circle("a", 0., 5.), circle("b", 10., 5.)],
+                "circles that touch",
+            ),
+            (
+                [
+                    rectangle("a", (0., 0.), (10., 10.)),
+                    rectangle("b", (5., 0.), (20., 5.)),
+                ]
+                .concat(),
+                "sides along each other",
+            ),
+        ] {
+            let reason = whole(ONSHAPE, outlines).unwrap_err();
+            assert!(!reason.is_empty(), "{name}");
+        }
+        assert!(whole(ONSHAPE, bow_tie())
+            .unwrap_err()
+            .contains("two boundary curves cross or touch between their ends"));
     }
 }

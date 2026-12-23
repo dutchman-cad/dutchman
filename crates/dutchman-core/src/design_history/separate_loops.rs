@@ -72,8 +72,8 @@ fn chains(uses: &[(Value, P, P)]) -> Option<Vec<Vec<(usize, bool)>>> {
 }
 
 /// One curve of a loop: the used part of its carrier, and whether the loop runs it backwards.
-struct Piece {
-    row: Value,
+pub(super) struct Piece {
+    pub(super) row: Value,
     curve: Curve,
     back: bool,
     low: P,
@@ -387,7 +387,7 @@ fn prove_separate(rings: &[Vec<Piece>]) -> Result<(), String> {
 }
 
 /// Whether `p`, which is not on the loop, is inside it: how often the loop turns around it.
-fn surrounds(ring: &[Piece], p: P) -> Option<bool> {
+pub(super) fn surrounds(ring: &[Piece], p: P) -> Option<bool> {
     let turns = ring.iter().map(|piece| piece.turn(p)).sum::<f64>() / TAU;
     let whole = turns.round();
     ((turns - whole).abs() <= 1e-3 && whole.abs() <= 1.).then_some(whole != 0.)
@@ -508,15 +508,11 @@ fn meaning(rings: &[Vec<Piece>]) -> Result<Loops, String> {
     Ok(Loops::Regions(regions))
 }
 
-/// Read a boundary whose uses form several closed loops. `None` when they do not, so the
-/// caller's own refusal stands. `spans` holds the used part of the carrier of each use.
-pub(super) fn read(
-    uses: &[(Value, P, P)],
-    spans: &[(Curve, Curve)],
-) -> Option<Result<Loops, String>> {
-    let chains = chains(uses).filter(|chains| chains.len() > 1)?;
-    let count = chains.len();
-    let rings = chains
+/// The closed loops the uses form, when they form more than one. `spans` holds the used part of
+/// the carrier of each use. Whether the loops meet is not looked at.
+pub(super) fn rings(uses: &[(Value, P, P)], spans: &[(Curve, Curve)]) -> Option<Vec<Vec<Piece>>> {
+    chains(uses)
+        .filter(|chains| chains.len() > 1)?
         .into_iter()
         .map(|steps| {
             let alone = steps.len() == 1;
@@ -533,7 +529,24 @@ pub(super) fn read(
                 })
                 .collect::<Option<Vec<_>>>()
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect()
+}
+
+/// Prove that no loop crosses or touches itself, as a bow tie does. Two loops may meet.
+pub(super) fn simple(rings: &[Vec<Piece>]) -> Result<(), &'static str> {
+    rings
+        .iter()
+        .try_for_each(|ring| prove_separate(std::slice::from_ref(ring)))
+}
+
+/// Read a boundary whose uses form several closed loops. `None` when they do not, so the
+/// caller's own refusal stands. `spans` holds the used part of the carrier of each use.
+pub(super) fn read(
+    uses: &[(Value, P, P)],
+    spans: &[(Curve, Curve)],
+) -> Option<Result<Loops, String>> {
+    let rings = rings(uses, spans)?;
+    let count = rings.len();
     Some(meaning(&rings).map_err(|why| {
         format!(
             "its boundary is {count} separate closed loops, and {why}; this is not supported yet"

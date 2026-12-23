@@ -781,3 +781,7 @@ Imported-base face-extrude checkpoint tests construct a generic cube and timelin
 design evaluation after the earlier face extrude. Recorded evaluator responses are
 synthetic. Core after-state tests build empty topology records in code; no native
 files or private design data are used.
+
+The crossing-outline test in `tests/onshape_design.rs` redraws the sketch of the code-built
+plate bundle above as two overlapping rectangles, and as a bow tie, with invented sizes. Its
+sketch-region query has the spelling Onshape stores for a whole sketch.

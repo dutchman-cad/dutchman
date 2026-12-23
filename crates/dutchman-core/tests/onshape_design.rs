@@ -610,3 +610,77 @@ fn an_option_the_codec_leaves_out_sends_its_history_to_the_in_tree_reader() {
         );
     }
 }
+
+/// The plate bundle without its fillet, its sketch redrawn as closed rings of lines, in meters,
+/// and its extrude taking the whole sketch by the query Onshape stores.
+fn with_outlines(rings: &[&[[f64; 2]]]) -> Vec<u8> {
+    let mut lines = Vec::new();
+    for ring in rings {
+        for (start, end) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+            let length = dx.hypot(dy);
+            let id = format!("line{}", lines.len());
+            lines.push(
+                json!({"btType": "BTMSketchCurveSegment-155", "entityId": id,
+                "startPointId": format!("{id}.start"), "endPointId": format!("{id}.end"),
+                "startParam": 0, "endParam": length,
+                "geometry": {"btType": "BTCurveGeometryLine-117", "pntX": start[0],
+                    "pntY": start[1], "dirX": dx / length, "dirY": dy / length}}),
+            );
+        }
+    }
+    let bytes = fixture("plate-fillet");
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().to_string();
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        if name.ends_with("/features.json") {
+            let mut value: Value = serde_json::from_slice(&data).unwrap();
+            let features = value["features"].as_array_mut().unwrap();
+            features.truncate(2);
+            features[0]["constraints"] = json!([]);
+            features[0]["entities"] = Value::Array(lines.clone());
+            features[1]["parameters"][2]["queries"] = json!([{
+                "btType": "BTMIndividualSketchRegionQuery-140", "featureId": "Base sketch",
+                "filterInnerLoops": true,
+                "queryString": "query = qSketchRegion(id + \"Base sketch\", true);"}]);
+            data = serde_json::to_vec(&value).unwrap();
+        }
+        zip.start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// The profile of the one extrude of a bundle, or nothing when the extrude is not editable.
+fn extruded_profile(bytes: &[u8]) -> Option<Value> {
+    let (model, _) = read(bytes);
+    let mut report = Report::default();
+    let (projection, _) =
+        dutchman_core::design_history::project(&model.unwrap().ir, &mut report).unwrap();
+    projection["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["definition"]["value"]["kind"] == "extrude")
+        .map(|row| row["definition"]["value"]["value"]["profile"]["value"].clone())
+}
+
+#[test]
+fn a_whole_sketch_of_crossing_outlines_stays_editable_and_a_bow_tie_does_not() {
+    let first = [[0.0, 0.0], [0.012, 0.0], [0.012, 0.007], [0.0, 0.007]];
+    let second = [
+        [0.009, 0.003],
+        [0.017, 0.003],
+        [0.017, 0.015],
+        [0.009, 0.015],
+    ];
+    let profile = extruded_profile(&with_outlines(&[&first, &second])).unwrap();
+    assert_eq!(profile["kind"], "sketch", "{profile}");
+    let bow_tie = [[0.0, 0.0], [0.01, 0.01], [0.0, 0.01], [0.01, 0.0]];
+    assert_eq!(extruded_profile(&with_outlines(&[&bow_tie])), None);
+}
