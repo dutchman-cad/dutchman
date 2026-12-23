@@ -849,27 +849,22 @@ fn map_ends(
             return Err("its terminating object is not along the selected extrude side".to_owned());
         }
     }
+    // How inner loops taper is written only where there are none.
+    let inner_wire_taper = definition.get("inner_wire_taper").and_then(Value::as_str);
     if extent.contains_key("taper")
-        && definition.get("inner_wire_taper").and_then(Value::as_str) == Some("same_as_outer")
-    {
-        return Err(
-            "extrude draft with inner wires tapering as the outer wire is not supported yet"
-                .to_owned(),
-        );
-    }
-    // A taper that says nothing about inner loops is written only where there are none.
-    if extent.contains_key("taper")
-        && definition.get("inner_wire_taper").and_then(Value::as_str) == Some("unstated")
+        && matches!(inner_wire_taper, Some("same_as_outer" | "unstated"))
         && (thin.is_some()
             || face_profile
             || spatial_profile
             || outside_proof
             || !super::profile::without_inner_loops(ctx, &sketch_id))
     {
-        return Err(
+        return Err(if inner_wire_taper == Some("unstated") {
             "its taper does not state how inner loops taper, and its profile is not proven to have none; this is not supported yet"
-                .to_owned(),
-        );
+        } else {
+            "extrude draft with inner wires tapering as the outer wire is not supported yet"
+        }
+        .to_owned());
     }
     if surface && (thin.is_some() || extent.contains_key("taper") || face_profile) {
         return Err(
