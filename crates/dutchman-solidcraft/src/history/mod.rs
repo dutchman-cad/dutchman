@@ -72,12 +72,14 @@ mod wire;
 
 pub(crate) use blend::{blend_listed_edges, with_listed_blends};
 pub(crate) use extrude::{
-    is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
-    OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
+    is_open_cut, open_region_edges, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART,
+    OUTSIDE_BOUNDS, OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT,
+    STOPS_AT_FIRST_EXIT,
 };
 pub(crate) use next_end::{
-    end_at_next, first_stretch_differs, group_differs, material_differs, start_at, MAX_GROUP,
-    NEXT_RESULT,
+    end_at_next, end_to, exit_point, first_face, first_stretch_differs, group_differs,
+    material_differs, same_bodies, start_at, EXIT_DIFFERS, MAX_GROUP, NEXT_RESULT, NO_ENTRY,
+    NO_EXIT, STARTS_OUTSIDE,
 };
 pub(crate) use open_region::{second_parts, Stop};
 pub(crate) use revolve::open::{
@@ -4561,6 +4563,9 @@ pub(crate) enum ResultCheck {
     /// That the same cut runs through nothing but the first stretch of material ahead of a
     /// sketch that starts outside the bodies.
     NextStretch,
+    /// Writes a cut to the next face, which has material behind that face, to end at the flat
+    /// face it leaves through, where that leaves the same bodies.
+    NextExit,
 }
 
 /// Removes the private result samples from the rows of a history and returns them by row id.

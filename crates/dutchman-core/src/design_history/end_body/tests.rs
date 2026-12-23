@@ -21,6 +21,7 @@ fn face(id: &str, row: Value) -> EndFace {
     EndFace {
         id: id.to_owned(),
         carrier: carrier(&json!({"kind": "solved", "value": row})),
+        corners: None,
     }
 }
 

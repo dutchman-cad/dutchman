@@ -71,9 +71,20 @@ offset of the faces that exactly one earlier step copies:
   SolidCraft 0.65 or newer. SolidCraft carries the offset surface on past the edges of the face,
   and refuses only a profile the surface never crosses.
 
-An end at a free-form or cone body, at a copy of several different faces, or at a body that no
-earlier offset makes is refused. SolidCraft ends an extrude on one face, not on a surface body,
-and nothing proves which single face the whole profile lies over.
+An end at a surface body that no earlier offset makes, or at an offset copy of several different
+flat faces, ends at the plane of one face of the body when the profile lies over that face only:
+
+- Every face of the body is flat and bounded by one loop of straight edges.
+- The whole profile sketch is closed lines, arcs and circles. Its convex hull reaches over exactly
+  one face, lies wholly within that face, and that face is convex. A face that the hull only
+  touches does not count. A face behind the extrusion does count.
+- That face lies wholly ahead of the other end, in the direction of the extrusion. The other end
+  is the sketch plane or a plane parallel to it.
+- The extrusion starts on the sketch plane and has no draft, thin wall or outside cut.
+
+The report says that the end no longer follows the surface. Every other end at a surface body is
+refused, and the reason names the condition that failed. SolidCraft ends an extrude on one face,
+not on a surface body, and Dutchman writes no end that splits the result by a surface.
 
 ## What maps
 
@@ -792,8 +803,12 @@ An open profile cut of such a part that states no target takes from every one of
 copies its region meets.
 
 An open profile cut that states no target, with several bodies before it, is otherwise written
-only when the region of a single straight line meets the box of exactly one of them. If not,
-the step is refused and the report names the bodies the region may meet.
+only when its sweep can reach exactly one of them. A body is out of reach when its box lies
+wholly before or past the sweep (a blind, symmetric, or one-sided through-all sweep without
+draft), wholly beside the single straight line of the profile, or, seen along the sweep, wholly
+outside a removed region whose outline is all straight lines. A two-sided or to-object sweep and
+a curved outline give no such proof. If more than one body can be met, or none, the step is
+refused and the report names the bodies the region may meet.
 
 An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
 with both. A pattern of such an extrude that makes a new body is not supported yet.
@@ -1598,8 +1613,18 @@ replays it from just past that face as through all and as To Next. Equal volumes
 nothing lies behind the first stretch, and the cut stays written as through all. A first face
 that is slanted or curved, or not reached by the whole profile at once, proves nothing.
 
+Where material does lie behind the first face, the body before the step can still give the end.
+Dutchman takes the one plane that faces along the cut and loses face area to the replayed To Next:
+the flat face the whole profile leaves through. It writes the cut To Object at that face and keeps
+it only when both leave the same bodies, with the same volume, center, box, and number of faces.
+For a sketch outside the bodies the two are compared from just past the first face. The Info code
+`history/next-end-as-object` says that material added in front of that face later is cut up to
+it. A profile that leaves through two planes or a curved face, or that does not enter through one
+flat face square to the cut, stays refused with that condition, and so do the cuts of one step
+over several sketches.
+
 The history stops at the cut, with the reason, when nothing proves it: other material lies behind
-the first face, To Next can't be built there, or nothing can be compared. A join to the next face without a stored body before it is never written
+the first face and no face gives the end, To Next can't be built there, or nothing can be compared. A join to the next face without a stored body before it is never written
 as through all, because it would add material past that face. Targets older than
 SolidCraft 0.69 keep the original geometry at such a cut.
 
