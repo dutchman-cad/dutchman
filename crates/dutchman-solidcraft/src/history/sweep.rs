@@ -227,6 +227,17 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             json!([{"sketch": rail_sketch, "curves": rail_curves}]),
         );
     }
+    // Each of these shapes the sweep from the end it starts at.
+    if generated
+        && ["orientation", "scale", "rails"]
+            .iter()
+            .any(|key| extra.contains_key(*key))
+    {
+        return Err(
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts"
+                .to_owned(),
+        );
+    }
     let operation = if surface {
         "new_body"
     } else {

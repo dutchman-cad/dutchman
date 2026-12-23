@@ -1048,6 +1048,25 @@ fn sweeps_solidcraft_would_build_differently_flatten_the_history() {
                 "size": {"kind": "literal", "value": 4.0}}}))}),
             "sweeps with generated square sections are not mapped yet",
         ),
+        (
+            json!({"shape": round_section(3.0), "orientation": {"kind": "fixed"}}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
+        (
+            json!({"shape": round_section(3.0), "orientation": {"kind": "binormal",
+                "direction": {"x": 0.0, "y": 1.0, "z": 0.0}}}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
+        (
+            json!({"shape": round_section(3.0), "scale": 2.0}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
+        (
+            json!({"shape": round_section(3.0), "guide_rail": {
+                "path": {"kind": "sketch", "value": PATH},
+                "extent": {"along_fraction": 1.0, "against_fraction": 0.0}}}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
     ] {
         let model = sweep_history(|definition| {
             for (key, value) in change.as_object().unwrap() {
@@ -1221,10 +1240,20 @@ fn solidcraft_sweeps_a_circular_section_along_its_path() {
     // corners keep that volume.
     let area = std::f64::consts::PI * 9.0;
     let arc = 30.0 + 20.0 * std::f64::consts::FRAC_PI_2;
-    let mut cases = vec![(
-        sweep_history(|d| d["shape"] = round_section(3.0)),
-        10.0 * area,
-    )];
+    let mut cases = vec![
+        (
+            sweep_history(|d| d["shape"] = round_section(3.0)),
+            10.0 * area,
+        ),
+        // A twist turns a round section onto itself.
+        (
+            sweep_history(|d| {
+                d["shape"] = round_section(3.0);
+                d["twist"] = json!(1.0);
+            }),
+            10.0 * area,
+        ),
+    ];
     let version =
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
     if version >= "0.26.1".parse().unwrap() {
