@@ -17,8 +17,8 @@ fn placed_cubes_places_the_two_unsuppressed_cubes_only() {
     let mut report = Report::default();
     let model = read(Format::SolidWorksAssembly, &path, &mut report).unwrap();
     let assembly = model.assembly.unwrap();
-    let parts = assembly.parts[0].assembly.as_ref().unwrap();
-    let placed: Vec<_> = parts
+    assert_eq!(assembly.completeness().placed, 2);
+    let placed: Vec<_> = assembly
         .placements
         .iter()
         .map(|placement| (placement.name.as_deref().unwrap_or(""), placement.hidden))

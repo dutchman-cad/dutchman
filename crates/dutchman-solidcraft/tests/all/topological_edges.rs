@@ -76,6 +76,7 @@ fn model(wire: &Value) -> Model {
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
     }
@@ -724,7 +725,7 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
             if assembly {
                 source.assembly = Some(dutchman_core::Assembly {
                     own_part: None,
-                    parts: vec![part.clone()],
+                    parts: vec![part.clone()].into(),
                     definitions: Vec::new(),
                     identities: Vec::new(),
                     placements: vec![dutchman_core::Placement {

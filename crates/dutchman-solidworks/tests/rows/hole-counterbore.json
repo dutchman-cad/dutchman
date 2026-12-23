@@ -1,0 +1,4 @@
+[
+{"body_names":["Body1"],"centred":true,"corner":[0.0,0.0,5.0],"height":"10","id":1,"length":"40","name":"Block","operation":"new_body","param_names":["d1","d2","d3"],"suppressed":false,"type":"box","width":"30"},
+{"diameter":"4","direction":[-0.0,0.0,-1.0],"face_names":["F1:+z"],"hole":{"cb_depth":"3","cb_diameter":"9","type":"counterbore"},"id":2,"name":"Bore","name_kept_by":[],"param_names":["d4","d5","d6"],"position":[9.0,6.0,10.0],"suppressed":false,"type":"hole"}
+]
