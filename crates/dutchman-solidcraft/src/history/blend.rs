@@ -2299,7 +2299,12 @@ pub(crate) fn prove(
     }
     let mut chosen: Vec<(usize, usize)> = Vec::new();
     let mut picks = Vec::new();
-    for input in &pending.edges {
+    // Input edges a longer rebuilt edge already stands for.
+    let mut covered = BTreeSet::new();
+    for (index, input) in pending.edges.iter().enumerate() {
+        if covered.contains(&index) {
+            continue;
+        }
         if chosen.len() >= LIMIT {
             return Err("its rebuilt edge path exceeds the blend limit".to_owned());
         }
@@ -2403,6 +2408,24 @@ pub(crate) fn prove(
                 continue;
             }
         }
+        // A sweep path and a radius law run between the source's own ends, and an unequal
+        // chamfer's cuts are found edge by edge, so those need each edge as the source has it.
+        if !pending.path && !pending.chain && pending.unequal.is_none() {
+            if let Some((b, e, inputs)) = longer_edge(input, &pending.edges, bodies)? {
+                let edges = &bodies.get(b).ok_or(INPUT)?.1;
+                let edge = edges.get(e).ok_or(INPUT)?;
+                if chosen.contains(&(b, e)) {
+                    return Err("its input edge selection repeats a rebuilt edge".to_owned());
+                }
+                if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
+                    return Err(unsquare(pending, input, edge, edges));
+                }
+                covered.extend(inputs);
+                chosen.push((b, e));
+                picks.push(edge.mid);
+                continue;
+            }
+        }
         let mut on = Vec::new();
         for (b, (_, edges)) in bodies.iter().enumerate() {
             for (e, edge) in edges.iter().enumerate() {
@@ -2417,6 +2440,9 @@ pub(crate) fn prove(
             }
         }
         let [(b, e)] = on.as_slice() else {
+            if let Some(why) = uncovered(input, bodies).filter(|_| on.is_empty()) {
+                return Err(why);
+            }
             return Err(match nearest(input.point, bodies) {
                 _ if !on.is_empty() => INPUT_MANY.to_owned(),
                 Some(far) if far > NEAR => format!(
@@ -2446,7 +2472,7 @@ pub(crate) fn prove(
                 return Err(INPUT_KIND.to_owned());
             }
             if !same(input.ends, (edge.start, edge.end)) {
-                return Err(INPUT_ENDS.to_owned());
+                return Err(uncovered(input, bodies).unwrap_or_else(|| INPUT_ENDS.to_owned()));
             }
             // A curved sweep path needs its exact measured arc; other edges use the rebuilt
             // length check, which allows a curve's displayed polyline.
@@ -2652,6 +2678,228 @@ fn measured_open_arc_point(point: V3, edge: &ReplayedEdge) -> bool {
     })
 }
 
+/// An open input edge written as SolidCraft reports a rebuilt one, so the two compare alike.
+/// `None` for a curve that is neither a line nor a circular arc.
+fn stored_edge(input: &Input) -> Option<ReplayedEdge> {
+    let circle = if input.straight {
+        None
+    } else {
+        let (center, axis) = circle_through(input.point, input.ends)?;
+        Some(crate::verify::ReplayedCircle {
+            center,
+            axis,
+            radius: distance(input.point, center),
+            length: input.length,
+            whole: false,
+        })
+    };
+    Some(ReplayedEdge {
+        start: input.ends.0,
+        end: input.ends.1,
+        mid: input.point,
+        length: input.length,
+        name: String::new(),
+        index: None,
+        circle,
+    })
+}
+
+/// Where `part` starts and ends along `whole`, and how long `whole` is, all in millimeters
+/// along the curve. `None` unless both are open, on one line or one measured circle, and `part`
+/// stays between the ends of `whole`.
+fn along(part: &ReplayedEdge, whole: &ReplayedEdge) -> Option<(f64, f64, f64)> {
+    if near(part.start, part.end) || near(whole.start, whole.end) {
+        return None;
+    }
+    if straight(part) && straight(whole) {
+        let ends = (whole.start, whole.end);
+        let direction = unit(sub(whole.end, whole.start))?;
+        if ![part.start, part.mid, part.end, whole.mid]
+            .into_iter()
+            .all(|point| on_segment_tolerant(point, ends))
+            || !parallel(sub(part.end, part.start), direction)
+        {
+            return None;
+        }
+        let a = dot(sub(part.start, whole.start), direction);
+        let z = dot(sub(part.end, whole.start), direction);
+        return Some((a.min(z), a.max(z), distance(whole.start, whole.end)));
+    }
+    if straight(part) || straight(whole) {
+        return None;
+    }
+    let carrier = whole.circle.as_ref()?;
+    let normal = unit(carrier.axis)?;
+    let x = unit(sub(whole.start, carrier.center))?;
+    let circle = Circle {
+        center: carrier.center,
+        radius: carrier.radius,
+        normal,
+        x,
+        y: unit(cross(normal, x))?,
+    };
+    let (start, end) = circle.interval(whole)?;
+    let (a, z) = circle.interval(part)?;
+    let mut from = (a - start).rem_euclid(std::f64::consts::TAU);
+    if (std::f64::consts::TAU - from) * circle.radius <= TOLERANCE {
+        from = 0.0;
+    }
+    let to = from + z - a;
+    let span = end - start;
+    ((to - span) * circle.radius <= TOLERANCE).then_some((
+        from * circle.radius,
+        to * circle.radius,
+        span * circle.radius,
+    ))
+}
+
+/// How much of a curve `length` long the `spans` along it leave open, not counting openings
+/// within the position tolerance.
+fn open_length(mut spans: Vec<(f64, f64)>, length: f64) -> f64 {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut reached = 0.0_f64;
+    let mut open = 0.0;
+    for (from, to) in spans.into_iter().chain([(length, length)]) {
+        if from - reached > TOLERANCE {
+            open += from - reached;
+        }
+        reached = reached.max(to);
+    }
+    open
+}
+
+/// A length for a reason, in hundredths of a millimeter, or its order where those show nothing.
+fn millimeters(length: f64) -> String {
+    if length > NEAR {
+        format!("{length:.2} mm")
+    } else {
+        format!("{length:.1e} mm")
+    }
+}
+
+/// Why `input` is refused where the rebuilt edges on its curve, between its ends, leave a part
+/// of it open. `None` when no rebuilt edge lies there or they leave nothing open.
+fn uncovered(input: &Input, bodies: &ReplayedBodies) -> Option<String> {
+    let source = stored_edge(input)?;
+    let mut length = 0.0;
+    let mut spans = Vec::new();
+    for (from, to, whole) in bodies
+        .iter()
+        .flat_map(|(_, edges)| edges)
+        .filter_map(|edge| along(edge, &source))
+    {
+        length = whole;
+        spans.push((from, to));
+    }
+    if spans.is_empty() {
+        return None;
+    }
+    let open = open_length(spans, length);
+    (open > TOLERANCE).then(|| {
+        format!(
+            "{INPUT_ENDS}; the rebuilt edges along the input edge leave {} of it uncovered",
+            millimeters(open)
+        )
+    })
+}
+
+/// The one rebuilt edge that runs on past the ends of `input`, with the positions in `inputs` of
+/// the input edges it stands for. A blend on it covers all of it, so those edges, all of one
+/// set and size, must cover it from end to end without a gap or an overlap. `None` when no
+/// rebuilt edge is longer, or one has the input edge's own ends.
+fn longer_edge(
+    input: &Input,
+    inputs: &[Input],
+    bodies: &ReplayedBodies,
+) -> Result<Option<(usize, usize, Vec<usize>)>, String> {
+    let Some(source) = stored_edge(input) else {
+        return Ok(None);
+    };
+    let mut found = None;
+    for (b, (_, edges)) in bodies.iter().enumerate() {
+        for (e, edge) in edges.iter().enumerate() {
+            let Some((from, to, length)) = along(&source, edge) else {
+                continue;
+            };
+            if same(input.ends, (edge.start, edge.end)) {
+                return Ok(None);
+            }
+            if from <= TOLERANCE && length - to <= TOLERANCE {
+                continue;
+            }
+            if found.is_some() {
+                return Err(INPUT_MANY.to_owned());
+            }
+            found = Some((b, e, edge, length));
+        }
+    }
+    let Some((b, e, edge, length)) = found else {
+        return Ok(None);
+    };
+    let mut members = Vec::new();
+    let mut spans = Vec::new();
+    for (index, other) in inputs.iter().enumerate() {
+        let Some((from, to, _)) = stored_edge(other).and_then(|other| along(&other, edge)) else {
+            continue;
+        };
+        members.push(index);
+        spans.push((from, to));
+    }
+    let open = open_length(spans.clone(), length);
+    if open > TOLERANCE {
+        return Err(format!(
+            "{INPUT_ENDS}; it runs on for {} where this set of the source picks no edge, so \
+             blending it would change more than the source states",
+            millimeters(open)
+        ));
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if spans
+        .iter()
+        .zip(spans.iter().skip(1))
+        .any(|(a, b)| a.1 - b.0 > TOLERANCE)
+    {
+        return Err(format!(
+            "{INPUT_ENDS}; the input edges picked along it overlap"
+        ));
+    }
+    // Any other rebuilt edge on the same stretch leaves open which one the source means.
+    let alone = |point: V3| {
+        bodies.iter().enumerate().all(|(ob, (_, edges))| {
+            edges.iter().enumerate().all(|(oe, other)| {
+                (ob, oe) == (b, e)
+                    || !(if straight(other) {
+                        on_segment(point, (other.start, other.end))
+                    } else {
+                        near(point, other.mid) || measured_open_arc_point(point, other)
+                    })
+            })
+        })
+    };
+    // Nor may a curve SolidCraft gives no circle for, which could be the same arc.
+    let unmeasured = edge.circle.as_ref().is_some_and(|carrier| {
+        bodies.iter().flat_map(|(_, edges)| edges).any(|other| {
+            other.circle.is_none()
+                && !straight(other)
+                && [other.start, other.mid, other.end]
+                    .into_iter()
+                    .all(|point| {
+                        let radial = sub(point, carrier.center);
+                        unit(carrier.axis).is_some_and(|axis| dot(radial, axis).abs() <= TOLERANCE)
+                            && (distance(point, carrier.center) - carrier.radius).abs() <= TOLERANCE
+                    })
+        })
+    });
+    let points = members
+        .iter()
+        .filter_map(|index| inputs.get(*index))
+        .map(|input| input.point);
+    if unmeasured || !std::iter::once(edge.mid).chain(points).all(alone) {
+        return Err(INPUT_MANY.to_owned());
+    }
+    Ok(Some((b, e, members)))
+}
+
 /// Prove an open circular arc as a measured partition, using arc distance for gaps
 /// and overlaps. This never extends the input to a longer rebuilt arc.
 fn open_arc_chain(
@@ -2659,6 +2907,9 @@ fn open_arc_chain(
     bodies: &ReplayedBodies,
 ) -> Result<Option<Vec<(usize, usize)>>, String> {
     let Some((center, normal)) = circle_through(input.point, input.ends) else {
+        return Ok(None);
+    };
+    let Some(source) = stored_edge(input) else {
         return Ok(None);
     };
     let radius = distance(input.point, center);
@@ -2669,21 +2920,6 @@ fn open_arc_chain(
         radius,
         x,
         y: unit(cross(normal, x)).ok_or(INPUT_SOURCE)?,
-    };
-    let source = ReplayedEdge {
-        start: input.ends.0,
-        end: input.ends.1,
-        mid: input.point,
-        length: input.length,
-        name: String::new(),
-        index: None,
-        circle: Some(crate::verify::ReplayedCircle {
-            center,
-            axis: normal,
-            radius,
-            length: input.length,
-            whole: false,
-        }),
     };
     let Some((start, end)) = circle.interval(&source) else {
         return Ok(None);
@@ -2728,12 +2964,12 @@ fn open_arc_chain(
     let mut covered = 0.0;
     for &(a, z, _, _) in &pieces {
         if (a - covered).abs() * radius > TOLERANCE {
-            return Err(INPUT.to_owned());
+            return Err(uncovered(input, bodies).unwrap_or_else(|| INPUT.to_owned()));
         }
         covered = z;
     }
     if (covered - span).abs() * radius > TOLERANCE {
-        return Err(INPUT.to_owned());
+        return Err(uncovered(input, bodies).unwrap_or_else(|| INPUT.to_owned()));
     }
     Ok(Some(
         pieces.into_iter().map(|(_, _, b, e)| (b, e)).collect(),
@@ -4585,6 +4821,190 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The straight input edge from `a` to `b` along Z.
+    fn stretch(a: f64, b: f64) -> super::Input {
+        super::Input {
+            point: [0.0, 0.0, (a + b) / 2.0],
+            ends: ([0.0, 0.0, a], [0.0, 0.0, b]),
+            length: b - a,
+            ..straight_input(0.0)
+        }
+    }
+
+    /// The input arc from angle `a` to `b` on a circle of radius 5, and SolidCraft's edge of it.
+    fn arc_stretch(a: f64, b: f64) -> (super::Input, crate::verify::ReplayedEdge) {
+        let at = |t: f64| [5.0 * t.cos(), 5.0 * t.sin(), 10.0];
+        let mid = (a + b) / 2.0;
+        let input = super::Input {
+            point: at(mid),
+            ends: (at(a), at(b)),
+            tangent: [-mid.sin(), mid.cos(), 0.0],
+            length: 5.0 * (b - a),
+            straight: false,
+            circle: None,
+        };
+        let edge = crate::verify::ReplayedEdge {
+            circle: Some(crate::verify::ReplayedCircle {
+                center: [0.0, 0.0, 10.0],
+                axis: [0.0, 0.0, 1.0],
+                radius: 5.0,
+                length: input.length,
+                whole: false,
+            }),
+            ..rebuilt(&input)
+        };
+        (input, edge)
+    }
+
+    #[test]
+    fn a_longer_rebuilt_edge_needs_every_input_edge_along_it_picked() {
+        let whole = rebuilt(&stretch(0.0, 10.0));
+        let bodies = vec![("A".to_owned(), vec![whole.clone()])];
+        // Two picked edges, in either order, are the one rebuilt edge, picked once.
+        for edges in [
+            vec![stretch(0.0, 4.0), stretch(4.0, 10.0)],
+            vec![stretch(4.0, 10.0), stretch(0.0, 4.0)],
+        ] {
+            let picks = super::prove(&proof(edges), &bodies, &[]).unwrap();
+            assert_eq!(picks.len(), 1);
+            assert_eq!(picks[0].points, vec![whole.mid]);
+        }
+        // An unpicked neighbor at an end or between two picks.
+        for (edges, open) in [
+            (vec![stretch(0.0, 4.0)], "6.00 mm"),
+            (vec![stretch(4.0, 10.0)], "4.00 mm"),
+            (vec![stretch(0.0, 4.0), stretch(5.0, 10.0)], "1.00 mm"),
+            (vec![stretch(0.0, 9.99999)], "1.0e-5 mm"),
+        ] {
+            let why = super::prove(&proof(edges), &bodies, &[]).unwrap_err();
+            assert!(why.contains("has other ends"), "{why}");
+            assert!(why.contains("picks no edge"), "{why}");
+            assert!(why.contains(open), "{why}");
+        }
+        let overlap = proof(vec![stretch(0.0, 6.0), stretch(4.0, 10.0)]);
+        let why = super::prove(&overlap, &bodies, &[]).unwrap_err();
+        assert!(why.contains("overlap"), "{why}");
+        // The same edge on a second body leaves open which one is meant.
+        let both = proof(vec![stretch(0.0, 4.0), stretch(4.0, 10.0)]);
+        for other in [whole, rebuilt(&stretch(0.0, 4.0))] {
+            let mut twin = bodies.clone();
+            twin.push(("B".to_owned(), vec![other]));
+            assert!(super::prove(&both, &twin, &[]).is_err());
+        }
+        // A path and a radius law keep the source's own ends.
+        let mut path = both.clone();
+        path.path = true;
+        assert!(super::prove(&path, &bodies, &[]).is_err());
+        let mut law = both;
+        law.chain = true;
+        assert!(super::prove(&law, &bodies, &[]).is_err());
+    }
+
+    #[test]
+    fn a_longer_rebuilt_arc_needs_every_input_arc_along_it_picked() {
+        let (_, whole) = arc_stretch(0.3, 2.3);
+        let mut turned = whole.clone();
+        std::mem::swap(&mut turned.start, &mut turned.end);
+        turned.circle.as_mut().unwrap().axis = [0.0, 0.0, -1.0];
+        let (a, b) = (arc_stretch(0.3, 1.0).0, arc_stretch(1.0, 2.3).0);
+        for edge in [whole.clone(), turned] {
+            let bodies = vec![("A".to_owned(), vec![edge.clone()])];
+            let picks = super::prove(&proof(vec![b.clone(), a.clone()]), &bodies, &[]).unwrap();
+            assert_eq!(picks[0].points, vec![edge.mid]);
+            let why = super::prove(&proof(vec![a.clone()]), &bodies, &[]).unwrap_err();
+            assert!(why.contains("runs on for 6.50 mm"), "{why}");
+        }
+        // An arc of another circle picks nothing on this one, and an arc SolidCraft does not
+        // measure proves nothing.
+        let mut other = b.clone();
+        for point in [&mut other.point, &mut other.ends.0, &mut other.ends.1] {
+            point[2] += 0.001;
+        }
+        let bodies = vec![("A".to_owned(), vec![whole.clone()])];
+        assert!(super::prove(&proof(vec![a.clone(), other]), &bodies, &[]).is_err());
+        let mut unmeasured = bodies.clone();
+        unmeasured.push((
+            "B".to_owned(),
+            vec![crate::verify::ReplayedEdge {
+                circle: None,
+                ..whole.clone()
+            }],
+        ));
+        assert!(super::prove(&proof(vec![a.clone(), b.clone()]), &unmeasured, &[]).is_err());
+        let plain = vec![(
+            "A".to_owned(),
+            vec![crate::verify::ReplayedEdge {
+                circle: None,
+                ..whole
+            }],
+        )];
+        assert!(super::prove(&proof(vec![a, b]), &plain, &[]).is_err());
+    }
+
+    #[test]
+    fn two_edges_on_one_rebuilt_edge_need_one_radius() {
+        let sample = |edge: &str, a: f64, b: f64| {
+            let p = |x: f64| json!({"x": x, "y": 0.0, "z": 0.0});
+            json!({"edge": edge, "start": p(a), "end": p(b), "interior": p((a + b) / 2.0), "tangent": p(1.0), "faces": []})
+        };
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f", "edges": ["a", "b"],
+            "edge_geometry": [sample("a", 0.0, 4.0), sample("b", 4.0, 10.0)],
+            "bodies": [], "faces": [], "vertices": []}]});
+        let group = |edge: &str, radius: f64| {
+            json!({"edges": {"kind": "historical", "value": {"state": "st", "edges": [edge], "native": "n"}},
+                "radius": {"kind": "constant", "radius": radius}})
+        };
+        let bodies = vec![(
+            "A".to_owned(),
+            vec![line([0.0, 0.0, 0.0], [10.0, 0.0, 0.0])],
+        )];
+        for (radii, accepted) in [([2.0, 2.0], true), ([3.0, 2.0], false)] {
+            let definition = json!({"kind": "fillet", "value": {"groups": [group("a", radii[0]), group("b", radii[1])]}});
+            let mut ctx = Context::testing(&model);
+            let feature = json!({"id": "f", "name": "Fillet", "definition": {"kind": "operation", "value": definition}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+            super::map(
+                &feature,
+                super::super::operation(&feature),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap();
+            assert_eq!(ctx.blends.len(), if accepted { 1 } else { 2 });
+            for pending in &ctx.blends {
+                let proven = super::prove(pending, &bodies, &[]);
+                if accepted {
+                    assert_eq!(proven.unwrap()[0].points, vec![[5.0, 0.0, 0.0]]);
+                } else {
+                    let why = proven.unwrap_err();
+                    assert!(why.contains("picks no edge"), "{why}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_gap_between_the_rebuilt_pieces_of_an_edge_is_measured() {
+        let line = proof(vec![stretch(0.0, 10.0)]);
+        let pieces = |spans: &[(f64, f64)]| {
+            let edges = spans.iter().map(|&(a, b)| rebuilt(&stretch(a, b)));
+            vec![("A".to_owned(), edges.collect::<Vec<_>>())]
+        };
+        assert!(super::prove(&line, &pieces(&[(0.0, 4.0), (4.0, 10.0)]), &[]).is_ok());
+        // The middle of the edge in the gap, on a piece, and on the only piece.
+        for spans in [
+            &[(0.0, 4.0), (6.0, 10.0)][..],
+            &[(0.0, 6.0), (8.0, 10.0)],
+            &[(0.0, 8.0)],
+        ] {
+            let why = super::prove(&line, &pieces(spans), &[]).unwrap_err();
+            assert!(why.contains("leave 2.00 mm of it uncovered"), "{why}");
+        }
+        let arc = proof(vec![arc_stretch(0.0, 2.0).0]);
+        let pieces = vec![arc_stretch(0.0, 0.8).1, arc_stretch(1.2, 2.0).1];
+        let why = super::prove(&arc, &vec![("A".to_owned(), pieces)], &[]).unwrap_err();
+        assert!(why.contains("leave 2.00 mm of it uncovered"), "{why}");
     }
 
     #[test]

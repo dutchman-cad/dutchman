@@ -430,8 +430,12 @@ Later blends replay the expanded history before their edges are proven. Without 
 of time, blends are refused, saying why. SolidCraft reports each edge's ends, midpoint and
 length but no tangent. For an open line or circular arc, its midpoint must
 lie on exactly one rebuilt edge across every body, and that edge must have the same ends (in
-either order) and length; a straight one must lie along the input tangent. Arcs SolidCraft
-splits into pieces and other non-circular curves are refused. Closed input circles map for
+either order) and length; a straight one must lie along the input tangent. Where SolidCraft
+splits the edge, the pieces between its ends must cover it without a gap or an overlap, and
+each is picked. Where SolidCraft joins it with its neighbors into one longer line or measured arc,
+the longer edge is picked only when the picks of the same source set, all with one size,
+cover it from end to end; a sweep path, a variable fillet and an unequal chamfer keep the
+source's own ends. Non-circular curves are refused. Closed input circles map for
 targets of SolidCraft 0.44.1 or newer. The selected source edge must reference a
 stored circle with exact center, axis, radius, and full-turn parameter range; historical
 samples cannot establish circularity. Stored topology must identify one earlier named owning

@@ -424,7 +424,9 @@ Picks use the proven pieces' midpoints, independently of the source seam. Other 
 curves retain a named refusal; older targets keep the original geometry. A refusal says which part of the
 proof failed: no rebuilt edge through the midpoint (with how far the nearest rebuilt edge is, which
 tells a rebuilt body that differs from the source from a rounding gap), more than one, or one with
-other ends, another length, another kind of curve or another direction. Equal two-distance chamfers also map; distance-and-angle chamfers map at
+other ends, another length, another kind of curve or another direction. For other ends it also says
+how far the rebuilt edge runs on where the source set picks no edge, or how much of the input edge
+the rebuilt pieces leave uncovered. Equal two-distance chamfers also map; distance-and-angle chamfers map at
 45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46.1 or
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve, or of one beside a curve,

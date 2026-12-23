@@ -1542,6 +1542,12 @@ rows add up to the source's steps; placements and joints are stated with the ass
 Open circular blend edges can match a complete measured partition on one rebuilt
 body. Gaps, overlaps, missing measurements and ambiguous picks still stop the
 history; path, trimmed and unequal chamfer selections retain their existing rules.
+
+SolidCraft can also join edges that Fusion stores one by one into a single longer edge.
+A fillet or equal-setback chamfer maps there when its source set picks every stored edge along
+the longer one: it is then the same blend. If one of them is not picked, or belongs to
+a set with another size, the history stops with the length that is not picked. The
+ends must agree within the position tolerance of the edge proof, however small the difference.
 When an input pick lies away from the rebuilt edge, the reason names the source
 feature the rebuilt body was checked after.
 
