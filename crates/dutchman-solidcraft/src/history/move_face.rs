@@ -18,16 +18,27 @@ use super::{face_profile, name, Context};
 const TRANSLATE_REFUSAL: &str = "translating faces along a direction is not supported yet; only a move along the face normal is";
 const ROTATE_REFUSAL: &str = "rotating faces is not supported yet";
 
-pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+pub(super) fn map(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    written: &[Value],
+) -> Result<Value, String> {
     let refusal = match definition.pointer("/motion/kind").and_then(Value::as_str) {
         Some("translate") => Some(TRANSLATE_REFUSAL),
         Some("rotate") => Some(ROTATE_REFUSAL),
         _ => None,
     };
-    map_motion(feature, definition, ctx).map_err(|reason| refusal.map_or(reason, str::to_owned))
+    map_motion(feature, definition, ctx, written)
+        .map_err(|reason| refusal.map_or(reason, str::to_owned))
 }
 
-fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+fn map_motion(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    written: &[Value],
+) -> Result<Value, String> {
     let motion = definition
         .get("motion")
         .ok_or("the motion of its faces is not given")?;
@@ -46,7 +57,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
     let selection = definition.get("faces").ok_or("its faces are not given")?;
     let carried = selection.get("kind").and_then(Value::as_str) == Some("carrier_face");
     let owner = if ctx.target_version >= crate::SolidCraftVersion::V0_45_0 {
-        owner_body(feature, selection, ctx)?
+        owner_body(feature, selection, written, ctx)?
     } else {
         None
     };
@@ -189,7 +200,12 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
 /// The written body that owns every selected face, when the input state holds several bodies.
 /// `None` for a state of one body or none. The state's `face_owners` bind each face to one body;
 /// faces of two bodies, an unowned face, or a body that is not one named earlier refuse.
-fn owner_body(feature: &Value, selection: &Value, ctx: &Context) -> Result<Option<String>, String> {
+fn owner_body(
+    feature: &Value,
+    selection: &Value,
+    written: &[Value],
+    ctx: &Context,
+) -> Result<Option<String>, String> {
     let Some(state) = selection
         .pointer("/value/state")
         .and_then(Value::as_str)
@@ -232,7 +248,7 @@ fn owner_body(feature: &Value, selection: &Value, ctx: &Context) -> Result<Optio
         owner = Some(body);
     }
     let owner = owner.ok_or("its face selection is empty")?;
-    super::modify::held_body_name(feature, state, held, owner, ctx)
+    super::modify::held_body_name(feature, state, held, owner, written, ctx)
         .map(Some)
         .ok_or_else(|| {
             "its faces' owner body is not one body an earlier feature named; this is not supported yet"
@@ -257,7 +273,7 @@ mod tests {
             let mut ctx = Context::testing(&model);
             ctx.target_version = crate::SolidCraftVersion::V0_52_0;
             let definition = json!({"motion": motion, "faces": {"kind": "native", "value": "synthetic"}});
-            assert_eq!(map(&json!({}), &definition, &mut ctx), Err(expected.to_owned()));
+            assert_eq!(map(&json!({}), &definition, &mut ctx, &[]), Err(expected.to_owned()));
         }
     }
 
@@ -283,7 +299,31 @@ mod tests {
         named: &[(&str, &str)],
         unnamed: bool,
     ) -> Result<Option<String>, String> {
+        owner_after(model, named, unnamed, &[])
+    }
+
+    fn owner_after(
+        model: &Value,
+        named: &[(&str, &str)],
+        unnamed: bool,
+        written: &[Value],
+    ) -> Result<Option<String>, String> {
+        // A source whose stored states show no body consumed.
+        let source = dutchman_core::Model {
+            preview: None,
+            ir: cadmpeg_ir::CadIr::empty().into(),
+            fidelity: None,
+            name: "Synthetic".to_owned(),
+            source_file: None,
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            linked_copies: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        };
         let mut ctx = Context::testing(model);
+        ctx.set_source(&source);
         for step in ["f:one", "f:two"] {
             ctx.feature_names.insert(step.into(), step.into());
         }
@@ -292,7 +332,12 @@ mod tests {
         }
         ctx.unnamed_bodies = unnamed;
         let faces = json!({"kind": "historical", "value": {"state": "s", "faces": ["top"]}});
-        owner_body(&json!({"id": "f:offset", "ordinal": 3}), &faces, &ctx)
+        owner_body(
+            &json!({"id": "f:offset", "ordinal": 3}),
+            &faces,
+            written,
+            &ctx,
+        )
     }
 
     const NAMED: [(&str, &str); 2] = [("end-one", "Body 1"), ("end-two", "Body 2")];
@@ -332,13 +377,28 @@ mod tests {
             .unwrap()
             .push(json!({"id": "f:zero", "ordinal": 0, "outputs": []}));
         assert!(refused(&other, &NAMED, false));
-        // The name left may be a consumed body's: with no maker for the owner, nothing says
-        // that it is this body's.
-        assert!(refused(
-            &two_bodies(json!([made("f:two", "two")])),
-            &NAMED,
-            false
-        ));
+    }
+
+    #[test]
+    fn a_leftover_name_without_a_maker_settles_unless_its_body_may_be_gone() {
+        // No history slots and no result lists the owner: the one name left is its own.
+        let model = two_bodies(json!([made("f:two", "two")]));
+        assert_eq!(owner(&model, &NAMED, false), Ok(Some("Body 1".to_owned())));
+        for taken in [
+            json!({"type": "combine", "target": "Body 2", "tools": ["Body 1"],
+                "keep_tools": false}),
+            json!({"type": "remove", "bodies": ["Body 1"]}),
+        ] {
+            assert!(owner_after(&model, &NAMED, false, &[taken]).is_err());
+        }
+        let kept = json!({"type": "combine", "target": "Body 2", "tools": ["Body 1"],
+            "keep_tools": true});
+        assert!(owner_after(&model, &NAMED, false, &[kept]).is_ok());
+        // Two bodies are left without a name.
+        let mut three = two_bodies(json!([made("f:two", "two")]));
+        three["feature_input_topologies"][0]["bodies"] = json!(["one", "two", "spare"]);
+        let named = [NAMED[0], NAMED[1], ("end-three", "Body 3")];
+        assert!(owner(&three, &named, false).is_err());
     }
 
     #[test]
@@ -362,7 +422,7 @@ mod tests {
             let mut ctx = Context::testing(&model);
             let definition = json!({"motion": {"kind": "transform", "transform": transform}});
             assert_eq!(
-                map(&json!({}), &definition, &mut ctx),
+                map(&json!({}), &definition, &mut ctx, &[]),
                 Err("the motion of its faces is not resolved".to_owned())
             );
         }

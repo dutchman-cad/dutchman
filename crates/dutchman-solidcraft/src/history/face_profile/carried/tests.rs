@@ -150,7 +150,9 @@ fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>
     let feature = json!({"id": "step", "name": "Step"});
     let first = json!({"id": 1000, "name": "Block", "type": "extrude"});
     let main = match kind {
-        "offset" | "move" => move_face::map(&feature, definition, &mut ctx),
+        "offset" | "move" => {
+            move_face::map(&feature, definition, &mut ctx, std::slice::from_ref(&first))
+        }
         "delete" => delete_face::map(&feature, definition, &mut ctx),
         "shell" => shell::map(&feature, definition, &mut ctx, std::slice::from_ref(&first)),
         _ => extrude::map(&feature, definition, &mut ctx, std::slice::from_ref(&first)),

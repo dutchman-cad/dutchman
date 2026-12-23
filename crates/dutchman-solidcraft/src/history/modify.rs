@@ -355,12 +355,14 @@ const MAX_HELD: usize = 256;
 
 /// The name of `body`, one of the several bodies `state` holds as the input of `source`: the
 /// name its history slot, its own id or the one step that made it gives, or else the only live
-/// name left once every other held body has one. `None` when two names remain possible.
+/// name left once every other held body has one. `written` holds the features written before
+/// this one. `None` when two names remain possible.
 pub(super) fn held_body_name(
     source: &Value,
     state: &Value,
     held: &[Value],
     body: &Value,
+    written: &[Value],
     ctx: &Context,
 ) -> Option<String> {
     let creators = FirstCreators::new();
@@ -374,7 +376,7 @@ pub(super) fn held_body_name(
             _ => None,
         }
     };
-    named(body).or_else(|| remaining_name(&creators, source, held, body, &named, ctx))
+    named(body).or_else(|| remaining_name(&creators, source, held, body, &named, written, ctx))
 }
 
 /// The one live name that no other held body has. Every held body must be live, and every live
@@ -385,6 +387,7 @@ fn remaining_name<'a>(
     held: &[Value],
     body: &Value,
     named: &dyn Fn(&Value) -> Option<String>,
+    written: &[Value],
     ctx: &Context<'a>,
 ) -> Option<String> {
     if ctx.unnamed_bodies
@@ -415,16 +418,19 @@ fn remaining_name<'a>(
         }
     }
     let name = live.pop_first().filter(|_| live.is_empty())?;
-    // A body consumed earlier keeps its name, so a count that fits proves nothing alone: the
-    // step that made this body must be known, and be one that gave the name.
+    // A count that fits proves nothing alone: the name can be that of a body that is gone. The
+    // step that made this body, where known, must be one that gave the name; else nothing may
+    // show that the named body is gone.
     let id = body.as_str()?;
     let known = |other: &str| held.iter().any(|held| held.as_str() == Some(other));
     let mut makers: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut ids: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for ((step, local), _) in ctx.generated_bodies.iter().filter(|(_, own)| own == name) {
         if known(local) {
             return None;
         }
         makers.insert(step);
+        ids.insert(local);
     }
     for (output, _) in ctx.named_bodies.iter().filter(|(_, own)| own == name) {
         if known(output) {
@@ -432,11 +438,57 @@ fn remaining_name<'a>(
         }
         let first = first_creators(creators, ctx).get(output.as_str());
         makers.extend(first.and_then(|(_, row)| row.get("id")?.as_str()));
+        ids.insert(output);
     }
-    if !makers.contains(maker(source, id, ctx)?) {
-        return None;
-    }
-    Some(name.to_owned())
+    let settled = match maker(source, id, ctx) {
+        Some(step) => makers.contains(step),
+        None => !may_be_gone(source, name, &makers, &ids, written, ctx),
+    };
+    settled.then(|| name.to_owned())
+}
+
+/// Whether the body called `name`, made by one of `makers` and known by `ids`, may be gone
+/// before `source`: a written step takes it, or the source's stored states show that a step
+/// since its maker consumed or removed it. Without a maker or stored states that can't be
+/// ruled out.
+fn may_be_gone(
+    source: &Value,
+    name: &str,
+    makers: &std::collections::BTreeSet<&str>,
+    ids: &std::collections::BTreeSet<&str>,
+    written: &[Value],
+    ctx: &Context,
+) -> bool {
+    let taken = written.iter().any(|feature| {
+        let list = match feature.get("type").and_then(Value::as_str) {
+            Some("remove") => feature.get("bodies"),
+            Some("combine") if feature.get("keep_tools").and_then(Value::as_bool) != Some(true) => {
+                feature.get("tools")
+            }
+            _ => None,
+        };
+        list.and_then(Value::as_array)
+            .is_some_and(|list| list.iter().any(|body| body.as_str() == Some(name)))
+    });
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let made = makers
+        .iter()
+        .filter_map(|step| ordinal(ctx.row("features", step)?))
+        .min();
+    let (false, Some(made), Some(own), Some(states)) = (taken, made, ordinal(source), ctx.states())
+    else {
+        return true;
+    };
+    ctx.arena("features")
+        .iter()
+        .filter(|row| ordinal(row).is_some_and(|at| at > made && at < own))
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .any(|step| {
+            states
+                .consumed_by(step)
+                .iter()
+                .any(|body| ids.contains(body.id.as_str()))
+        })
 }
 
 /// The one step before `source` whose stored result lists `body` and that did not have it
