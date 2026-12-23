@@ -26,8 +26,34 @@ use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+mod chains;
 pub mod measures;
 mod qualified;
+
+use chains::Chains;
+
+/// What the state reads of this thread's tests did.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct StateWork {
+    /// How often each evaluation's state was composed, failures included.
+    pub composed: BTreeMap<String, usize>,
+    /// How often each composed state was sampled.
+    pub sampled: BTreeMap<String, usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static STATE_WORK: RefCell<StateWork> = const {
+        RefCell::new(StateWork {
+            composed: BTreeMap::new(),
+            sampled: BTreeMap::new(),
+        })
+    };
+}
+
+/// The most resolved states kept at once.
+const KEPT_STATES: usize = 64;
 
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -451,8 +477,14 @@ pub struct StateIndex<'a> {
     ir: &'a CadIr,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
-    resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
-    cache_order: RefCell<VecDeque<String>>,
+    /// The resolved states read last, at most [`KEPT_STATES`] of them.
+    resolved: RefCell<BTreeMap<&'a str, Rc<StoredState>>>,
+    /// The ids in `resolved`, the one read last at the end.
+    cache_order: RefCell<VecDeque<&'a str>>,
+    /// The evaluations whose state cannot be composed, or whose base cannot.
+    failed: RefCell<BTreeSet<&'a str>>,
+    /// Built when a state is first resolved.
+    chains: OnceCell<Chains<'a>>,
     resolver: RefCell<EvaluationResolver<'a>>,
     input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
     /// The same evaluations by the scope that states them.
@@ -462,16 +494,18 @@ pub struct StateIndex<'a> {
     final_faces: OnceCell<FinalFaces<'a>>,
     #[cfg(test)]
     final_faces_built: std::cell::Cell<usize>,
-    /// The sampled input states read last, newest at the end. A sample is a large JSON copy of
-    /// a state, so only `sample_room` of them are kept.
-    sampled: RefCell<Vec<Sample>>,
-    sample_room: std::cell::Cell<usize>,
+    /// The input state sampled last. A sample is a large JSON copy of a state, so only one is
+    /// kept; readers ask for all samples of one state in a row.
+    sampled: RefCell<Option<Sample>>,
 }
 
-/// A stored state and its sampled input rows.
-type Sample = (Rc<StoredState>, Option<Value>);
+/// The id of a composed state and its sampled input rows.
+type Sample = (String, Option<Value>);
 
 struct StoredState {
+    /// The evaluation this state was composed for. Evaluations that change nothing share the
+    /// state of their base, and with it this id.
+    id: String,
     body_names: OnceCell<BTreeMap<String, Option<String>>>,
     body_faces: RefCell<BTreeMap<String, BTreeSet<String>>>,
     state: Rc<ResolvedState>,
@@ -545,6 +579,8 @@ impl<'a> StateIndex<'a> {
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
             cache_order: RefCell::new(VecDeque::new()),
+            failed: RefCell::new(BTreeSet::new()),
+            chains: OnceCell::new(),
             resolver: RefCell::new(ir.evaluation_resolver().with_max_cached_states(0)),
             input_evaluations,
             scope_evaluations,
@@ -552,37 +588,80 @@ impl<'a> StateIndex<'a> {
             final_faces: OnceCell::new(),
             #[cfg(test)]
             final_faces_built: std::cell::Cell::new(0),
-            sampled: RefCell::new(Vec::new()),
-            sample_room: std::cell::Cell::new(1),
+            sampled: RefCell::new(None),
         }
     }
 
-    fn sampled_input(&self, state: &Rc<StoredState>) -> Option<Value> {
+    fn sampled_input(&self, state: &StoredState) -> Option<Value> {
         let mut kept = self.sampled.borrow_mut();
-        if let Some(at) = kept.iter().position(|(held, _)| Rc::ptr_eq(held, state)) {
-            let hit = kept.remove(at);
-            let sample = hit.1.clone();
-            kept.push(hit);
-            return sample;
+        if let Some((_, sample)) = kept.as_ref().filter(|(id, _)| *id == state.id) {
+            return sample.clone();
         }
-        // Free the oldest sample before the next one is built.
-        while !kept.is_empty() && kept.len() >= self.sample_room.get() {
-            kept.remove(0);
-        }
+        // Free the last sample before the next one is built.
+        *kept = None;
+        #[cfg(test)]
+        STATE_WORK.with_borrow_mut(|work| *work.sampled.entry(state.id.clone()).or_default() += 1);
         let sample = sample_input(state);
-        kept.push((state.clone(), sample.clone()));
+        *kept = Some((state.id.clone(), sample.clone()));
         sample
     }
 
-    /// Keep up to `count` samples, for reads that go back and forth between states. Steps in
-    /// timeline order read one state after another, and need one.
-    pub(super) fn keep_samples(&self, count: usize) {
-        self.sample_room.set(count);
+    /// Drop the kept states and sample, once nothing more is read from them.
+    pub(super) fn release_states(&self) {
+        *self.sampled.borrow_mut() = None;
+        self.resolved.borrow_mut().clear();
+        self.cache_order.borrow_mut().clear();
     }
 
-    /// Drop the kept samples once no more input topologies are read.
-    pub(super) fn release_samples(&self) {
-        self.sampled.borrow_mut().clear();
+    fn chains(&self) -> &Chains<'a> {
+        self.chains.get_or_init(|| {
+            Chains::new(&self.evaluations.ids, |evaluation| {
+                let position = match &evaluation.of {
+                    Evaluated::State(position) => position,
+                    Evaluated::Tool(feature) => &self.outputs.places.get(feature.as_str())?.after,
+                };
+                self.outputs.positions.get(position).copied()
+            })
+        })
+    }
+
+    /// Where `evaluation` comes when every state is read right after the one it is stored as a
+    /// change of. Zero for one that has no state: nothing is composed for it.
+    fn visit(&self, evaluation: Option<&Evaluation>) -> usize {
+        evaluation
+            .and_then(|evaluation| self.chains().visit(evaluation.id.as_str()))
+            .unwrap_or_default()
+    }
+
+    /// When both states around `feature` are at hand, in the order of [`Self::visit`].
+    pub(super) fn step_visit(&self, feature: &str) -> usize {
+        self.outputs.places.get(feature).map_or(0, |place| {
+            [&place.before, &place.after]
+                .into_iter()
+                .map(|position| self.visit(self.evaluations.at(place.scope, position)))
+                .max()
+                .unwrap_or_default()
+        })
+    }
+
+    /// When the state just before `feature` is at hand.
+    pub(super) fn before_visit(&self, feature: &str) -> usize {
+        self.outputs.places.get(feature).map_or(0, |place| {
+            self.visit(self.evaluations.at(place.scope, &place.before))
+        })
+    }
+
+    /// When the state [`Self::input_topology`] samples is at hand.
+    pub(super) fn input_visit(&self, feature: &str) -> usize {
+        self.visit(input_evaluation(self, feature, None))
+    }
+
+    /// When the state [`Self::pinned_input_topology`] samples is at hand.
+    pub(super) fn pinned_visit(&self, feature: &str, at: &Value) -> usize {
+        let position = at
+            .get("value")
+            .and_then(|value| serde_json::from_value::<Position>(value.clone()).ok());
+        self.visit(position.and_then(|at| input_evaluation(self, feature, Some(&at))))
     }
 
     fn final_faces(&self) -> &FinalFaces<'a> {
@@ -598,83 +677,123 @@ impl<'a> StateIndex<'a> {
         self.resolve_calls.set(self.resolve_calls.get() + 1);
         // Match cadmpeg's first-record semantics for duplicate evaluation ids.
         let evaluation = self.evaluations.ids.get(evaluation.id.as_str()).copied()?;
-        if let Some(state) = self.resolved.borrow().get(evaluation.id.as_str()) {
-            return state.clone();
+        if let Some(state) = self.kept(evaluation.id.as_str()) {
+            return Some(state);
         }
-        let limits = ResourceLimits::default();
-        // Check the entire ancestry even for aliases (cycles, missing content and depth).
+        // Without a place in the chains its ancestry is cyclic, incomplete or too deep, which
+        // refuses an evaluation that changes nothing too.
+        self.chains().visit(evaluation.id.as_str())?;
+        // Composition starts at the nearest ancestor still kept.
         let mut chain = Vec::new();
         let mut current = evaluation;
-        let mut seen = BTreeSet::new();
+        let mut parent: Option<(&Evaluation, Rc<StoredState>)> = None;
         loop {
-            if !seen.insert(current.id.as_str())
-                || u64::try_from(chain.len()).ok()? > limits.max_state_chain_depth
-            {
+            if self.failed.borrow().contains(current.id.as_str()) {
+                self.fail(&chain);
                 return None;
             }
+            if let Some(state) = self.kept(current.id.as_str()) {
+                parent = Some((current, state));
+                break;
+            }
             chain.push(current);
-            let content = current.content.as_ref()?;
-            let StateBase::Evaluation(parent) = &content.base else {
+            let StateBase::Evaluation(base) = &current.content.as_ref()?.base else {
                 break;
             };
-            current = self.evaluations.ids.get(parent.as_str()).copied()?;
+            current = self.evaluations.ids.get(base.as_str()).copied()?;
         }
-        // Validation must reach the root, but composition can start at the nearest
-        // cached ancestor. This also keeps chains longer than the cache linear.
-        if let Some(at) = chain
-            .iter()
-            .position(|item| self.resolved.borrow().contains_key(item.id.as_str()))
-        {
-            chain.truncate(at.checked_add(1)?);
-        }
-        let mut parent: Option<(&Evaluation, Rc<StoredState>)> = None;
-        for item in chain.into_iter().rev() {
-            let cached = self.resolved.borrow().get(item.id.as_str()).cloned();
-            let state = if let Some(cached) = cached {
-                cached?
-            } else if item
+        while let Some(item) = chain.pop() {
+            let unchanged = item
                 .content
                 .as_ref()
-                .is_some_and(|content| content.delta == StateDelta::default())
-                && parent.as_ref().is_some_and(|(base, _)| {
-                    base.scope == item.scope && base.configuration == item.configuration
-                })
-            {
-                parent.as_ref()?.1.clone()
-            } else {
-                let state = if let Some((base, state)) = &parent {
-                    self.resolver.borrow_mut().resolve_with_parent(
-                        &base.id,
-                        &state.state,
-                        &item.id,
-                        &limits,
-                    )
-                } else {
-                    self.resolver.borrow_mut().resolve(&item.id, &limits)
+                .is_some_and(|content| content.delta == StateDelta::default());
+            let state = match &parent {
+                Some((base, state))
+                    if unchanged
+                        && base.scope == item.scope
+                        && base.configuration == item.configuration =>
+                {
+                    state.clone()
                 }
-                .ok()?;
-                Rc::new(StoredState {
-                    body_names: OnceCell::new(),
-                    body_faces: RefCell::new(BTreeMap::new()),
-                    shared_records: OnceCell::new(),
-                    state: Rc::new(state),
-                })
+                _ => {
+                    let Some(state) = self.compose(item, parent.as_ref()) else {
+                        chain.push(item);
+                        self.fail(&chain);
+                        return None;
+                    };
+                    state
+                }
             };
-            // Bound retained states, including aliases, to the resolver's existing ceiling.
-            let mut cache = self.resolved.borrow_mut();
-            if !cache.contains_key(item.id.as_str()) {
-                let mut order = self.cache_order.borrow_mut();
-                if cache.len() >= 64 {
-                    if let Some(oldest) = order.pop_front() {
-                        cache.remove(&oldest);
-                    }
-                }
-                order.push_back(item.id.as_str().to_owned());
-            }
-            cache.insert(item.id.as_str().to_owned(), Some(state.clone()));
+            self.keep(item.id.as_str(), &state);
             parent = Some((item, state));
         }
         parent.map(|(_, state)| state)
+    }
+
+    /// The kept state of the evaluation `id`, now the one read last.
+    fn kept(&self, id: &str) -> Option<Rc<StoredState>> {
+        let state = self.resolved.borrow().get(id).cloned()?;
+        let mut order = self.cache_order.borrow_mut();
+        if let Some(held) = order
+            .iter()
+            .position(|held| *held == id)
+            .and_then(|at| order.remove(at))
+        {
+            order.push_back(held);
+        }
+        Some(state)
+    }
+
+    /// Keep `state`, in place of the one not read for longest when there is no room.
+    fn keep(&self, id: &'a str, state: &Rc<StoredState>) {
+        let mut kept = self.resolved.borrow_mut();
+        let mut order = self.cache_order.borrow_mut();
+        // Bound retained states, including those that share one, to the resolver's own ceiling.
+        if kept.len() >= KEPT_STATES {
+            if let Some(oldest) = order.pop_front() {
+                kept.remove(oldest);
+            }
+        }
+        if kept.insert(id, state.clone()).is_none() {
+            order.push_back(id);
+        }
+    }
+
+    /// Remember that none of `chain` has a state, so that later reads do not try again.
+    fn fail(&self, chain: &[&'a Evaluation]) {
+        self.failed
+            .borrow_mut()
+            .extend(chain.iter().map(|evaluation| evaluation.id.as_str()));
+    }
+
+    fn compose(
+        &self,
+        item: &Evaluation,
+        parent: Option<&(&'a Evaluation, Rc<StoredState>)>,
+    ) -> Option<Rc<StoredState>> {
+        #[cfg(test)]
+        STATE_WORK.with_borrow_mut(|work| {
+            *work
+                .composed
+                .entry(item.id.as_str().to_owned())
+                .or_default() += 1;
+        });
+        let limits = ResourceLimits::default();
+        let mut resolver = self.resolver.borrow_mut();
+        let state = match parent {
+            Some((base, state)) => {
+                resolver.resolve_with_parent(&base.id, &state.state, &item.id, &limits)
+            }
+            None => resolver.resolve(&item.id, &limits),
+        }
+        .ok()?;
+        Some(Rc::new(StoredState {
+            id: item.id.as_str().to_owned(),
+            body_names: OnceCell::new(),
+            body_faces: RefCell::new(BTreeMap::new()),
+            shared_records: OnceCell::new(),
+            state: Rc::new(state),
+        }))
     }
 
     /// Resolve a stored evaluation using this conversion's bounded shared cache.
@@ -1364,6 +1483,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     if edge_faces.len() > SAMPLED_EDGES {
         return None;
     }
+    let lookup = crate::input_edges::Records::new(records);
     let mut sampled = Vec::new();
     let mut unsampled: BTreeSet<&str> = BTreeSet::new();
     for (edge, beside) in &edge_faces {
@@ -1377,21 +1497,10 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         };
         let first_body = bodies.first().copied()?;
         let edge_body = owning.first().copied().unwrap_or(first_body);
-        let placement = |body: &str| {
-            records
-                .bodies
-                .iter()
-                .find(|row| row.id.as_str() == body)
-                .map(|row| {
-                    row.transform
-                        .unwrap_or_else(cadmpeg_ir::transform::Transform::identity)
-                })
-        };
-        let same_placement = owning
-            .iter()
-            .all(|body| placement(body) == placement(edge_body));
+        let placed = lookup.placement(edge_body);
+        let same_placement = owning.iter().all(|body| lookup.placement(body) == placed);
         match same_placement
-            .then(|| crate::input_edges::sample_in(records, edge, edge_body))
+            .then(|| crate::input_edges::sample_in(&lookup, edge, edge_body))
             .flatten()
         {
             Some(mut sample) => {

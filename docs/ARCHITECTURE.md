@@ -336,6 +336,13 @@ for what it evaluates only: the stored states of the whole history are read type
 names, evaluations and the faces of the final geometry by id only. It is built once for each
 projection and dropped with it.
 
+A stored state is the whole model after a step, composed from the state it was stored as a change
+of. Fusion stores the last one whole and each earlier one as a change of the next, so
+`design_history/state_pass.rs` reads all states in one pass that follows how they build on each
+other, not the timeline. It takes everything the rows need from a state while the state is in
+memory and keeps the answers: the input topologies, and the ids of the bodies each step made. At
+most 64 composed states and one sampled state are held at a time, and none once the pass ends.
+
 Curves that bound a selected trimmed sketch region stay solid (not
 construction), so SolidCraft splits the sketch there and sweeps that region, not the merged
 area around it. Complete-loop extrudes whose regions those curves subdivide use an editable
