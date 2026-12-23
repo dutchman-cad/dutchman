@@ -9055,6 +9055,12 @@ mod tests {
     /// without a stated owner. Block is placed once for each of `places`, along x. With `cut`, a
     /// step Block owns changes the body afterwards.
     fn block_from(first: First, places: &[f64], cut: bool) -> Model {
+        block_stored(first, places, cut, false)
+    }
+
+    /// [`block_from`]. With `last`, no state follows `first`: the one before it is stored as a
+    /// change from the final geometry, and a sketch is drawn at the end.
+    fn block_stored(first: First, places: &[f64], cut: bool, last: bool) -> Model {
         use crate::design_history::tests as design;
         let size = json!({"kind": "literal", "value": 10.0});
         let axis = design::xyz;
@@ -9096,6 +9102,14 @@ mod tests {
                 design::extrude(1, Some(design::blind(2.0)), design::cut()),
             ));
             sketches.push(design::square_sketch(1, 2));
+        }
+        if last {
+            features.push(design::feature(
+                5,
+                "Later",
+                json!({"kind": "sketch", "value": design::sketch_id(5)}),
+            ));
+            sketches.push(design::square_sketch(5, 5));
         }
         let mut model =
             component_histories(design::scopes(features, sketches, &[]), "other", false, 0);
@@ -9151,6 +9165,31 @@ mod tests {
                 json!([{"kind": "face", "value": format!("{face}-earlier")}]);
             states.push(state(1, json!({"kind": "empty"}), earlier));
             states.push(after);
+        } else if last {
+            let end = json!({"kind": "after",
+                "value": {"kind": "feature", "value": design::feature_id(5)}});
+            wire["design"]["scopes"][0]["current"] = json!([
+                {"at": end, "bodies": [body], "poses": [], "status": "current"}]);
+            let removed: Vec<Value> = records
+                .as_object()
+                .unwrap()
+                .iter()
+                .flat_map(|(arena, rows)| {
+                    let kind = match arena.as_str() {
+                        "bodies" => "body",
+                        "vertices" => "vertex",
+                        name => name.strip_suffix('s').unwrap(),
+                    };
+                    rows.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(move |row| json!({"kind": kind, "value": row["id"]}))
+                })
+                .collect();
+            let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+            let mut before = state(4, json!({"kind": "current", "value": end}), nothing);
+            before["content"]["delta"]["removed"] = json!(removed);
+            states.push(before);
         } else {
             states.push(state(1, json!({"kind": "empty"}), records));
         }
@@ -9255,6 +9294,21 @@ mod tests {
             let at = plane["resolved"]["origin"]["x"].as_f64().unwrap();
             assert!(at.abs() < 1e-9, "drawn at {x}, taken over at {at}");
         }
+    }
+
+    #[test]
+    fn a_part_takes_the_last_extrude_that_the_final_body_places() {
+        use crate::design_history::tests as design;
+        let step = design::feature_id(1);
+        // No state is stored after the extrude: the body it made is the final one.
+        for (x, places) in [(0.0, &[8.0][..]), (8.0, &[8.0][..])] {
+            let part = block_stored(First::Extrude(x), places, false, true);
+            assert_eq!(refusal(&part, &step), None);
+            assert_eq!(feature_ids(&part), [design::feature_id(4), step.clone()]);
+        }
+        // Drawn where the final body is not.
+        let part = block_stored(First::Extrude(3.0), &[8.0], false, true);
+        assert!(!feature_ids(&part).contains(&step));
     }
 
     #[test]

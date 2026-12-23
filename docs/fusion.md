@@ -1093,8 +1093,10 @@ transform, and each component as a product definition.
   stored result shows where the step was made: a fillet, chamfer, shell, face offset, or face
   removal works on the body's own faces, an extrude must have a face on its sketch plane and
   side faces along its profile, and a revolve must have a cylinder and a flat face about its
-  axis where its profile has them. The part's component can have been moved since. When the result
-  shows no place, or more than one, the history stops at the step.
+  axis where its profile has them. The part's component can have been moved since. For a step with
+  no stored result of its own, the next stored state counts, or the finished design, when no other
+  step between the two states can have changed a body. When the result shows no place, or more than
+  one, the history stops at the step.
   Root-owned history goes to the design's loose-body component when it exists.
   Each sketch is written under the part that owns it, once per part however often it is
   placed, and a sketch owned by a component that holds no bodies goes under that component;

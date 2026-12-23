@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use cadmpeg_ir::design::evaluation::{Evaluation, StateBase, StateContent, StateDelta};
+use cadmpeg_ir::design::evaluation::{
+    Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
+};
 use cadmpeg_ir::design::ids::ContainerId;
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position, RecordRef};
 use cadmpeg_ir::design::scope::DesignScope;
@@ -330,6 +332,9 @@ impl Index {
                     );
             }
         }
+        // The later of two current states that a step stands between alone: its evaluation, or
+        // `None` for the final geometry. Nothing after the step changed a body before it.
+        let mut settled: BTreeMap<&str, Option<&str>> = BTreeMap::new();
         for history in &histories {
             let ranks: BTreeMap<&str, usize> = history
                 .members
@@ -393,6 +398,23 @@ impl Index {
                     continue;
                 }
                 self.isolated.insert(feature.to_owned());
+                let based = match &content.base {
+                    StateBase::Evaluation(id) => evaluations
+                        .get(id.as_str())
+                        .is_some_and(|base| base.status == EvaluationStatus::Current),
+                    StateBase::Empty | StateBase::Current(_) => true,
+                };
+                if based
+                    && evaluation.status == EvaluationStatus::Current
+                    && !history.rolled_back.contains(feature)
+                {
+                    let later = match &content.base {
+                        StateBase::Evaluation(id) if b > a => Some(id.as_str()),
+                        StateBase::Current(_) if b > a => None,
+                        _ => Some(evaluation.id.as_str()),
+                    };
+                    settled.entry(feature).or_insert(later);
+                }
                 let mut changed = BTreeSet::new();
                 ir_retain::each_identity(&content.delta.records, &mut |id| {
                     changed.extend(self.bodies(id));
@@ -483,8 +505,14 @@ impl Index {
             if changed.iter().any(home) {
                 continue;
             }
-            let Some(records) = stored.records_after(id) else {
-                continue;
+            let bound = settled.get(id).copied();
+            let after = stored
+                .records_after(id)
+                .or_else(|| stored.records(bound.flatten()?));
+            let records: &Topology = match &after {
+                Some(records) => records,
+                None if bound == Some(None) => &ir.geometry,
+                None => continue,
             };
             let mut held = records.bodies.iter().filter(|body| {
                 self.ids
@@ -496,7 +524,7 @@ impl Index {
                 continue;
             };
             if let Some(found) =
-                super::profile_frame::Evidence::of(feature, &ir.design, body.id.as_str(), &records)
+                super::profile_frame::Evidence::of(feature, &ir.design, body.id.as_str(), records)
             {
                 evidence.insert(id.to_owned(), found);
             }
