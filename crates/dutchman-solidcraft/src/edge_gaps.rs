@@ -14,9 +14,19 @@ use serde_json::Value;
 use crate::tolerances::{EDGE_GAP_NOTE_MM, EDGE_GAP_PARTIAL_DIAGONAL, EDGE_GAP_PARTIAL_MM};
 use crate::{SolidCraftEvaluator, GEOMETRY};
 
-const COUNT: &str = " edges lie off their faces' surfaces by more than ";
-const GAP: &str = " mm: their tolerances are the gaps they have (up to ";
+const COUNT: &str = " edges lie off their faces' surfaces";
+/// The note of a SolidCraft that states the gap itself.
+const GAP: &str = " (up to ";
+const COVERED: &str = "): their tolerances cover the gaps";
+/// The note of SolidCraft up to 0.70, which states the largest tolerance it gave an edge.
+const PAST: &str = " by more than ";
+const TOLERANCE: &str = " mm: their tolerances are the gaps they have (up to ";
 const END: &str = " mm)";
+
+/// SolidCraft gives an edge this many times its gap as its tolerance. Past a third of a
+/// millimeter it can give half as many, so such a gap can be up to twice what is read; it is
+/// over the limit in millimeters either way.
+const TOLERANCE_PER_GAP: f64 = 3.0;
 
 /// One body's line.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +65,23 @@ pub(crate) fn solid_label(head: &str) -> Option<&str> {
     head.get(start.checked_add(LABEL.len())?..)
 }
 
+/// The largest gap in millimeters that a note states after its count of edges.
+fn largest_gap(note: &str) -> Option<f64> {
+    if let Some(rest) = note.strip_prefix(PAST) {
+        let (past, rest) = rest.split_once(TOLERANCE)?;
+        number(past)?;
+        let (tolerance, _) = rest.split_once(END)?;
+        return Some(number(tolerance)? / TOLERANCE_PER_GAP);
+    }
+    let (stated, _) = note.strip_prefix(GAP)?.split_once(COVERED)?;
+    // Where the edge with that gap runs may follow it.
+    let (gap, place) = stated.split_once(" mm")?;
+    if !(place.is_empty() || place.starts_with(", the edge from ")) {
+        return None;
+    }
+    number(gap)
+}
+
 /// The gaps `warning` states. It may name several solids, and other notes about a solid may
 /// stand before or after its gap.
 fn parse(warning: &str) -> Vec<Found> {
@@ -65,13 +92,11 @@ fn parse(warning: &str) -> Vec<Found> {
             let digits = before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
             let (head, count) = before.split_at_checked(digits)?;
             let (name, _) = solid_label(head)?.split_once("': ")?;
-            let (tolerance, rest) = warning.get(at + COUNT.len()..)?.split_once(GAP)?;
-            number(tolerance)?;
-            let (gap, _) = rest.split_once(END)?;
+            let largest_mm = largest_gap(warning.get(at.checked_add(COUNT.len())?..)?)?;
             Some(Found {
                 name: name.to_owned(),
                 edges: count.parse().ok()?,
-                largest_mm: number(gap)?,
+                largest_mm,
             })
         })
         .collect()
