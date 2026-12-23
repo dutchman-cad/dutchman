@@ -86,6 +86,7 @@ fn refusal(error: dutchman_skp::Error) -> Error {
         Skp::Incomplete { .. } => format!(
             "This SketchUp file is not converted, as part of the design would be missing: {error}. Save it from a newer SketchUp and convert that copy."
         ),
+        Skp::Empty => "This SketchUp file has no faces, so there is nothing to convert.".to_owned(),
         other => format!("This SketchUp file is not converted: {other}."),
     })
 }
