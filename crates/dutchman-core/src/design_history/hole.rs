@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 use super::json::{kind, literal, payload, vector, xyz};
 use super::ops::{carrier, refuse_stated};
 use super::parameters::Binder;
-use super::pick::{states_only, NAME_AND_WITNESS};
+use super::pick::WITH_RESOLVED;
 use super::sketch::Sketches;
 use super::Plan;
 
@@ -617,10 +617,14 @@ fn points(
     let mut entities = Vec::new();
     let mut whole = false;
     for pick in picks {
-        if !states_only(pick, NAME_AND_WITNESS) {
-            return Err(
-                "a point pick states more than its target, which is not projected yet".to_owned(),
-            );
+        let fields = pick.as_object().ok_or("a point pick is malformed")?;
+        if let Some(field) = fields
+            .keys()
+            .find(|field| !WITH_RESOLVED.contains(&field.as_str()))
+        {
+            return Err(format!(
+                "a point pick states its {field}, which is not projected yet"
+            ));
         }
         let target = pick.get("target").unwrap_or(&Value::Null);
         let id = payload(target)
