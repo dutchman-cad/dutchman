@@ -310,7 +310,8 @@ pub(super) fn historical_surface<'a>(
         .as_str()
 }
 
-fn historical_carrier<'a>(
+/// The row that states the surface of the one face a historical selection `value` names.
+pub(super) fn historical_carrier<'a>(
     ctx: &'a Context,
     feature: &Value,
     value: Option<&Value>,

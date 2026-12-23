@@ -101,8 +101,10 @@ subset is imported.
   - linear, circular, and path patterns of features or bodies, patterns at picked sketch
     points, body mirrors, and body booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
-  - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces and
-    cylindrical faces, each written as a point inside the face, with the heal setting kept. A
+  - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces,
+    cylindrical faces, and cones and pieces of a sphere whose surface the input topology states
+    and whose boundary leaves only one possible face on it, each written as a point inside the
+    face, with the heal setting kept. A torus, and a sphere inside one circle, are refused. A
     delete-face selection cadmpeg leaves native is reported as such and stops the history there;
   - body translations and axis-angle rotations on SolidCraft 0.45 or newer, including
     explicit pivots, when selected bodies have proven earlier names. A move that makes one
@@ -114,7 +116,9 @@ subset is imported.
     the signed distance. For SolidCraft 0.45 or newer, the selection also names the unique
     earlier body in the part’s history. When the input state holds several bodies, the body that
     owns every selected face is the one moved; faces of two bodies, or faces with no recorded
-    owner, are refused. Circular trims
+    owner, are refused. When no earlier step names that body, it is the one body on SolidCraft's
+    replay that has every selected face with exactly its stored boundary; a face that two bodies
+    share names neither, and the history stops there. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
     point-only representation. SolidCraft 0.52 or newer also supports translation and rotation

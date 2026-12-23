@@ -30,6 +30,7 @@ use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
 pub(crate) mod carried;
+mod stated;
 
 /// Most faces one profile may select, and edges all of them may have.
 const FACES: usize = 64;
@@ -586,7 +587,8 @@ pub(super) fn bounds_by(ctx: &Context, at: impl Fn(V3) -> f64) -> Option<(f64, f
 }
 
 /// One point on each face `value` selects, from the boundary samples of its input topology:
-/// inside a planar face (clear of its edges and its holes), on the middle of a cylindrical one.
+/// inside a planar face (clear of its edges and its holes), on the middle of a cylindrical one,
+/// and on the middle of another round face whose surface the state gives ([`stated`]).
 /// Faces of any other surface, and boundaries that are not lines, arcs and circles, are refused.
 pub(super) fn interior_points(
     feature: &Value,
@@ -634,13 +636,32 @@ pub(super) fn transform_proof(
     refusal: &'static str,
 ) -> Result<(), String> {
     let mut faces = boundaries(feature, value, ctx)?;
-    let [face] = faces.as_mut_slice() else {
+    let (Some(face), true) = (faces.pop(), faces.is_empty()) else {
         return Err("transforming several faces is not supported yet".into());
     };
-    let (origin, normal, cylindrical) = match plane(std::slice::from_ref(face), &samples(face)) {
+    let mut proof = stored_proof(face)?;
+    proof.transform_refusal = Some(refusal);
+    let normal = unit(cross(proof.x, proof.y)).ok_or("its face has no plane")?;
+    ctx.blends.push(
+        EntryFace {
+            point: proof.origin,
+            normal,
+            rings: Vec::new(),
+            sagitta: 0.0,
+            proof,
+        }
+        .existing(),
+    );
+    Ok(())
+}
+
+/// What finds one stored planar or whole cylindrical face on the rebuilt bodies by its complete
+/// boundary.
+fn stored_proof(mut face: Boundary) -> Result<Proof, String> {
+    let (origin, normal, cylindrical) = match plane(std::slice::from_ref(&face), &samples(&face)) {
         Ok((origin, normal)) => (origin, normal, false),
         Err(_) => {
-            let cylinder = cylinder_carrier(face, false)?;
+            let cylinder = cylinder_carrier(&face, false)?;
             if !cylinder.curved.iter().all(|c| c.3) {
                 return Err("transforming part of a cylinder is not supported yet".into());
             }
@@ -663,38 +684,28 @@ pub(super) fn transform_proof(
     let x = unit(cross(helper, normal)).ok_or("its face has no plane")?;
     let y = cross(normal, x);
     if !cylindrical {
-        face.area = area(face, origin, x, y)?;
+        face.area = area(&face, origin, x, y)?;
     }
-    ctx.blends.push(
-        EntryFace {
-            point: origin,
-            normal,
-            rings: Vec::new(),
-            sagitta: 0.0,
-            proof: Proof {
-                sketch: 0,
-                name: String::new(),
-                origin,
-                x,
-                y,
-                faces,
-                entry: None,
-                placements: Vec::new(),
-                cylindrical_terminal: cylindrical,
-                transform_refusal: Some(refusal),
-                mirrored_start: None,
-                world_side: false,
-                input_faces: Vec::new(),
-                inferred_target: false,
-                inferred_body: false,
-                inferred_point_side: false,
-                datum_entry: false,
-                carried: None,
-            },
-        }
-        .existing(),
-    );
-    Ok(())
+    Ok(Proof {
+        sketch: 0,
+        name: String::new(),
+        origin,
+        x,
+        y,
+        faces: vec![face],
+        entry: None,
+        placements: Vec::new(),
+        cylindrical_terminal: cylindrical,
+        transform_refusal: None,
+        mirrored_start: None,
+        world_side: false,
+        input_faces: Vec::new(),
+        inferred_target: false,
+        inferred_body: false,
+        inferred_point_side: false,
+        datum_entry: false,
+        carried: None,
+    })
 }
 
 fn points_on(
@@ -716,11 +727,25 @@ fn points_on(
         let [face] = faces.as_slice() else {
             return Err(BAD.to_owned());
         };
-        points.push(point_in(
-            face,
-            planar_only,
-            planar_only && ctx.target_version >= crate::SolidCraftVersion::V0_45_0,
-        )?);
+        let surface = super::faces::historical_carrier(ctx, feature, Some(&one))
+            .and_then(|row| row.get("surface"));
+        let kind = surface.and_then(|surface| surface.get("kind")?.as_str());
+        let found = if matches!(kind, Some("cone" | "sphere" | "torus")) {
+            // One circle around such a face is flat, but the face is not.
+            Err(if planar_only { NOT_FLAT } else { NOT_ROUND }.to_owned())
+        } else {
+            point_in(
+                face,
+                planar_only,
+                planar_only && ctx.target_version >= crate::SolidCraftVersion::V0_45_0,
+            )
+        };
+        points.push(match (found, surface) {
+            (Err(why), Some(surface)) if why == NOT_ROUND => {
+                stated::point(face, surface).ok_or(why)?
+            }
+            (found, _) => found?,
+        });
     }
     Ok(points)
 }
@@ -1593,7 +1618,7 @@ fn point_in(face: &Boundary, planar_only: bool, deep: bool) -> Result<V3, String
         .collect();
     match plane(std::slice::from_ref(face), &samples) {
         Ok((origin, normal)) => planar_point_with_clearance(face, origin, normal, deep),
-        Err(_) if planar_only => Err("a face that is not planar cannot be moved yet".to_owned()),
+        Err(_) if planar_only => Err(NOT_FLAT.to_owned()),
         Err(_) => cylinder_point(face),
     }
 }
@@ -1816,6 +1841,7 @@ struct Cylinder {
     curved: Vec<(V3, f64, V3, bool)>,
 }
 
+const NOT_FLAT: &str = "a face that is not planar cannot be moved yet";
 const NOT_ROUND: &str = "a face other than a plane or a cylinder is not supported yet";
 
 fn cylinder_of(face: &Boundary) -> Result<Cylinder, String> {
@@ -3826,6 +3852,130 @@ mod tests {
     fn outside_cut(faces: &[(Value, EntryFace)], kept: Vec<Curve>) -> Result<(usize, f64), String> {
         let (sweep, _) = cut_region(&PROFILE, DOWN).unwrap();
         cut_end(faces, &[], &sweep, &Region::Outside(kept)).map(|(index, end, _)| (index, end))
+    }
+
+    fn xyz(p: V3) -> Value {
+        json!({"x": p[0], "y": p[1], "z": p[2]})
+    }
+
+    /// A point `radius` from the z axis at `turn` radians and height `z`.
+    fn about_z(radius: f64, turn: f64, z: f64) -> V3 {
+        [radius * turn.cos(), radius * turn.sin(), z]
+    }
+
+    /// An arc about the z axis over `turn` radians from the x axis; a whole circle for a full
+    /// turn.
+    fn ring_row(radius: f64, turn: f64, z: f64) -> Value {
+        let middle = turn / 2.0;
+        // A whole circle's tangent is the one where it closes.
+        let at = if turn == TAU { 0.0 } else { middle };
+        json!({"start": xyz(about_z(radius, 0.0, z)), "end": xyz(about_z(radius, turn, z)),
+            "interior": xyz(about_z(radius, middle, z)),
+            "tangent": xyz([-at.sin(), at.cos(), 0.0])})
+    }
+
+    fn line_row(start: V3, end: V3) -> Value {
+        json!({"start": xyz(start), "end": xyz(end), "interior": xyz(scale(add(start, end), 0.5)),
+            "tangent": xyz(sub(end, start))})
+    }
+
+    /// The point given for a face with the boundary `rows` on `surface`, when the state has one.
+    fn round_point(rows: &[Value], surface: Option<Value>, planar: bool) -> Result<V3, String> {
+        let edges: Vec<Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(k, row)| {
+                let mut row = row.clone();
+                row["edge"] = json!(format!("edge{k}"));
+                row["faces"] = json!(["face"]);
+                row
+            })
+            .collect();
+        let geometry: Vec<Value> = surface
+            .into_iter()
+            .map(|surface| json!({"face": "face", "surface": surface, "reversed": false}))
+            .collect();
+        let model = json!({"feature_input_topologies": [{"id": "before", "input_of": "step",
+            "faces": ["face"], "edge_geometry": edges, "face_geometry": geometry}]});
+        let feature = json!({"id": "step"});
+        let selection = json!({"state": "before", "faces": ["face"]});
+        let ctx = Context::testing(&model);
+        points_on(&feature, &selection, &ctx, planar).map(|points| points[0])
+    }
+
+    fn surface(kind: &str, sizes: Value) -> Option<Value> {
+        let mut surface = json!({"kind": kind, "axis": xyz([0.0, 0.0, 1.0]),
+            "ref_direction": xyz([1.0, 0.0, 0.0])});
+        let at = if matches!(kind, "sphere" | "torus") {
+            "center"
+        } else {
+            "origin"
+        };
+        surface[at] = xyz([0.0; 3]);
+        for (key, value) in sizes.as_object().unwrap() {
+            surface[key] = value.clone();
+        }
+        Some(surface)
+    }
+
+    fn assert_at(found: Result<V3, String>, expected: V3) {
+        let found = found.unwrap();
+        assert!(norm(sub(found, expected)) < 1e-9, "{found:?} {expected:?}");
+    }
+
+    #[test]
+    fn a_face_between_two_equal_circles_takes_its_point_from_the_stated_surface() {
+        let rims = [ring_row(4.0, TAU, -3.0), ring_row(4.0, TAU, 3.0)];
+        let cylinder = |radius: f64| surface("cylinder", json!({ "radius": radius }));
+        assert_at(round_point(&rims, cylinder(4.0), false), [-4.0, 0.0, 0.0]);
+        let ball = surface("sphere", json!({"radius": 5.0}));
+        assert_at(round_point(&rims, ball, false), [-5.0, 0.0, 0.0]);
+        // Nothing says which surface it is, its circles are not on the stated one, or they
+        // bound two pieces of it.
+        let ring = surface("torus", json!({"major_radius": 4.0, "minor_radius": 3.0}));
+        for unproven in [None, cylinder(5.0), ring] {
+            let reason = round_point(&rims, unproven, false).unwrap_err();
+            assert_eq!(reason, NOT_ROUND);
+        }
+    }
+
+    #[test]
+    fn a_cone_takes_a_point_only_where_its_boundary_leaves_one_face() {
+        // Radius 4 at z = 0, 5 at z = 2 and 7 at z = 6; the tip is at z = -8.
+        let cone = || {
+            surface(
+                "cone",
+                json!({"radius": 4.0, "half_angle": 0.5_f64.atan(), "ratio": 1.0}),
+            )
+        };
+        let band = [ring_row(5.0, TAU, 2.0), ring_row(7.0, TAU, 6.0)];
+        assert_at(round_point(&band, cone(), false), [-6.0, 0.0, 4.0]);
+        let mut seamed = band.to_vec();
+        seamed.push(line_row([5.0, 0.0, 2.0], [7.0, 0.0, 6.0]));
+        assert_at(round_point(&seamed, cone(), false), [-6.0, 0.0, 4.0]);
+        // One circle is flat, and the cone inside it is not.
+        let rim = [ring_row(5.0, TAU, 2.0)];
+        assert_at(round_point(&rim, cone(), false), [-2.5, 0.0, -3.0]);
+        assert_eq!(round_point(&rim, cone(), true).unwrap_err(), NOT_FLAT);
+        let ball = surface("sphere", json!({"radius": 29.0_f64.sqrt()}));
+        assert_eq!(round_point(&rim, ball, false).unwrap_err(), NOT_ROUND);
+
+        let quarter = TAU / 4.0;
+        let piece = |upper: f64| {
+            [
+                ring_row(5.0, quarter, 2.0),
+                ring_row(7.0, upper, 6.0),
+                line_row([5.0, 0.0, 2.0], [7.0, 0.0, 6.0]),
+                line_row([0.0, 5.0, 2.0], [0.0, 7.0, 6.0]),
+            ]
+        };
+        assert_at(
+            round_point(&piece(quarter), cone(), false),
+            about_z(6.0, quarter / 2.0, 4.0),
+        );
+        // The upper arc runs the other way round, so the outline is not that of one piece.
+        let around = round_point(&piece(quarter - TAU), cone(), false);
+        assert_eq!(around.unwrap_err(), NOT_ROUND);
     }
 
     #[test]

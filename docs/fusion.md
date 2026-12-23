@@ -1633,8 +1633,9 @@ left out still report a loss, or stop profile mapping.
 
 Native profile picks can use explicit sketch regions or boundary curves in an earlier sketch.
 Opaque native tokens are never interpreted as geometry. A pick explicitly bound to a sketch
-can also use a complete convex line boundary or disjoint circles: without a point there must
-be exactly one region; a point must lie strictly inside one region and in the sketch plane.
+can also use the regions that the sketch's lines and arcs bound, or disjoint circles: without a
+point there must be exactly one region; a point must lie strictly inside one region and in the
+sketch plane. A sketch of lines alone has to be one closed outline.
 A pick that states only the sketch's own plane counts as one without a point.
 A surface does not use this rule, because such a pick does not say which curves it takes.
 The pick must be read in the feature's input state.
