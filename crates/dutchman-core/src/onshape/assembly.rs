@@ -137,6 +137,9 @@ pub(super) fn read(
     Ok(model)
 }
 
+/// A part built once: its number and its model, or why it has none.
+type BuiltPart = Result<(usize, Rc<Model>), String>;
+
 /// What each occurrence of `ir` that places a part holds, for the shared assembly route: the
 /// part built from its Part Studio, or why it is left out. Occurrences of one part share it.
 pub(crate) fn placed_parts(
@@ -162,8 +165,7 @@ pub(crate) fn placed_parts(
         .map(|definition| (definition.id.as_str(), definition))
         .collect();
     let mut out = ExternalParts::new();
-    let mut built: BTreeMap<(&str, Option<&str>), Result<(usize, Rc<Model>), String>> =
-        BTreeMap::new();
+    let mut built: BTreeMap<(&str, Option<&str>), BuiltPart> = BTreeMap::new();
     for occurrence in &ir.model.occurrences {
         let definition = occurrence.prototype.as_str();
         let product = definitions.get(definition).copied();
