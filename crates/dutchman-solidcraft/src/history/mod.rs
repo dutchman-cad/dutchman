@@ -225,6 +225,21 @@ fn growth_of(feature: &Value) -> Growth {
     }
 }
 
+/// Whether the feature at `position` is active and none of the active ones (the first `live`)
+/// after it can change a body.
+fn changes_a_body_last(features: &[&Value], live: usize, position: usize) -> bool {
+    position < live
+        && features
+            .iter()
+            .take(live)
+            .skip(position.saturating_add(1))
+            .all(|later| {
+                growth_of(later) == Growth::Inert
+                    || is_assembly_feature(later)
+                    || helpers::is_helper(later)
+            })
+}
+
 /// The bodies the source stores right after `feature`, to compare its replay with. A base
 /// feature written with its body as the design ends doesn't hold that state (later features
 /// changed the body), so there is nothing at that point to compare it with.
@@ -2544,6 +2559,11 @@ fn map_into(
                                 Value::Bool(last_builder == Some(position)),
                             );
                         }
+                    }
+                    // An outward hole is compared only with a final body it was the last to
+                    // change: not in a history cut short, and not behind the rollback bar.
+                    if cut || !changes_a_body_last(&features, live, position) {
+                        fields.remove(hole::ENTRY_RESULT);
                     }
                 }
                 history.mapped += 1;
@@ -5251,6 +5271,91 @@ mod tests {
     }
 
     #[test]
+    fn only_the_last_active_step_that_changes_a_body_is_compared_with_the_final_one() {
+        let row = |kind: &str| json!({"definition": {"kind": "operation", "value": {"kind": kind, "value": {}}}});
+        let hole = row("hole");
+        for (kind, last) in [
+            ("sketch", true),
+            ("spatial_sketch", true),
+            ("datum_plane", true),
+            ("datum_principal_plane", true),
+            ("cosmetic_thread", true),
+            ("assembly_joint", true),
+            ("fillet", false),
+            ("pattern", false),
+            ("not_known", false),
+        ] {
+            let later = row(kind);
+            assert_eq!(changes_a_body_last(&[&hole, &later], 2, 0), last, "{kind}");
+        }
+        let mut fillet = row("fillet");
+        // Behind the rollback bar a later step changes nothing, and the hole itself neither.
+        assert!(changes_a_body_last(&[&hole, &fillet], 1, 0));
+        assert!(!changes_a_body_last(&[&fillet, &hole], 1, 1));
+        fillet["suppressed"] = json!(true);
+        assert!(changes_a_body_last(&[&hole, &fillet], 2, 0));
+    }
+
+    /// A block 10 mm high, a hole that leaves it with an unread target, and `later`.
+    fn outward_unread_hole(later: Vec<Value>) -> Model {
+        let hole = json!({"kind": "hole", "value": {
+            "positions": {"kind": "placed", "value": [{"inputs": [], "after": [],
+                "resolved_in": {}, "resolved": design::xyz([3.0, 4.0, 10.0])}]},
+            "direction": {"inputs": [], "after": [], "resolved_in": {},
+                "resolved": design::xyz([0.0, 0.0, 1.0])},
+            "shape": {"kind": "bore", "diameter": design::lit(json!(2.0))},
+            "extent": {"kind": "through_all"},
+            "targets": {"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "unread"}},
+            "series": [], "native_options": {}, "source_settings": {}}});
+        let block = design::extrude(1, Some(design::blind(10.0)), design::new_body());
+        let mut features = vec![
+            design::feature(1, "Block", block),
+            design::feature(2, "Hole", hole),
+        ];
+        features.extend(later);
+        design::with_design(
+            cube(),
+            features,
+            vec![design::square_sketch(1, 1, 10.0)],
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn an_outward_unread_hole_is_marked_for_comparison_only_as_the_last_step() {
+        let marked = |later: Vec<Value>, losses: &[dutchman_core::Loss]| {
+            let mapping = map_until(
+                &outward_unread_hole(later),
+                &mut Report::default(),
+                crate::SolidCraftVersion::V0_60_0,
+                true,
+                losses,
+                None,
+            );
+            let history = mapping.result.unwrap();
+            let hole = history
+                .features
+                .iter()
+                .find(|feature| feature["type"] == "hole")
+                .unwrap();
+            assert_eq!(hole["points"]["flip"], true, "{hole}");
+            hole.get(hole::ENTRY_RESULT).is_some()
+        };
+        assert!(marked(Vec::new(), &[]));
+        let second = design::extrude(1, Some(design::blind(2.0)), design::new_body());
+        assert!(!marked(vec![design::feature(3, "Second", second)], &[]));
+        // A history cut on request keeps the finished design's shape, which isn't this step's.
+        let mut cut = Report::default();
+        cut.push_coded(
+            Severity::Info,
+            "part",
+            dutchman_core::HISTORY_CUT,
+            "its history stops at feature 2 of 6",
+        );
+        assert!(!marked(Vec::new(), cut.losses()));
+    }
+
+    #[test]
     fn a_recovered_final_hole_is_kept_only_when_the_result_matches() {
         type Verdict = fn() -> Result<infer::Fit, String>;
         let cases: [(Verdict, Option<&str>); 4] = [
@@ -5305,6 +5410,7 @@ mod tests {
                     ordinal: None,
                     variant: None,
                     profile_unverified: false,
+                    body_unchecked: false,
                     reapplied: false,
                     final_body: false,
                     inferred: None,

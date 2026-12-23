@@ -123,6 +123,8 @@ pub(crate) struct Proof {
     input_faces: Vec<Proof>,
     pub(crate) inferred_target: bool,
     pub(crate) inferred_body: bool,
+    /// The inferred hole is written with the side control that leaves the material, so its
+    /// entry face has to face along its direction.
     pub(crate) inferred_point_side: bool,
 }
 
@@ -3486,7 +3488,15 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
     }
     const NONE: &str = "its target face is not stated in the file; no rebuilt face contains every hole position with the required inward direction";
     const MANY: &str = "its target face is not stated in the file; several rebuilt faces contain every hole position with the required inward direction";
-    let direction = proof.entry.map(|e| e.0).ok_or(NONE)?;
+    // For a hole written to leave the material.
+    const NONE_OUT: &str = "its target face is not stated in the file; it points out of the material, and no rebuilt face that faces its way contains its position";
+    const MANY_OUT: &str = "its target face is not stated in the file; it points out of the material, and several rebuilt faces contain its position";
+    let (none, many) = if proof.inferred_point_side {
+        (NONE_OUT, MANY_OUT)
+    } else {
+        (NONE, MANY)
+    };
+    let direction = proof.entry.map(|e| e.0).ok_or(none)?;
     if replay.faces.len() != replay.bodies.len()
         || proof.placements.is_empty()
         || proof.placements.len() > EDGES
@@ -3498,6 +3508,10 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
     let mut planar = Vec::new();
     let mut cylindrical = Vec::new();
     for cylindrical_pass in [false, true] {
+        // A cylinder is only proven for a hole that drills into the material.
+        if cylindrical_pass && proof.inferred_point_side {
+            break;
+        }
         for ((body, edges), faces) in replay.bodies.iter().zip(&replay.faces) {
             if faces.len() > EDGES || edges.len() > EDGES {
                 return Err("its hole target topology exceeds the resolution limit".into());
@@ -3553,7 +3567,7 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
                         sagitta,
                     };
                     if proof.placements.iter().all(|p| entry.contains(*p)) {
-                        planar.push(body.clone());
+                        planar.push((body.clone(), dot(normal, direction) > 0.0));
                     }
                 } else if let Some(cylinder) = face.cylinder {
                     let Some(axis) = unit(cylinder.axis) else {
@@ -3598,7 +3612,7 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
                         edges,
                         faces,
                     )? {
-                        cylindrical.push(body.clone());
+                        cylindrical.push((body.clone(), false));
                     }
                 }
             }
@@ -3609,12 +3623,14 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
             &planar
         };
         match found.as_slice() {
-            [target] => return Ok(target.clone()),
-            [] => {}
-            _ => return Err(MANY.into()),
+            // A face against an outward hole has its material where the hole goes: the
+            // rebuilt body contradicts the side the hole is written with.
+            [(target, along)] if *along == proof.inferred_point_side => return Ok(target.clone()),
+            [] | [_] => {}
+            _ => return Err(many.into()),
         }
     }
-    Err(NONE.into())
+    Err(none.into())
 }
 
 #[cfg(test)]
@@ -3813,6 +3829,10 @@ mod inferred_hole_tests {
         flipped.inferred_point_side = true;
         let target = infer_hole_target(&flipped, &reversed_plane_axis).unwrap();
         assert_eq!(target, "block");
+        // A face against the direction has material where the hole would leave it.
+        assert!(infer_hole_target(&flipped, &r)
+            .unwrap_err()
+            .contains("no rebuilt face that faces its way"));
         // Opposite surface orientations cannot disambiguate coincident entries.
         reversed_plane_axis.bodies.push(r.bodies[0].clone());
         reversed_plane_axis.faces.push(r.faces[0].clone());
