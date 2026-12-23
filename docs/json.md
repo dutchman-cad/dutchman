@@ -587,7 +587,7 @@ code `history/split-options-unread`. Its subject names the split, and its detail
 option keys and says that exactly one rebuilt result matched the recorded bodies. When one
 piece was left out, the split's outcome lists the ids of both the Split and the Remove that
 follows it. A split that was not proven adds no such note; its `history.features[].reason` starts
-with `split native_options is not supported yet`, and names the version for targets below
+with `split options are not read yet` and the names of the options and settings, and names the version for targets below
 SolidCraft 0.60.
 
 A state whose source marks any body center as based on incomplete edge evidence
