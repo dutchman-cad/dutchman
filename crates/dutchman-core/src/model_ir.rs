@@ -6,13 +6,14 @@
 //! reachable for writing only through `DerefMut`, and that drops them first. Only the display
 //! records, which the projection does not read, can be released without that.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
+use crate::assembly::consumed::StepBodies;
 use crate::design_history::StatedFeature;
 use crate::Report;
 
@@ -107,11 +108,8 @@ struct Kept {
     rows: Rows,
     /// Whether the projection gave no rows. Known once it ran, and kept when its rows go.
     empty: Option<bool>,
-    changed: Option<Arc<ChangedBodies>>,
+    step_bodies: Option<Arc<StepBodies>>,
 }
-
-/// The bodies the stored states of a document show each step to change, by step.
-pub(crate) type ChangedBodies = BTreeMap<String, BTreeSet<String>>;
 
 /// A CADIR document and the history rows projected from it.
 ///
@@ -175,15 +173,15 @@ impl ModelIr {
         Arc::try_unwrap(history).unwrap_or_else(|shared| (*shared).clone())
     }
 
-    /// Keeps the bodies the stored states show each step to change. Finding them composes every
-    /// state of the history.
-    pub(crate) fn keep_changed_bodies(&self, changed: &ChangedBodies) {
-        self.kept().changed = Some(Arc::new(changed.clone()));
+    /// Keeps what the stored states show of the bodies each step changes. Finding it composes
+    /// every state of the history.
+    pub(crate) fn keep_step_bodies(&self, found: StepBodies) {
+        self.kept().step_bodies = Some(Arc::new(found));
     }
 
-    /// What [`ModelIr::keep_changed_bodies`] kept of the document as it is.
-    pub(crate) fn changed_bodies(&self) -> Option<Arc<ChangedBodies>> {
-        self.kept().changed.clone()
+    /// What [`ModelIr::keep_step_bodies`] kept of the document as it is.
+    pub(crate) fn step_bodies(&self) -> Option<Arc<StepBodies>> {
+        self.kept().step_bodies.clone()
     }
 
     /// Drops the kept rows, for a model that is set aside while others are read.

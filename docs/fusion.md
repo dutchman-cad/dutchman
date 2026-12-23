@@ -1107,6 +1107,13 @@ transform, and each component as a product definition.
   Steps of a design inserted more than once go to the part whose body they change when every
   insertion holds that part at the same place inside the design. Where the insertions differ, the
   steps are in no part.
+  A step can have shaped a body that the finished design no longer has. When the stored states show
+  that the body is gone at the end and no other step used it, the report lists the step as not
+  needed ("its body was removed later"), and it doesn't stop the history. When a step of a part
+  used the body up as a tool, the steps that made the tool go into that part with it if their
+  component is at the same place. Otherwise the step stays refused, and the report names the step
+  that uses its body. A step also stays refused when its body is still in the design but no part
+  owns it, or when the stored states don't show what became of the body.
 - **When it does not,** the design converts as stored and the report says so (Degraded,
   `components`): the geometry is written once, so a placement whose geometry the file does
   not store separately is not shown.

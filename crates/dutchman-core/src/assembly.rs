@@ -6,6 +6,7 @@
 //! it, so a part is looked for at that path, then by its file name next to the assembly. Each
 //! part file is read once, however often it is placed.
 
+pub(crate) mod consumed;
 mod export;
 mod foreign;
 mod freecad;
@@ -1692,7 +1693,7 @@ fn local_components_in_document(
     };
     // After the last slice: the design's own bodies are sliced just above.
     if let Some(states) = slices.read_states() {
-        model.ir.keep_changed_bodies(&states.feature_bodies);
+        model.ir.keep_step_bodies(states.step_bodies());
     }
     note_refused_histories(
         slices.refused.lock().map(|r| r.clone()).unwrap_or_default(),
@@ -5199,7 +5200,36 @@ fn slice(
             }
         }
     }
+    // The steps that made a tool one of this part's steps used up, and that step.
+    let tools: BTreeSet<String> = match state_index.filter(|_| definition.is_some()) {
+        Some(index) => {
+            let sole: BTreeSet<&str> = bodies
+                .iter()
+                .copied()
+                .filter(|body| {
+                    body_owners
+                        .get(body)
+                        .is_some_and(|owners| owners.len() == 1)
+                })
+                .collect();
+            index
+                .consumed
+                .tool_steps(&sole, &index.feature_bodies, &index.settled, &|id| {
+                    rows.get(id)
+                        .is_some_and(|entry| owned(entry.row) || beside(entry.row))
+                })
+        }
+        None => BTreeSet::new(),
+    };
     let adopted = |row: &Value| {
+        if row
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| tools.contains(id))
+            && beside(row)
+        {
+            return true;
+        }
         (beside(row)
             || row
                 .get("id")
@@ -5918,11 +5948,21 @@ pub(crate) fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
     }
 }
 
+/// What the stored states say of a step that no part holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnclaimedStep {
+    /// Whether the finished design can lack something without the step. `false` only when every
+    /// body it changed is proven to be gone and no other step uses one.
+    pub needed: bool,
+    /// Why no part holds it, for a person.
+    pub reason: String,
+}
+
 /// Why no part holds each of `steps`: what their stored states show of the bodies they change.
-pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String, &'static str> {
-    let changed_bodies = ir.changed_bodies().or_else(|| {
+pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String, UnclaimedStep> {
+    let index = ir.step_bodies().or_else(|| {
         let index = stored_states::Index::new(ir).ok()?;
-        Some(std::sync::Arc::new(index.feature_bodies))
+        Some(std::sync::Arc::new(index.step_bodies()))
     });
     let mut owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for part in &ir.model.product_definitions {
@@ -5957,19 +5997,63 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
         })
         .map(|feature| feature.id.as_str())
         .collect();
+    let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
+    let names: BTreeMap<&str, &str> = ir
+        .design
+        .features
+        .iter()
+        .filter_map(|feature| Some((feature.id.as_str(), feature.name.as_deref()?)))
+        .collect();
+    let (spare, needed) = index.as_ref().map_or_else(Default::default, |index| {
+        let gone = |step: &&String| {
+            index.settled.contains(*step)
+                && index.feature_bodies.get(*step).is_some_and(|bodies| {
+                    !bodies.is_empty()
+                        && bodies
+                            .iter()
+                            .all(|body| index.consumed.users.contains_key(body))
+                })
+        };
+        index.consumed.spare(
+            steps.iter().filter(gone).cloned().collect(),
+            &index.feature_bodies,
+        )
+    });
     steps
         .iter()
         .map(|step| {
-            let changed = changed_bodies
+            if spare.contains(step) {
+                let reason = "its body was removed later, and no other step needs it".to_owned();
+                return (
+                    step.clone(),
+                    UnclaimedStep {
+                        needed: false,
+                        reason,
+                    },
+                );
+            }
+            let changed = index
                 .as_ref()
-                .and_then(|changed| changed.get(step))
+                .and_then(|index| index.feature_bodies.get(step))
                 .filter(|bodies| !bodies.is_empty());
-            let reason = match changed {
-                None if of_empty.contains(step.as_str()) => {
-                    "its component holds no body in the finished design and no stored state shows which body it changes, so it is in no part"
+            let reason = match (needed.get(step), changed) {
+                (Some((user, stated)), _) => {
+                    let user = names
+                        .get(user.as_str())
+                        .map_or_else(|| "another step".to_owned(), |name| format!("\"{name}\""));
+                    if *stated {
+                        format!("its body was removed later, but {user} uses it, and the two steps can't go into one part")
+                    } else {
+                        format!("its body was removed later, but {user} may use it: the file doesn't show which bodies that step uses")
+                    }
                 }
-                None => "no stored state shows which body it changes, so it is in no part",
-                Some(bodies) => {
+                (None, None) if of_empty.contains(step.as_str()) => {
+                    "its component holds no body in the finished design and no stored state shows which body it changes, so it is in no part".to_owned()
+                }
+                (None, None) => {
+                    "no stored state shows which body it changes, so it is in no part".to_owned()
+                }
+                (None, Some(bodies)) => {
                     let parts: BTreeSet<&str> = bodies
                         .iter()
                         .filter_map(|body| owners.get(body.as_str()))
@@ -5977,8 +6061,14 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
                         .copied()
                         .collect();
                     let unknown = bodies.iter().any(|body| !owners.contains_key(body.as_str()));
+                    let kept = bodies.iter().any(|body| finals.contains(body.as_str()));
                     match (parts.len(), unknown) {
-                        (0, _) => "the body it changes is in no part of the finished design",
+                        (0, _) if kept => {
+                            "the body it changes is in the finished design, but no part owns it"
+                        }
+                        (0, _) => {
+                            "the body it changes is in no part of the finished design, and the stored states don't show what became of it"
+                        }
                         (1, false) => {
                             "the part whose body it changes does not hold this step: they belong to different components or places"
                         }
@@ -5987,9 +6077,16 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
                         }
                         _ => "it changes bodies of several parts",
                     }
+                    .to_owned()
                 }
             };
-            (step.clone(), reason)
+            (
+                step.clone(),
+                UnclaimedStep {
+                    needed: true,
+                    reason,
+                },
+            )
         })
         .collect()
 }
@@ -7976,9 +8073,9 @@ mod tests {
     fn the_bodies_each_step_changes_are_kept_until_the_document_changes() {
         let mut model = with_components(true);
         local_assembly(&model).unwrap().unwrap();
-        assert!(model.ir.changed_bodies().is_some());
+        assert!(model.ir.step_bodies().is_some());
         model.ir.model.appearances.clear();
-        assert!(model.ir.changed_bodies().is_none());
+        assert!(model.ir.step_bodies().is_none());
     }
 
     #[test]
@@ -8044,7 +8141,9 @@ mod tests {
                 }]);
             }
             let ir = crate::test_products::read(&wire);
-            unclaimed_steps(&ir.into(), std::slice::from_ref(&step))[&step]
+            let found = unclaimed_steps(&ir.into(), std::slice::from_ref(&step));
+            assert!(found[&step].needed);
+            found[&step].reason.clone()
         };
         let reason = |outputs: &[&str], owned: &[&str]| reason_after(outputs, owned, None, false);
         let (one, two) = ("synthetic:step:body#1", "synthetic:step:body#2");
@@ -8057,8 +8156,184 @@ mod tests {
             .contains("different components or places"));
         assert!(reason_after(&[one], &[one], Some("test:Shape"), false).contains("no stored state"));
         assert!(reason(&[one, two], &[one, two]).contains("several parts"));
-        assert!(reason(&[one], &[two]).contains("in no part"));
+        assert!(reason(&[one], &[two]).contains("no part owns it"));
         assert!(reason(&[one], &[one]).contains("different components or places"));
+    }
+
+    /// The body every history of [`consumed_history`] makes and doesn't end with.
+    const GONE: &str = "synthetic:step:body#gone";
+
+    fn body_pick(body: &str) -> Value {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[7]}},
+            "resolved":[{"kind":"body","value":body}]}]}})
+    }
+
+    /// A cut of `target` with the body `tool`, which it uses up.
+    fn cut_with(target: &str, tool: Value) -> Value {
+        json!({"kind":"combine","value":{"target":body_pick(target),"tools":tool,
+            "op":{"kind":"cut"},"tools_after":"consumed","native_options":{},"source_settings":{}}})
+    }
+
+    /// `Block` beside a component `Other` without bodies, placed at `x`, whose timeline makes a
+    /// body with `Tool` and then runs `last`. The states hold that body after `Tool` and not
+    /// after `last`, where Block's body has changed when `changes` says so.
+    fn consumed_history(last: impl FnOnce(&str) -> Value, changes: bool, x: f64) -> Model {
+        use crate::design_history::tests as design;
+        let block = with_components(true).ir.geometry.bodies[0]
+            .id
+            .as_str()
+            .to_owned();
+        let mut model = component_histories(
+            design::two_scopes(
+                vec![
+                    design::feature(
+                        1,
+                        "Block",
+                        design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                    ),
+                    design::feature(
+                        2,
+                        "Tool",
+                        design::extrude(2, Some(design::blind(6.0)), design::new_body()),
+                    ),
+                    design::feature(3, "Last", last(&block)),
+                ],
+                vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                &[2, 3],
+            ),
+            "other",
+            false,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["occurrences"][1]["transform"][0][3] = json!(x);
+        let mut gone = wire["geometry"]["bodies"][0].clone();
+        gone["id"] = json!(GONE);
+        let mut own = wire["geometry"]["bodies"][0].clone();
+        own["name"] = json!("Before the cut");
+        let state = |n: u32, base: Value, bodies: Value, removed: Value| {
+            let mut records =
+                serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+            records["bodies"] = bodies;
+            json!({"id":format!("test:design:evaluation#{n}"),
+                "scope":wire["design"]["scopes"][1]["definition"],"status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":design::feature_id(n)}}},
+                "content":{"base":base,"delta":{"records":records,"removed":removed,"names":[],
+                    "owners":{},"members":{},"instance_bodies":[],"poses":[]}}})
+        };
+        let after = if changes { json!([own]) } else { json!([]) };
+        let evaluations = json!([
+            state(2, json!({"kind":"empty"}), json!([gone]), json!([])),
+            state(
+                3,
+                json!({"kind":"evaluation","value":"test:design:evaluation#2"}),
+                after,
+                json!([{"kind":"body","value":GONE}])
+            ),
+        ]);
+        wire["design"]["evaluations"] = evaluations;
+        *model.ir = crate::test_products::read(&wire);
+        model
+    }
+
+    fn unclaimed(model: &Model, steps: &[u32]) -> Vec<UnclaimedStep> {
+        let ids: Vec<String> = steps
+            .iter()
+            .map(|n| crate::design_history::tests::feature_id(*n))
+            .collect();
+        let found = unclaimed_steps(&model.ir, &ids);
+        ids.iter().map(|id| found[id].clone()).collect()
+    }
+
+    fn block_of_consumed(model: &Model) -> Vec<String> {
+        let document = placed_document(model);
+        let body = document["model"]["product_definitions"][0]["bodies"][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let slices = slicing::Index::value(&document).unwrap();
+        slice(
+            model,
+            &slices,
+            &[body.as_str()],
+            HistoryOwner::Definition("f3d:model:component#block"),
+            "Block".to_owned(),
+            true,
+        )
+        .unwrap()
+        .ir
+        .design
+        .features
+        .iter()
+        .map(|feature| feature.id.as_str().to_owned())
+        .collect()
+    }
+
+    fn removal(_: &str) -> Value {
+        json!({"kind":"delete_bodies","value":{"bodies":body_pick(GONE),
+            "retain":"delete_selected","native_options":{},"source_settings":{}}})
+    }
+
+    #[test]
+    fn a_step_whose_body_was_removed_later_is_not_needed() {
+        let model = consumed_history(removal, false, 0.0);
+        for step in unclaimed(&model, &[2, 3]) {
+            assert!(!step.needed, "{step:?}");
+            assert!(step.reason.contains("removed later"), "{step:?}");
+        }
+        // It is in no part either.
+        let kept = block_of_consumed(&model);
+        assert_eq!(kept, [crate::design_history::tests::feature_id(1)]);
+    }
+
+    #[test]
+    fn a_body_the_design_still_has_at_its_end_was_not_removed() {
+        let model = consumed_history(removal, false, 0.0);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        // The history is rolled back to where the body is still there.
+        wire["design"]["scopes"][1]["current"] = json!([{
+            "at":{"kind":"after","value":{"kind":"feature","value":crate::design_history::tests::feature_id(2)}},
+            "status":"current","bodies":[],"poses":[]}]);
+        wire["design"]["features"][2]["definition"]["operation"]["value"]["retain"] =
+            json!("keep_selected");
+        let model = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..model
+        };
+        let [step] = unclaimed(&model, &[2]).try_into().unwrap();
+        assert!(step.needed);
+        assert!(
+            step.reason.contains("don't show what became of it"),
+            "{step:?}"
+        );
+    }
+
+    #[test]
+    fn a_tool_a_cut_used_up_goes_into_the_part_of_the_cut() {
+        use crate::design_history::tests as design;
+        let cut = |block: &str| cut_with(block, body_pick(GONE));
+        let kept = block_of_consumed(&consumed_history(cut, true, 0.0));
+        for step in [1, 2, 3] {
+            assert!(kept.contains(&design::feature_id(step)), "{kept:?}");
+        }
+        // Another place: the tool can't go into the part, and its step stays refused.
+        let apart = consumed_history(cut, true, 25.0);
+        assert!(!block_of_consumed(&apart).contains(&design::feature_id(2)));
+        let [step] = unclaimed(&apart, &[2]).try_into().unwrap();
+        assert!(step.needed);
+        assert!(step.reason.contains("\"Last\" uses it"), "{step:?}");
+    }
+
+    #[test]
+    fn a_step_that_does_not_show_what_it_uses_keeps_the_refusal() {
+        let unread = |_: &str| crate::design_history::tests::native("f3d:Unread");
+        let [step] = unclaimed(&consumed_history(unread, false, 0.0), &[2])
+            .try_into()
+            .unwrap();
+        assert!(step.needed);
+        assert!(step.reason.contains("\"Last\""), "{step:?}");
     }
 
     /// The slice of `Block`, beside a component `Other` whose step 2 built `outputs`. `Other`
