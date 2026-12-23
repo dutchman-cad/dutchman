@@ -2236,6 +2236,95 @@ impl<'a> StateIndex<'a> {
         Ok(pieces)
     }
 
+    /// The faces `feature` added to the shape. `None` when a state on either side of it is not
+    /// stored, or when it also removed a face or changed which bodies there are.
+    pub(super) fn added_faces(&self, feature: &str) -> Option<BTreeSet<String>> {
+        if self.outputs.bodyless.contains(feature) {
+            return None;
+        }
+        let place = self.outputs.places.get(feature)?;
+        let ids = |after: bool| {
+            let state = self.step_state(place, after).ok()?;
+            let records = state.records();
+            let faces = records.faces.iter().map(|face| face.id.as_str().to_owned());
+            let bodies = records
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str().to_owned());
+            Some((
+                faces.collect::<BTreeSet<String>>(),
+                bodies.collect::<BTreeSet<String>>(),
+            ))
+        };
+        let (before, held) = ids(false)?;
+        let (after, left) = ids(true)?;
+        (held == left && before.is_subset(&after))
+            .then(|| after.difference(&before).cloned().collect())
+    }
+
+    /// Whether `faces` lie on the same surfaces right after `maker` and right before `user`.
+    pub(super) fn keeps_faces(&self, maker: &str, user: &str, faces: &BTreeSet<String>) -> bool {
+        let surfaces = |feature: &str, after: bool| {
+            let state = self
+                .step_state(self.outputs.places.get(feature)?, after)
+                .ok()?;
+            let records = state.records();
+            let shapes: BTreeMap<&str, _> = records
+                .surfaces
+                .iter()
+                .map(|surface| (surface.id.as_str(), &surface.geometry))
+                .collect();
+            Some(
+                records
+                    .faces
+                    .iter()
+                    .filter(|face| faces.contains(face.id.as_str()))
+                    .filter_map(|face| {
+                        let shape = (*shapes.get(face.surface.as_str())?).clone();
+                        Some((face.id.as_str().to_owned(), (face.sense, shape)))
+                    })
+                    .collect::<BTreeMap<_, _>>(),
+            )
+        };
+        surfaces(maker, true)
+            .is_some_and(|made| made.len() == faces.len() && surfaces(user, false) == Some(made))
+    }
+
+    /// The surface of each of `faces` in the state right before or after `feature`, where the
+    /// model has it. `None` when one of them is not a plane, cylinder, cone or sphere, or a
+    /// body is placed by a transform of its own.
+    pub(super) fn face_surfaces(
+        &self,
+        feature: &str,
+        faces: &BTreeSet<String>,
+        after: bool,
+    ) -> Option<Vec<measures::Carrier>> {
+        let state = self
+            .step_state(self.outputs.places.get(feature)?, after)
+            .ok()?;
+        let records = state.records();
+        if records.bodies.iter().any(|body| {
+            body.transform
+                .is_some_and(|placed| placed != cadmpeg_ir::transform::Transform::identity())
+        }) {
+            return None;
+        }
+        let shapes: BTreeMap<&str, _> = records
+            .surfaces
+            .iter()
+            .map(|surface| (surface.id.as_str(), &surface.geometry))
+            .collect();
+        let found = records
+            .faces
+            .iter()
+            .filter(|face| faces.contains(face.id.as_str()))
+            .map(|face| -> Option<measures::Carrier> {
+                measures::Carrier::of(shapes.get(face.surface.as_str())?.solved()?)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (found.len() == faces.len()).then_some(found)
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;

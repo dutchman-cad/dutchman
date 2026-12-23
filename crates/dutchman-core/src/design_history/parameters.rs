@@ -906,6 +906,16 @@ pub(super) struct Binder<'a> {
     design: &'a Value,
     evaluated: BTreeMap<String, resolve::Evaluation>,
     used: RefCell<BTreeSet<String>>,
+    notes: RefCell<Vec<String>>,
+}
+
+/// What a dimension that reads as a number today follows when the design is edited.
+#[derive(Debug, PartialEq)]
+pub(super) enum Follows {
+    /// Only an edit of the number itself changes it.
+    Itself,
+    /// It is the parameter of this name, whose expression reads other parameters.
+    Expression(String),
 }
 
 impl<'a> Binder<'a> {
@@ -914,7 +924,59 @@ impl<'a> Binder<'a> {
             design,
             evaluated: resolve::resolve_expressions(design),
             used: RefCell::new(BTreeSet::new()),
+            notes: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Whether `dimension` is a proven one, and what it follows. `None` when it is another
+    /// number, when it is not resolved, or when something other than its own expression drives
+    /// it: a configuration, or the geometry it measures.
+    pub(super) fn one(&self, dimension: &Value) -> Option<Follows> {
+        if kind(dimension) == Some("literal") {
+            return (super::json::number(dimension).ok()? == 1.0).then_some(Follows::Itself);
+        }
+        if kind(dimension) != Some("parameter") {
+            return None;
+        }
+        // Reading it here binds nothing: a direction that is kept reads it again.
+        let marked = self.marks();
+        let value = self.plain(dimension);
+        self.reset_marks(marked);
+        if value.ok()? != 1.0 {
+            return None;
+        }
+        let row = find(self.design, payload(dimension).as_str()?).ok()?;
+        let definition = text(row, "scope")?;
+        let configurations: Vec<&Value> =
+            super::json::rows(self.design, "configurations").collect();
+        let overridden = super::json::rows(self.design, "scopes")
+            .filter(|scope| text(scope, "definition") == Some(definition))
+            .any(|scope| super::configuration::overridden(&configurations, scope).is_some());
+        let stated = row.get("definition")?;
+        if overridden || kind(stated) != Some("expression") {
+            return None;
+        }
+        let (pieces, unplaced) = pieces(payload(stated)).ok()?;
+        let own = unplaced.is_empty()
+            && pieces.iter().all(|piece| match piece {
+                Piece::Text(text) => !text.chars().any(char::is_alphabetic),
+                Piece::Parameter(_) | Piece::External(_) => false,
+            });
+        Some(if own {
+            Follows::Itself
+        } else {
+            Follows::Expression(text(row, "name").unwrap_or("its count").to_owned())
+        })
+    }
+
+    /// Keeps something the user should know about the feature being read, if it maps.
+    pub(super) fn note(&self, note: String) {
+        self.notes.borrow_mut().push(note);
+    }
+
+    /// The notes kept since the last call.
+    pub(super) fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notes.borrow_mut())
     }
 
     /// The number of a dimension: its literal, or the resolved value of the parameter it binds.
@@ -968,10 +1030,20 @@ impl<'a> Binder<'a> {
 
     /// The number of another feature's dimension. Its parameters are not this feature's.
     pub(super) fn peek(&self, dimension: &Value) -> Result<f64, String> {
-        let used = self.used.borrow().clone();
+        let marked = self.marks();
         let value = self.number(dimension);
-        *self.used.borrow_mut() = used;
+        self.reset_marks(marked);
         value
+    }
+
+    /// The parameters bound so far, to return to with [`Self::reset_marks`].
+    pub(super) fn marks(&self) -> BTreeSet<String> {
+        self.used.borrow().clone()
+    }
+
+    /// Forgets what was bound since `marks` was taken.
+    pub(super) fn reset_marks(&self, marks: BTreeSet<String>) {
+        *self.used.borrow_mut() = marks;
     }
 
     /// The evaluated number a dimension binds, and whether the dimension negates it.

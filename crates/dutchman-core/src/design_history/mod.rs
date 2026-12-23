@@ -270,6 +270,8 @@ pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
+/// A pattern direction of one instance is left out, and its count is an expression.
+pub const CODE_ONE_INSTANCE: &str = "design-history/one-instance-direction";
 
 /// A sweep or loft whose source states no body form was written as a solid.
 pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
@@ -627,6 +629,7 @@ fn project_planned<'a>(
         .collect();
     // Before the pass, which releases the stored states it has read.
     plan.collect_filled_lofts(&outputs_index);
+    plan.collect_face_seeds(&outputs_index);
     let state_pass::Answers {
         steps,
         result_topologies,
@@ -878,6 +881,16 @@ struct PinnedExtent<'a> {
     faces: BTreeSet<&'a str>,
 }
 
+/// The picked faces of a pattern, proven to be every face some earlier cuts made.
+struct FaceSeeds {
+    /// The cuts and holes that made them, in timeline order.
+    makers: Vec<String>,
+    /// The surface of each picked face.
+    picked: Vec<states::measures::Carrier>,
+    /// The surface of each face the pattern itself added to the stored shape.
+    added: Vec<states::measures::Carrier>,
+}
+
 /// The history the design states, ahead of any row.
 ///
 /// It borrows the serialized design, which holds every stored state: a copy of it would double
@@ -924,6 +937,8 @@ struct Plan<'a> {
     filled_lofts: BTreeSet<String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
+    /// What the picked faces of a pattern are, when they are all the faces earlier cuts made.
+    face_seeds: BTreeMap<String, FaceSeeds>,
     /// The bodies each extrude or revolve changed, for one whose target names a feature that made
     /// several bodies, or why its stored states do not show them.
     step_changes: BTreeMap<String, Result<Vec<String>, String>>,
@@ -1137,6 +1152,61 @@ impl<'a> Plan<'a> {
                 && self.owned.get(id).is_none_or(Vec::is_empty)
                 && !referenced.contains(id)
                 && !sketch_owners.contains(id)
+        })
+    }
+
+    /// Finds the cuts behind each pattern of faces. SolidCraft repeats whole features, so the
+    /// faces have to be all that those cuts made, and still lie where the cuts put them.
+    fn collect_face_seeds(&mut self, index: &states::StateIndex<'_>) {
+        self.face_seeds = self
+            .order
+            .members
+            .iter()
+            .filter_map(|id| Some((id.clone(), self.face_seeds_of(id, index)?)))
+            .collect();
+    }
+
+    /// Walks the features before the pattern from late to early. A feature that added a picked
+    /// face no later one claims has to be a cut whose added faces are all among those still
+    /// unclaimed: anything else ends the search with nothing.
+    fn face_seeds_of(&self, id: &str, index: &states::StateIndex<'_>) -> Option<FaceSeeds> {
+        let operation = self.features.get(id)?.pointer("/definition/operation")?;
+        let seeds = operation
+            .pointer("/value/seeds")
+            .filter(|seeds| kind(operation) == Some("pattern") && kind(seeds) == Some("faces"))?;
+        let picked = pattern::picked_faces(seeds)?;
+        let added = index.added_faces(id)?;
+        let mut left = picked.clone();
+        let mut makers = Vec::new();
+        let end = *self.positions.get(id)?;
+        for maker in self.order.members.get(..end)?.iter().rev() {
+            if left.is_empty() {
+                break;
+            }
+            let Some(made) = index.added_faces(maker) else {
+                continue;
+            };
+            if made.is_disjoint(&left) {
+                continue;
+            }
+            let operation = self.features.get(maker)?.pointer("/definition/operation")?;
+            if !made.is_subset(&left)
+                || !pattern::only_cuts(operation)
+                || !index.keeps_faces(maker, id, &made)
+            {
+                return None;
+            }
+            left.retain(|face| !made.contains(face));
+            makers.push(maker.clone());
+        }
+        if !left.is_empty() {
+            return None;
+        }
+        makers.reverse();
+        Some(FaceSeeds {
+            makers,
+            picked: index.face_surfaces(id, &picked, false)?,
+            added: index.face_surfaces(id, &added, true)?,
         })
     }
 
@@ -1356,6 +1426,7 @@ impl<'a> Plan<'a> {
             hole_wires: BTreeMap::new(),
             filled_lofts: BTreeSet::new(),
             target_producers: BTreeMap::new(),
+            face_seeds: BTreeMap::new(),
             step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),
             seed_solids: BTreeMap::new(),
@@ -2049,6 +2120,7 @@ impl<'a> Plan<'a> {
         // names survive beside the resolved values.
         let evaluated = binder.evaluated();
         let bound = binder.take();
+        let notes = binder.take_notes();
         if built.as_ref().is_ok_and(|(row, _)| {
             row.pointer("/value/removed_faces/kind")
                 .and_then(Value::as_str)
@@ -2083,6 +2155,9 @@ impl<'a> Plan<'a> {
                 );
             }
             header.bound = bound;
+            for note in notes {
+                report.push_coded(Severity::Info, &header.name, CODE_ONE_INSTANCE, note);
+            }
             if let Some(Ok((_, note))) = self.base_copies.get(id) {
                 report.push(Severity::Info, &header.name, note.clone());
             }

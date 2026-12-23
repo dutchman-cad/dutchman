@@ -694,6 +694,24 @@ reason, and the original geometry is kept. A pattern or mirror that repeats a dr
 the history there for now. Drafts need SolidCraft 0.46.1 or newer; older
 targets keep the original geometry with a named version reason.
 
+### Rectangular pattern history
+
+A direction with one instance holds only the original, and Fusion stores no direction for it.
+Dutchman leaves that direction out and keeps the other one. This needs a count that is 1 on its
+own: when a configuration or a measured size drives the count, the pattern is refused. When the
+count is an expression that names other parameters, a note says so: the converted pattern does
+not gain the direction when a later change raises the count, so add it in SolidCraft then.
+A pattern that also skips instances is refused when it has such a direction, because a skipped
+instance is named by its place in each direction.
+
+SolidCraft repeats whole features, not faces. A Fusion pattern of faces keeps editable history
+when the shapes stored in the design show that the picked faces are every face that earlier
+cuts or holes made, that the faces still lie where those cuts put them, and that the pattern
+added one face for each picked face and copy, each on the surface that copy's place gives. The
+converted pattern then repeats those cuts. This reads planes, cylinders, cones, and spheres of
+a linear, full-turn circular, or mirror pattern. Any other pattern of faces, such as faces of
+an imported body, stops the history there and the original geometry is kept.
+
 ### Split Body history
 
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
