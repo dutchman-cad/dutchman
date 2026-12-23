@@ -5,5 +5,7 @@
   when the rebuilt part matches the stored one.
 - A mirrored part copy is rebuilt as the linked body, a Mirror about the copy's plane, and a
   Remove of the unmirrored body, so later features work on the correct hand.
-- When the linked file is missing, has changed since the copy, or holds several bodies, or the
-  part does not state where the copy goes, the history report now says so.
+- Construction bodies in the linked file no longer hide which body was copied: the one design body
+  is used, even when the linked file hides it.
+- When the linked file is missing, has changed since the copy, or holds several design bodies, or
+  the part does not state where the copy goes, the history report now says so.

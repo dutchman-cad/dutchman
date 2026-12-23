@@ -34960,7 +34960,7 @@ fn solidcraft_cuts_a_mirrored_part_copy_on_the_side_of_its_hand() {
         vec![(sketch, lines)],
         vec![],
     );
-    let copy = |transform, mirror| {
+    let copy_of = |source: &std::sync::Arc<Model>, transform, mirror| {
         dutchman_core::LinkedCopy::Found(dutchman_core::LinkedBody {
             body: source.ir.geometry.bodies[0].id.as_str().to_owned(),
             source: source.clone(),
@@ -34968,6 +34968,7 @@ fn solidcraft_cuts_a_mirrored_part_copy_on_the_side_of_its_hand() {
             mirror,
         })
     };
+    let copy = |transform, mirror| copy_of(&source, transform, mirror);
     let moved = cadmpeg_ir::transform::Transform::affine([
         [1.0, 0.0, 0.0, -4.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -34988,7 +34989,14 @@ fn solidcraft_cuts_a_mirrored_part_copy_on_the_side_of_its_hand() {
     assert_eq!(v.len(), 1, "the unmirrored body is gone: {v:?}");
     assert!((v[0] - 348.0).abs() < 1e-3, "{v:?}");
 
-    for wrong in [copy(Default::default(), None), copy(moved, None)] {
+    // The cut moves corners of the copied block, so the linked body never equals the stored one:
+    // only the rebuilt part does. A linked file whose block grew after the copy is not used.
+    let changed = std::sync::Arc::new(sloped_block(0.0, 10.0, 5.0, 11.0));
+    for wrong in [
+        copy(Default::default(), None),
+        copy(moved, None),
+        copy_of(&changed, Default::default(), Some(plane)),
+    ] {
         model.linked_copies.insert(common::feature_id(1), wrong);
         let (_, report) = written_with(&model, &writer);
         assert_ne!(report.outcome().unwrap().mode, Mode::History, "{report:?}");

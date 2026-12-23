@@ -85,8 +85,9 @@ pub(crate) struct Finder<'a> {
     pub(crate) linked: RefCell<BTreeMap<PathBuf, LinkedRead>>,
 }
 
-/// A linked file's geometry, or why it gives none.
-pub(crate) type LinkedRead = Result<std::sync::Arc<crate::Model>, String>;
+/// A linked file's geometry and the role of its bodies, or why it gives none.
+pub(crate) type LinkedRead =
+    Result<(std::sync::Arc<crate::Model>, crate::report::BodyRoles), String>;
 
 /// The project an assembly's files are searched in.
 struct Project {

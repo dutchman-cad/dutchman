@@ -103,22 +103,25 @@ body it mirrors. Two copies of one file with different placements are two bodies
 
 The body is used only when all of these hold:
 
-- The linked file is a Solid Edge part or sheet-metal part with one solid body, or the link names
-  the body.
+- The linked file is a Solid Edge part or sheet-metal part with one design body, and that body is
+  a solid, or the link names the body. Bodies the file marks as construction geometry do not
+  count. Only that mark does: a body is not chosen because it is the only solid or the only one
+  shown, and a hidden design body can still be the copied one.
 - The part states where the copy goes, even when that is the place it has in the linked file.
   Without that, the body is never kept in place, because the copy could be mirrored. A mirrored
   copy that is also moved or turned is not supported yet.
 - Every later feature converts.
 - SolidCraft (0.40 or newer) confirms that the rebuilt part matches the one stored in the file.
-  A mirrored copy needs SolidCraft 0.60 or newer.
+  The linked body itself can differ from the stored one, because later cuts and holes of the part
+  change it. A mirrored copy needs SolidCraft 0.60 or newer.
 
 A stated scale is applied before the placement or the mirror. A link that no longer updates is
 not a reason to refuse. The Info code `history/linked-body` says that the first body came from
 the linked file and that later edits of that file are not followed.
 
 Otherwise the result stays as it is without the linked file, and the copy's reason in the history
-report says why: for example, the file was not found, it holds several bodies, or it changed
-since the copy. The reason never gives the file's name. Each linked file is read once, and its
+report says why: for example, the file was not found, it holds several design bodies, or it
+changed since the copy. The reason never gives the file's name. Each linked file is read once, and its
 own links are not followed. It counts against the input size limit together with the part, and is
 not read when there is not enough free memory.
 
