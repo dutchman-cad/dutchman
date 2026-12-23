@@ -39180,7 +39180,7 @@ fn add_later_edit(model: &mut Model) {
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "id": "synthetic:later-edit", "ordinal": 2, "name": "Later edit",
+            "id": "test:design:feature#2", "ordinal": 2, "name": "Later edit",
             "suppressed": false, "definition": {"kind": "operation", "value": {
                 "kind": "native", "value": {"kind": "Synthetic edit", "parameters": {}}
             }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
