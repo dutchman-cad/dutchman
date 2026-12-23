@@ -866,6 +866,9 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+const SURFACE_TARGETS: &str =
+    "a surface result that names the target bodies of its Boolean is not supported yet";
+
 /// `operation` for a reader whose row has no target list: a named list is left out only after
 /// it is proven to name every input body. A list of only some bodies is refused.
 pub(super) fn every_body_operation(
@@ -879,6 +882,9 @@ pub(super) fn every_body_operation(
             if kind(boolean) == Some("apply")
                 && targets.pointer("/picks/kind").and_then(Value::as_str) == Some("named") =>
         {
+            if operation.pointer("/output/body").and_then(kind) == Some("sheet") {
+                return Err(SURFACE_TARGETS.into());
+            }
             all_input_bodies(targets, feature, plan)?;
             Ok(super::boolean_scope::unscoped_operation(operation))
         }
@@ -6380,6 +6386,27 @@ mod native_profile_tests {
 
 #[cfg(test)]
 mod sheet_output_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_surface_that_names_every_input_body_keeps_its_target_list_and_is_refused() {
+        let mut plan = super::Plan::new(&json!({})).unwrap();
+        plan.input_topologies
+            .push(json!({"input_of":"consumer","bodies":["body-a"]}));
+        plan.input_index.take();
+        let mut operation = json!({"output":{"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body-a"},
+                    "resolved":[{"kind":"body","value":"body-a"}]}]}}}}});
+        let whole = super::every_body_operation(&operation, "consumer", &plan).unwrap();
+        assert_eq!(whole.pointer("/output/boolean/targets"), None);
+        operation["output"]["body"] = json!({"kind":"sheet"});
+        assert_eq!(
+            super::every_body_operation(&operation, "consumer", &plan).unwrap_err(),
+            super::SURFACE_TARGETS
+        );
+    }
+
     #[test]
     fn typed_sheet_output_projects_as_a_surface() {
         assert_eq!(
