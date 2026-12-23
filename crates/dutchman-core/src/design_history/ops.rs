@@ -2550,7 +2550,15 @@ fn blend(
             }
         }
         let mut groups = Vec::new();
+        // Sets state one side for the whole step while they agree; where they differ, only
+        // those whose size it moves keep their own.
+        let differ = {
+            let mut stated = sets.iter().filter_map(|set| set.get("flip"));
+            let first = stated.next();
+            stated.any(|value| Some(value) != first)
+        };
         let mut flip = None;
+        let mut directed = Vec::new();
         for set in sets {
             if kind == "fillet" {
                 match super::json::kind(set) {
@@ -2561,6 +2569,7 @@ fn blend(
                     _ => {}
                 }
             }
+            let mut side = None;
             let mut row =
                 json!({"edges": set.get("edges").ok_or("its input edges are not given")?});
             let size = if kind == "fillet" {
@@ -2643,11 +2652,8 @@ fn blend(
                             map.insert("reference_flip".to_owned(), json!(flip));
                         }
                     }
-                } else if let Some(value) = set.get("flip") {
-                    if flip.as_ref().is_some_and(|previous| previous != value) {
-                        return Err("different chamfer directions are not supported yet".into());
-                    }
-                    flip = Some(value.clone());
+                } else {
+                    side = set.get("flip");
                 }
                 set.get("size").ok_or("its blend size is missing")?
             };
@@ -2680,6 +2686,18 @@ fn blend(
                 }
                 _ => return Err("its blend dimension law is not supported yet".into()),
             };
+            if let Some(value) = side {
+                if !differ {
+                    flip = Some(value.clone());
+                } else if direction_matters(&dimension, binder)? {
+                    directed.push((groups.len(), value));
+                }
+            }
+            // A reference face orders its own set, and nothing proves that order beside a set
+            // of another direction.
+            if differ && set.get("reference").is_some() && direction_matters(&dimension, binder)? {
+                return Err("chamfer sets with different directions, one of them with a reference face, are not supported yet".into());
+            }
             if let Some(map) = row.as_object_mut() {
                 map.insert(
                     (if kind == "fillet" { "radius" } else { "spec" }).to_owned(),
@@ -2687,6 +2705,20 @@ fn blend(
                 );
             }
             groups.push(row);
+        }
+        if let Some(&(_, first)) = directed.first() {
+            if directed.iter().all(|&(_, value)| value == first) {
+                flip = Some(first.clone());
+            } else {
+                for (index, value) in directed {
+                    let side = literal(value).and_then(Value::as_bool).ok_or(
+                        "its chamfer direction is bound to a parameter, which is not projected yet",
+                    )?;
+                    if let Some(map) = groups.get_mut(index).and_then(Value::as_object_mut) {
+                        map.insert("flip_direction".to_owned(), json!(side));
+                    }
+                }
+            }
         }
         let mut normalized = json!({"groups":groups});
         if let Some(flip) = flip {
@@ -2722,6 +2754,7 @@ fn blend(
             "tangency_weight",
             "reference",
             "reference_flip",
+            "flip_direction",
         ];
         if kind == "chamfer" {
             known.push("measure");
@@ -2797,6 +2830,8 @@ fn blend(
         }
         rows.push(row);
     }
+    directions_apart(&rows, topologies)?;
+    let each_directed = rows.iter().any(|row| row.get("flip_direction").is_some());
     let mut result = Map::new();
     result.insert("groups".to_owned(), json!(rows));
     if let Some(flip) = operation.get("flip_direction") {
@@ -2807,11 +2842,87 @@ fn blend(
                 .ok_or("its chamfer direction is bound to a parameter, which is not projected yet")?
                 .clone(),
         );
-    } else if kind == "chamfer" {
+    } else if kind == "chamfer" && !each_directed {
         // The history row always states the chamfer side; an unstated one is not reversed.
         result.insert("flip_direction".to_owned(), json!(false));
     }
     Ok((json!({"kind": kind, "value": result}), Vec::new()))
+}
+
+/// Whether the side a chamfer of this size takes changes its shape: not with one distance, two
+/// equal ones, or 45 degrees. Compared as the writer does, on the stated values or those the
+/// bound parameters hold now.
+fn direction_matters(dimension: &Value, binder: &Binder<'_>) -> Result<bool, String> {
+    let number = |field: &str| {
+        binder.number(
+            dimension
+                .get(field)
+                .ok_or("its blend dimension is missing")?,
+        )
+    };
+    Ok(match kind(dimension) {
+        Some("two_distances") => number("first")? != number("second")?,
+        Some("distance_angle") => (number("angle")? - std::f64::consts::FRAC_PI_4).abs() > 1e-12,
+        _ => false,
+    })
+}
+
+/// Edge groups that state their own chamfer side become separate chamfers, so none may share
+/// an edge or a corner with a group on the other side: one chamfer's corner is not the shape two
+/// in a row cut there.
+fn directions_apart(rows: &[Value], topologies: &[Value]) -> Result<(), String> {
+    const TOUCHING: &str = "chamfer sets with different directions that share an edge or a corner are not supported yet";
+    const UNTOLD: &str = "its chamfer sets have different directions, and whether they share an edge or a corner cannot be told, which is not supported yet";
+    /// How far apart, in millimeters, two ends may be and still be one corner.
+    const CORNER: f64 = 1e-6;
+    /// Most edges compared with each other.
+    const EDGES: usize = 1024;
+    let mut seen: Vec<(bool, &Value, &Value, [[f64; 3]; 2])> = Vec::new();
+    for row in rows {
+        let Some(side) = row.get("flip_direction").and_then(Value::as_bool) else {
+            continue;
+        };
+        let state = row.pointer("/edges/value/state").ok_or(UNTOLD)?;
+        let samples = topologies
+            .iter()
+            .find(|topology| topology.get("id") == Some(state))
+            .and_then(|topology| topology.get("edge_geometry"))
+            .and_then(Value::as_array)
+            .ok_or(UNTOLD)?;
+        let edges = row
+            .pointer("/edges/value/edges")
+            .and_then(Value::as_array)
+            .ok_or(UNTOLD)?;
+        for edge in edges {
+            let sample = samples
+                .iter()
+                .find(|sample| sample.get("edge") == Some(edge))
+                .ok_or(UNTOLD)?;
+            let end = |key: &str| sample.get(key).and_then(vector).ok_or(UNTOLD);
+            let ends = [end("start")?, end("end")?];
+            for &(other, other_state, other_edge, other_ends) in &seen {
+                if other == side {
+                    continue;
+                }
+                if other_state != state {
+                    return Err(UNTOLD.to_owned());
+                }
+                let corner = ends.iter().any(|a| {
+                    other_ends
+                        .iter()
+                        .any(|b| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= CORNER))
+                });
+                if other_edge == edge || corner {
+                    return Err(TOUCHING.to_owned());
+                }
+            }
+            if seen.len() >= EDGES {
+                return Err(UNTOLD.to_owned());
+            }
+            seen.push((side, state, edge, ends));
+        }
+    }
+    Ok(())
 }
 
 fn section_weight(set: &Value, binder: &Binder<'_>) -> Result<Option<f64>, String> {
@@ -5243,6 +5354,25 @@ mod chamfer_reference_tests {
     }
 
     #[test]
+    fn a_reference_face_beside_a_set_of_another_direction_is_refused() {
+        let design = Value::Null;
+        let binder = Binder::new(&design);
+        let size = json!({"kind":"distances","value":{"first":{"kind":"literal","value":1.0},"second":{"kind":"literal","value":3.0}}});
+        let mut sets = operation(face("front"), Some(true), size.clone());
+        let mut other = sets["sets"][0].clone();
+        other["flip"] = json!({"kind":"literal","value":false});
+        if let Some(fields) = other.as_object_mut() {
+            fields.remove("reference");
+        }
+        sets["sets"] = json!([sets["sets"][0], other]);
+        let error = blend("chamfer", &sets, "f", &[topology()], false, &binder).unwrap_err();
+        assert!(
+            error.contains("one of them with a reference face"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn a_reference_face_of_the_input_topology_travels_with_its_flip() {
         let design = Value::Null;
         let binder = Binder::new(&design);
@@ -5307,6 +5437,111 @@ mod chamfer_reference_tests {
                 error.contains("no reference-face selector for distance2 or angle"),
                 "{error}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod chamfer_direction_tests {
+    use super::*;
+
+    /// Three edges of a 10 mm cube's top face: `front` and `back` apart, `left` meeting both.
+    fn topology() -> Value {
+        let point = |x: f64, y: f64| json!({"x": x, "y": y, "z": 10.0});
+        let sample = |edge: &str, a: Value, b: Value| json!({"edge":edge,"start":a,"end":b});
+        json!({"id":"before","input_of":"f","edges":["front","back","left"],"edge_geometry":[
+            sample("front", point(0., 0.), point(10., 0.)),
+            sample("back", point(0., 10.), point(10., 10.)),
+            sample("left", point(0., 0.), point(0., 10.))]})
+    }
+
+    fn distances(first: f64, second: f64) -> Value {
+        json!({"kind":"distances","value":{"first":{"kind":"literal","value":first},
+            "second":{"kind":"literal","value":second}}})
+    }
+
+    fn set(edge: &str, size: Value, flip: bool) -> Value {
+        json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"edge","value":edge},"resolved":[{"kind":"edge","value":edge}]}]}},
+            "size":size,"flip":{"kind":"literal","value":flip}})
+    }
+
+    fn project(sets: Vec<Value>) -> Result<Value, String> {
+        let design = Value::Null;
+        let binder = Binder::new(&design);
+        let operation = json!({"sets":sets});
+        blend("chamfer", &operation, "f", &[topology()], false, &binder)
+            .map(|(row, _)| row["value"].clone())
+    }
+
+    fn sides(value: &Value) -> Vec<Option<bool>> {
+        value["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| group.get("flip_direction").and_then(Value::as_bool))
+            .collect()
+    }
+
+    #[test]
+    fn a_direction_that_cannot_move_the_cut_is_not_compared() {
+        let equal = distances(2.0, 2.0);
+        let one = json!({"kind":"distance","value":{"kind":"literal","value":2.0}});
+        let half = json!({"kind":"distance_angle","value":{"distance":{"kind":"literal","value":1.0},
+            "angle":{"kind":"literal","value":std::f64::consts::FRAC_PI_4}}});
+        for size in [equal, one, half] {
+            let value = project(vec![
+                set("front", size.clone(), false),
+                set("left", size, true),
+            ])
+            .unwrap();
+            assert_eq!(value["flip_direction"], false);
+            assert_eq!(sides(&value), [None, None]);
+        }
+        // The one set whose size it moves states the step's side, though it touches the other.
+        let value = project(vec![
+            set("front", distances(2.0, 2.0), false),
+            set("left", distances(1.0, 3.0), true),
+        ])
+        .unwrap();
+        assert_eq!(value["flip_direction"], true);
+        assert_eq!(sides(&value), [None, None]);
+    }
+
+    #[test]
+    fn sets_apart_keep_their_own_directions() {
+        let value = project(vec![
+            set("front", distances(1.0, 3.0), false),
+            set("back", distances(1.0, 3.0), true),
+        ])
+        .unwrap();
+        assert!(value.get("flip_direction").is_none());
+        assert_eq!(sides(&value), [Some(false), Some(true)]);
+    }
+
+    #[test]
+    fn sets_of_different_directions_that_touch_are_refused() {
+        for other in ["left", "front"] {
+            let error = project(vec![
+                set("front", distances(1.0, 3.0), false),
+                set(other, distances(1.0, 2.0), true),
+            ])
+            .unwrap_err();
+            assert!(error.contains("share an edge or a corner"), "{error}");
+        }
+    }
+
+    #[test]
+    fn sets_of_one_direction_state_it_once() {
+        for flip in [false, true] {
+            let value = project(vec![
+                set("front", distances(1.0, 3.0), flip),
+                set("left", distances(1.0, 2.0), flip),
+            ])
+            .unwrap();
+            assert_eq!(value["flip_direction"], flip);
+            assert_eq!(sides(&value), [None, None]);
         }
     }
 }

@@ -381,7 +381,13 @@ reference face (on the other face when the chamfer is flipped), and the order mu
 source's final body. A reference face the file does not identify (an unread or source-only
 record) leaves the order to the source's final body alone: the chamfer maps only when that body
 shows exactly one order. Edges of one chamfer that need different sides, or a reference face that
-is identified but not proven, keep the refusal. Variable fillets need a stated
+is identified but not proven, keep the refusal.
+Edge sets of one Fusion chamfer that state
+different directions map when the sets whose cut depends on direction (unequal distances, or an
+angle other than 45 degrees) share no edge or corner with one of another direction; each becomes
+a chamfer of its own, ordered from the source's final body. A set with one distance, two equal
+ones or 45 degrees, at the values its parameters hold now, never counts as differing.
+Sets of different directions where one of them states a reference face are refused. Variable fillets need a stated
 chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
 own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
 two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical

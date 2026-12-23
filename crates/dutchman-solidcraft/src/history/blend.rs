@@ -512,6 +512,8 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
                 "tangency_weight",
                 "reference",
                 "reference_flip",
+                // The source set's side; each group's order is proven on the source body.
+                "flip_direction",
             ]
             .contains(&key.as_str())
                 && !offset
