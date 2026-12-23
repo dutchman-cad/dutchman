@@ -69,7 +69,7 @@ pub struct Assembly {
     pub left_out: Vec<LeftOut>,
     /// The placements (paths, as [`Joint::a`]) held where they are in what holds them: a
     /// design's own root component, which Fusion holds to its document, or to the occurrence
-    /// that inserts the design.
+    /// that inserts the design, and a component Fusion grounds to the one it is in.
     pub held: Vec<Vec<usize>>,
     /// Why each joint the file records was left out or changed, for the writer to report: a
     /// writer that builds that joint some other way leaves its note out.
@@ -1452,28 +1452,20 @@ fn local_components_in_document(
     let worlds = world_placements(&occurrences)?;
     let inserted = inserted_designs(&occurrences);
     let aliases = native_joint_aliases(&document);
-    let mut frame_paths = tree.paths.clone();
-    let mut frame_worlds = worlds.clone();
-    for (alias, actual) in &aliases {
-        if alias.rsplit('#').next() == actual.rsplit(['#', ':']).next() {
-            continue;
-        }
-        if let Some(located) = tree.paths.get(actual.as_str()) {
-            frame_paths.insert(alias.as_str(), located.clone());
-            if let Some(world) = worlds.get(actual.as_str()).copied() {
-                frame_worlds.insert(alias.as_str(), world);
-            }
-        }
-    }
+    let (frame_paths, frame_worlds) = with_joint_aliases(&aliases, &tree.paths, &worlds);
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
     let member_joints = per_instance_member_joints(&source_joints, &occurrences);
+    let all: Vec<&Value> = all.iter().collect();
+    // A placement that doesn't read was refused with its part.
+    let stated = Stated::read(&all, world_placements(&all).unwrap_or_default());
     let normalized = joint_container_frames(
         &member_joints,
         &aliases,
         &frame_paths,
         &frame_worlds,
         &inserted,
+        &stated,
     );
     // The design reader already traverses the scoped timeline. Sorting its rows by
     // identity here would undo that order (joint features have no model-view row).
@@ -1493,7 +1485,8 @@ fn local_components_in_document(
     ordered.sort_by_key(|row| {
         row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
     });
-    let (joints, mut left_out) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
+    let (joints, facing_assumed, mut left_out) =
+        joints(&ordered, &frame_paths, &frame_worlds, &inserted);
 
     let own_part = if !loose.is_empty() {
         parts.push(tree.sliced(Slice::Loose, &loose, model.name.clone())?);
@@ -1511,7 +1504,8 @@ fn local_components_in_document(
         None
     };
     // A design's root component is held by what holds the design: the document, or the
-    // occurrence that inserts it. cadmpeg names its occurrence `root-…`.
+    // occurrence that inserts it. cadmpeg names its occurrence `root-…`. A Fusion component
+    // grounded to the one it is in is held there too.
     let mut held: Vec<Vec<usize>> = occurrences
         .iter()
         .filter(|row| is_root_component(row))
@@ -1519,6 +1513,19 @@ fn local_components_in_document(
         .filter_map(|id| tree.paths.get(id))
         .map(|located| located.path.clone())
         .collect();
+    held.extend(
+        model
+            .ir
+            .design
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.occurrences.iter())
+            .filter(|(id, state)| {
+                state.grounded == Some(true) && crate::joints::grounded_to_parent(id.as_str())
+            })
+            .filter_map(|(id, _)| tree.paths.get(id.as_str()))
+            .map(|located| located.path.clone()),
+    );
     held.sort();
     held.dedup();
     // Occurrences the file places at the pose it shows them in: their joints are checked
@@ -1630,8 +1637,15 @@ fn local_components_in_document(
         }
     }
     assembly.remember_placements();
+    let (mut placing, moved) = solve_joints(&mut assembly, &posed, &world_posed, &unstored);
+    placing.extend(
+        facing_assumed
+            .iter()
+            .filter(|(index, _)| moved.contains(index))
+            .map(|(index, name)| assumed_facing(*index, name.as_deref())),
+    );
     left_out.extend(
-        place_by_joints_with(&mut assembly, &posed, &world_posed, &unstored)
+        placing
             .into_iter()
             .map(|text| JointNote { text, family: None }),
     );
@@ -1678,6 +1692,109 @@ fn native_joint_aliases(document: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `paths` and `worlds` with the native names in `aliases` beside the occurrences' own ids.
+fn with_joint_aliases<'a>(
+    aliases: &'a [(String, String)],
+    paths: &BTreeMap<&'a str, Located>,
+    worlds: &BTreeMap<&'a str, Placement3x4>,
+) -> (BTreeMap<&'a str, Located>, BTreeMap<&'a str, Placement3x4>) {
+    let (mut frame_paths, mut frame_worlds) = (paths.clone(), worlds.clone());
+    for (alias, actual) in aliases {
+        if alias.rsplit('#').next() == actual.rsplit(['#', ':']).next() {
+            continue;
+        }
+        if let Some(located) = paths.get(actual.as_str()) {
+            frame_paths.insert(alias.as_str(), located.clone());
+            if let Some(world) = worlds.get(actual.as_str()).copied() {
+                frame_worlds.insert(alias.as_str(), world);
+            }
+        }
+    }
+    (frame_paths, frame_worlds)
+}
+
+/// The note for a joint that moved a part although the source doesn't say which way its frames
+/// face. `name` is the joint's own, as the number may differ from the original program's.
+fn assumed_facing(index: usize, name: Option<&str>) -> String {
+    let name = name.map_or(String::new(), |name| format!(" (\"{name}\")"));
+    format!(
+        "joint {}: it is written, but which way its parts face couldn't be read{name}, so they \
+         are put face to face; check that neither is the wrong way round",
+        index + 1
+    )
+}
+
+/// Why a joint that names a component the design does not place is left out.
+const NOT_PLACED: &str = "it joins a component the design does not place";
+
+/// What a joint holds when its part isn't written but the design says where the part is.
+const HOLDS_AROUND: &str = "it is written, but it holds the whole component around its part, \
+     because the part isn't written";
+
+/// Where the design has its occurrences, with those that aren't written, such as a linked
+/// design whose file is missing.
+#[derive(Default)]
+struct Stated<'a> {
+    worlds: BTreeMap<&'a str, Placement3x4>,
+    parents: BTreeMap<&'a str, &'a str>,
+}
+
+/// What [`Stated::inside`] finds.
+enum Inside {
+    At(Placement3x4),
+    /// The design has no such occurrence there.
+    Nowhere,
+    /// It has several, and nothing says which is meant.
+    Several,
+}
+
+impl<'a> Stated<'a> {
+    /// The occurrences `rows`, placed in the world at `worlds`.
+    fn read(rows: &[&'a Value], worlds: BTreeMap<&'a str, Placement3x4>) -> Self {
+        Self {
+            worlds,
+            parents: rows
+                .iter()
+                .filter_map(|row| {
+                    Some((
+                        row.get("id")?.as_str()?,
+                        row.pointer("/parent/occurrence")?.as_str()?,
+                    ))
+                })
+                .collect(),
+        }
+    }
+
+    /// The world placement of the occurrence that `keys` lead to from `holder`, outermost first.
+    fn inside(&self, holder: &str, keys: &[&str]) -> Inside {
+        let within = |id: &str, holder: &str| {
+            let mut at = self.parents.get(id);
+            for _ in 0..=MAX_DEPTH {
+                match at {
+                    Some(parent) if *parent == holder => return true,
+                    Some(parent) => at = self.parents.get(parent),
+                    None => return false,
+                }
+            }
+            false
+        };
+        let mut reached = (holder, None);
+        for key in keys {
+            let uses = products::Uses::of(key);
+            let mut found = self
+                .worlds
+                .iter()
+                .filter(|(id, _)| uses.include(id) && within(id, reached.0));
+            match (found.next(), found.next()) {
+                (Some((id, world)), None) => reached = (id, Some(*world)),
+                (None, _) => return Inside::Nowhere,
+                _ => return Inside::Several,
+            }
+        }
+        reached.1.map_or(Inside::Nowhere, Inside::At)
+    }
+}
+
 /// The v11 Fusion legacy projection states nested connector frames in the referenced
 /// occurrence, while the assembly builder consumes them in the explicitly named container.
 /// Rebase only when decoded UUID bindings identify that occurrence in this insertion.
@@ -1687,47 +1804,74 @@ fn joint_container_frames(
     paths: &BTreeMap<&str, Located>,
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
+    stated: &Stated<'_>,
 ) -> Vec<Value> {
     let mut normalized = joints.to_vec();
     for joint in &mut normalized {
         let mut unresolved = false;
+        let mut unplaced = false;
+        let mut around = false;
         if let Some(connectors) = joint
             .pointer_mut("/operands/value/connectors")
             .and_then(Value::as_array_mut)
         {
             for connector in connectors {
                 let operand = connector.get("operand").unwrap_or(&Value::Null);
-                let key = operand
-                    .pointer("/container/occurrence_path")
-                    .and_then(Value::as_array)
-                    .and_then(|path| path.last())
-                    .and_then(Value::as_str);
-                let Some(key) = key else { continue };
-                let design_path = paths.contains_key(key);
-                if !design_path
-                    && !aliases
-                        .iter()
-                        .any(|(alias, _)| alias.rsplit('#').next() == Some(key))
-                {
+                let keys: Vec<&str> = listed(operand.pointer("/container/occurrence_path"))
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let Some(key) = keys.last().copied() else {
+                    continue;
+                };
+                let aliased = aliases
+                    .iter()
+                    .any(|(alias, _)| alias.rsplit('#').next() == Some(key));
+                // A native key alone can name an occurrence the file says no more about.
+                if !paths.contains_key(key) && !aliased && !key.contains('#') {
                     continue;
                 }
                 let frame = connector.get("frame").and_then(matrix);
-                let resolved = side_path(operand, paths, worlds, inserted).ok();
-                let Some((frame, (located, container, leaf))) = frame.zip(resolved) else {
+                let side = side_path(operand, paths, worlds, inserted);
+                unplaced |= side.as_ref().is_err_and(|reason| reason == NOT_PLACED);
+                let Some((frame, (located, container, leaf))) = frame.zip(side.ok()) else {
                     unresolved = true;
                     continue;
                 };
+                let uses = products::Uses::of(key);
                 let bound = paths.get(key).is_some_and(|path| path.own == located.own)
+                    || paths
+                        .iter()
+                        .any(|(id, path)| path.own == located.own && uses.include(id))
                     || aliases.iter().any(|(alias, actual)| {
                         alias.rsplit('#').next() == Some(key)
                             && paths
                                 .get(actual.as_str())
                                 .is_some_and(|path| path.own == located.own)
                     });
-                if !bound {
-                    unresolved = true;
-                    continue;
-                }
+                let leaf = if bound {
+                    leaf
+                } else {
+                    // The occurrence isn't written, but its holder is, and the design says where
+                    // in the holder it is: the joint then holds the holder there.
+                    let holder = operand
+                        .pointer("/container/occurrence")
+                        .and_then(Value::as_str);
+                    match holder.map_or(Inside::Nowhere, |holder| stated.inside(holder, &keys)) {
+                        Inside::At(leaf) => {
+                            around = true;
+                            leaf
+                        }
+                        Inside::Nowhere if !aliased => {
+                            unplaced = true;
+                            continue;
+                        }
+                        Inside::Nowhere | Inside::Several => {
+                            unresolved = true;
+                            continue;
+                        }
+                    }
+                };
                 let frame = compose(&compose(&inverse(&container), &leaf), &frame);
                 if !frame.iter().flatten().all(|value| value.is_finite()) {
                     unresolved = true;
@@ -1738,10 +1882,23 @@ fn joint_container_frames(
                 }
             }
         }
-        if unresolved {
-            if let Some(fields) = joint.as_object_mut() {
-                fields.insert("frame_projection_error".to_owned(),Value::String("a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements".to_owned()));
+        let reason = if unplaced {
+            NOT_PLACED
+        } else if unresolved {
+            "a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements"
+        } else {
+            if let Some(fields) = joint.as_object_mut().filter(|_| around) {
+                let notes = fields
+                    .entry("written_notes")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if let Some(notes) = notes.as_array_mut() {
+                    notes.push(Value::from(HOLDS_AROUND));
+                }
             }
+            continue;
+        };
+        if let Some(fields) = joint.as_object_mut() {
+            fields.insert("frame_projection_error".to_owned(), Value::from(reason));
         }
     }
     normalized
@@ -2098,12 +2255,15 @@ fn lift_identity_joint_side(
 /// names that holds one is held at the pose the file stores for it, rather than solved. When
 /// the file stores none (`unstored`, see [`unstored_poses`]), the joint places it, and the
 /// world-posed occurrences inside it stay where they are.
-fn place_by_joints_with(
+///
+/// Returns the notes, and the joints that moved a part to where they hold it.
+fn solve_joints(
     assembly: &mut Assembly,
     posed: &BTreeSet<Vec<usize>>,
     world_posed: &BTreeSet<Vec<usize>>,
     unstored: &BTreeSet<Vec<usize>>,
-) -> Vec<String> {
+) -> (Vec<String>, BTreeSet<usize>) {
+    let mut moved = BTreeSet::new();
     let mut with_world_pose = posed.clone();
     // The holders of a world pose the file stores no pose for: they pose the parts inside them,
     // but nothing fixes them, so a joint places them.
@@ -2412,6 +2572,9 @@ fn place_by_joints_with(
         if recover_b {
             stay.push(joint.a.clone());
         }
+        if !(a_fixed && b_fixed) {
+            moved.insert(index);
+        }
         match (a_fixed, b_fixed) {
             (true, true) => {
                 let b_frame = compose(&b, &joint.frame_b);
@@ -2508,7 +2671,17 @@ fn place_by_joints_with(
         }
     }
 
-    notes
+    (notes, moved)
+}
+
+/// [`solve_joints`] for its notes alone.
+fn place_by_joints_with(
+    assembly: &mut Assembly,
+    posed: &BTreeSet<Vec<usize>>,
+    world_posed: &BTreeSet<Vec<usize>>,
+    unstored: &BTreeSet<Vec<usize>>,
+) -> Vec<String> {
+    solve_joints(assembly, posed, world_posed, unstored).0
 }
 
 /// Puts back the exact part a joint names where moving its identity holder would not be right.
@@ -3069,7 +3242,11 @@ fn group_member(id: &str) -> Option<(&str, u64)> {
     Some((&id[..id.len() - member.len() - 1], number))
 }
 
-/// The joints that can be written between placed parts, and a note for each that cannot.
+/// The index and name of each written joint that the source gives no facing for.
+type AssumedFacings = Vec<(usize, Option<String>)>;
+
+/// The joints that can be written between placed parts, the index and name of each that the
+/// source gives no facing for, and a note for each that cannot be written.
 /// `paths` gives where each occurrence is placed; `worlds`, its placement in the world as
 /// cadmpeg stores it.
 fn joints(
@@ -3077,8 +3254,9 @@ fn joints(
     paths: &BTreeMap<&str, Located>,
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
-) -> (Vec<Joint>, Vec<JointNote>) {
+) -> (Vec<Joint>, AssumedFacings, Vec<JointNote>) {
     let mut joints: Vec<Joint> = Vec::new();
+    let mut facing_assumed = Vec::new();
     // Whether each joint is in a copy of a component placed more than once, other than the
     // first.
     let mut copied: Vec<bool> = Vec::new();
@@ -3156,13 +3334,18 @@ fn joints(
                 for kept in kept.into_iter().flatten().filter_map(Value::as_str) {
                     note(kept.to_owned());
                 }
+                if row.get("facing_assumed").and_then(Value::as_bool) == Some(true) {
+                    let name = row.get("name").and_then(Value::as_str);
+                    let name = name.map(str::trim).filter(|name| !name.is_empty());
+                    facing_assumed.push((joints.len(), name.map(str::to_owned)));
+                }
                 joints.push(joint.clone());
                 copied.push(*copy);
             }
             Err(reason) => note(reason.clone()),
         }
     }
-    (joints, notes)
+    (joints, facing_assumed, notes)
 }
 
 /// cadmpeg states the joints of a member document once, naming the occurrence that inserts the
@@ -3596,18 +3779,29 @@ fn side_path(
                     .get_key_value(key)
                     .filter(|(_, located)| within(located))
                     .map(|(id, _)| *id);
-                let nested = exact.or_else(|| match (found.next(), found.next()) {
-                    (Some((nested, _)), None) => Some(*nested),
-                    (None, None) => prefixed,
-                    _ => None,
-                });
+                // A component placed again holds its parts under ids made up from their own.
+                let used = || {
+                    let uses = products::Uses::of(key);
+                    let mut found = paths
+                        .iter()
+                        .filter(|(id, located)| within(located) && uses.include(id));
+                    match (found.next(), found.next()) {
+                        (Some((id, _)), None) => Some(*id),
+                        _ => None,
+                    }
+                };
+                let nested = exact
+                    .or_else(used)
+                    .or_else(|| match (found.next(), found.next()) {
+                        (Some((nested, _)), None) => Some(*nested),
+                        (None, None) => prefixed,
+                        _ => None,
+                    });
                 if let Some(nested) = nested {
                     named = nested;
                 }
             }
-            let located = paths
-                .get(named)
-                .ok_or("it joins a component the design does not place")?;
+            let located = paths.get(named).ok_or(NOT_PLACED)?;
             let world = |id: &str| worlds.get(id).copied().unwrap_or(IDENTITY);
             Ok((located.clone(), world(id), world(named)))
         }
@@ -3632,9 +3826,7 @@ fn side_path(
                 })
                 .ok_or("it joins a component of another design")?;
             let holder = inserted.get(named).copied().unwrap_or(named);
-            let located = paths
-                .get(holder)
-                .ok_or("it joins a component the design does not place")?;
+            let located = paths.get(holder).ok_or(NOT_PLACED)?;
             let world = |id: &str| worlds.get(id).copied().unwrap_or(IDENTITY);
             Ok((located.clone(), world(named), world(holder)))
         }
@@ -4973,7 +5165,14 @@ mod tests {
             "frame":at([3.0,0.0,0.0],0.0)
         }]}}})];
         let aliases = vec![("leaf#native-key".to_owned(), "leaf".to_owned())];
-        let converted = joint_container_frames(&rows, &aliases, &paths, &worlds, &BTreeMap::new());
+        let converted = joint_container_frames(
+            &rows,
+            &aliases,
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
         assert_eq!(
             converted[0]["operands"]["value"]["connectors"][0]["frame"],
             json!(at([13.0, 0.0, 0.0], 0.0))
@@ -4982,7 +5181,14 @@ mod tests {
             converted[0]["operands"]["value"]["connectors"][0]["operand"],
             rows[0]["operands"]["value"]["connectors"][0]["operand"]
         );
-        let legacy = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        let legacy = joint_container_frames(
+            &rows,
+            &[],
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
         assert_eq!(legacy, rows);
     }
 
@@ -5014,7 +5220,14 @@ mod tests {
             "operand":{"container":{"kind":"occurrence","occurrence":"assembly#parent","occurrence_path":["assembly#child"]}},
             "frame":at([3.0,0.0,0.0],0.0)
         }]}}})];
-        let converted = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        let converted = joint_container_frames(
+            &rows,
+            &[],
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
         let connector = &converted[0]["operands"]["value"]["connectors"][0];
         let (located, container, leaf) =
             side_path(&connector["operand"], &paths, &worlds, &BTreeMap::new()).unwrap();
@@ -5024,6 +5237,178 @@ mod tests {
             &compose(&container, &matrix(&connector["frame"]).unwrap()),
             &compose(&child, &at([3.0, 0.0, 0.0], 0.0))
         ));
+    }
+
+    #[test]
+    fn a_nested_joint_to_a_part_that_is_not_placed_is_not_put_on_its_holder() {
+        let paths = BTreeMap::from([(
+            "assembly#parent",
+            Located {
+                path: vec![0],
+                own: vec![0],
+                shared: None,
+            },
+        )]);
+        let worlds = BTreeMap::from([("assembly#parent", IDENTITY)]);
+        let rows = vec![json!({"operands":{"kind":"pair","value":{"connectors":[{
+            "operand":{"container":{"kind":"occurrence","occurrence":"assembly#parent","occurrence_path":["assembly#child"]}},
+            "frame":IDENTITY
+        }]}}})];
+        let framed = joint_container_frames(
+            &rows,
+            &[],
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
+        assert_eq!(
+            super::joint(&framed[0], &paths, &worlds, &BTreeMap::new()).unwrap_err(),
+            "it joins a component the design does not place"
+        );
+    }
+
+    #[test]
+    fn a_nested_joint_names_the_part_of_its_own_copy_even_when_that_is_not_written() {
+        // The holder is placed twice and holds a part at x = 10, which carries a made-up id in
+        // the second copy. Written, the joint is on that part; if not (its file is missing), on
+        // the second holder, where the part is.
+        // A linked part goes by its native key as well.
+        let again = "[\"assembly#child\",3]:child";
+        let alias = format!("{again}#GUID");
+        let row = |id: &str, parent: Option<&str>, x: f64| {
+            json!({"id": id, "transform": at([x, 0.0, 0.0], 0.0),
+                "parent": parent.map_or(json!({"kind": "root"}),
+                    |id| json!({"kind": "occurrence", "occurrence": id}))})
+        };
+        let occurrences = [
+            row("assembly#one", None, 100.0),
+            row("assembly#child", Some("assembly#one"), 10.0),
+            row("assembly#two", None, 200.0),
+            row(again, Some("assembly#two"), 10.0),
+        ];
+        let occurrences: Vec<&Value> = occurrences.iter().collect();
+        let stated = Stated::read(&occurrences, world_placements(&occurrences).unwrap());
+        let located = |own: &[usize]| Located {
+            path: own.to_vec(),
+            own: own.to_vec(),
+            shared: None,
+        };
+        let connector = |holder: &str, path: Value| {
+            json!({"operand": {"container": {"kind": "occurrence", "occurrence": holder,
+                "occurrence_path": path}}, "frame": at([3.0, 0.0, 0.0], 0.0)})
+        };
+        let rows = vec![json!({"operands": {"kind": "pair", "value": {
+            "kind": {"kind": "revolute"}, "connectors": [
+                connector("assembly#two", json!(["assembly#child"])),
+                connector("assembly#one", json!([]))]}}})];
+        for written in [true, false] {
+            let mut paths = BTreeMap::from([
+                ("assembly#one", located(&[0])),
+                ("assembly#two", located(&[1])),
+            ]);
+            if written {
+                paths.insert("assembly#child", located(&[0, 0]));
+                paths.insert(again, located(&[1, 0]));
+                paths.insert(alias.as_str(), located(&[1, 0]));
+            }
+            let worlds = world_placements(&occurrences).unwrap();
+            let none = BTreeMap::new();
+            let framed = joint_container_frames(&rows, &[], &paths, &worlds, &none, &stated);
+            assert!(framed[0].get("frame_projection_error").is_none());
+            let connector = &framed[0]["operands"]["value"]["connectors"][0];
+            assert_eq!(connector["frame"], json!(at([13.0, 0.0, 0.0], 0.0)));
+            let (side, ..) = side_path(&connector["operand"], &paths, &worlds, &none).unwrap();
+            assert_eq!(side.own, if written { vec![1, 0] } else { vec![1] });
+            // The joint then moves the whole holder, so the report names it.
+            let (kept, _, notes) = super::joints(&[&framed[0]], &paths, &worlds, &none);
+            assert_eq!(kept.len(), 1, "{notes:?}");
+            assert_eq!(kept[0].a, if written { vec![1, 0] } else { vec![1] });
+            let notes: Vec<_> = notes.iter().map(|note| note.text.as_str()).collect();
+            let expected = format!("joint 1: {HOLDS_AROUND}");
+            assert_eq!(
+                notes,
+                if written {
+                    vec![]
+                } else {
+                    vec![expected.as_str()]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn an_unwritten_part_is_found_through_every_step_of_its_path() {
+        // The holder has a component twice, each with the same unwritten part in it.
+        let again = "[\"a#leaf\",4]:leaf";
+        let row = |id: &str, parent: &str, x: f64| {
+            json!({"id": id, "transform": at([x, 0.0, 0.0], 0.0),
+                "parent": {"kind": "occurrence", "occurrence": parent}})
+        };
+        let rows = [
+            json!({"id": "a#top", "transform": IDENTITY, "parent": {"kind": "root"}}),
+            row("a#one", "a#top", 10.0),
+            row("a#leaf", "a#one", 1.0),
+            row("a#two", "a#top", 20.0),
+            row(again, "a#two", 1.0),
+        ];
+        let rows: Vec<&Value> = rows.iter().collect();
+        let stated = Stated::read(&rows, world_placements(&rows).unwrap());
+        for (step, x) in [("a#one", 11.0), ("a#two", 21.0)] {
+            let Inside::At(world) = stated.inside("a#top", &[step, "a#leaf"]) else {
+                panic!("{step}");
+            };
+            assert!(near(&world, &at([x, 0.0, 0.0], 0.0)));
+        }
+        assert!(matches!(
+            stated.inside("a#top", &["a#leaf"]),
+            Inside::Several
+        ));
+        assert!(matches!(
+            stated.inside("a#top", &["a#gone"]),
+            Inside::Nowhere
+        ));
+    }
+
+    #[test]
+    fn a_joint_between_nested_parts_that_closes_moves_nothing_in_the_trial() {
+        // The inner part sits at x = 110 in a holder at x = 100, and its connector 3 mm further:
+        // where the other part's connector is. The connector is stated in the inner part's space,
+        // not in the holder's.
+        let row = |id: &str, ordinal: u32, parent: Value| {
+            json!({"id": id, "ordinal": ordinal, "parent": parent,
+                "prototype": {"kind": "local", "definition": "part"}})
+        };
+        let connector = |container: Value, frame: Placement3x4| json!({"operand": {"container": container, "subelements": []}, "frame": frame});
+        let document = json!({"model": {
+            "occurrences": [
+                row("a#holder", 0, json!({"kind": "root"})),
+                row("a#inner", 1, json!({"kind": "occurrence", "occurrence": "a#holder"})),
+                row("a#other", 2, json!({"kind": "root"}))
+            ],
+            "assembly_joints": [{"id": "j", "operands": {"kind": "pair", "value": {
+                "kind": {"kind": "fixed", "angle": 0.0, "translation_offset": [0.0, 0.0, 0.0]},
+                "frame_sense": "aligned",
+                "connectors": [
+                    connector(json!({"kind": "occurrence", "occurrence": "a#holder",
+                        "occurrence_path": ["a#inner"]}), at([3.0, 0.0, 0.0], 0.0)),
+                    connector(json!({"kind": "occurrence", "occurrence": "a#other",
+                        "occurrence_path": []}), IDENTITY)
+                ]}}}]
+        }});
+        let worlds = BTreeMap::from([
+            ("a#holder".to_owned(), at([100.0, 0.0, 0.0], 0.0)),
+            ("a#inner".to_owned(), at([110.0, 0.0, 0.0], 0.0)),
+            ("a#other".to_owned(), at([113.0, 0.0, 0.0], 0.0)),
+        ]);
+        let mut trial = position_skeleton::Skeleton::build(&document, &worlds).unwrap();
+        assert_eq!(trial.assembly.joints.len(), 1);
+        trial.solve(&BTreeSet::new());
+        let after = trial.worlds();
+        for (id, world) in &worlds {
+            assert!(near(&after[id], world), "{id}: {:?}", after[id]);
+        }
+        assert!(!trial.assembly.joints[0].suppressed);
     }
 
     #[test]
@@ -8147,6 +8532,71 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_that_places_a_part_with_no_facing_stated_is_noted() {
+        let row = |key: u32, kind: &str, shift: f64| {
+            joint(
+                key,
+                json!({"kind": kind}),
+                connector_at(2, &[], IDENTITY),
+                connector_at(1, &[], at([shift, 0.0, 0.0], 0.0)),
+            )
+        };
+        // The notes of a design with these joints, those in `unstated` without a facing.
+        let notes = |joints: Value, unstated: &[u32]| {
+            let mut second = placed(2, "block", inside(0), 0.0);
+            second["transform"] = json!(IDENTITY);
+            let rows = json!([
+                placed(0, "frame", root(), 100.0),
+                placed(1, "block", inside(0), 0.0),
+                second
+            ]);
+            let mut model = with_joints(nested(false, Some(rows)), joints);
+            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            for key in unstated {
+                let name = format!("f3d:model:joint#{key}");
+                let removed = wire["design"]["features"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .filter(|feature| feature["name"] == name.as_str())
+                    .filter_map(|feature| feature.pointer_mut("/definition/operation/value"))
+                    .filter_map(|joint| joint.as_object_mut()?.remove("alignment"))
+                    .count();
+                assert_eq!(removed, 1);
+            }
+            model.ir = serde_json::from_value(wire).unwrap();
+            local_components(&model).unwrap().unwrap().1
+        };
+        let said = |notes: &[String], number: u32, name: u32| {
+            notes.iter().any(|note| {
+                note.starts_with(&format!(
+                    "joint {number}: it is written, but which way its parts face"
+                )) && note.contains(&format!("(\"f3d:model:joint#{name}\")"))
+            })
+        };
+        let placed_by_it = notes(json!([row(1, "fixed", 10.0)]), &[1]);
+        assert_eq!(placed_by_it.len(), 1, "{placed_by_it:?}");
+        assert!(said(&placed_by_it, 1, 1), "{placed_by_it:?}");
+        // With a stated facing, and where the parts already meet, nothing is assumed.
+        assert!(notes(json!([row(1, "fixed", 10.0)]), &[]).is_empty());
+        assert!(notes(json!([row(1, "fixed", 0.0)]), &[1]).is_empty());
+        // The first joint moves the part to where the second holds it as well.
+        let both = || json!([row(1, "fixed", 10.0), row(2, "revolute", 10.0)]);
+        assert!(notes(both(), &[2]).is_empty());
+        assert!(said(&notes(both(), &[1]), 1, 1));
+        let mut off = both();
+        off[1]["suppressed"] = json!(true);
+        assert!(notes(off, &[2]).is_empty());
+        // The number counts the joints that are written; the name tells which it is.
+        let after = notes(
+            json!([row(1, "cylindrical", 10.0), row(2, "fixed", 10.0)]),
+            &[2],
+        );
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert!(said(&after, 1, 2), "{after:?}");
+    }
+
+    #[test]
     fn a_joint_left_out_is_noted_with_its_kind_for_the_writer() {
         let row = joint(
             1,
@@ -10080,7 +10530,7 @@ mod tests {
         // codec's drive-law representation. Missing connectors deliberately refuse joints.
         let row = json!({"drives": [{"id": "synthetic:drive#1"}, {},
             {"name": "Travel"}]});
-        let (kept, notes) = joints(
+        let (kept, _, notes) = joints(
             &[&row],
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -10358,15 +10808,11 @@ mod tests {
         );
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
         assert!(notes.is_empty(), "{notes:?}");
-        assert_eq!(assembly.joints.len(), 1);
-        let ground = &assembly.joints[0];
-        assert!(ground.a.is_empty());
-        assert_eq!(ground.b, [0, 1]);
-        assert_eq!(ground.motion, Motion::Rigid);
+        // Held in the component it is in, which can still move: not joined to the design.
+        assert!(assembly.joints.is_empty(), "{:?}", assembly.joints);
+        assert_eq!(assembly.held, [vec![0, 1]]);
         let world = at([130.0, 0.0, 0.0], 0.0);
-        assert_eq!(world_at(&assembly, &ground.b), Some(world));
-        assert_eq!(ground.frame_a, world);
-        assert_eq!(ground.frame_b, FACING);
+        assert_eq!(world_at(&assembly, &[0, 1]), Some(world));
     }
 
     #[test]
