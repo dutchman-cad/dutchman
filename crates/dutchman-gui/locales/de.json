@@ -527,6 +527,18 @@
     "source": "A step that was already deleted in the source was left out; there is nothing to do.",
     "text": "Ein Schritt, der in der Quelle bereits gelöscht war, wurde weggelassen; du musst nichts tun."
   },
+  "result.note_53": {
+    "source": "Dutchman couldn't tell every edge a fillet or chamfer is on; check its edges and add any that are missing.",
+    "text": "Dutchman konnte nicht alle Kanten einer Verrundung oder Fase bestimmen; prüfe ihre Kanten und ergänze fehlende."
+  },
+  "result.note_54": {
+    "source": "Dutchman worked out which size is the gap and which is the relief at a flange corner; check both if it looks wrong.",
+    "text": "Dutchman hat ermittelt, welches Maß an einer Flanschecke der Spalt und welches die Freistellung ist; prüfe beide, falls die Ecke falsch aussieht."
+  },
+  "result.note_55": {
+    "source": "A surface between two curves couldn't be confirmed, so it was left out; check the part for missing faces or gaps.",
+    "text": "Eine Fläche zwischen zwei Kurven konnte nicht bestätigt werden und wurde deshalb weggelassen; prüfe das Teil auf fehlende Flächen oder Lücken."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

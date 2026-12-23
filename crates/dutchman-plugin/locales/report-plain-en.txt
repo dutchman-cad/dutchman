@@ -19,6 +19,8 @@ Some sketch dimensions couldn't be read and may be missing; add any you need aga
 Dutchman worked out the edges or the size of a fillet or chamfer; check both if the shape looks wrong.
 Dutchman worked out the edges or the size of a fillet or chamfer; check both if the shape looks wrong.
 Dutchman worked out the edges or the size of a fillet or chamfer; check both if the shape looks wrong.
+Dutchman couldn't tell every edge a fillet or chamfer is on; check its edges and add any that are missing.
+Dutchman couldn't tell every edge a fillet or chamfer is on; check its edges and add any that are missing.
 Dutchman worked out the path or a section of a sweep or loft; check them if the shape looks wrong.
 Dutchman worked out the path or a section of a sweep or loft; check them if the shape looks wrong.
 Dutchman worked out the path or a section of a sweep or loft; check them if the shape looks wrong.
@@ -28,6 +30,7 @@ Dutchman worked out that a step is a sweep or loft, or that it is solid; check i
 Dutchman worked out that a step is a sweep or loft, or that it is solid; check it if the shape looks wrong.
 Dutchman worked out the size, angle, or material side of a flange or flat wall; check it if the part looks wrong.
 Dutchman worked out the size, angle, or material side of a flange or flat wall; check it if the part looks wrong.
+Dutchman worked out which size is the gap and which is the relief at a flange corner; check both if it looks wrong.
 Dutchman worked out the size, angle, or material side of a flange or flat wall; check it if the part looks wrong.
 Dutchman worked out which face a shell opens or which way its walls go; check it if the shape looks wrong.
 Dutchman worked out which face a shell opens or which way its walls go; check it if the shape looks wrong.
@@ -42,6 +45,7 @@ Dutchman worked out which parameter sets a size in a step; check that size befor
 Dutchman worked out the shape or an edge of a face; check the part for gaps or faces that look wrong.
 Dutchman worked out the shape or an edge of a face; check the part for gaps or faces that look wrong.
 Dutchman worked out the shape or an edge of a face; check the part for gaps or faces that look wrong.
+A surface between two curves couldn't be confirmed, so it was left out; check the part for missing faces or gaps.
 The file's length unit couldn't be read, so Dutchman used millimeters; check one size you know.
 A step that was already deleted in the source was left out; there is nothing to do.
 Some of the file's internal records were kept but not interpreted; the shape and features are not affected.
