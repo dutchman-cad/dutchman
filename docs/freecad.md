@@ -64,6 +64,18 @@ container.
   feature of a Body cannot be told from another Body's (a Boolean or a sketch used by two
   Bodies), the report names it as a warning and that Body stays as stored, without its
   history. Sketches and datums no feature uses are named in the report too.
+- **Assembly3 and Assembly4 files** keep their component tree: each part is one component,
+  used wherever the file places it, with its nesting, name, and position. An Assembly3
+  assembly becomes a component that holds the parts it lists, and its own list of visible parts
+  decides which are hidden. Both add-ons hide the original of a part and show links to it; a
+  hidden original that a link places isn't placed a second time. Folders and settings objects
+  hold no shape, so they aren't written as components. A linked file that isn't there is
+  named, as above. If Assembly3 containers can't be followed (one holds itself, has a
+  placement we can't read, lists too much, or stores a shape of its own beside its parts), the report says
+  why, and the parts convert without the containers' placements.
+  An Assembly4 attachment becomes a rigid joint when both coordinate systems are in the file
+  and they put the part exactly where it is stored. Any other attachment is named, and the
+  part stays where it is stored.
 - **Grounded joints** hold their part fixed to the design where it is stored, as a rigid
   joint to the design; the assembly's revolute and slider joints keep their motion.
   Grounding recorded on an occurrence's CADIR v11 design state uses that same mapping.
@@ -521,4 +533,4 @@ even when its timeline reports success.
 - Associative sketch references from external geometry and carbon copies are not supported yet; the report names the sketch. Stored geometry can still convert.
 - Spreadsheet grids, formatting, and text cells are left out. Numeric cells and aliases follow the parameter rules above.
 - Source expression bindings that the decoder cannot resolve, including named sketch constraints, are left out; saved dimension values can still convert.
-- Assembly3 and Assembly4 solver and attachment behavior is not supported yet. Stored App::Link placements can still convert; workbench properties are reported by object name.
+- Assembly3 constraints and elements, and Assembly4 attachments that can't become a rigid joint, are not supported yet. The parts stay where they are stored, and the report names each constraint and attachment.
