@@ -972,6 +972,9 @@ impl Mapper<'_, '_> {
             }
             if bound {
                 self.states(definition, measured)?;
+            } else if (number(definition.get("distance"))?.abs() - measured).abs() > near {
+                // The sign only says on which side the result lies, which the solved sketch shows.
+                return None;
             }
             out.extend(self.dimension(constraint, definition));
         }
@@ -3056,6 +3059,14 @@ mod tests {
         assert_eq!(out[1]["value"], 2.0);
         assert_eq!(out[1]["param"], "gap");
         assert_eq!(out[2]["circles"], "nested");
+        // A distance stated as a plain number is held to the same proof.
+        for (stated, written) in [(2.0, 2), (-2.0, 2), (3.0, 0)] {
+            let literal = json!({"kind":"offset","pairs":[["a","b"]],"parameter":null,
+                "distance":stated});
+            let (out, report) = run_on(&shapes, vec![literal], 2.0, "0.69.0");
+            assert_eq!(out.len(), written, "{stated}: {out:?}");
+            assert_eq!(report.losses().is_empty(), written > 0);
+        }
         for (pair, stated, target) in [
             (offset("a", "b"), 3.0, "0.69.0"),
             (offset("a", "slanted"), 5.0, "0.69.0"),

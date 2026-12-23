@@ -2542,7 +2542,12 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                             "native_kind":"dimension with unresolved parameter",
                             "entities":[], "operands":[], "native_properties":{}})),
                     },
-                    _ => Value::Null,
+                    // A plain number stays stated, so the writer can hold the pairs to it.
+                    _ => {
+                        let stated = super::json::number(distance).ok()?;
+                        return Some(json!({"kind":"offset", "pairs":v.get("pairs")?,
+                            "parameter":null, "distance":stated}));
+                    }
                 };
                 json!({"kind":"offset", "pairs":v.get("pairs")?, "parameter":parameter})
             }
@@ -3273,6 +3278,11 @@ mod curve_tests {
                 json!({"kind":"offset","pairs":[["a","b"]],"parameter":"d"})
             );
         }
+        assert_eq!(
+            relate(json!({"kind":"offset","value":{"pairs":[["a","b"]],
+                "distance":{"kind":"literal","value":-2.5}}})),
+            json!({"kind":"offset","pairs":[["a","b"]],"parameter":null,"distance":-2.5})
+        );
         assert_eq!(
             relate(json!({"kind":"offset","value":{"pairs":[["a","b"]],
                 "distance":{"kind":"parameter","value":"missing"}}}))["native_kind"],
