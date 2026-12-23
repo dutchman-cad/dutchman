@@ -2529,6 +2529,140 @@ fn stored_bodies_differ(
     None
 }
 
+/// Whether the replay holds exactly the bodies `stored`: as many, each with a body of its own
+/// that has the same box, volume and face count. Unlike [`bodies_differ`], one body more is a
+/// difference, because the caller vouches for a complete list. `None` when a replayed body has
+/// no measured box or volume.
+pub(crate) fn same_as_stored(
+    stored: &[StoredBody],
+    replayed: &[Placed],
+) -> Option<Result<(), String>> {
+    let count = |bodies: usize| format!("{bodies} bod{}", if bodies == 1 { "y" } else { "ies" });
+    if stored.len() != replayed.len() {
+        return Some(Err(format!(
+            "the replay has {} where the source has {} at the same point",
+            count(replayed.len()),
+            count(stored.len())
+        )));
+    }
+    if replayed.iter().any(|body| {
+        body.center.is_none()
+            || body.size.is_none()
+            || body.lengths.is_none()
+            || body.volume.is_none()
+    }) {
+        return None;
+    }
+    let agrees = |want: &StoredBody, got: &Placed| -> Option<bool> {
+        let (minimum, share) = crate::tolerances::STORED_EXACT;
+        let allowed = (got.size? * share).max(minimum);
+        // Each corner may move by the allowance, so a side may change by twice that.
+        let sides = want
+            .lengths?
+            .iter()
+            .zip(&got.lengths?)
+            .all(|(a, b)| within((a - b).abs(), 2.0 * allowed));
+        let (volume, measured) = (want.volume?, got.volume?);
+        Some(
+            within(center_distance(&want.center, &got.center?), allowed)
+                && sides
+                && within(
+                    (volume - measured).abs(),
+                    VOLUME_TOLERANCE * volume.abs().max(measured.abs()),
+                )
+                && want.faces.zip(got.faces).is_none_or(|(a, b)| a == b),
+        )
+    };
+    let mut free: Vec<&Placed> = replayed.iter().collect();
+    for body in stored {
+        let Some(slot) = free.iter().position(|got| agrees(body, got) == Some(true)) else {
+            return Some(Err(
+                "no replayed body has the box, volume and faces of a body the source has at the \
+                 same point"
+                    .to_owned(),
+            ));
+        };
+        free.remove(slot);
+    }
+    Some(Ok(()))
+}
+
+/// Whether two designs replay to the same solids: as many bodies, each with a partner of the
+/// same volume, area, box, center of mass and face count. The two holes of a mirrored pair leave
+/// everything alike but the center of mass. `None` when either design fails or a measure is
+/// missing.
+pub(crate) fn same_solids(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    one: &[u8],
+    other: &[u8],
+) -> Option<bool> {
+    let measured = |design: &[u8]| -> Option<Vec<SolidMeasure>> {
+        let Ok(Evaluation::Done(eval)) = evaluate(cli, timeout, "same solids", design) else {
+            return None;
+        };
+        if !eval.errors.is_empty() || eval.bodies.is_empty() {
+            return None;
+        }
+        let rows = eval.raw.get("bodies")?.as_array()?;
+        eval.bodies
+            .iter()
+            .zip(rows)
+            .map(|(body, row)| SolidMeasure::of(body, row))
+            .collect()
+    };
+    let (one, mut other) = (measured(one)?, measured(other)?);
+    if one.len() != other.len() {
+        return Some(false);
+    }
+    for body in &one {
+        let Some(slot) = other.iter().position(|candidate| body.same(candidate)) else {
+            return Some(false);
+        };
+        other.remove(slot);
+    }
+    Some(true)
+}
+
+/// Everything SolidCraft measures of one solid.
+struct SolidMeasure {
+    volume: f64,
+    area: f64,
+    size: f64,
+    /// The box's two corners and the center of mass.
+    points: [[f64; 3]; 3],
+    faces: u64,
+}
+
+impl SolidMeasure {
+    fn of(body: &Measured, row: &Value) -> Option<Self> {
+        let (low, high) = body.bounds?;
+        Some(Self {
+            volume: row
+                .get("volume_mm3")?
+                .as_f64()
+                .filter(|volume| volume.is_finite() && !body.unmeasured)?,
+            area: body.area.filter(|area| area.is_finite())?,
+            size: body.size?,
+            points: [low, high, evidence::vector(row.get("center_of_mass"))?],
+            faces: body.faces?,
+        })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        let share = crate::tolerances::SAME_SOLID_RELATIVE;
+        let alike = |a: f64, b: f64| within((a - b).abs(), share * a.abs().max(b.abs()));
+        self.faces == other.faces
+            && alike(self.volume, other.volume)
+            && alike(self.area, other.area)
+            && self
+                .points
+                .iter()
+                .zip(&other.points)
+                .all(|(a, b)| within(center_distance(a, b), share * self.size.max(other.size)))
+    }
+}
+
 /// Whether the replay positively matches the bodies the source stores at the same point: the
 /// source stores some, every replayed body has a measured center and size, and each stored
 /// center has its own replayed body within the stored-body tolerance. As in [`bodies_differ`],

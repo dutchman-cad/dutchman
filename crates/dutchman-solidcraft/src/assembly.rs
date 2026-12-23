@@ -936,7 +936,6 @@ fn prepare_history(
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedHistory, Error> {
-    let mut part_report = Report::default();
     // A slice of the design shares the design's states with every other slice. A part read from
     // a file of its own has its own.
     let own;
@@ -946,64 +945,21 @@ fn prepare_history(
         own = DesignStates::new(part, source_losses, false);
         &own
     };
-    let mut mapping = history::map_with_source_profile_check(
+    let crate::BuiltHistory {
+        mapping,
+        notes: mut part_report,
+        checks,
+        checked,
+        partial: partial_check,
+    } = writer.build_history(
         part,
-        &mut part_report,
-        writer.resolved_version(),
-        writer.sketches,
-        &mut crate::Measuring {
-            writer,
-            model: part,
-            step,
-            progress,
-            stored,
-        },
-        progress,
+        step,
+        stored,
         &own_losses(&part.name, source_losses),
-    );
-    if let Ok(history) = &mut mapping.result {
-        if let Err(why) = history::base::restate(history, part) {
-            mapping.result = Err(why);
-        }
-    }
-    writer.prove_blends(part, &mut mapping, step, progress)?;
-    let mut checked = if let Ok(history) = &mapping.result {
-        if history.stop.is_some() {
-            None
-        } else {
-            let written = writer.history_design(part, history, step, Live::History, false)?;
-            Some(writer.check(part, history, step, &written, progress, &mut part_report)?)
-        }
-    } else {
-        None
-    };
-    if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
-        if let Some((confirmed, notes)) = writer.confirm_historical_profile(
-            part,
-            step,
-            progress,
-            &own_losses(&part.name, source_losses),
-        ) {
-            mapping = confirmed;
-            part_report = notes;
-            checked = Some(verify::Outcome::Matches);
-        }
-    }
-    writer.measure_states(&mut mapping, checked.as_ref(), stored, part);
-    let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
-        Some(writer.partial(
-            part,
-            &mut mapping,
-            step,
-            Some(format!("replay differs ({why})")),
-            &mut part_report,
-            progress,
-        )?)
-    } else if mapping.result.as_ref().is_ok_and(|h| h.stop.is_some()) {
-        Some(writer.partial(part, &mut mapping, step, None, &mut part_report, progress)?)
-    } else {
-        None
-    };
+        true,
+        progress,
+    )?;
+    part_report.append(checks);
 
     crate::report_sketches(&mapping.features, &mut part_report);
     if let Ok(history) = &mapping.result {

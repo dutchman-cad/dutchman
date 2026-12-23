@@ -150,6 +150,9 @@ pub(crate) struct History {
     /// the bar, so the document's timeline marker is written there and the body the source
     /// stores is the body at the marker. `None` when the source rolls back nothing.
     pub(crate) marker: Option<usize>,
+    /// The row of the last source feature that builds the geometry the source ends with, whose
+    /// result is therefore the source's final shape. `None` when no feature is known to be it.
+    pub(crate) last_builder: Option<usize>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -1327,6 +1330,9 @@ pub(crate) struct Context<'a> {
     /// The selection's label when it was chosen by measuring every candidate.
     /// A final shape that differs suspects it first.
     measured: Option<&'static str>,
+    /// Set by the feature being mapped: the source names only its sketch, and measuring found
+    /// which of the sketch's profiles it takes, so it doesn't wait for the whole replay.
+    profiles_measured: bool,
 }
 
 impl<'a> Context<'a> {
@@ -1402,6 +1408,7 @@ impl<'a> Context<'a> {
             final_body: false,
             inferred: None,
             measured: None,
+            profiles_measured: false,
         }
     }
 
@@ -2220,6 +2227,7 @@ fn map_into(
                 || helpers::is_helper(feature))
     });
     let last_builder = last_builder.filter(|_| !cut);
+    history.last_builder = last_builder;
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
     // added after the timeline, below.
@@ -2456,6 +2464,34 @@ fn map_into(
             )
             .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
         };
+        // The source's own end cap can show that a step doesn't take its whole sketch, before
+        // anything is replayed.
+        let mapped = mapped.or_else(|reason| {
+            if !ctx.profile_mismatch || !whole_of_several(feature, &ctx) {
+                return Err(reason);
+            }
+            ctx.builds = builds;
+            ctx.named_bodies.truncate(named_bodies);
+            ctx.unnamed_bodies = unnamed_bodies;
+            ctx.extra.clear();
+            ctx.blends.truncate(blends);
+            ctx.terminal_faces.truncate(terminal_faces);
+            history.features.truncate(before);
+            ctx.profile_mismatch = false;
+            infer::whole_sketch::after_mismatch(
+                feature,
+                &mut ctx,
+                report,
+                &mut history,
+                &params,
+                last_builder == Some(position),
+                check,
+            )
+            .ok_or_else(|| {
+                ctx.profile_mismatch = true;
+                reason
+            })
+        });
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
         // refuses the feature when it replays.
         let mapped = mapped.and_then(|mapped| match &mapped {
@@ -2702,6 +2738,7 @@ fn map_into(
             }
         }
         let measured = ctx.measured.take();
+        let profiles_measured = std::mem::take(&mut ctx.profiles_measured);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
         // the feature then splits) are not checkpoints.
@@ -2746,7 +2783,7 @@ fn map_into(
                         }
                     }
                 }
-                if !imported_body && whole_of_several(feature, &ctx) {
+                if !imported_body && !profiles_measured && whole_of_several(feature, &ctx) {
                     history.unconfirmed.insert(id);
                 }
             }
