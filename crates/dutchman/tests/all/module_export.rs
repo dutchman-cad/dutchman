@@ -263,3 +263,40 @@ fn a_note_names_only_steps_that_are_in_the_list() {
         }
     }
 }
+
+/// The Python template, run by Dutchman itself, as an author tries a module.
+#[cfg(unix)]
+#[test]
+fn the_python_template_writes_every_step() {
+    let _integration_test = crate::parallel_test();
+    let python = Command::new("python3").arg("--version").output();
+    if !python.is_ok_and(|out| out.status.success()) {
+        eprintln!("skipped: there is no python3 here");
+        return;
+    }
+    let name = "design_sketch_constraints.f3d";
+    let (dir, history) = history(name);
+    let file = dir.path().join("steps.csv");
+    let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .args(["module", "write"])
+        .arg(fixture(name))
+        .arg("--with")
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/module-python/dutchman-steps-csv"),
+        )
+        .arg("--out")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(written.starts_with("number,id,name,kind"), "{written}");
+    for step in history["steps"].as_array().unwrap() {
+        assert!(written.contains(step["id"].as_str().unwrap()), "{step}");
+    }
+}
