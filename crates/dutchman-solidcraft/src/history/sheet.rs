@@ -410,7 +410,7 @@ fn attached_contour(
         return Err("an attached contour flange whose profile is not square to its first edge is not supported yet".to_owned());
     }
 
-    let mut corners = Vec::new();
+    let mut vertices = Vec::new();
     for (index, (curve, _, from, to)) in walked_chain(sketch, entities)?.into_iter().enumerate() {
         if curve.kind != "line" || !curve.pieces.is_empty() {
             return Err(
@@ -426,9 +426,9 @@ fn attached_contour(
                 .ok_or("its profile uses a curve whose ends are not known")
         };
         if index == 0 {
-            corners.push(at(from)?);
+            vertices.push(at(from)?);
         }
-        corners.push(at(to)?);
+        vertices.push(at(to)?);
     }
     let at_edge = |corner: Option<&V3>| {
         corner.and_then(|corner| {
@@ -437,11 +437,11 @@ fn attached_contour(
                 .find(|end| near(*corner, *end))
         })
     };
-    let start = if let Some(end) = at_edge(corners.first()) {
+    let start = if let Some(end) = at_edge(vertices.first()) {
         end
-    } else if let Some(end) = at_edge(corners.last()) {
+    } else if let Some(end) = at_edge(vertices.last()) {
         // The same sheet, walked away from the edge.
-        corners.reverse();
+        vertices.reverse();
         right = !right;
         end
     } else {
@@ -451,7 +451,7 @@ fn attached_contour(
     if dot(cross(first.outward, first.rise), sketch.normal) < 0.0 {
         right = !right;
     }
-    let section: Vec<P2> = corners
+    let section: Vec<P2> = vertices
         .iter()
         .map(|corner| {
             let from = difference(*corner, start);
