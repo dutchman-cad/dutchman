@@ -387,9 +387,7 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
         // A native target with a resolved identity is provenance, and so is the source's
         // name beside it: the identity alone binds the body.
         let native = pick.pointer("/target/kind").and_then(Value::as_str) == Some("native");
-        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
-            && pick.get("resolved").is_none()
-        {
+        if native && pick.get("resolved").is_none() {
             return Err("a native body reference is not supported yet".into());
         }
         if pick.get("context").is_some()
@@ -717,20 +715,37 @@ fn selection_kind(pick: &Value) -> Option<&Value> {
     }
 }
 
+/// What the report says of a Boolean whose result the source puts into a new component.
+///
+/// The bodies and the Boolean are the same either way; the flag states no more of the
+/// component than that the feature makes one, so the history keeps the result where its
+/// target is.
+pub(super) fn new_component_note(operation: &Value) -> Option<&'static str> {
+    let flag = payload(operation)
+        .get("native_options")?
+        .get("f3d:combine_new_component")?;
+    (kind(operation) == Some("combine")
+        && flag == &json!({"kind":"bool","value":{"kind":"literal","value":true}}))
+    .then_some("the source puts its result into a new component that it makes; the history keeps the result in the component of its target")
+}
+
 fn normalize(operation: &Value) -> Result<Value, String> {
     let value = payload(operation);
     // Split replay does not prove kept-side semantics. The writer uses stored
     // vertices only to name both pieces; that is not a rebuilt-result check.
     // Keep opaque options refused even when their values look like typed facts.
+    let combine = kind(operation) == Some("combine");
+    // The one option a Boolean may state: its new component, which the report names.
+    let new_component = new_component_note(operation).is_some();
     for key in ["native_options", "source_settings"] {
-        if value
-            .get(key)
-            .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
-        {
-            return Err(format!("split {key} is not supported yet"));
+        if value.get(key).and_then(Value::as_object).is_none_or(|v| {
+            !v.is_empty() && !(new_component && key == "native_options" && v.len() == 1)
+        }) {
+            let what = if combine { "its Boolean" } else { "split" };
+            return Err(format!("{what} {key} is not supported yet"));
         }
     }
-    if kind(operation) == Some("combine") {
+    if combine {
         if value.get("new_component").is_some() {
             return Err("a Boolean destination is not supported yet".into());
         }

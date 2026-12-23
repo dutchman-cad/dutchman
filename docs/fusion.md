@@ -319,6 +319,9 @@ are blockers too. Bodies
 available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
 
+A Combine that puts its result into a new component converts as the same Boolean, with the result
+kept in the component of its target; the report says so.
+
 A Paste of one whole body becomes a copying move that moves nothing, on SolidCraft 0.45 or newer,
 when cadmpeg resolves the body it copies. A Paste whose source is not resolved, one that copies
 faces, edges, or several bodies, and one that reverses the copy are blockers.
