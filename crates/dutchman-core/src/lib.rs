@@ -593,6 +593,14 @@ pub fn read_with_module(
 ) -> Result<Model, Error> {
     let program = module_host::find(with).map_err(Error::Module)?;
     let name = module_host::program_name(&program).map_err(Error::Module)?;
+    // Asked again right before each start, so a program swapped meanwhile is not run.
+    let verify = || match &search.module_sha256 {
+        Some(expected) => {
+            module_host::check_unchanged(&program, &name, expected).map_err(Error::Module)
+        }
+        None => Ok(()),
+    };
+    verify()?;
     let info = module_host::info(&program, &name).map_err(Error::Module)?;
     if let Some(progress) = progress {
         progress.designs_total(1);
@@ -603,6 +611,7 @@ pub fn read_with_module(
     if let Some(progress) = progress {
         progress.stage(Stage::Decode);
     }
+    verify()?;
     let model = module_host::read(&program, &info, input, &module::Limits::default(), report)?;
     let mut model = source::finish_decoded(Format::ModuleBoard, model, false, report)?;
     local_components_with(

@@ -1006,7 +1006,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `choices.sketches` | boolean | Keep sketches. | When conversion options are attached. |
 | `choices.stored_placements` | boolean | Compatibility flag for first-placed policy. | When conversion options are attached. |
 | `commit` | string | Short build commit, or unknown. | Always in a successful report. |
-| `community_module` | object | The community module that read the file, when it was named with `convert --with`. | When a community module read the input. |
+| `community_module` | object | The community module that read the file, when it was named with `convert --with` or chosen in the desktop app. | When a community module read the input. |
 | `community_module.name` | string | The module's name. | When a community module read the input. |
 | `community_module.version` | string | The module's version, as it said in `info`. | When a community module read the input. |
 | `completeness` | object | Assembly placement accounting. | When assembly completeness is recorded. |
@@ -2995,7 +2995,7 @@ Circuit board results say **Converted** in green and describe the layers and par
 
 Successful board reports may include `board_summary`, a plain description of the board, overlay kinds, and component count listed in the module manifest (excluding the board substrate).
 
-When a file was read by a community module named with `convert --with`, the report has `community_module`, an object with the module's `name` and `version`, and an `Info` loss that says so. The electronics module never sets it.
+When a file was read by a community module named with `convert --with`, or chosen in the desktop app, the report has `community_module`, an object with the module's `name` and `version`, and an `Info` loss that says so. The electronics module never sets it.
 
 When checkpoint replay locates a partial-history difference, the existing
 `history/body-mismatch` loss and feature reason say

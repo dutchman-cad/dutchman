@@ -85,7 +85,7 @@ pub(crate) struct Wrote {
 }
 
 /// How a program's record changed, to notice a module that was installed or removed meanwhile.
-type Stamp = (std::time::SystemTime, u64);
+pub(crate) type Stamp = (std::time::SystemTime, u64);
 
 /// The record of what is installed, the save window, and the write itself. Tests give their
 /// own; [`Env::live`] is the real one.
@@ -117,7 +117,7 @@ fn live_scan(folder: &Path) -> Scan {
     scan
 }
 
-fn live_stamp(folder: &Path) -> Option<Stamp> {
+pub(crate) fn live_stamp(folder: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(folder.join(module_list::INSTALLED_FILE)).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
@@ -305,14 +305,14 @@ fn with_extension(path: PathBuf, writes: &[String]) -> PathBuf {
     }
 }
 
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control())
         .take(MAX_NAME)
         .collect()
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     short(
         &path
             .file_name()
@@ -682,7 +682,7 @@ impl Panel {
 }
 
 /// A row with a label and a drop-down of `items` (value, text). Changes `chosen`.
-fn choice<T: Clone + PartialEq>(
+pub(crate) fn choice<T: Clone + PartialEq>(
     ui: &mut egui::Ui,
     locale: Locale,
     label: Text,

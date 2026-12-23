@@ -360,6 +360,8 @@ pub struct App {
     sync_state_path: Option<PathBuf>,
     /// "Write this design for another program": the button for an installed module that writes.
     module_write: crate::module_write::Panel,
+    /// Added files of a type only an installed module reads, and the button for one.
+    module_read: crate::module_read::Panel,
 }
 
 #[derive(PartialEq)]
@@ -376,6 +378,23 @@ struct EstimateKey {
 struct PendingRun {
     options: ConvertOptions,
     kind: RunKind,
+}
+
+/// Has `options` read the file with the installed module at `program`, as long as its SHA-256 is
+/// `sha256`. No link record is written: an update later would need the module, and it starts only
+/// when the person asks for it.
+fn read_with(options: &mut ConvertOptions, program: Option<String>, sha256: Option<String>) {
+    options.with_module = program;
+    options.module_sha256 = sha256;
+    options.no_link_record = true;
+}
+
+/// Whether `row`'s file was given to a community module: what reads the file again without
+/// one (Sync, the diagnosis, a matching STEP) is not offered for it.
+fn needs_module(row: &Row) -> bool {
+    row.job
+        .as_ref()
+        .is_some_and(|job| job.search.with_module.is_some())
 }
 
 /// The size and modified time of the file at `path`.
@@ -949,6 +968,7 @@ impl App {
             left_scroll_clip: egui::Rect::NOTHING,
             sync: SyncList::default(),
             module_write: crate::module_write::Panel::default(),
+            module_read: crate::module_read::Panel::default(),
             keep_switch: std::env::current_exe().ok().is_some_and(|app| {
                 sync_helper_installed(&app, std::env::var_os("PATH").as_deref())
             }),
@@ -1099,12 +1119,19 @@ impl App {
                 self.queue_links(&path.to_string_lossy());
                 continue;
             }
-            if self.out_dir.is_none() {
-                self.out_dir = Some(dutchman::batch::default_output(&path));
+            // A file only an installed module reads waits on a card of its own.
+            if !self.module_read.take(&path, false) {
+                self.add_input(path);
             }
-            if !self.inputs.contains(&path) {
-                self.inputs.push(path);
-            }
+        }
+    }
+
+    fn add_input(&mut self, path: PathBuf) {
+        if self.out_dir.is_none() {
+            self.out_dir = Some(dutchman::batch::default_output(&path));
+        }
+        if !self.inputs.contains(&path) {
+            self.inputs.push(path);
         }
     }
 
@@ -1725,6 +1752,7 @@ impl App {
     fn keep_used_downloads(&mut self) {
         self.downloads.retain(|file| {
             self.inputs.iter().any(|path| file.contains(path))
+                || self.module_read.any(|path| file.contains(path))
                 || self.rows.iter().any(|row| file.contains(&row.input))
         });
     }
@@ -2236,6 +2264,16 @@ impl App {
         let Some(mut pending) = self.pending.take() else {
             return;
         };
+        // A file a module read is read by that module again, never by a guess at its type.
+        if let RunKind::Retry { job, .. } = &pending.kind {
+            if job.search.with_module.is_some() {
+                read_with(
+                    &mut pending.options,
+                    job.search.with_module.clone(),
+                    job.search.module_sha256.clone(),
+                );
+            }
+        }
         self.refresh_blocked_checker();
         self.batch_report_saved = None;
         self.notice = None;
@@ -2325,6 +2363,53 @@ impl App {
                 )
             }
         });
+    }
+
+    /// Converts one file with the installed module the person pressed the button for. An existing
+    /// design is never replaced unless Dutchman made it from this same file: the new one gets
+    /// the next free name, as `dutchman convert --with` does.
+    fn convert_with_module(&mut self, job: &crate::module_read::Job, ctx: &egui::Context) {
+        if self.running() || self.updater.blocks_conversions() {
+            return;
+        }
+        let out_dir = self
+            .out_dir
+            .get_or_insert_with(|| dutchman::batch::default_output(&job.file))
+            .clone();
+        let mut options = self.options.clone();
+        read_with(
+            &mut options,
+            Some(job.reader.program.clone()),
+            Some(job.reader.sha256.clone()),
+        );
+        // Nothing asks about existing files here, so the replace option doesn't apply.
+        options.replace = false;
+        self.note = None;
+        self.batch_report_key = None;
+        self.batch_report_finished = false;
+        self.replace_choice = None;
+        self.pending = Some(PendingRun {
+            options,
+            kind: RunKind::Batch {
+                inputs: vec![job.file.clone()],
+                out_dir,
+            },
+        });
+        self.start_checked(ctx);
+        if self.run.is_some() {
+            self.module_read.began(job);
+        }
+    }
+
+    /// Stops the run under way: no further file starts, and the one converting is ended.
+    fn stop_run(&mut self) {
+        if let Some(run) = &self.run {
+            run.stop();
+            self.diagnostic_stopped = true;
+            self.collision_retries.clear();
+            self.collision_rows.clear();
+            self.replace_confirm = None;
+        }
     }
 
     fn estimate_available(&self) -> Option<u64> {
@@ -2780,7 +2865,9 @@ impl App {
                     self.run = None;
                     self.updater.telemetry_batch_finished();
                     self.batch_report_key = None;
-                    self.batch_report_finished = self.inputs.iter().any(|path| path.is_dir())
+                    // A run with a module converts one file, whatever else is in the list.
+                    self.batch_report_finished = !self.module_read.reading()
+                        && self.inputs.iter().any(|path| path.is_dir())
                         && self.rows.iter().any(|row| row.report.is_some());
                     if let Some(path) = self.diagnostic_path.clone() {
                         let failed = self.row_logs.iter().any(|(index, log)| {
@@ -2819,6 +2906,9 @@ impl App {
                             row.status = Status::NotStarted;
                         }
                     }
+                    let canceled = self.diagnostic_stopped
+                        && self.rows.iter().any(|row| row.status == Status::NotStarted);
+                    self.module_read.ended(canceled);
                 }
             }
         }
@@ -2859,6 +2949,10 @@ impl App {
         let (dropped, unsupported): (Vec<_>, Vec<_>) = dropped
             .into_iter()
             .partition(|path| drop_is_supported(path));
+        let unsupported: Vec<_> = unsupported
+            .into_iter()
+            .filter(|path| !self.module_read.take(path, true))
+            .collect();
         if !unsupported.is_empty() {
             self.notice = Some(unsupported_drop_notice(&unsupported));
         }
@@ -3287,6 +3381,7 @@ impl App {
             .show(ui, |ui| {
                 self.unfinished_notice(ui);
                 self.inputs_panel(ui);
+                self.module_read_panel(ui);
                 self.module_write_panel(ui);
                 ui.add_space(theme::SPACE_4);
                 self.output_panel(ui, ctx);
@@ -3324,6 +3419,7 @@ impl App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     self.inputs_panel(ui);
+                    self.module_read_panel(ui);
                     self.module_write_panel(ui);
                     ui.add_space(theme::SPACE_2);
                     self.output_panel(ui, ctx);
@@ -3944,6 +4040,44 @@ impl App {
     fn module_write_panel(&mut self, ui: &mut egui::Ui) {
         self.module_write
             .ui(ui, crate::i18n::current_locale(), &self.inputs);
+    }
+
+    /// The card for added files that only an installed module reads. Draws nothing without one.
+    fn module_read_panel(&mut self, ui: &mut egui::Ui) {
+        let free = !self.running() && !self.updater.blocks_conversions();
+        let pressed = self.module_read.ui(
+            ui,
+            crate::i18n::current_locale(),
+            free,
+            self.diagnostic_stopped,
+        );
+        // No module reads these after all, so they are treated as they are without one.
+        let (dropped, added): (Vec<_>, Vec<_>) = self
+            .module_read
+            .returned()
+            .into_iter()
+            .partition(|held| held.dropped);
+        if !dropped.is_empty() {
+            let paths: Vec<PathBuf> = dropped.into_iter().map(|held| held.path).collect();
+            self.notice = Some(unsupported_drop_notice(&paths));
+        }
+        for held in added {
+            self.add_input(held.path);
+        }
+        if self.out_dir.is_none() {
+            // Shown before the button is pressed, as for any added file.
+            self.out_dir = self
+                .module_read
+                .first()
+                .map(dutchman::batch::default_output);
+        }
+        match pressed {
+            Some(crate::module_read::Pressed::Convert(job)) => {
+                self.convert_with_module(&job, ui.ctx());
+            }
+            Some(crate::module_read::Pressed::Cancel) => self.stop_run(),
+            None => {}
+        }
     }
 
     fn inputs_panel(&mut self, ui: &mut egui::Ui) {
@@ -5502,12 +5636,8 @@ impl App {
                     )
                     .clicked()
                 {
-                    if let Some(run) = &self.run {
-                        run.stop();
-                        self.diagnostic_stopped = true;
-                        self.collision_retries.clear();
-                        self.collision_rows.clear();
-                        self.replace_confirm = None;
+                    if self.run.is_some() {
+                        self.stop_run();
                     } else if fetching {
                         // The fetch ends before its next call and keeps what it fetched.
                         self.intake
@@ -5943,6 +6073,7 @@ impl App {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("sc"))
             || !row.input.is_file()
             || crate::onshape::is_bundle(&row.input)
+            || needs_module(row)
         {
             return None;
         }
@@ -6427,6 +6558,7 @@ impl App {
                                 }
                             }
                             if file.error.is_some()
+                                && !needs_module(row)
                                 && ui
                                     .add_enabled(
                                         !busy,
@@ -6721,6 +6853,7 @@ fn row_ui(
         && !stopped
         && !tool_library
         && !drawing
+        && !needs_module(row)
         && !refused_fetch(row)
         && !row.report.as_ref().is_some_and(present::is_board_report);
     let bundle =
@@ -7094,6 +7227,13 @@ fn row_ui(
                 .clicked()
         {
             action = Some(Action::Pick(Pick::Models(Some(index))));
+        }
+        if let Some(line) = row
+            .report
+            .as_ref()
+            .and_then(|report| crate::module_read::read_by(crate::i18n::current_locale(), report))
+        {
+            ui.label(RichText::new(line).color(p.ink));
         }
         if let Some(meaning) = &view.unverified_note {
             ui.label(RichText::new(meaning.as_str()).small().color(p.tide));
@@ -8143,6 +8283,139 @@ mod tests {
         assert!(app.running());
         assert_eq!(app.onshape.link, link);
         assert!(app.pending_links.is_empty());
+    }
+
+    /// An app with a module that is recorded to read `.boxes` files, and its program, which is
+    /// not the one the record names.
+    fn app_with_module(folder: &Path, installed: bool) -> egui_kittest::Harness<'static, App> {
+        let program = folder.join(dutchman::module_list::program_file("boxes"));
+        std::fs::write(&program, "#!/bin/sh\ntouch started\n").unwrap();
+        let readers = installed.then(|| crate::module_read::Reader {
+            name: "boxes".into(),
+            version: "1.2.0".into(),
+            author: Some("A. Person".into()),
+            program: program.to_str().unwrap().into(),
+            sha256: "ab".repeat(32),
+            reads: vec!["boxes".into()],
+        });
+        let env = crate::module_read::Env::holding(&["boxes"], readers.into_iter().collect());
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1200.0, 1600.0))
+            .build_eframe(|cc| App::new(cc));
+        harness.state_mut().module_read = crate::module_read::Panel::new(env);
+        harness.run_steps(2);
+        harness
+    }
+
+    fn drop_file(harness: &mut egui_kittest::Harness<'static, App>, path: &Path) {
+        harness.input_mut().dropped_files.push(egui::DroppedFile {
+            path: Some(path.to_path_buf()),
+            ..Default::default()
+        });
+        harness.run_steps(2);
+    }
+
+    /// Whether the app says what it says about any dropped file it doesn't read.
+    fn refused(harness: &egui_kittest::Harness<'static, App>) -> bool {
+        harness.state().notice.as_deref()
+            == Some("plate.boxes is not a supported design, so it was not added.")
+    }
+
+    /// Draws until `ready`, for work that ends on another thread.
+    fn wait_until(
+        harness: &mut egui_kittest::Harness<'static, App>,
+        ready: impl Fn(&egui_kittest::Harness<'static, App>) -> bool,
+    ) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !ready(harness) {
+            assert!(std::time::Instant::now() < until, "nothing happened");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.run_steps(1);
+        }
+    }
+
+    #[test]
+    fn a_dropped_file_of_a_modules_type_is_read_by_it_only_after_the_button() {
+        use egui_kittest::kittest::Queryable;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plate.boxes");
+        std::fs::write(&file, "synthetic").unwrap();
+        let mut harness = app_with_module(dir.path(), true);
+        drop_file(&mut harness, &file);
+        let button = "Convert plate.boxes with the boxes module";
+        wait_until(&mut harness, |h| h.query_by_label(button).is_some());
+        harness.run_steps(5);
+        let app = harness.state();
+        assert!(app.inputs.is_empty());
+        assert!(app.rows.is_empty() && !app.running());
+        assert!(!refused(&harness));
+        harness.get_by_label(button).click_accesskit();
+        wait_until(&mut harness, |h| {
+            h.state().rows.iter().any(|row| row.report.is_some()) && !h.state().running()
+        });
+        // The run asked for the module, and the program that changed was not started.
+        let app = harness.state();
+        let row = app.rows.first().unwrap();
+        assert_eq!(row.status, Status::Failed);
+        let message = row
+            .report
+            .as_ref()
+            .and_then(|report| report.pointer("/error/message"))
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(
+            message.contains("the boxes module changed since we installed it"),
+            "{message}"
+        );
+        assert!(needs_module(row));
+        assert!(!dir.path().join("started").exists());
+        // The choice isn't kept, and trying again takes another press.
+        assert_eq!(app.options.with_module, None);
+        assert!(!app.module_read.reading());
+        harness.run_steps(3);
+        assert!(!harness.state().running());
+        harness.get_by_label(button);
+    }
+
+    #[test]
+    fn a_file_whose_module_is_gone_is_treated_as_it_is_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plate.boxes");
+        std::fs::write(&file, "synthetic").unwrap();
+        let mut harness = app_with_module(dir.path(), false);
+        drop_file(&mut harness, &file);
+        wait_until(&mut harness, refused);
+        assert!(harness.state().inputs.is_empty());
+        // One that was added another way joins the list, as before.
+        harness.state_mut().add_inputs([file.clone()]);
+        wait_until(&mut harness, |h| !h.state().inputs.is_empty());
+        assert_eq!(harness.state().inputs, [file]);
+    }
+
+    #[test]
+    fn the_result_card_names_the_module_that_read_the_file() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1200.0, 1600.0))
+            .build_eframe(|cc| App::new(cc));
+        let line = "Read by the community module boxes 1.2.0, which is not part of Dutchman.";
+        for module in [None, Some(json!({"name": "boxes", "version": "1.2.0"}))] {
+            let mut report = json!({"ok": true, "mode": "import", "losses": []});
+            if let Some(module) = &module {
+                report["community_module"] = module.clone();
+            }
+            harness.state_mut().rows = vec![Row {
+                input: PathBuf::from("plate.boxes"),
+                output: Some(PathBuf::from("plate.sc")),
+                status: Status::Converted,
+                report: Some(report),
+                progress: None,
+                job: None,
+                size: None,
+            }];
+            harness.run_steps(3);
+            assert_eq!(harness.query_by_label(line).is_some(), module.is_some());
+        }
     }
 
     #[test]

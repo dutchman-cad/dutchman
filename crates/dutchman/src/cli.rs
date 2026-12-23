@@ -1701,6 +1701,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 board_variant: None,
                 models_dir: None,
                 with_module: None,
+                module_sha256: None,
             },
             json,
             verbose,
@@ -2437,6 +2438,7 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         board_variant: None,
         models_dir: None,
         with_module: None,
+        module_sha256: None,
     };
     contents(input, &search, *json, quiet, verbose)
 }

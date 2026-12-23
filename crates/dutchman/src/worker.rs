@@ -241,8 +241,22 @@ impl Default for Limits {
 struct WorkerArgs {
     input: PathBuf,
     output: PathBuf,
+    /// The community module that reads the file, and the SHA-256 its program must have.
+    #[arg(long)]
+    read_with: Option<String>,
+    #[arg(long)]
+    read_with_sha256: Option<String>,
     #[command(flatten)]
     options: ConvertOptions,
+}
+
+impl WorkerArgs {
+    fn parse_from_args(args: impl IntoIterator<Item = OsString>) -> Result<Self, clap::Error> {
+        let mut parsed = Self::try_parse_from(args)?;
+        parsed.options.with_module = parsed.read_with.take();
+        parsed.options.module_sha256 = parsed.read_with_sha256.take();
+        Ok(parsed)
+    }
 }
 
 /// When this process was started as a batch's child, converts its file and returns the exit
@@ -257,7 +271,7 @@ pub fn run_if_worker() -> Option<ExitCode> {
     if first != WORKER_ARG {
         return None;
     }
-    let parsed = match WorkerArgs::try_parse_from(std::iter::once(program).chain(args)) {
+    let parsed = match WorkerArgs::parse_from_args(std::iter::once(program).chain(args)) {
         Ok(parsed) => parsed,
         Err(err) => {
             eprintln!("{err}");
@@ -491,6 +505,21 @@ pub(crate) fn search_args(search: &PartSearch) -> Vec<OsString> {
     for folder in &search.also {
         args.push("--search".into());
         args.push(folder.clone().into_os_string());
+    }
+    args
+}
+
+/// The flags that have the child read its file with the community module `search` names. Only
+/// [`WorkerArgs`] takes them.
+fn module_args(search: &PartSearch) -> Vec<OsString> {
+    let mut args = Vec::new();
+    if let Some(module) = &search.with_module {
+        args.push("--read-with".into());
+        args.push(module.into());
+    }
+    if let Some(hash) = &search.module_sha256 {
+        args.push("--read-with-sha256".into());
+        args.push(hash.into());
     }
     args
 }
@@ -887,6 +916,7 @@ fn convert_once(
         .arg(&job.output)
         .args(options.to_args())
         .args(search_args(&job.search))
+        .args(module_args(&job.search))
         // Kept open while this process lives: the child stops when it closes.
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2186,6 +2216,42 @@ mod output_kept_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod model_folder_tests {
+    #[test]
+    fn the_worker_gets_the_module_and_the_checksum_it_must_have() {
+        let options = crate::ConvertOptions {
+            with_module: Some("/tmp/my modules/dutchman-boxes".into()),
+            module_sha256: Some("ab".repeat(32)),
+            ..Default::default()
+        };
+        let mut jobs = vec![crate::batch::Job {
+            checked_output: None,
+            project_files: None,
+            fallback: None,
+            input: "plate.boxes".into(),
+            output: "plate.sc".into(),
+            replace: false,
+            requested: None,
+            planned_output: None,
+            search: Default::default(),
+        }];
+        crate::batch::prepare_options(&mut jobs, &options);
+        let job = jobs.first().unwrap();
+        let parse = |search: &dutchman_core::PartSearch| {
+            let mut args: Vec<std::ffi::OsString> =
+                vec!["dutchman".into(), "plate.boxes".into(), "plate.sc".into()];
+            args.extend(options.to_args());
+            args.extend(super::search_args(search));
+            args.extend(super::module_args(search));
+            super::WorkerArgs::parse_from_args(args).unwrap().options
+        };
+        let parsed = parse(&job.search);
+        assert_eq!(parsed.with_module, options.with_module);
+        assert_eq!(parsed.module_sha256, options.module_sha256);
+        assert_eq!(parsed.part_search().module_sha256, options.module_sha256);
+        // Every other job is read by Dutchman itself.
+        assert_eq!(parse(&Default::default()).with_module, None);
+    }
+
     #[test]
     fn worker_preserves_model_folder_as_one_argument() {
         let options = crate::ConvertOptions {

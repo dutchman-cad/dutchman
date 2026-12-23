@@ -235,6 +235,8 @@ mod module_update;
 
 mod module_write;
 
+mod module_read;
+
 pub mod send_to_app;
 
 pub mod desktop_instance;

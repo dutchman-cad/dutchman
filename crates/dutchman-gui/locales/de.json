@@ -4730,5 +4730,53 @@
   "module_write.unknown": {
     "source": "We don't know which files these modules write: {list}. Update or reinstall them in Settings > Community modules.",
     "text": "Wir wissen nicht, welche Dateien diese Module schreiben: {list}. Aktualisiere oder installiere sie erneut unter Einstellungen > Community-Module."
+  },
+  "module_read.heading": {
+    "source": "Convert with an installed module",
+    "text": "Mit einem installierten Modul konvertieren"
+  },
+  "module_read.offer": {
+    "source": "The {name} module {version}, made by {author}, can read {file}. Dutchman can't read this type of file itself.",
+    "text": "Das Modul {name} {version} von {author} kann {file} lesen. Dutchman selbst kann diesen Dateityp nicht lesen."
+  },
+  "module_read.offer_unknown_author": {
+    "source": "The {name} module {version} can read {file}. We don't know who made it. Dutchman can't read this type of file itself.",
+    "text": "Das Modul {name} {version} kann {file} lesen. Wir wissen nicht, wer es gemacht hat. Dutchman selbst kann diesen Dateityp nicht lesen."
+  },
+  "module_read.warning": {
+    "source": "A module is a program made by someone else. It can do anything you can do on this computer, and we don't maintain it. It starts only when you press the button.",
+    "text": "Ein Modul ist ein Programm, das jemand anderes gemacht hat. Es kann auf diesem Computer alles tun, was du auch tun kannst, und wir pflegen es nicht. Es startet erst, wenn du auf die Schaltfläche drückst."
+  },
+  "module_read.file_label": {
+    "source": "File",
+    "text": "Datei"
+  },
+  "module_read.button": {
+    "source": "Convert with {name}",
+    "text": "Mit {name} konvertieren"
+  },
+  "module_read.button_accessible": {
+    "source": "Convert {file} with the {name} module",
+    "text": "{file} mit dem Modul {name} konvertieren"
+  },
+  "module_read.remove_accessible": {
+    "source": "Remove {file} from this card",
+    "text": "{file} von dieser Karte entfernen"
+  },
+  "module_read.working": {
+    "source": "Converting {file} with the {name} module. {seconds} s so far.",
+    "text": "{file} wird mit dem Modul {name} konvertiert. Bisher {seconds} s."
+  },
+  "module_read.cancel_accessible": {
+    "source": "Cancel converting {file}",
+    "text": "Konvertieren von {file} abbrechen"
+  },
+  "module_read.canceled": {
+    "source": "Canceled. {file} was not converted.",
+    "text": "Abgebrochen. {file} wurde nicht konvertiert."
+  },
+  "module_read.read_by": {
+    "source": "Read by the community module {name} {version}, which is not part of Dutchman.",
+    "text": "Vom Community-Modul {name} {version} gelesen, das nicht zu Dutchman gehört."
   }
 }
