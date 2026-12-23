@@ -31,10 +31,13 @@ use super::omitted::OmittedBodies;
 
 /// Stands in an input topology's body list for the bodies its state leaves out, so that no rule
 /// reads the listed bodies as all of them. No body has this id.
-const OMITTED_BODIES: &str = "dutchman:omitted-state-bodies";
+pub(super) const OMITTED_BODIES: &str = "dutchman:omitted-state-bodies";
 
+mod hole_change;
 pub mod measures;
 mod qualified;
+
+pub(super) use hole_change::{HoleChange, NoChange};
 
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -994,8 +997,16 @@ impl<'a> StateIndex<'a> {
         }
         let input = self.sole_current_state(place.scope, &place.before, "input")?;
         let output = self.sole_current_state(place.scope, &place.after, "output")?;
-        let old = body_records(input.state.records()).ok_or(missing)?;
-        let new = body_records(output.state.records()).ok_or(missing)?;
+        // A saved free edge is a body of its own, which no hole changes.
+        let solid = |state: &StoredState| {
+            let records = state.state.records();
+            let wires = hole_change::wires(records);
+            let mut bodies = body_records(records)?;
+            bodies.retain(|id, _| !wires.contains(id));
+            Some(bodies)
+        };
+        let old = solid(&input).ok_or(missing)?;
+        let new = solid(&output).ok_or(missing)?;
         if !old.keys().eq(new.keys()) {
             return Err("a body appeared or vanished across the hole".into());
         }

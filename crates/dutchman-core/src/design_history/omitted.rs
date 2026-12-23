@@ -104,12 +104,32 @@ impl OmittedBodies {
     /// Whether a state of `scope` holding `records` leaves bodies out: it holds none of the
     /// bodies of a history the scope stopped.
     pub fn hides(&self, scope: &str, records: &Topology) -> bool {
-        self.0.iter().any(|omission| {
-            omission.scope.as_deref().is_none_or(|named| named == scope)
-                && !records
-                    .bodies
-                    .iter()
-                    .any(|body| omission.bodies.contains(body.id.as_str()))
-        })
+        self.0.iter().any(|omission| omission.hides(scope, records))
+    }
+
+    /// The bodies a state of `scope` holding `records` leaves out, `None` when the decode doesn't
+    /// name them all.
+    pub(super) fn left_out(&self, scope: &str, records: &Topology) -> Option<BTreeSet<&str>> {
+        let mut found = BTreeSet::new();
+        for omission in &self.0 {
+            if !omission.hides(scope, records) {
+                continue;
+            }
+            if omission.bodies.is_empty() {
+                return None;
+            }
+            found.extend(omission.bodies.iter().map(String::as_str));
+        }
+        Some(found)
+    }
+}
+
+impl Omission {
+    fn hides(&self, scope: &str, records: &Topology) -> bool {
+        self.scope.as_deref().is_none_or(|named| named == scope)
+            && !records
+                .bodies
+                .iter()
+                .any(|body| self.bodies.contains(body.id.as_str()))
     }
 }

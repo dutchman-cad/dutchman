@@ -975,15 +975,16 @@ pub(super) fn several_components_may_build(plan: &Plan) -> bool {
 /// Whether the timeline alone proves one body before a feature whose source stores no input
 /// state. A stored state always decides over the timeline.
 pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
+    !has_input_state(feature, plan) && sole_body_in_timeline(feature, plan)
+}
+
+/// Whether the timeline proves one body before a feature. The caller has to know that no
+/// complete stored state decides instead.
+pub(super) fn sole_body_in_timeline(feature: &str, plan: &Plan) -> bool {
     let Some(position) = plan.positions.get(feature) else {
         return false;
     };
-    if several_components_may_build(plan)
-        || plan
-            .input_topologies
-            .iter()
-            .any(|state| text(state, "input_of") == Some(feature))
-    {
+    if several_components_may_build(plan) {
         return false;
     }
     let Some(before) = stated_bodies(plan, Some(*position)) else {

@@ -876,6 +876,11 @@ struct Plan<'a> {
     proven_joins: BTreeMap<String, String>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
+    /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
+    /// and axis still have to confirm it.
+    hole_changes: BTreeMap<String, Result<states::HoleChange, states::NoChange>>,
+    /// The bodies of saved free edges in the input states of those holes.
+    hole_wires: BTreeMap<String, BTreeSet<String>>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
     /// What each of those features can have made when its own result does not tell.
@@ -912,31 +917,42 @@ impl<'a> Plan<'a> {
         let unread = serde_json::json!({
             "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
         });
-        self.hole_targets = self
-            .order
-            .members
-            .iter()
-            .filter(|id| {
-                self.features.get(*id).is_some_and(|feature| {
-                    feature
-                        .pointer("/definition/operation/kind")
-                        .and_then(Value::as_str)
-                        == Some("hole")
-                        && feature.pointer("/definition/operation/value/targets") == Some(&unread)
-                })
+        let mut targets = BTreeMap::new();
+        let mut changes = BTreeMap::new();
+        let mut free_edges = BTreeMap::new();
+        let holes = self.order.members.iter().filter(|id| {
+            self.features.get(*id).is_some_and(|feature| {
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str)
+                    == Some("hole")
+                    && feature.pointer("/definition/operation/value/targets") == Some(&unread)
             })
-            .filter(|id| {
-                // A pinned selection's state is not the hole's own input.
-                self.input_states(id).any(|state| {
-                    state.get("selection_at").is_none()
-                        && state
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .is_some_and(|bodies| bodies.len() > 1)
-                })
-            })
-            .map(|id| (id.clone(), index.unique_hole_target(id)))
-            .collect();
+        });
+        for id in holes {
+            // A pinned selection's state is not the hole's own input.
+            let Some(bodies) = self
+                .input_states(id)
+                .filter(|state| state.get("selection_at").is_none())
+                .filter_map(|state| state.get("bodies").and_then(Value::as_array))
+                .find(|bodies| bodies.len() > 1)
+            else {
+                continue;
+            };
+            let wires = index.input_wires(id);
+            let several = hole::drillable(bodies, Some(&wires)).is_none_or(|held| held.len() > 1);
+            if hole::omits(bodies) || (several && index.omits_bodies(id)) {
+                changes.insert(id.clone(), index.hole_change(id));
+            } else if several {
+                targets.insert(id.clone(), index.unique_hole_target(id));
+            }
+            if !wires.is_empty() {
+                free_edges.insert(id.clone(), wires);
+            }
+        }
+        self.hole_targets = targets;
+        self.hole_changes = changes;
+        self.hole_wires = free_edges;
     }
 
     fn collect_join_proofs(&mut self, index: &states::StateIndex<'_>) {
@@ -1196,6 +1212,8 @@ impl<'a> Plan<'a> {
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
+            hole_changes: BTreeMap::new(),
+            hole_wires: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             target_windows: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
@@ -1738,13 +1756,11 @@ impl<'a> Plan<'a> {
                     format!("the parameter {name} was worked out from its neutral expression"),
                 );
             }
-            if kind(operation) == Some("hole") && hole::takes_timeline_body(operation, id, self) {
-                report.push_coded(
-                    Severity::Info,
-                    &header.name,
-                    CODE_INFERRED_TARGET,
-                    "its target body is not stated in the file; Dutchman used the only body that exists at this point in the history",
-                );
+            if let Some(note) = (kind(operation) == Some("hole"))
+                .then(|| hole::settled_target(operation, id, self))
+                .flatten()
+            {
+                report.push_coded(Severity::Info, &header.name, CODE_INFERRED_TARGET, note);
             }
             for option in ignored {
                 report.push_coded(

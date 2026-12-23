@@ -2160,3 +2160,120 @@ fn states_that_omit_a_history_name_no_sole_result_and_bound_no_window() {
         .body_windows(&std::collections::BTreeSet::from([feature.as_str()]))
         .is_empty());
 }
+
+/// The cube as a stored body, with ids of `name`.
+fn named_body(earlier: &Value, name: &str) -> Value {
+    serde_json::from_str(
+        &earlier
+            .to_string()
+            .replace("synthetic:earlier:", &format!("synthetic:{name}:")),
+    )
+    .unwrap()
+}
+
+fn add(records: &mut Value, more: &Value) {
+    for (arena, rows) in more.as_object().unwrap() {
+        records[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(rows.as_array().unwrap().clone());
+    }
+}
+
+/// Adds the wall of a bore along Z at (5, 5) to the first body of `name`.
+fn bore_into(records: &mut Value, name: &str) {
+    let mut face = records["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| {
+            face["id"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("synthetic:{name}:"))
+        })
+        .unwrap()
+        .clone();
+    face["id"] = json!(format!("synthetic:{name}:face#bore"));
+    face["surface"] = json!(format!("synthetic:{name}:surface#bore"));
+    records["faces"].as_array_mut().unwrap().push(face);
+    records["surfaces"].as_array_mut().unwrap().push(json!({
+        "id": format!("synthetic:{name}:surface#bore"),
+        "geometry": {"kind": "solved", "value": {"kind": "cylinder",
+            "origin": xyz([5.0, 5.0, 3.0]), "axis": xyz([0.0, 0.0, 1.0]),
+            "ref_direction": xyz([1.0, 0.0, 0.0]), "radius": 2.0}}
+    }));
+}
+
+/// The history whose decode said that its states leave `omitted` out.
+fn leaving_out(omitted: &str, evaluations: impl FnOnce(&Value) -> Vec<Value>) -> CadIr {
+    let ir = history(|earlier, _| evaluations(earlier));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    crate::design_history::omitted::record(&mut ir, &[stopped(omitted)]);
+    ir
+}
+
+#[test]
+fn a_change_beside_omitted_bodies_names_the_body_and_its_new_faces() {
+    use super::NoChange;
+
+    let final_body = "synthetic:cube:body#0";
+    let run = |omitted: &str, bored: &[&str]| {
+        let ir = leaving_out(omitted, |earlier| {
+            let mut before = earlier.clone();
+            add(&mut before, &named_body(earlier, "second"));
+            let mut after = before.clone();
+            for name in bored {
+                bore_into(&mut after, name);
+            }
+            vec![state(1, 1, &before), state(2, 2, &after)]
+        });
+        let index = super::StateIndex::new(&ir);
+        index.hole_change(&feature_id(2))
+    };
+    let change = run(final_body, &["second"]).unwrap();
+    assert_eq!(change.body, "synthetic:second:body#0");
+    assert_eq!(change.new_faces.len(), 1);
+    assert_eq!(change.new_faces[0]["kind"], "cylinder");
+    // The final faces of the body left out are the cube's six.
+    assert_eq!(change.omitted_faces.len(), 6);
+
+    let refused = |result: Result<super::HoleChange, NoChange>| match result {
+        Err(NoChange::Refused(reason)) => reason,
+        other => panic!("{other:?}"),
+    };
+    assert!(refused(run(final_body, &["earlier", "second"])).contains("several bodies changed"));
+    assert!(refused(run(final_body, &[])).contains("no stored body changed"));
+    // A body that the final model doesn't hold can't be compared with the hole.
+    assert!(refused(run("synthetic:gone:body#0", &["second"])).contains("final faces"));
+
+    let ir = leaving_out(final_body, |earlier| vec![state(1, 1, earlier)]);
+    assert!(matches!(
+        super::StateIndex::new(&ir).hole_change(&feature_id(2)),
+        Err(NoChange::Unknown(_))
+    ));
+}
+
+#[test]
+fn a_saved_free_edge_is_no_body_that_a_hole_changes() {
+    let ir = history(|earlier, _| {
+        let mut before = earlier.clone();
+        add(&mut before, &named_body(earlier, "second"));
+        let mut after = before.clone();
+        bore_into(&mut after, "earlier");
+        // The free edge exists only after the hole.
+        after["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"synthetic:edge:body#0","kind":"wire"}));
+        vec![state(1, 1, &before), state(2, 2, &after)]
+    });
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index.unique_hole_target(&feature_id(2)).unwrap(),
+        "synthetic:earlier:body#0"
+    );
+    assert!(index.input_wires(&feature_id(2)).is_empty());
+}
