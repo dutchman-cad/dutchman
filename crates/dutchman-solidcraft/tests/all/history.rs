@@ -14293,7 +14293,7 @@ fn an_edge_flange_height_from_the_inner_faces_is_written_from_the_outer_faces() 
 }
 
 #[test]
-fn edge_flanges_refuse_bases_without_a_proven_rectangular_body() {
+fn edge_flanges_refuse_bases_without_a_proven_body_or_edge() {
     let _integration_test = crate::parallel_test();
     for extra_body in [false, true] {
         let mut model = input_edge_flange(false, "inside", std::f64::consts::FRAC_PI_2, 2.0);
@@ -14309,7 +14309,7 @@ fn edge_flanges_refuse_bases_without_a_proven_rectangular_body() {
                 .unwrap()
                 .push(other);
         } else {
-            // The base now has an oblique side; a bounding rectangle alone is not proof.
+            // The base now has an oblique side, so the picked edge is shorter than the box.
             wire["model"]["sketch_entities"][0]["geometry"]["end"]["u"] = json!(9.0);
             wire["model"]["sketch_entities"][1]["geometry"]["start"]["u"] = json!(9.0);
         }
@@ -14321,7 +14321,7 @@ fn edge_flanges_refuse_bases_without_a_proven_rectangular_body() {
         let reason = if extra_body {
             "a base sheet that earlier features changed"
         } else {
-            "a base sheet that is not one plain rectangle"
+            "vertices or tangent"
         };
         assert!(
             history_line(&report).contains(reason),
