@@ -73,7 +73,7 @@ pub(super) fn records(ir: &CadIr, design: &Value, bodies: bool) -> Records {
         sliced: ir.native.namespace("fcstd").is_none(),
         ..Records::default()
     };
-    let Some(native) = ir.native.namespace("fcstd") else {
+    let Some(native) = super::slice_native::records(ir) else {
         return records;
     };
     let word = |value: Option<Value>| value.and_then(|value| value.as_str().map(str::to_owned));
@@ -107,7 +107,7 @@ pub(super) fn records(ir: &CadIr, design: &Value, bodies: bool) -> Records {
             _ => {}
         }
     }
-    if bodies {
+    if bodies && !records.sliced {
         records.left_out = in_left_out_bodies(ir, design, native);
     }
     records

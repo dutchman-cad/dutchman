@@ -1,8 +1,8 @@
 //! The FreeCAD native records a component slice keeps.
 //!
 //! A slice leaves native records with the document it was cut from, but what a sketch projects
-//! from the model, and which sketch a copied dimension comes from, are found through a few of
-//! them. Those go with the slice, in a namespace of their own: whatever reads a document's
+//! from the model, which sketch a copied dimension comes from, and whether a pad's end at a
+//! face is offset are found through a few of them. Those go with the slice, in a namespace of their own: whatever reads a document's
 //! `fcstd` records sees none of them.
 
 use std::collections::BTreeSet;
@@ -77,8 +77,21 @@ pub(crate) fn keep(slice: &mut CadIr, source: &CadIr) {
         .filter(|object| owners.contains(object.id()))
         .cloned()
         .collect();
+    // The offsets of the pads and pockets whose ends the design states without one.
+    let ended = objects_ending_without_offset(slice);
+    let offsets: Vec<NativeRecord> = arena("properties")
+        .take(if ended.is_empty() { 0 } else { usize::MAX })
+        .filter(|property| {
+            matches!(
+                field(property, "name").as_deref(),
+                Some("Offset" | "Offset2" | "Type")
+            ) && field(property, "owner").is_some_and(|owner| ended.contains(&owner))
+        })
+        .cloned()
+        .collect();
     // An arena is kept in the order of its record ids.
     let mut properties = shapes;
+    properties.extend(offsets);
     properties.extend(lists);
     properties.sort_by(|a, b| a.id().cmp(b.id()));
     put(slice, "element_maps", maps);
@@ -95,6 +108,30 @@ fn put(slice: &mut CadIr, arena: &str, records: Vec<NativeRecord>) {
         .namespace_mut(cadmpeg_ir::codec_id!("fcstdslice"))
         .arenas_mut()
         .insert(arena, records);
+}
+
+/// The native objects of the extrusions in `slice` with an end at the first face, the last
+/// face, or a shape that states no offset.
+fn objects_ending_without_offset(slice: &CadIr) -> BTreeSet<String> {
+    slice
+        .design
+        .features
+        .iter()
+        .filter_map(|feature| serde_json::to_value(feature).ok())
+        .filter(|feature| {
+            ["start", "end"].iter().any(|end| {
+                let limit = feature.pointer(&format!("/definition/operation/value/span/{end}"));
+                limit.is_some_and(|limit| match limit.get("kind").and_then(Value::as_str) {
+                    Some("next" | "last") => true,
+                    Some("to_geometry") => {
+                        limit.pointer("/value/offset").is_none_or(Value::is_null)
+                    }
+                    _ => false,
+                })
+            })
+        })
+        .filter_map(|feature| Some(feature.get("native_ref")?.as_str()?.to_owned()))
+        .collect()
 }
 
 /// The native objects of the features `slice`'s sketches project from.
