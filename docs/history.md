@@ -430,6 +430,8 @@ The new Split history body imports and input-face tools need SolidCraft 0.40 or 
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
 
+A Split that states a setting with an unknown meaning stops with a reason that names the setting.
+
 FreeCAD fillets and chamfers can supply input edges from their base feature's stored shape.
 Those edges must belong to one hidden result of an earlier dependency, and still pass the
 same replay proof. A resolved selection without that proven earlier result is refused.

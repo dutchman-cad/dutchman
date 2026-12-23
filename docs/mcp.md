@@ -630,6 +630,8 @@ The new Split history body imports and input-face tools need SolidCraft 0.40 or 
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
 
+A Split that states a setting with an unknown meaning stops with a reason that names the setting.
+
 SolidCraft assembly conversions retain reflections through shared mirrored component
 geometry, including nested placements. Mirrored copies use imported geometry only;
 `losses` explains any history or affected joints left out. Info `placements` notes count
