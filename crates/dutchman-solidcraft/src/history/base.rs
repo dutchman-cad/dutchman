@@ -799,6 +799,7 @@ fn import_history_body(
     let text = step::restate(&part, &mut Report::default())
         .map_err(|err| format!("base feature \"{name}\": {err}"))?;
     let names = super::faces::import_names(ctx, &[body], Some(&text));
+    hold(ctx, &names, &part);
     if let [name] = names.as_slice() {
         // The nest's id is a second id for the body `import_names` just named, unless the
         // stored state names the body by the id the final model does.
@@ -821,6 +822,16 @@ fn import_history_body(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(mapped)
+}
+
+/// Keeps the records the bodies `names` are written from, so that a later pick on one of them
+/// can be checked against what the design will hold.
+fn hold(ctx: &mut Context, names: &[String], part: &Model) {
+    let records = std::rc::Rc::new(part.ir.geometry.clone());
+    for name in names {
+        ctx.imported
+            .insert(name.clone(), std::rc::Rc::clone(&records));
+    }
 }
 
 /// Merge each arena by record identity. Anonymous rows have no identity to share:
@@ -961,6 +972,7 @@ fn import_history_bodies(
         ctx.named_bodies.push((nest.id.clone(), name.clone()));
         names.push(name);
     }
+    hold(ctx, &names, &part);
     let id = ctx.id();
     ctx.builds = true;
     let name = name(feature)
@@ -1524,6 +1536,7 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
         }
     })?;
     let names = super::faces::import_names(ctx, ids, Some(&text));
+    hold(ctx, &names, &part);
     let mut mapped = json!({
         "id": id,
         "name": name,
