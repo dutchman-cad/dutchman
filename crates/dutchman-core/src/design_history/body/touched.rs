@@ -28,7 +28,94 @@ pub(in super::super) fn reads_touched_bodies(operation: &Value) -> bool {
             .pointer(path)
             .and_then(Value::as_array)
             .is_some_and(|picks| picks.iter().any(is_unread))
-    })
+    }) || one_id_for_two_picks(operation).is_some()
+}
+
+/// The places in the tool list of the picks that resolve to the body the target resolves to,
+/// though the source names the two picks differently. A reader that follows a consumed tool to
+/// the body it became gives both the id of the body that is left. `None` when no tool shares the
+/// target's body, or when one also has the target's own source name: that is one body picked as
+/// both.
+fn one_id_for_two_picks(operation: &Value) -> Option<Vec<usize>> {
+    if kind(operation) != Some("combine") {
+        return None;
+    }
+    let picks = |path: &str| operation.pointer(path).and_then(Value::as_array);
+    let [target] = picks("/value/target/picks/value")?.as_slice() else {
+        return None;
+    };
+    let (body, name) = named_body(target)?;
+    let mut shared = Vec::new();
+    for (at, tool) in picks("/value/tools/picks/value")?.iter().enumerate() {
+        if resolved_body(tool) != Some(body) {
+            continue;
+        }
+        let (_, tool) = named_body(tool)?;
+        if tool == name {
+            return None;
+        }
+        shared.push(at);
+    }
+    (!shared.is_empty()).then_some(shared)
+}
+
+/// The one body a pick resolves to.
+fn resolved_body(pick: &Value) -> Option<&str> {
+    match pick.get("resolved")?.as_array()?.as_slice() {
+        [entry] if kind(entry) == Some("body") => entry.get("value")?.as_str(),
+        _ => None,
+    }
+}
+
+/// The one body a native pick resolves to and the source's own name for the pick, when the pick
+/// states nothing else.
+fn named_body(pick: &Value) -> Option<(&str, &Value)> {
+    let body = resolved_body(pick)?;
+    let name = pick
+        .get("native")
+        .filter(|name| super::super::ops::stated(name))?;
+    (pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+        && ["witness", "context", "domain"]
+            .iter()
+            .all(|key| !pick.get(*key).is_some_and(super::super::ops::stated)))
+    .then_some((body, name))
+}
+
+/// The target and the tools of a combine whose target and tool picks have one body id between
+/// them, told apart by the stored states around the step: the target changed and stayed, and
+/// the tools went. `None` when the picks do not share an id.
+pub(super) fn told_apart(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Option<Result<(String, Vec<String>), String>> {
+    let shared = one_id_for_two_picks(operation)?;
+    let settle = || -> Result<(String, Vec<String>), String> {
+        let touched = plan
+            .touched_bodies
+            .get(feature)
+            .ok_or("its input or output state is missing")?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        // An id two picks share proves neither on its own, so the target has to show its change.
+        if touched.changed.is_empty() {
+            return Err("the stored states show no body changed by this step".to_owned());
+        }
+        let mut operation = operation.clone();
+        let tools = operation
+            .pointer_mut("/value/tools/picks/value")
+            .and_then(Value::as_array_mut)
+            .ok_or("its combine operand is missing")?;
+        for at in shared {
+            if let Some(pick) = tools.get_mut(at).and_then(Value::as_object_mut) {
+                pick.remove("resolved");
+            }
+        }
+        combine(&operation, touched, feature, plan)
+    };
+    Some(settle().map_err(|why: String| {
+        format!("the file gives its target and a tool the same body, though they are two different picks, and nothing else tells the two apart: {why}; this is not supported yet")
+    }))
 }
 
 /// The bodies of `value` as the states prove them, when it is the target list of a Boolean or an

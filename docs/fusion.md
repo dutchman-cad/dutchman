@@ -159,6 +159,15 @@ the tools are the bodies that went, or with kept tools all the other bodies. The
 picks is not used. A count that does not fit, a resolved pick of a body that the step did not
 change, or a missing state stops the history, and the reason says which.
 
+When a Combine uses up a tool, the file can give the tool the id of the target, because that is
+the body left at the end. If the file names the two picks differently, the stored states tell
+them apart in the same way: the target is the body that changed and stayed, and the tool is the
+one that went. A Combine that picks one body as both its target and a tool stays refused.
+
+A tool can come from a step of another component. When the stored states show the Combine using
+it up, it is imported just before the Combine, with the shape it had there. The rebuilt history
+is then used only if a replay in SolidCraft matches. A tool the Combine keeps is not imported.
+
 A target body keeps the name of the step that made it. The bodies a step makes are those its
 stored end state holds and the state before it does not. After a sketch or a work plane, which
 store no state, the state before is the one of the last step that changed a body.

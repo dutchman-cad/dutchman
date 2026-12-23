@@ -806,13 +806,6 @@ fn combine_named(source: &Value, definition: &Value, ctx: &mut Context) -> Resul
         [target] => target.clone(),
         _ => return Err("combining several target bodies is not supported yet".to_owned()),
     };
-    let tools = body_names(source, operands.get("tools").unwrap_or(&Value::Null), ctx)?;
-    if tools.contains(&target) {
-        return Err(
-            "it uses one body as both the target and a tool, and a body cannot be combined with itself"
-                .to_owned(),
-        );
-    }
     let operation = definition
         .get("op")
         .and_then(Value::as_str)
@@ -822,6 +815,19 @@ fn combine_named(source: &Value, definition: &Value, ctx: &mut Context) -> Resul
         .get("keep_tools")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let selection = operands.get("tools").unwrap_or(&Value::Null);
+    let tools = match body_names(source, selection, ctx) {
+        Ok(names) => names,
+        // A tool the step keeps stays a body of the part that made it, so it is not imported.
+        Err(why) if keep_tools => return Err(why),
+        Err(why) => super::base::import_tools(source, selection, ctx)?.ok_or(why)?,
+    };
+    if tools.contains(&target) {
+        return Err(
+            "it uses one body as both the target and a tool, and a body cannot be combined with itself"
+                .to_owned(),
+        );
+    }
     let out = feature(
         source,
         ctx,
@@ -2001,6 +2007,97 @@ mod tests {
         let definition = json!({"operands": {"target": body, "tools": body}, "op": "join"});
         let error = combine(&json!({}), &definition, &mut ctx).unwrap_err();
         assert!(error.contains("both the target and a tool"), "{error}");
+    }
+
+    /// The step before the Combine belongs to another component, so this part has no name for
+    /// the body it made. The stored states show the Combine using that body up.
+    #[test]
+    fn a_tool_another_component_made_is_imported_as_the_combine_used_it() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Before", native_operation()),
+                design_feature(2, "Join", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let after = wire["geometry"].clone();
+        let tool: Value = serde_json::from_str(
+            &after
+                .to_string()
+                .replace("synthetic:cube:", "synthetic:tool:"),
+        )
+        .unwrap();
+        let mut before = after.clone();
+        for (arena, rows) in tool.as_object().unwrap() {
+            if let (Some(rows), Some(held)) = (rows.as_array(), before[arena].as_array_mut()) {
+                held.extend(rows.iter().cloned());
+            }
+        }
+        wire["design"]["evaluations"] = json!([(1, before), (2, after)].map(|(n, records)| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let id = "test:design:feature#2";
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology(id).unwrap();
+        let (cube, tool) = ("synthetic:cube:body#0", "synthetic:tool:body#0");
+        let row = json!({"id": id, "name": "Join", "ordinal": 2, "outputs": []});
+        let operand = |body: &str| json!({"kind": "historical", "value": {"state": input["id"], "bodies": [body]}});
+        let join = |tool: &str, keep: bool| {
+            json!({"operands": {"target": operand(cube), "tools": operand(tool)},
+                "op": "join", "keep_tools": keep})
+        };
+        let model = json!({"feature_input_topologies": [input.clone()]});
+        let start = |model| {
+            let mut ctx = Context::testing(model);
+            ctx.set_source(&source);
+            ctx.named_bodies.push((cube.into(), "Seed body".into()));
+            ctx
+        };
+
+        let mut ctx = start(&model);
+        let mapped = combine(&row, &join(tool, false), &mut ctx).unwrap();
+        let [import] = ctx.extra.as_slice() else {
+            panic!("{:?}", ctx.extra)
+        };
+        assert_eq!(import["type"], "import");
+        assert!(import["_step"].as_str().unwrap().contains("ISO-10303-21"));
+        assert_eq!(mapped["target"], "Seed body");
+        assert_eq!(mapped["tools"], import["body_names"]);
+        assert_ne!(mapped["tools"][0], mapped["target"]);
+        // The history stays hidden until a replay confirms it, and the tool is gone after it.
+        assert!(ctx.topological_replay_required);
+        assert_eq!(
+            ctx.named_bodies,
+            vec![(cube.to_owned(), "Seed body".to_owned())]
+        );
+
+        // One body in both places is still refused, and so is a tool the step keeps.
+        let error = combine(&row, &join(cube, false), &mut start(&model)).unwrap_err();
+        assert!(error.contains("both the target and a tool"), "{error}");
+        let mut ctx = start(&model);
+        assert!(combine(&row, &join(tool, true), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty());
+
+        // With a body without a name in this part, the tool could be that one.
+        let mut ctx = start(&model);
+        ctx.unnamed_bodies = true;
+        assert!(combine(&row, &join(tool, false), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty());
+
+        // A step of this part made it: importing it would leave it there twice.
+        let model = json!({"feature_input_topologies": [input], "features": [
+            {"id": "maker", "name": "Maker", "ordinal": 1, "outputs": [tool]}]});
+        let mut ctx = start(&model);
+        assert!(combine(&row, &join(tool, false), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty());
     }
 
     /// The final design holds the mirrored body under another shape, so the mirror states no

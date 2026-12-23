@@ -2232,6 +2232,86 @@ fn a_combine_takes_the_changed_body_as_target_and_the_consumed_one_as_tool() {
     }
 }
 
+/// A pick of the source's own record `id` that the reader resolves to `body`.
+fn followed_pick(id: u32, body: &str) -> Value {
+    let mut pick = unread_pick(id);
+    pick["resolved"] = json!([{"kind":"body","value":body}]);
+    pick
+}
+
+fn combine_of(target: Value, tools: &[Value], after: &str) -> Value {
+    json!({"kind":"combine","value":{"target":named_picks(&[target]),"tools":named_picks(tools),
+        "op":{"kind":"join"},"tools_after":after,"native_options":{},"source_settings":{}}})
+}
+
+#[test]
+fn a_consumed_tool_that_shares_the_targets_id_is_the_body_that_went() {
+    let design = json!({});
+    let (sketches, binder) = (Sketches::new(&design), Binder::new(&design));
+    let run = |operation: &Value, plan: &Plan| {
+        project(operation, "consumer", plan, &sketches, &binder)
+            .map(|(row, _)| row["value"]["operands"].clone())
+    };
+    let bodies = |operands: &Value| {
+        ["target", "tools"].map(|side| {
+            assert_eq!(operands[side]["kind"], "historical");
+            operands[side]["value"]["bodies"].clone()
+        })
+    };
+    let held = ["a", "b", "c"];
+    let shared = combine_of(followed_pick(7, "a"), &[followed_pick(8, "a")], "consumed");
+    assert!(reads_touched_bodies(&shared));
+    let plan = touched_plan(shared.clone(), &held, &["a"], &["b"]);
+    assert_eq!(
+        bodies(&run(&shared, &plan).unwrap()),
+        [json!(["a"]), json!(["b"])]
+    );
+    // A second tool with an id of its own keeps it.
+    let two = combine_of(
+        followed_pick(7, "a"),
+        &[followed_pick(8, "a"), followed_pick(9, "c")],
+        "consumed",
+    );
+    let plan = touched_plan(two.clone(), &held, &["a"], &["b", "c"]);
+    assert_eq!(
+        bodies(&run(&two, &plan).unwrap()),
+        [json!(["a"]), json!(["b", "c"])]
+    );
+    // States that leave the tool or the target open prove nothing.
+    for (changed, gone) in [
+        (["a"].as_slice(), [].as_slice()),
+        (["a"].as_slice(), ["b", "c"].as_slice()),
+        (["c"].as_slice(), ["b"].as_slice()),
+        ([].as_slice(), ["b"].as_slice()),
+    ] {
+        let plan = touched_plan(shared.clone(), &held, changed, gone);
+        let why = run(&shared, &plan).unwrap_err();
+        assert!(why.contains("two different picks"), "{why}");
+    }
+    let mut plan = touched_plan(shared.clone(), &held, &["a"], &["b"]);
+    plan.touched_bodies.clear();
+    assert!(run(&shared, &plan).is_err());
+}
+
+#[test]
+fn one_pick_as_target_and_tool_stays_one_body() {
+    let own = combine_of(followed_pick(7, "a"), &[followed_pick(7, "a")], "consumed");
+    assert!(!reads_touched_bodies(&own));
+    // Even where another body went, both operands are the picked body, which the writer refuses.
+    let plan = touched_plan(own.clone(), &["a", "b"], &["a"], &["b"]);
+    let design = json!({});
+    let (row, _) = project(
+        &own,
+        "consumer",
+        &plan,
+        &Sketches::new(&design),
+        &Binder::new(&design),
+    )
+    .unwrap();
+    let operands = &row["value"]["operands"];
+    assert_eq!(operands["target"], operands["tools"]);
+}
+
 #[test]
 fn a_split_by_a_face_takes_the_one_face_on_the_surface_that_holds_the_picked_point() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
