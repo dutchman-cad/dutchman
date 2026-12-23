@@ -5,7 +5,7 @@
 //! they came from and handed to every later reader. They cannot go stale: the document is
 //! reachable for writing only through `DerefMut`, and that drops them first.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -115,9 +115,22 @@ struct Kept {
 pub struct ModelIr {
     document: CadIr,
     kept: Mutex<Kept>,
+    construction: BTreeSet<String>,
 }
 
 impl ModelIr {
+    /// The bodies the decoder marked as construction geometry, by CADIR id. CADIR has no field
+    /// for it.
+    #[must_use]
+    pub fn construction_bodies(&self) -> &BTreeSet<String> {
+        &self.construction
+    }
+
+    /// Records the bodies the decoder marked as construction geometry.
+    pub fn set_construction_bodies(&mut self, bodies: BTreeSet<String>) {
+        self.construction = bodies;
+    }
+
     fn kept(&self) -> MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -263,6 +276,7 @@ impl From<CadIr> for ModelIr {
         Self {
             document,
             kept: Mutex::default(),
+            construction: BTreeSet::new(),
         }
     }
 }
@@ -288,6 +302,7 @@ impl Clone for ModelIr {
         Self {
             document: self.document.clone(),
             kept: Mutex::new(self.kept().clone()),
+            construction: self.construction.clone(),
         }
     }
 }
