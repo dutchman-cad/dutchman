@@ -5008,6 +5008,7 @@ fn feature_profile_cap(feature: &Value, ctx: &Context) -> Result<bool, String> {
                     "op",
                     "solid",
                     "feature_input",
+                    "every_input_body",
                 ]
                 .contains(&key.as_str())
             })

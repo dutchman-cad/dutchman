@@ -785,6 +785,52 @@ pub(super) fn every_body_by_producer(
     Some(match_producers(&producers, feature, held, plan))
 }
 
+/// Whether the stored states speak against a pick that names a body only by its feature: the
+/// feature does not come earlier, its body is gone, or it made none or several and the picks
+/// cannot tell which. The design record must not name such a body again. `false` when nothing
+/// is stored to judge the picks by.
+pub(super) fn producer_picks_refuted(picks: &[Value], feature: &str, plan: &Plan) -> bool {
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| super::implicit_input_of(s, feature));
+    let Some(state) = states.next() else {
+        return false;
+    };
+    let Some(held) = state.get("bodies").and_then(Value::as_array) else {
+        return false;
+    };
+    let identities: BTreeSet<_> = held.iter().filter_map(Value::as_str).collect();
+    if states.next().is_some() || identities.len() != held.len() {
+        return true;
+    }
+    let mut named = BTreeSet::new();
+    picks.iter().any(|pick| {
+        let Some(producer) = named_feature(pick) else {
+            return false;
+        };
+        let repeated = !named.insert(producer);
+        if plan.positions.contains_key(producer) && !comes_earlier(producer, feature, plan) {
+            return true;
+        }
+        if plan.target_producers.contains_key(producer) {
+            return feature_body(producer, feature, held, plan).is_err()
+                && !result_body(pick, feature, plan)
+                    .is_some_and(|body| identities.contains(body.as_str()));
+        }
+        plan.target_windows
+            .get(producer)
+            .filter(|window| comes_earlier(&window.stored_after, feature, plan))
+            .is_some_and(|window| {
+                repeated
+                    || !window
+                        .bodies
+                        .iter()
+                        .any(|body| identities.contains(body.as_str()))
+            })
+    })
+}
+
 fn match_producers(
     producers: &[&str],
     feature: &str,

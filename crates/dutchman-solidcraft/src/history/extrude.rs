@@ -43,6 +43,57 @@ pub(super) const AXIAL_NOTE: &str = "_axial_end_note";
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
 
+/// Resolve a scoped Boolean only through bodies already written by the history.
+pub(super) fn boolean_targets(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(selection) = definition.get("targets") else {
+        return Ok(None);
+    };
+    const REASON: &str = "a Boolean targeting only some input bodies is not supported yet";
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err(format!(
+            "{REASON} before SolidCraft 0.60.0; choose a newer target"
+        ));
+    }
+    if let Some(names) = held_names(feature, selection, ctx) {
+        return Ok(Some(names));
+    }
+    super::modify::body_names(feature, selection, ctx)
+        .map(Some)
+        .map_err(|why| format!("{REASON}: {why}"))
+}
+
+/// The names of an input selection whose every body an earlier feature named by the id the
+/// input state holds it by, as a design-layer state does. `None` leaves the selection to the
+/// matching of states that hold bodies by ids of their own.
+fn held_names(feature: &Value, selection: &Value, ctx: &Context) -> Option<Vec<String>> {
+    if selection.get("kind")?.as_str()? != "historical" {
+        return None;
+    }
+    let state = ctx.row(
+        "feature_input_topologies",
+        selection.pointer("/value/state")?.as_str()?,
+    )?;
+    if state.get("input_of")? != feature.get("id")? {
+        return None;
+    }
+    let held = state.get("bodies")?.as_array()?;
+    let selected = selection
+        .pointer("/value/bodies")?
+        .as_array()
+        .filter(|ids| !ids.is_empty() && ids.len() <= 256)?;
+    if !selected.iter().all(|id| held.contains(id)) {
+        return None;
+    }
+    let bodies = json!({"kind": "bodies", "value": selected});
+    let names = super::modify::body_names(feature, &bodies, ctx).ok()?;
+    let distinct: std::collections::BTreeSet<_> = names.iter().collect();
+    (distinct.len() == names.len()).then_some(names)
+}
+
 /// Maps an extrude feature whose operation is `definition`.
 pub(crate) fn map(
     feature: &Value,
@@ -50,6 +101,11 @@ pub(crate) fn map(
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Result<Value, String> {
+    // The projected selection. It applies, errors included, only where the typed record's
+    // targets do not.
+    let scoped_targets = boolean_targets(feature, definition, ctx);
+    let every_input_body =
+        definition.get("every_input_body").and_then(Value::as_bool) == Some(true);
     let surface = definition.get("solid").and_then(Value::as_bool) == Some(false);
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -807,6 +863,27 @@ pub(crate) fn map(
     if surface && operation != "new_body" {
         return Err("sheet extrude boolean operations are not supported yet".to_owned());
     }
+    // A typed thin extrusion refuses targets it cannot resolve, as it refused every named
+    // target before. Other extrudes keep combining with the bodies they meet, as before.
+    let targets = match stored_targets(feature, ctx) {
+        // A list proven to be the whole input is the join's mapping, without names.
+        _ if operation == "new_body" || every_input_body => None,
+        Ok(targets) => targets,
+        Err(_) if matches!(scoped_targets, Ok(Some(_))) => None,
+        Err(why) => {
+            return Err(format!(
+                "its target bodies are not resolved: {why}; an extrude that combines with only some bodies needs them, so it is not supported yet"
+            ))
+        }
+    };
+    if targets.is_some() && !crate::VersionGate::StoredBodyTargets.supported(ctx.target_version) {
+        return Err("an extrude that combines with only some bodies needs SolidCraft 0.57 or newer to name them; kept the final geometry".to_owned());
+    }
+    // One Boolean has one target list: the typed one, else the projected one.
+    let targets = match targets {
+        Some(typed) => Some(typed),
+        None => scoped_targets?,
+    };
     let body_names = body_names(feature, ctx, operation);
     if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
@@ -1000,7 +1077,142 @@ pub(crate) fn map(
     if let (Some(names), Some(fields)) = (body_names, out.as_object_mut()) {
         fields.insert("body_names".to_owned(), json!(names));
     }
+    if let (Some(targets), Some(fields)) = (targets, out.as_object_mut()) {
+        fields.insert("targets".to_owned(), json!(targets));
+    }
     Ok(out)
+}
+
+/// Most target bodies one Boolean names that are resolved.
+const MAX_TARGETS: usize = 256;
+
+/// The bodies an extrude's typed design record says its Boolean combines with. `Ok(None)`
+/// when the record states no selection to resolve: no record, a new body, no targets, all
+/// bodies, or a selection cadmpeg did not read or gave only as native picks (opaque, so not
+/// interpreted; a thin extrusion refuses them). A pick resolves only as an earlier feature's
+/// named CADIR body or as the one body an earlier feature made; a body pick that resolves to
+/// no unique named body is an error.
+pub(super) fn stored_targets(
+    feature: &Value,
+    ctx: &Context,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let mut records = ctx
+        .design
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|f| f.get("id").and_then(Value::as_str) == Some(id));
+    let (Some(record), None) = (records.next(), records.next()) else {
+        return Ok(None);
+    };
+    let Some(boolean) = record.pointer("/definition/operation/value/output/boolean") else {
+        return Ok(None);
+    };
+    if boolean.get("kind").and_then(Value::as_str) != Some("apply") {
+        return Ok(None);
+    }
+    let Some(targets) = boolean.get("targets") else {
+        return Ok(None);
+    };
+    match targets.get("kind").and_then(Value::as_str) {
+        Some("all") => return Ok(None),
+        Some("selected") => {}
+        _ => return Err("its target selection is malformed".to_owned()),
+    }
+    if targets
+        .pointer("/at/kind")
+        .and_then(Value::as_str)
+        .is_some_and(|at| at != "input")
+    {
+        return Err("its target bodies are picked in another state than its input".to_owned());
+    }
+    let picks = match targets.pointer("/picks/kind").and_then(Value::as_str) {
+        Some("unread") => return Ok(None),
+        Some("named") => targets
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .ok_or("its target selection is malformed")?,
+        Some("rule") => return Err("a rule-based target selection is not supported yet".to_owned()),
+        _ => return Err("its target selection is malformed".to_owned()),
+    };
+    if picks.is_empty() {
+        return Err("it selects no target bodies".to_owned());
+    }
+    if !picks.iter().all(names_a_body) {
+        return Ok(None);
+    }
+    if picks.len() > MAX_TARGETS {
+        return Err(format!("it selects more than {MAX_TARGETS} target bodies"));
+    }
+    let mut ids = Vec::new();
+    for pick in picks {
+        let body = target_body(pick, ctx)?;
+        if ids.contains(&body) {
+            return Err("it selects one body twice".to_owned());
+        }
+        ids.push(body);
+    }
+    let selection = json!({"kind": "bodies", "value": ids});
+    super::modify::body_names(feature, &selection, ctx).map(Some)
+}
+
+/// Whether a target pick names a body in a form [`stored_targets`] resolves: a body generated
+/// by a feature, or a feature's result.
+pub(super) fn names_a_body(pick: &Value) -> bool {
+    let Some(target) = pick.get("target") else {
+        return false;
+    };
+    let value = target.get("value");
+    match target.get("kind").and_then(Value::as_str) {
+        Some("entity") => {
+            value.and_then(|v| v.get("kind")).and_then(Value::as_str) == Some("generated")
+                && value
+                    .and_then(|v| v.pointer("/value/kind"))
+                    .and_then(Value::as_str)
+                    == Some("body")
+        }
+        Some("feature_result") => true,
+        _ => false,
+    }
+}
+
+/// The CADIR body id one target pick names.
+fn target_body(pick: &Value, ctx: &Context) -> Result<String, String> {
+    let target = pick.get("target").ok_or("its target pick is malformed")?;
+    let value = target.get("value");
+    let made_by = match target.get("kind").and_then(Value::as_str) {
+        // A body generated by a feature, by structured name.
+        Some("entity")
+            if value.and_then(|v| v.get("kind")).and_then(Value::as_str) == Some("generated")
+                && value
+                    .and_then(|v| v.pointer("/value/kind"))
+                    .and_then(Value::as_str)
+                    == Some("body") =>
+        {
+            value.and_then(|v| v.pointer("/value/feature"))
+        }
+        Some("feature_result") => value,
+        _ => return Err("a target pick does not name a body".to_owned()),
+    };
+    let feature = made_by
+        .and_then(Value::as_str)
+        .ok_or("its target pick is malformed")?;
+    let outputs = ctx
+        .row("features", feature)
+        .and_then(|row| row.get("outputs"))
+        .and_then(Value::as_array)
+        .ok_or("a target body's feature states no output body")?;
+    match outputs.as_slice() {
+        [body] => body
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "a target body's feature output is malformed".to_owned()),
+        _ => Err("a target body's feature does not make exactly one body".to_owned()),
+    }
 }
 
 /// Only split cases the single-feature writer previously refused. Keep all existing
@@ -2163,6 +2375,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn scoped_boolean_targets_resolve_states_that_hold_final_body_ids() {
+        let held = ["test:brep:body#0", "test:brep:body#1"];
+        let model = json!({"feature_input_topologies":[
+            {"id":"input","input_of":"consumer","bodies":held}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.named_bodies.extend([
+            (held[0].into(), "Body A".into()),
+            (held[1].into(), "Body B".into()),
+        ]);
+        let definition = json!({"targets":{"kind":"historical","value":{
+            "state":"input","bodies":[held[1]]}}});
+        let consumer = json!({"id":"consumer","ordinal":3});
+        assert_eq!(
+            boolean_targets(&consumer, &definition, &ctx).unwrap(),
+            Some(vec!["Body B".into()])
+        );
+        // Another feature's state, and a body no earlier feature named, prove nothing.
+        assert!(boolean_targets(&json!({"id":"other","ordinal":3}), &definition, &ctx).is_err());
+        ctx.named_bodies.truncate(1);
+        assert!(boolean_targets(&consumer, &definition, &ctx).is_err());
+    }
+
+    #[test]
+    fn scoped_boolean_targets_preserve_the_other_body() {
+        let model = json!({"features":[
+            {"id":"seed-a","ordinal":1,"outputs":["a"],"source_properties":{"affected_bodies":"1"}},
+            {"id":"seed-b","ordinal":2,"outputs":["b"],"source_properties":{"affected_bodies":"2"}}],
+            "feature_input_topologies":[{"id":"input","input_of":"consumer","bodies":["input:1","input:2"]}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.named_bodies
+            .extend([("a".into(), "Body A".into()), ("b".into(), "Body B".into())]);
+        let feature = json!({"id":"consumer","ordinal":3});
+        for op in ["join", "cut", "intersect"] {
+            let definition = json!({"op":op,"targets":{"kind":"historical","value":{"state":"input","bodies":["input:1"]}}});
+            assert_eq!(
+                boolean_targets(&feature, &definition, &ctx).unwrap(),
+                Some(vec!["Body A".into()])
+            );
+            assert_eq!(ctx.named_bodies.len(), 2);
+            ctx.target_version = "0.59.0".parse().unwrap();
+            assert!(boolean_targets(&feature, &definition, &ctx)
+                .unwrap_err()
+                .contains("before SolidCraft 0.60.0"));
+            ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+            let mut unresolved = definition.clone();
+            unresolved["targets"]["value"]["bodies"] = json!(["input:3"]);
+            assert!(boolean_targets(&feature, &unresolved, &ctx)
+                .unwrap_err()
+                .starts_with("a Boolean targeting only some input bodies is not supported yet"));
+        }
+    }
+
     fn extent(extent: Option<&Value>, forward: bool) -> Result<Map<String, Value>, String> {
         super::extent(
             &Value::Null,
@@ -2421,6 +2688,138 @@ mod tests {
             assert_eq!(operation(Some(&json!(op))), Ok(op));
         }
         assert!(operation(Some(&json!("unresolved"))).is_err());
+    }
+
+    /// A cut whose design record applies to `targets`, beside two earlier one-body features.
+    fn targeted(targets: Value) -> (Value, Value) {
+        let model = json!({"features": [
+            {"id": "feature:a", "outputs": ["body:a"]},
+            {"id": "feature:b", "outputs": ["body:b"]},
+            {"id": "feature:c", "outputs": ["body:c"]},
+            {"id": "feature:both", "outputs": ["body:a", "body:b"]},
+            {"id": "feature:cut", "outputs": ["body:a"]},
+        ]});
+        let design = json!({"features": [{
+            "id": "feature:cut",
+            "definition": {"operation": {"value": {"output": {"boolean": {
+                "kind": "apply",
+                "op": {"kind": "cut"},
+                "targets": targets,
+            }}}}},
+        }]});
+        (model, design)
+    }
+
+    fn picks(targets: Vec<Value>) -> Value {
+        let value: Vec<Value> = targets.into_iter().map(|t| json!({"target": t})).collect();
+        json!({"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "named", "value": value}})
+    }
+
+    fn made_by(feature: &str) -> Value {
+        json!({"kind": "entity", "value": {
+            "kind": "generated",
+            "value": {"kind": "body", "feature": feature},
+        }})
+    }
+
+    fn resolve(targets: Value) -> Result<Option<Vec<String>>, String> {
+        let (model, design) = targeted(targets);
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        ctx.named_bodies = vec![
+            ("body:a".to_owned(), "Body A".to_owned()),
+            ("body:b".to_owned(), "Body B".to_owned()),
+        ];
+        stored_targets(&json!({"id": "feature:cut"}), &ctx)
+    }
+
+    #[test]
+    fn stored_targets_name_one_of_two_input_bodies() {
+        let one = Ok(Some(vec!["Body A".to_owned()]));
+        assert_eq!(
+            resolve(picks(vec![
+                json!({"kind": "feature_result", "value": "feature:a"})
+            ])),
+            one
+        );
+        assert_eq!(resolve(picks(vec![made_by("feature:a")])), one);
+        assert_eq!(
+            resolve(picks(vec![
+                json!({"kind": "feature_result", "value": "feature:b"}),
+                made_by("feature:a"),
+            ])),
+            Ok(Some(vec!["Body B".to_owned(), "Body A".to_owned()]))
+        );
+    }
+
+    #[test]
+    fn stored_targets_without_a_selection_keep_the_previous_mapping() {
+        assert_eq!(resolve(json!({"kind": "all"})), Ok(None));
+        assert_eq!(
+            resolve(
+                json!({"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "unread"}})
+            ),
+            Ok(None)
+        );
+        let (model, design) = targeted(picks(vec![made_by("feature:a")]));
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        ctx.named_bodies = vec![("body:a".to_owned(), "Body A".to_owned())];
+        // Native picks are opaque: they are not interpreted, even beside a body pick.
+        for native in [
+            picks(vec![json!({"kind": "native", "value": {}})]),
+            picks(vec![
+                made_by("feature:a"),
+                json!({"kind": "native", "value": {}}),
+            ]),
+        ] {
+            assert_eq!(resolve(native), Ok(None));
+        }
+        // Another feature's record is not this feature's selection.
+        assert_eq!(stored_targets(&json!({"id": "feature:a"}), &ctx), Ok(None));
+    }
+
+    #[test]
+    fn unresolved_stored_targets_say_why() {
+        let refused = |targets: Value, why: &str| {
+            assert_eq!(resolve(targets), Err(why.to_owned()));
+        };
+        refused(
+            picks(vec![
+                json!({"kind": "feature_result", "value": "feature:both"}),
+            ]),
+            "a target body's feature does not make exactly one body",
+        );
+        refused(
+            picks(vec![
+                json!({"kind": "feature_result", "value": "feature:missing"}),
+            ]),
+            "a target body's feature states no output body",
+        );
+        refused(
+            picks(vec![made_by("feature:c")]),
+            "it selects a body that an earlier feature has not named",
+        );
+        refused(
+            picks(vec![
+                made_by("feature:a"),
+                json!({"kind": "feature_result", "value": "feature:a"}),
+            ]),
+            "it selects one body twice",
+        );
+        refused(picks(vec![]), "it selects no target bodies");
+        refused(
+            json!({"kind": "selected", "at": {"kind": "output"}, "picks": {"kind": "named", "value": []}}),
+            "its target bodies are picked in another state than its input",
+        );
+        refused(
+            json!({"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "rule"}}),
+            "a rule-based target selection is not supported yet",
+        );
+        refused(
+            json!({"kind": "named"}),
+            "its target selection is malformed",
+        );
     }
 }
 
