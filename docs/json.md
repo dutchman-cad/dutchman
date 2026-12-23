@@ -2618,6 +2618,74 @@ add-in was installed:
 | `next_step` | When `ok`: what to do in the program to start the add-in. |
 | `message` | When not `ok`: why nothing was installed, and what to do. |
 
+## Modules that write: `dutchman.module-write/1`
+
+`dutchman module write FILE --with MODULE --json` prints one object, and exits 0 only when the
+file was written. See [Modules that write](modules.md#modules-that-write).
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-write/1`. |
+| `ok` | True when the file was written. |
+| `module` | `{"name", "version"}` of the module, or null when it was not found or did not answer. |
+| `input` | The design file. |
+| `output` | The file written (or that would have been), or null when none was chosen. |
+| `message` | When not `ok`: why nothing was written, and what to do. |
+| `history` | When `ok`: `kept`, `partly`, or `none`. |
+| `counts` | When `ok`: `{"mapped", "frozen", "dropped", "not_reported"}`, the number of steps that ended each way. |
+| `steps` | When `ok`: every step of the history, in its order, as `{"id", "name", "outcome", "reason"?}`. `outcome` is `mapped`, `frozen`, `dropped`, or `not_reported`. `name` is null when the history has none. |
+| `notes` | When `ok`: `{"severity", "message"}`, with `severity` `Info`, `Degraded`, or `Dropped`: the module's own notes, then Dutchman's about its reply. |
+
+```json
+{
+  "schema": "dutchman.module-write/1",
+  "ok": true,
+  "module": {"name": "summary", "version": "0.6.2"},
+  "input": "plate.FCStd",
+  "output": "plate.txt",
+  "history": "partly",
+  "counts": {"mapped": 2, "frozen": 0, "dropped": 1, "not_reported": 0},
+  "steps": [
+    {"id": "s1", "name": "Sketch", "outcome": "mapped"},
+    {"id": "s2", "name": "Pad", "outcome": "mapped"},
+    {"id": "s3", "name": "Loft", "outcome": "dropped", "reason": "lofts are not read yet"}
+  ],
+  "notes": [{"severity": "Info", "message": "A summary is plain text and holds no geometry."}]
+}
+```
+
+## Community modules: `dutchman.modules/1`
+
+`dutchman module list --json` prints one document:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.modules/1`. |
+| `source.saved_copy` | True when the list shown is the copy saved earlier, because a fresh one could not be fetched or used. |
+| `source.age_seconds` | How old the saved copy is; null for a fresh list. |
+| `source.problem` | Why a fresh list was not used; null when it was. |
+| `modules[]` | Every module the list holds, in the list's order. |
+| `modules[].name`, `display_name`, `description`, `author`, `repository`, `license` | As in the list. |
+| `modules[].standing` | `official`, `community`, or `unverified`. |
+| `modules[].reads`, `writes` | The extensions, without the dot. |
+| `modules[].interface`, `version` | The module interface and the version the list holds. |
+| `modules[].installed` | True when a program of this name is installed. |
+| `modules[].installed_version` | Its version, as recorded when Dutchman installed it; null when it is not installed, Dutchman did not install it, or it changed since. |
+| `modules[].update_available` | True when a newer version is listed and can be installed on this computer. |
+| `modules[].available_here` | True when the list has a download for this computer and this Dutchman's interface. |
+| `modules[].withdrawn` | `{"reason"}` when the module was withdrawn; otherwise null. |
+| `installed_not_listed[]` | Installed modules the list does not hold: `name`, `version` (null when unknown), `path`, `problem` (null, or why the version is not known). |
+| `withdrawn_installed[]` | Installed modules the list withdrew: `name`, `reason`. |
+| `notes[]` | One sentence for each entry that was left out of the list, and why. |
+
+The list itself is `dutchman.module-list/1`, described by
+[dutchman.module-list-1.schema.json](schemas/dutchman.module-list-1.schema.json). What
+`dutchman module install` installed is recorded in `modules-installed.json` in the per-user
+modules folder as `dutchman.modules-installed/1`: `modules[]` with `name`, `version`, `sha256` (of
+the installed program), `repository`, and `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`). Dutchman keeps
+the last good list in its cache folder as `module-list.json` (`dutchman.module-list-cache/1`) for
+use without a connection.
+
 ## Preflight
 
 `dutchman preflight <file> --json` returns `dutchman.preflight/1`.

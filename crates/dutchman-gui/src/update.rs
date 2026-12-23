@@ -525,6 +525,8 @@ pub struct Updater {
     privacy: crate::privacy::Privacy,
     /// Settings > Export from inside Fusion and Inventor.
     pub(crate) addins: crate::addins_panel::Panel,
+    /// Settings > Community modules.
+    pub(crate) modules: crate::modules_panel::Panel,
 }
 
 impl Updater {
@@ -568,6 +570,7 @@ impl Updater {
             show_discord: get("show_discord").and_then(Value::as_bool).unwrap_or(true),
             privacy: crate::privacy::Privacy::new(),
             addins: crate::addins_panel::Panel::default(),
+            modules: crate::modules_panel::Panel::default(),
             skipped: get("skipped").and_then(Value::as_str).unwrap_or("").into(),
             remind_at: get("remind_at").and_then(Value::as_u64).unwrap_or(0),
             release: None,
@@ -988,6 +991,8 @@ impl Updater {
                     });
                     ui.add_space(12.0);
                     self.addins.ui(ui, locale);
+                    ui.add_space(12.0);
+                    self.modules.ui(ui, locale);
                     ui.add_space(12.0);
                     let updates_on = crate::telemetry_send::updates_allowed(self.automatic);
                     self.privacy.settings_ui(ui, updates_on);

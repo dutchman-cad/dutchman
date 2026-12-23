@@ -1409,6 +1409,26 @@ impl<'a> StateIndex<'a> {
         })
     }
 
+    /// Whether `body` stands unmoved in the stored state just before `feature`, so its surfaces
+    /// and its edges share one frame.
+    pub(super) fn input_body_unmoved(&self, feature: &str, body: &str) -> bool {
+        input_evaluation(self, feature, None)
+            .and_then(|evaluation| self.resolve(evaluation))
+            .is_some_and(|state| {
+                state
+                    .state
+                    .records()
+                    .bodies
+                    .iter()
+                    .find(|row| row.id.as_str() == body)
+                    .is_some_and(|row| {
+                        row.transform.is_none_or(|transform| {
+                            transform == cadmpeg_ir::transform::Transform::identity()
+                        })
+                    })
+            })
+    }
+
     /// The exact stored input evaluation projected to selection topology.
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)

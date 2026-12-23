@@ -706,6 +706,35 @@ With an explicit target (`--solidcraft-version` or the desktop target selector) 
 verification off, Dutchman does not run the version command. Reports reuse a matching
 cached version, or leave `solidcraft.found` null when it has not been checked.
 
+## Hand a design to a module: module export and module write
+
+For people who write [modules that write](modules.md#modules-that-write) another program's files.
+
+```sh
+dutchman module export part.FCStd --out handover
+dutchman module write part.FCStd --with workpiece
+dutchman module write part.FCStd --with ./target/debug/dutchman-workpiece --out part.wpc --force --json
+```
+
+`module export FILE --out DIR` writes the folder a module receives: `manifest.json`,
+`history.json`, and `shape.step` (see [The history a module gets](module-history.md)). The folder
+must be empty or not exist yet. Assemblies and OpenSCAD scripts are not supported yet.
+
+`module write FILE --with NAME_OR_PATH` exports the design into a temporary folder, runs the module,
+and puts the file it wrote beside the input, named like the input with the module's extension. It
+prints where the file is, how many steps the module mapped, froze, or dropped and how many it did
+not report, and each step that was not mapped with the module's reason (the first 20, then "and N
+more").
+
+| Option | Meaning |
+|---|---|
+| `--with NAME_OR_PATH` | The module: its name, looked up in your modules folder, beside Dutchman, and on `PATH`; or the path to its program (anything with a `/` or `\` in it). Required. |
+| `--out FILE` | The file to write. Needed when the module writes more than one kind of file, and its extension must be one the module writes. |
+| `--force` | Replace the file when it is already there. Without it, nothing that exists is replaced. |
+| `--json` | Print one `dutchman.module-write/1` object instead of text, also when it fails. See [the JSON reference](json.md#modules-that-write-dutchmanmodule-write1). |
+
+When anything fails, the output file is as it was and nothing is left behind.
+
 ## Other Dutchman CAD tools
 
 Install `dutchman-pilot` or `dutchman-fixtures` next to `dutchman` or on `PATH`; the copy
@@ -760,6 +789,33 @@ to share them. See [the report contract](json.md#whole-folder-summaries).
 On macOS, the replaced file goes to the Trash without asking for Finder access.
 If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.
+
+## Community modules: list, install, remove
+
+```sh
+dutchman module list [--json]
+dutchman module install NAME [--yes] [--force]
+dutchman module remove NAME [--force]
+```
+
+`list` shows the [list of community modules](modules.md#community-modules): each module's
+version, author, standing, the extensions it reads and writes, whether you have it, and whether an
+update is listed; then the modules you have that are not on the list, and a warning for each one
+that was withdrawn. `--json` prints `dutchman.modules/1` (see [Machine-readable reports](json.md#community-modules-dutchmanmodules1)).
+Without a connection it shows the copy saved last time and says how old it is.
+
+`install` prints who made the module, its repository, license, standing, and version, and warns
+that a module is a full program made by someone else that can do anything you can do on this
+computer, that we do not maintain it, and that we have not done a security review. It asks before
+it goes on (the default is no). Without a terminal it needs `--yes`, which still prints the
+warning. It checks the download's size and SHA-256 before it opens anything, runs the program once
+to ask `info`, and replaces the old file only when everything matches. A program of the same name
+that we did not install is not replaced without `--force`. `remove` removes only a program we
+installed and that has not changed since; `--force` removes another one. Neither command touches
+the Electronics module, follows a link, or leaves your per-user modules folder.
+
+A command that fails exits with status 1 and says why and what to do. `DUTCHMAN_NO_DOWNLOADS=1`
+turns the downloads off.
 
 ## Dutchman's own folders
 
@@ -833,6 +889,12 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman addin` | Install the export add-ins that run inside Fusion and Inventor. |
 | `dutchman addin status` | Show whether each export add-in is installed. |
 | `dutchman addin install` | Download, check, and install an export add-in's newest release. |
+| `dutchman module` | Work with modules: separate programs that add a file format. |
+| `dutchman module export` | Write the folder a module gets for a design. |
+| `dutchman module write` | Write a design as another program's file, with a module. |
+| `dutchman module list` | Show the community modules and which you have. |
+| `dutchman module install` | Download, check, and install a community module. |
+| `dutchman module remove` | Remove a module that `module install` installed. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |

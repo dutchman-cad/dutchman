@@ -3521,7 +3521,7 @@ fn stated_vertex(start: &Value, edges: Option<&Value>) -> Option<String> {
 /// edges themselves; a rule whose result the source does not state is refused by name. A pick
 /// that is an alias of another in the same selection adds no edge; one that did not resolve
 /// is refused.
-fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
+pub(super) fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
     const EMPTY: &str = "its input edge selection is empty or exceeds the blend limit";
     let value = selection.pointer("/picks/value");
     let listed = if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule") {
