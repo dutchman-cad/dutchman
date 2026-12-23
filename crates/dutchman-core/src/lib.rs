@@ -30,6 +30,7 @@ mod error;
 pub mod estimate;
 mod export_folder;
 mod format;
+mod freecad_addons;
 mod freecad_losses;
 #[doc(hidden)]
 pub use freecad_losses::has_expressions as freecad_has_expressions;
@@ -666,6 +667,10 @@ fn local_components_with(
                 ),
             ),
         }
+    }
+    if model.assembly.is_none() {
+        // No assembly is written, so no attachment becomes a joint: name those that would.
+        freecad_addons::attachment_joints(&model.ir, &[], report);
     }
     if let Some(assembly) = &model.assembly {
         report.set_completeness(assembly.completeness());

@@ -68,6 +68,26 @@ container.
   held fixed to the design where it is stored, as a rigid joint to the design. Every joint is
   written where the file places its parts, so converting moves nothing. See
   [Assembly workbench joints](#assembly-workbench-joints).
+- **Assembly3 and Assembly4 files** can keep their component tree: each part is one component,
+  used wherever the file places it, with its nesting, name, and position. We have no file saved
+  by either add-on: this support is tested on documents we made ourselves. An Assembly3 assembly
+  is recognized when it lists only its lists of parts, constraints, and elements, at least two of
+  them. It becomes a component that holds its parts, and its own list of visible parts decides
+  which are hidden. A hidden original that a link places isn't placed a second time. Folders and
+  settings objects hold no shape, so they aren't written as components. A linked file that isn't
+  there is named, as above. A member with a shape that isn't put into its assembly, such as a
+  sketch, is named and stays where it is stored.
+  The structure isn't applied, and the report says why, when something can't be followed: an
+  object lists others and says which it shows but isn't recognized, a container holds itself,
+  has a placement we can't read, lists or repeats too much, lists a group, or stores a shape of
+  its own beside its parts. A file saved by Assembly3 may well store such a shape on its
+  assemblies; we haven't been able to check. The parts and their positions then convert as they
+  would without this support, no attachment becomes a joint, and the report has added lines.
+  A Draft link array is not taken for an assembly. Another add-on's object that lists others and
+  says which it shows gets a report line.
+  An Assembly4 attachment becomes a rigid joint when both coordinate systems are in the file
+  and they put the part exactly where it is stored. Any other attachment is named, as is one
+  whose part isn't written as a component, and the part stays where it is stored.
 - **Feature history**, when every feature maps: sketches, pads, simple, counterbored and
   countersunk holes, constant-radius fillets, equal-distance chamfers, and revolutions,
   replayed and checked in SolidCraft like a Fusion history. One-sided partial solid
@@ -749,4 +769,4 @@ even when its timeline reports success.
 - Spreadsheet grids, formatting, and text cells are left out. Numeric cells and aliases follow the parameter rules above.
 - Expressions on properties other than [sketch dimensions and the listed feature sizes](#spreadsheet-parameters-and-expressions) are left out; the report names the object and the property, and the saved value converts.
 - Yes or no properties and properties of unsupported types in a variable set are left out; the report names each one. See [Variable sets](#variable-sets-and-added-properties).
-- Assembly3 and Assembly4 solver and attachment behavior is not supported yet. Stored App::Link placements can still convert; workbench properties are reported by object name.
+- Assembly3 constraints and elements, and Assembly4 attachments that can't become a rigid joint, are not supported yet. The parts stay where they are stored, and the report names each constraint and attachment.

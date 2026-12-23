@@ -1606,6 +1606,11 @@ fn local_components_in_document(
     }
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
+    source_joints.extend(crate::freecad_addons::attachment_joints(
+        &model.ir,
+        arena("occurrences"),
+        report,
+    ));
     freecad::hold_in_sub_assemblies(&document, &occurrences, &mut source_joints);
     let member_joints = per_instance_member_joints(&source_joints, &occurrences);
     let normalized = joint_container_frames(

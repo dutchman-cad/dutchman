@@ -17,6 +17,7 @@ mod freecad_input_errors;
 
 mod freecad_omissions;
 
+mod freecad_addons;
 mod freecad_part;
 mod freecad_sketch_copies;
 mod freecad_variables;

@@ -305,6 +305,30 @@ Regenerate with `flatpak run --no-documents-portal --env=QT_QPA_PLATFORM=offscre
 --env=DUTCHMAN_FIXTURE_OUT=/path/to/output --filesystem=/path/to/output
 --command=FreeCADCmd org.freecad.FreeCAD freecad-variable-sets.py`.
 
+### FreeCAD assembly add-on files
+
+We made these documents ourselves; we have no file saved by Assembly3 or Assembly4. FreeCAD
+26.3.0 ran `freecad-assembly-addons.py` as an external program, using only FreeCAD's Python
+scripting API and its Draft workbench. Neither add-on was installed, and none of their code was
+read or copied: the script gives synthetic boxes the properties we expect the add-ons to store.
+So the tests show what Dutchman does with these documents, not with the add-ons' own.
+
+- `freecad-assembly3.FCStd` (6.4 KB) and `freecad-assembly4.FCStd` (11.4 KB): a plate, a pin used
+  twice (the second one hidden), and a cap in a nested assembly. The Assembly3 file has one
+  constraint and a part with its own choice named `Type`. The Assembly4 file has four attachments
+  that agree with the stored positions and one that doesn't.
+- `freecad-assembly3-shaped.FCStd` (8.0 KB): the outer assembly also stores a compound shape.
+- `freecad-assembly3-linked.FCStd` (7.8 KB): the nested assembly stores a compound shape and is
+  used a second time through a link.
+- `freecad-draft-link-array.FCStd` (4.7 KB): an ordinary document with a Draft link array.
+
+No third-party CAD file was copied. SHA-256: Assembly3 `25aa96b4…95b89`, Assembly4
+`a7a550ec…adc20`, shaped `7c51808f…46618`, linked `05a240f7…ca0d8`, and array
+`f367cb1a…8a985`.
+
+Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
+--command=FreeCADCmd org.freecad.FreeCAD freecad-assembly-addons.py < /dev/null`.
+
 ### Neutral TechDraw content fixtures
 
 `techdraw.FCStd`, `techdraw-pages.FCStd`,

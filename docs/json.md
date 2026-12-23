@@ -3241,7 +3241,7 @@ the subject. They describe omitted relationships, even when stored geometry conv
 | `freecad/spreadsheet-layout` | Spreadsheet grid, formatting, and text cells; numeric parameters can still convert. |
 | `freecad/variable-set-property` | A property of a variable set whose type a parameter cannot hold yet; the message names the set and the property. |
 | `freecad/expression-binding` | Expressions on properties that keep only their saved value, listed by property (`Radius`, `Placement.Base.x`). A SolidCraft design with history or parameters does not list the sketch dimensions and feature sizes that keep their expression; every other output names them all. |
-| `freecad/assembly-workbench` | Assembly3 or Assembly4 solver and attachment behavior; stored link placements can still convert. |
+| `freecad/assembly-workbench` | An Assembly3 constraint, solver data, an Assembly4 attachment that isn't written as a rigid joint, or an object an Assembly3 container lists but that isn't put into it (from another file, or with a shape and no place in the structure), once per object; the parts keep their stored placements. With severity `Degraded`: an object that lists others and says which it shows but isn't recognized, or, with subject `assembly`, why the add-on's structure was not applied. |
 
 Reports retain these rows even when a document has no convertible geometry. The failure
 message then includes the named omissions rather than only a generic geometry error.

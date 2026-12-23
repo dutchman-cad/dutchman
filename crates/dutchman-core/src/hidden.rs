@@ -525,10 +525,12 @@ pub(crate) fn hidden_objects(document: &Value) -> BTreeSet<&str> {
             }
         }
     }
+    // Assembly3 and Assembly4 hide a part itself and show it in the assembly.
+    let shown_elsewhere = crate::freecad_addons::shown_elsewhere(document);
     let mut hidden = BTreeSet::new();
     let mut queue: Vec<&str> = visibility
         .into_iter()
-        .filter_map(|(id, visible)| (!visible).then_some(id))
+        .filter_map(|(id, visible)| (!visible && !shown_elsewhere.contains(id)).then_some(id))
         .collect();
     while let Some(id) = queue.pop() {
         if hidden.insert(id) {
