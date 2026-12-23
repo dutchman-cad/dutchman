@@ -1206,7 +1206,9 @@ jobs:
     # main, so a change that breaks one fails there and not in the merge queue.
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.roundtrip_passed != 'true'
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), format('solidcraft-roundtrip {0}', matrix.solidcraft.version)) && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # Twice the 90th percentile (22 min in the merge queue): a slow but healthy run must finish,
+    # because a timeout in the queue costs the pull request its place.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
