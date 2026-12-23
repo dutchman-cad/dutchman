@@ -44694,6 +44694,7 @@ fn cut_between_slanted_planes(start: (f64, f64), end: (f64, f64)) -> Model {
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,

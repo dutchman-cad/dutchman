@@ -148,6 +148,7 @@ fn convert(surfaces: Shape) -> (Vec<u8>, Report) {
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     };
