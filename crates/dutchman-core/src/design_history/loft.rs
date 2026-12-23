@@ -73,6 +73,18 @@ pub(super) fn project(
             fields.insert("unstated_body".into(), json!(true));
         }
     }
+    // Creo names the sections a loft runs through, not which points of one join the next.
+    if feature.starts_with("creo:")
+        && operation.get("correspondence").is_none()
+        && operation
+            .get("guides")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("unstated_correspondence".into(), json!(true));
+        }
+    }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }

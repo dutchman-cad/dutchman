@@ -27,6 +27,7 @@ The source file has nothing reliable to compare the volume of the converted shap
 The file doesn't say how much of its edge a flange covers, so Dutchman measured it on the saved body; check it if the shape looks wrong.
 The file shows no relief at the corner of a flange, so Dutchman found the form of the corner and its two edges by comparing with the source; check the corner if the shape looks wrong.
 Dutchman worked out which two edges a flange with a corner is on, and its bend position or width where those weren't read, and the result matched the source; check it if the shape looks wrong.
+The file doesn't say which points of a loft's sections connect, so SolidCraft chose them; check it if the shape looks wrong.
 The features of each part were grouped into a folder in the timeline.
 Parts were placed with the position rule chosen for this conversion.
 Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.

@@ -42,6 +42,8 @@ mod carrier;
 mod coil;
 pub(crate) mod configuration;
 mod construction;
+#[cfg(test)]
+mod creo_step_tests;
 pub(crate) mod datum;
 mod dress_up;
 mod end_body;
@@ -282,6 +284,8 @@ pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 
 /// A sweep or loft whose source states no body form was written as a solid.
 pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
+/// A loft whose source does not state which points of its sections it joins.
+pub const CODE_LOFT_CORRESPONDENCE: &str = "design-history/loft-correspondence-unstated";
 /// A step's target body is taken together with the copies a pattern made of it.
 pub const CODE_TARGET_COPIES: &str = "design-history/target-with-copies";
 /// A sketch entity defined by a form that states no solved curve has no row.
@@ -2677,6 +2681,9 @@ impl Rows {
                             .collect()
                     });
                 let unstated_body = definition.pointer("/value/unstated_body").is_some();
+                let unstated_correspondence = definition
+                    .pointer("/value/unstated_correspondence")
+                    .is_some();
                 let assumptions: Vec<String> = definition
                     .pointer("/value/assumptions")
                     .and_then(Value::as_array)
@@ -2758,6 +2765,14 @@ impl Rows {
                             &header.name,
                             CODE_BODY_FORM,
                             "the source does not state whether this makes a solid or a surface; it was written as a solid because every saved body is one; only a comparison of the rebuilt geometry with the original confirms the result",
+                        );
+                    }
+                    if unstated_correspondence {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            CODE_LOFT_CORRESPONDENCE,
+                            "the source does not state which points of its sections the loft joins; SolidCraft chose them; only a comparison of the rebuilt geometry with the original confirms the result",
                         );
                     }
                     if let Some(shape) = unread_bend_relief {
