@@ -11942,6 +11942,290 @@ fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
     }
 }
 
+/// The corners of the 10 mm square, 1 mm sheet of [`flanged_cube`].
+const SHEET_CORNERS: [[f64; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+
+/// [`flanged_cube`]'s 1 mm sheet with its first `corners` broken by `size` in `shape` (`round` or
+/// `chamfer`), and with `flange` an edge flange on the front top edge the break of the first
+/// corner left, which then starts at `size` mm.
+fn broken_corners(shape: &str, size: f64, corners: usize, flange: bool) -> Model {
+    let mut model = flanged_cube(1.0, "forward");
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let point = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    let ids: Vec<String> = (0..4)
+        .map(|index| format!("test:sheet:historical-edge#corner{index}"))
+        .collect();
+    let sides =
+        ["front", "right", "back", "left"].map(|side| format!("test:sheet:historical-face#{side}"));
+    let geometry: Vec<Value> = SHEET_CORNERS
+        .iter()
+        .zip(&ids)
+        .enumerate()
+        .map(|(index, ([x, y], id))| {
+            json!({
+                "edge": id, "interior": point(*x, *y, 0.5),
+                "start": point(*x, *y, 0.0), "end": point(*x, *y, 1.0),
+                "supports": [], "tangent": point(0.0, 0.0, 1.0),
+                "faces": [sides[index], sides[(index + 3) % 4]],
+            })
+        })
+        .collect();
+    let state = |name: &str, owner: &str, edges: Value, faces: Value, geometry: Value| json!({"id": format!("test:sheet:feature-input#{name}"), "input_of": owner, "edges": edges, "faces": faces, "edge_geometry": geometry, "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []});
+    let mut states = vec![state(
+        "break",
+        "f3d:model:feature#3",
+        json!(ids),
+        json!(sides),
+        json!(geometry),
+    )];
+    let feature = |id: &str, ordinal: u32, name: &str, operation: Value| json!({"id": id, "ordinal": ordinal, "name": name, "suppressed": false, "definition": {"kind": "operation", "value": operation}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []});
+    let picks = |state: &str, edges: Value| json!({"kind": "historical", "value": {"state": format!("test:sheet:feature-input#{state}"), "edges": edges, "native": "synthetic edge"}});
+    let mut added = vec![feature(
+        "f3d:model:feature#3",
+        2,
+        "Break corner",
+        json!({"kind": "fillet", "value": {"groups": [{
+            "edges": picks("break", json!(ids[..corners])),
+            "radius": {"kind": "constant", "radius": size},
+        }]}}),
+    )];
+    if flange {
+        let front = "test:sheet:historical-edge#front";
+        let faces = [
+            "test:sheet:historical-face#top",
+            "test:sheet:historical-face#rim",
+        ];
+        states.push(state(
+            "wall",
+            "f3d:model:feature#4",
+            json!([front]),
+            json!(faces),
+            json!([{
+                "edge": front, "interior": point((size + 10.0) / 2.0, 0.0, 1.0),
+                "start": point(size, 0.0, 1.0), "end": point(10.0, 0.0, 1.0),
+                "supports": [], "tangent": point(1.0, 0.0, 0.0), "faces": faces,
+            }]),
+        ));
+        added.push(feature(
+            "f3d:model:feature#4",
+            3,
+            "Sheet wall",
+            json!({"kind": "sheet_metal_edge_flange", "value": {
+                "edges": picks("wall", json!([front])),
+                "height": {"kind": "distance", "value": 30.0},
+                "angle": std::f64::consts::FRAC_PI_2, "height_datum": "outer_faces",
+                "bend_position": "outside", "width": {"kind": "full_edge"}, "bend_radius": 2.0}}),
+        ));
+    }
+    wire["model"]["feature_input_topologies"] = json!(states);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .extend(added);
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    // The history rows have no corner break, so the design states it in place of the fillet.
+    edit_corner_break(&mut model, |operation, _| {
+        let set = operation["value"]["sets"][0].clone();
+        *operation = json!({"kind": "sheet_metal", "value": {"kind": {"kind": "break_corner", "value": {
+            "corners": set["edges"], "size": set["section"]["size"]["value"],
+            "shape": {"kind": shape},
+        }}, "native_options": {}, "source_settings": {}}});
+    });
+    model
+}
+
+/// Changes the operation of [`broken_corners`]'s corner break and the design that holds it.
+fn edit_corner_break(model: &mut Model, change: impl FnOnce(&mut Value, &mut Value)) {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut design = wire["design"].take();
+    let index = design["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|feature| feature["name"] == "Break corner")
+        .unwrap();
+    let mut operation = design["features"][index]["definition"]["operation"].take();
+    change(&mut operation, &mut design);
+    design["features"][index]["definition"]["operation"] = operation;
+    wire["design"] = design;
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+}
+
+#[test]
+fn a_corner_break_rounds_or_chamfers_only_its_picked_corners() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (shape, kind, key) in [
+        ("round", "fillet", "radius"),
+        ("chamfer", "chamfer", "distance"),
+    ] {
+        for corners in [1, 4] {
+            let (document, report) = convert(&broken_corners(shape, 2.0, corners, false), &writer);
+            assert!(
+                history_line(&report).starts_with("3 of 3 features rebuilt"),
+                "{}",
+                history_line(&report)
+            );
+            let row = &document["features"][2];
+            assert_eq!(row["type"], kind);
+            assert_eq!(row[key], "2 mm");
+            assert_eq!(row["tangent_chain"], false);
+            let picks: Vec<_> = SHEET_CORNERS[..corners]
+                .iter()
+                .map(|[x, y]| json!([x, y, 0.5]))
+                .collect();
+            assert_eq!(row["edges"], json!(picks));
+        }
+    }
+}
+
+#[test]
+fn a_corner_break_keeps_its_size_on_its_parameter() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (shape, key) in [("round", "radius"), ("chamfer", "distance")] {
+        let mut model = broken_corners(shape, 2.0, 4, false);
+        edit_corner_break(&mut model, |operation, design| {
+            let id = "test:design:parameter#90";
+            let scope = design["scopes"][0]["definition"].clone();
+            operation["value"]["kind"]["value"]["size"] = json!({"kind": "parameter", "value": id});
+            let parameter = json!({"id": id, "scope": scope, "name": "CornerSize",
+                "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+                "unit": [{"symbol": "mm", "power": 1}], "definition": {"kind": "driven"},
+                "value": {"kind": "number", "value": 2.0},
+                "native_options": {}, "source_settings": {}});
+            match design["parameters"].as_array_mut() {
+                Some(rows) => rows.push(parameter),
+                None => design["parameters"] = json!([parameter]),
+            }
+        });
+        let (document, report) = convert(&model, &writer);
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(document["features"][2][key], "CornerSize");
+        assert!(document["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|parameter| parameter["name"] == "CornerSize"));
+    }
+}
+
+#[test]
+fn a_corner_break_of_an_unknown_shape_or_size_stops_the_history_by_name() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (field, value, reason) in [
+        (
+            "shape",
+            json!({"kind": "native", "value": "synthetic:notch"}),
+            "neither a round nor a chamfer",
+        ),
+        ("size", Value::Null, "its corner break has no size"),
+        (
+            "corners",
+            json!({"at": {"kind": "input"}, "picks": {"kind": "unread"}}),
+            "does not resolve to a single edge",
+        ),
+    ] {
+        let mut model = broken_corners("round", 2.0, 1, false);
+        edit_corner_break(&mut model, |operation, _| {
+            let data = operation["value"]["kind"]["value"].as_object_mut().unwrap();
+            if value.is_null() {
+                data.remove(field);
+            } else {
+                data.insert(field.to_owned(), value);
+            }
+        });
+        let (_, report) = convert(&model, &writer);
+        assert!(
+            history_line(&report).contains(reason),
+            "{field}: {}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn an_edge_flange_finds_its_sheet_after_a_corner_break() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(&broken_corners("round", 2.0, 1, true), &writer);
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let flange = &document["features"][3];
+    assert_eq!(flange["type"], "sheet_flange");
+    assert_eq!(flange["edges"], json!([[6.0, 0.0, 1.0]]));
+}
+
+#[test]
+fn solidcraft_rebuilds_corner_breaks_with_the_expected_volume_and_flat_pattern() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
+    // Older releases cannot blend only the listed edges and keep the original geometry.
+    if version < "0.40.0".parse().unwrap() {
+        return;
+    }
+    let (size, thickness, sheet) = (2.0_f64, 1.0_f64, 10.0 * 10.0 * 1.0);
+    let round = (1.0 - std::f64::consts::FRAC_PI_4) * size * size * thickness;
+    let chamfer = size * size * thickness / 2.0;
+    // The flange's edge is 8 mm long: a quarter ring from radius 2 to 3 mm, then 27 mm flat.
+    let wall = 8.0 * (std::f64::consts::FRAC_PI_4 * (3.0 * 3.0 - 2.0 * 2.0) + 27.0 * thickness);
+    for (shape, corners, flange, volume) in [
+        ("round", 1, false, sheet - round),
+        ("round", 4, false, sheet - 4.0 * round),
+        ("chamfer", 1, false, sheet - chamfer),
+        ("chamfer", 4, false, sheet - 4.0 * chamfer),
+        ("round", 1, true, sheet - round + wall),
+    ] {
+        let model = broken_corners(shape, size, corners, flange);
+        let dir = tempfile::tempdir().unwrap();
+        let design = dir.path().join("broken.solidcraft");
+        std::fs::write(&design, written(&model).0).unwrap();
+        let body = sheet_measurements(&cli, &design, &dir.path().join("measured.json"));
+        let measured = body["volume_mm3"].as_f64().unwrap();
+        assert!(
+            (measured - volume).abs() < 1e-3,
+            "{shape} {corners} {flange}: {measured} is not {volume}"
+        );
+        // The body is still sheet metal: SolidCraft lays it flat.
+        let script = dir.path().join("flat.json");
+        std::fs::write(
+            &script,
+            json!({"commands": [{"command": "sheet.flat_pattern", "params": {}}]}).to_string(),
+        )
+        .unwrap();
+        let results = dir.path().join("flat-results.json");
+        let status = std::process::Command::new(&cli)
+            .arg("run")
+            .arg(&script)
+            .arg("--in")
+            .arg(&design)
+            .args(["--results", "--quiet", "--json-out"])
+            .arg(&results)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{shape} {corners} {flange}");
+        let flat: Value =
+            serde_json::from_str(&std::fs::read_to_string(&results).unwrap()).unwrap();
+        let flat = &flat["results"][0];
+        assert_eq!(flat["thickness"], thickness, "{flat}");
+        assert_eq!(
+            flat["bends"].as_array().unwrap().len(),
+            usize::from(flange),
+            "{flat}"
+        );
+    }
+}
+
 #[test]
 fn hems_explain_the_form_or_dimension_that_cannot_be_expressed() {
     let _integration_test = crate::parallel_test();

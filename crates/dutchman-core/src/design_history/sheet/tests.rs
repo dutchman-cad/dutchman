@@ -85,7 +85,7 @@ fn flat_pattern_is_the_existing_noop() {
 }
 #[test]
 fn unsupported_kinds_keep_the_existing_reasons() {
-    for kind in ["unfold", "refold", "break_corner", "closed_corner", "hem"] {
+    for kind in ["unfold", "refold", "closed_corner", "hem"] {
         let reason = run(sheet(kind, json!({}))).unwrap_err();
         assert!(reason.contains(kind));
     }
@@ -578,4 +578,143 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     )
     .unwrap_err()
     .contains("thickness conflicts"));
+}
+
+/// A corner break of the picked thickness edges of a sheet with four corners.
+fn corner_break_of(shape: Value, size: Option<Value>, corners: Value) -> Value {
+    let mut data = json!({"corners":corners,"shape":shape});
+    if let Some(size) = size {
+        data["size"] = size;
+    }
+    sheet("break_corner", data)
+}
+
+fn corner_picks(corners: &[&str]) -> Value {
+    let picks: Vec<_> = corners
+        .iter()
+        .map(|id| json!({"target":{"kind":"edge","value":id}}))
+        .collect();
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+}
+
+/// Projects `value` after a sheet with the thickness edges `c1` to `c4`, and lists the
+/// parameters it bound.
+fn run_corner_break(value: &Value) -> Result<(Value, Vec<String>), String> {
+    let mut d = design();
+    d["parameters"] = json!([{"id":"p","scope":"part","name":"CornerSize",
+        "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+        "unit":[{"symbol":"mm","power":1}],"definition":{"kind":"driven"},
+        "value":{"kind":"number","value":3.0},"native_options":{},"source_settings":{}}]);
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["c1","c2","c3","c4"]}));
+    let binder = Binder::new(&d);
+    let (row, _) = project(value, &feature_id(2), &plan, &Sketches::new(&d), &binder)?;
+    Ok((row, binder.take()))
+}
+
+#[test]
+fn a_corner_break_is_a_fillet_or_an_equal_chamfer_of_its_picked_edges() {
+    let size = || Some(json!({"kind":"literal","value":2.0}));
+    for corners in [&["c3"][..], &["c1", "c2", "c3", "c4"]] {
+        for (shape, blend, key, law) in [
+            (
+                "round",
+                "fillet",
+                "radius",
+                json!({"kind":"constant","radius":2.0}),
+            ),
+            (
+                "chamfer",
+                "chamfer",
+                "spec",
+                json!({"kind":"distance","distance":2.0}),
+            ),
+        ] {
+            let value = corner_break_of(json!({"kind":shape}), size(), corner_picks(corners));
+            let operation = json!({"kind":"sheet_metal","value":value});
+            assert_eq!(corner_break(&operation), Some(shape));
+            let (row, bound) = run_corner_break(&value).unwrap();
+            assert_eq!(row["kind"], blend);
+            let groups = row["value"]["groups"].as_array().unwrap();
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0][key], law);
+            assert_eq!(groups[0]["edges"]["value"]["state"], "before");
+            assert_eq!(groups[0]["edges"]["value"]["edges"], json!(corners));
+            assert!(bound.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_corner_break_names_the_parameter_its_size_binds() {
+    for (shape, value) in [
+        ("round", "/value/groups/0/radius/radius"),
+        ("chamfer", "/value/groups/0/spec/distance"),
+    ] {
+        let (row, bound) = run_corner_break(&corner_break_of(
+            json!({"kind":shape}),
+            Some(json!({"kind":"parameter","value":"p"})),
+            corner_picks(&["c1"]),
+        ))
+        .unwrap();
+        assert_eq!(row.pointer(value), Some(&json!(3.0)));
+        assert_eq!(bound, ["CornerSize"]);
+    }
+}
+
+#[test]
+fn a_corner_break_that_is_not_fully_stated_is_refused_by_name() {
+    let size = json!({"kind":"literal","value":2.0});
+    let round = json!({"kind":"round"});
+    let one = corner_picks(&["c1"]);
+    let mut two_edges = one.clone();
+    two_edges["picks"]["value"][0]["target"] = json!({"kind":"native","value":{}});
+    two_edges["picks"]["value"][0]["resolved"] =
+        json!([{"kind":"edge","value":"c1"},{"kind":"edge","value":"c2"}]);
+    let mut unresolved = one.clone();
+    unresolved["picks"]["value"][0]["target"] = json!({"kind":"native","value":{}});
+    let chain = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[{
+        "rule":{"kind":"explicit"},"seeds":[{"target":{"kind":"edge","value":"c1"}}],
+        "propagation":{"kind":"connected","value":{}}}],"excluded":[]}}});
+    let mut alone = chain.clone();
+    alone["picks"]["value"]["terms"][0]["propagation"] = json!({"kind":"off"});
+    assert!(run_corner_break(&corner_break_of(round.clone(), Some(size.clone()), alone)).is_ok());
+    for (shape, size, corners, reason) in [
+        (
+            json!({"kind":"native","value":"synthetic:notch"}),
+            Some(size.clone()),
+            one.clone(),
+            "neither a round nor a chamfer is not supported yet (\"synthetic:notch\")",
+        ),
+        (round.clone(), None, one, "its corner break has no size"),
+        (
+            round.clone(),
+            Some(size.clone()),
+            json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}),
+            "does not resolve to a single edge",
+        ),
+        (
+            round.clone(),
+            Some(size.clone()),
+            two_edges,
+            "multiple edges",
+        ),
+        (
+            round.clone(),
+            Some(size.clone()),
+            unresolved,
+            "no resolved source geometry",
+        ),
+        (
+            round.clone(),
+            Some(size.clone()),
+            corner_picks(&["elsewhere"]),
+            "not in",
+        ),
+        (round, Some(size), chain, "run on to edges"),
+    ] {
+        let refusal = run_corner_break(&corner_break_of(shape, size, corners)).unwrap_err();
+        assert!(refusal.contains(reason), "{reason}: {refusal}");
+    }
 }

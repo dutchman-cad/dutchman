@@ -917,6 +917,20 @@ fn group(
             .pointer("/source_properties/tangent_propagation")
             .and_then(Value::as_str)
             .is_some();
+    // A sheet's corner break keeps its size on the parameter the source binds it to.
+    let corner_break = feature
+        .pointer("/source_properties/sheet_corner_break")
+        .is_some();
+    if corner_break {
+        let (key, size) = if kind == "fillet" {
+            ("radius", group.pointer("/radius/radius"))
+        } else {
+            ("distance", group.pointer("/spec/distance"))
+        };
+        if let Some(parameter) = number(size).and_then(|size| ctx.bound_parameter(feature, size)) {
+            out.insert(key.to_owned(), json!(parameter));
+        }
+    }
     if listed_only && radius_law.is_none() {
         if !crate::VersionGate::BlendListedEdges.supported(ctx.target_version) {
             return Err(format!(
@@ -1038,6 +1052,9 @@ fn group(
     };
     out.insert("edges".to_owned(), json!(points));
     let id = ctx.id();
+    if corner_break {
+        ctx.corner_breaks.insert(id);
+    }
     out.insert("id".to_owned(), json!(id));
     out.insert(
         "name".to_owned(),

@@ -439,6 +439,7 @@ fn operation(
             Ok(json!({"kind":"sheet_metal_bend","value":row}))
         }
         Some("unchanged_corner") => unchanged_corner(data),
+        Some("break_corner") => break_corner(data, feature, plan, binder),
         Some("flange") => {
             Err("its edge flange needs complete historical input edge geometry".into())
         }
@@ -451,6 +452,92 @@ fn operation(
         )),
         None => Err("a sheet-metal kind is missing".into()),
     }
+}
+
+/// The shape of a corner break, `round` or `chamfer`, when `operation` is one.
+pub(super) fn corner_break(operation: &Value) -> Option<&str> {
+    let break_corner = operation
+        .pointer("/value/kind")
+        .filter(|_| kind(operation) == Some("sheet_metal"))
+        .filter(|sheet| kind(sheet) == Some("break_corner"))?;
+    payload(break_corner)
+        .get("shape")
+        .and_then(kind)
+        .filter(|shape| matches!(*shape, "round" | "chamfer"))
+}
+
+/// A corner break is a constant fillet or an equal-distance chamfer of the picked thickness
+/// edges. SolidCraft has no sheet corner break of its own; its fillet and chamfer keep the body
+/// a sheet-metal part with a flat pattern.
+fn break_corner(
+    data: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
+    super::ops::refuse_stated(data, &["corners", "size", "shape"], &[])?;
+    let corners = data
+        .get("corners")
+        .ok_or("its corner picks are not given")?;
+    let size = data
+        .get("size")
+        .filter(|size| !size.is_null())
+        .ok_or("its corner break has no size")?;
+    let shape = data
+        .get("shape")
+        .ok_or("the shape of its corner break is not given")?;
+    let (blend, set) = match kind(shape) {
+        Some("round") => (
+            "fillet",
+            json!({"kind":"edges","edges":corners,"section":{"size":{"kind":"radius","value":size}}}),
+        ),
+        Some("chamfer") => (
+            "chamfer",
+            json!({"edges":corners,"size":{"kind":"distance","value":size}}),
+        ),
+        _ => {
+            return Err(super::json::kind_reason(
+                "a corner break that is neither a round nor a chamfer is not supported yet",
+                payload(shape).as_str(),
+            ))
+        }
+    };
+    // Only the picked corners are broken, so picks that run on to edges the source does not
+    // list are not the whole selection.
+    let rule = corners
+        .pointer("/picks/value")
+        .filter(|_| corners.pointer("/picks/kind").and_then(Value::as_str) == Some("rule"));
+    let listed = |rule: &Value| {
+        rule.get("resolved")
+            .and_then(Value::as_array)
+            .is_some_and(|picks| !picks.is_empty())
+    };
+    if rule.is_some_and(|rule| {
+        !listed(rule)
+            && super::json::rows(rule, "terms")
+                .any(|term| term.get("propagation").and_then(kind) != Some("off"))
+    }) {
+        return Err(
+            "its corner picks run on to edges the source does not list, which is not supported yet"
+                .into(),
+        );
+    }
+    let (row, _) = super::ops::blend(
+        blend,
+        &json!({"sets":[set]}),
+        feature,
+        &plan.input_topologies,
+        false,
+        binder,
+    )?;
+    if row
+        .pointer("/value/groups/0/edges/kind")
+        .and_then(Value::as_str)
+        != Some("historical")
+    {
+        return Err("one of its corner picks does not resolve to a single edge of the sheet before it, which is not supported yet".into());
+    }
+    Ok(row)
 }
 
 // Use the same complete named selection and input-state membership proof as a flange.

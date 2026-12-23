@@ -1155,6 +1155,10 @@ impl Plan {
             .then(|| self.references.get(id))
             .flatten()
             .and_then(|value| value.as_ref().ok());
+        let corner_break = built
+            .is_ok()
+            .then(|| sheet::corner_break(operation))
+            .flatten();
         out.operation_feature(header, operation, built, report);
         if let (Some(reference), Some(properties)) = (
             linked,
@@ -1190,6 +1194,11 @@ impl Plan {
                 {
                     properties.insert(key.to_owned(), json!(text));
                 }
+            }
+            // A corner break breaks its picked edges alone, never a tangent chain.
+            if let Some(shape) = corner_break {
+                properties.insert("tangent_propagation".to_owned(), json!("off"));
+                properties.insert("sheet_corner_break".to_owned(), json!(shape));
             }
         }
     }

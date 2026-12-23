@@ -1422,7 +1422,7 @@ fn refuse_blend_stated(
 }
 
 /// Preserve resolved blend groups; never infer historical picks from the final body.
-fn blend(
+pub(super) fn blend(
     kind: &str,
     operation: &Value,
     feature: &str,

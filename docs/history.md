@@ -32,7 +32,8 @@ history, with no flattened-history warning.
   - sweeps, lofts, and coils;
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
     booleans;
-  - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
+  - sheet-metal base flanges, edge flanges, corner breaks, and square attached plates with their
+    bends;
   - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces and
     cylindrical faces, each written as a point inside the face, with the heal setting kept. A
     delete-face selection cadmpeg leaves native is reported as such and stops the history there;
@@ -610,6 +611,11 @@ own bend radius keeps it in place of its rule's. An edge flange whose rule state
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
 with SolidCraft's own bend radius in its rule.
+A Break Corner step maps to a fillet (round) or an equal-distance chamfer of only the corners it
+picks, on SolidCraft 0.40 or newer; the part stays sheet metal and keeps its flat pattern, a size
+bound to a parameter stays bound to it, and a later edge flange can still use the shortened edges.
+Each pick must resolve to one edge of the sheet before the step. A break of another shape, without
+a size, or with an unresolved pick keeps the geometry and reports the reason.
 Centered,
 symmetric, two-sided, drafted, object-ended, oblique, and closed-profile contour flanges keep
 the source geometry and report the reason. Unfold/refold history and corner relief that

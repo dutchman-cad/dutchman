@@ -682,8 +682,17 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
         .next()
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))
         .ok_or("an edge flange on a body that is not a base sheet is not supported yet")?;
-    let modified = solids.next().is_some();
-    if !attached && modified {
+    // A corner break shortens the edges beside it and leaves the rest of the sheet as it was,
+    // so the edge a flange picks is still part of the base's edge.
+    let (mut modified, mut other) = (false, false);
+    for solid in solids {
+        modified = true;
+        other |= !solid
+            .get("id")
+            .and_then(Value::as_u64)
+            .is_some_and(|id| ctx.corner_breaks.contains(&id));
+    }
+    if !attached && other {
         return Err(
             "an edge flange on a base sheet that earlier features changed is not supported yet"
                 .to_owned(),
