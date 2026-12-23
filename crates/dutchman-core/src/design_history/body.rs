@@ -117,8 +117,7 @@ pub(super) fn project(
                     })
                 {
                     let selection = row.get("targets").ok_or("its split targets are missing")?;
-                    let resolved = producer_bodies(selection, feature, plan)
-                        .ok_or("its split producer target is not a plain pick of an earlier feature with one stored body")?;
+                    let resolved = producer_bodies(selection, feature, plan)?;
                     let (targets, deps) =
                         combine_selection(Some(&resolved), feature, plan, input_bodies)?;
                     dependencies.extend(deps);
@@ -1339,8 +1338,13 @@ fn picked_bodies(
 
 /// The body the stored result of the pick's producer states, when it states exactly one.
 fn result_body(pick: &Value, feature: &str, plan: &Plan) -> Option<String> {
+    // Only a split reads such a pick with the source's own record beside it.
+    if pick.get("native").is_some() {
+        return None;
+    }
     let one = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
-    producer_bodies(&one, feature, plan)?
+    producer_bodies(&one, feature, plan)
+        .ok()?
         .pointer("/picks/value/0/resolved/0/value")?
         .as_str()
         .map(str::to_owned)
@@ -2542,63 +2546,124 @@ fn held_before(body: &str, feature: &str, plan: &Plan) -> bool {
         .any(|held| held.as_str() == Some(body))
 }
 
-/// Resolve an earlier producer to its unique stored body.
+/// Resolve each pick that names an earlier feature to the one body of that feature's stored
+/// result. The source's own record beside a pick is provenance: it neither proves nor changes
+/// the body. The error says which condition is not met.
 pub(super) fn producer_bodies(
     selection: &Value,
     feature: &str,
     plan: &super::Plan,
-) -> Option<Value> {
-    let position = plan.positions.get(feature)?;
-    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
-    {
-        return None;
+) -> Result<Value, String> {
+    const UNRESOLVED: &str = "its target body picks are not resolved";
+    let position = plan
+        .positions
+        .get(feature)
+        .ok_or("its place in the history is not known")?;
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+        return Err("its body selection is not at its input state".into());
+    }
+    if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+        return Err(UNRESOLVED.into());
     }
     let mut result = selection.clone();
-    let picks = result.pointer_mut("/picks/value")?.as_array_mut()?;
-    if picks.is_empty() || picks.len() > 256 {
-        return None;
+    let picks = result
+        .pointer_mut("/picks/value")
+        .and_then(Value::as_array_mut)
+        .ok_or(UNRESOLVED)?;
+    if picks.is_empty() {
+        return Err("its body selection is empty".into());
+    }
+    if picks.len() > 256 {
+        return Err("its body selection holds more than 256 picks".into());
     }
     for pick in picks {
-        let fields = pick.as_object()?;
-        if fields
+        let fields = pick.as_object().ok_or(UNRESOLVED)?;
+        if let Some(key) = fields
             .keys()
-            .any(|key| !matches!(key.as_str(), "target" | "resolved"))
-            || pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result")
+            .find(|key| !matches!(key.as_str(), "target" | "resolved" | "native"))
         {
-            return None;
+            return Err(format!(
+                "its target body is named by a feature and also states \"{key}\", which is not supported yet"
+            ));
         }
-        let producer = pick.pointer("/target/value")?.as_str()?;
-        if plan.positions.get(producer)? >= position
-            || plan.owners.get(producer) != plan.owners.get(feature)
+        let producer = pick
+            .get("target")
+            .filter(|target| kind(target) == Some("feature_result"))
+            .and_then(|target| payload(target).as_str())
+            .ok_or(
+                "only some of its target bodies are named by a feature; this is not supported yet",
+            )?;
+        if plan
+            .positions
+            .get(producer)
+            .is_none_or(|made| made >= position)
         {
-            return None;
+            return Err(NOT_EARLIER.into());
+        }
+        if plan.owners.get(producer) != plan.owners.get(feature) {
+            return Err("its target body is named by a feature of another component".into());
         }
         let mut states = plan
             .result_topologies
             .iter()
             .filter(|state| text(state, "output_of") == Some(producer));
-        let state = states.next()?;
+        let state = states.next().ok_or(NO_RESULT)?;
         if states.next().is_some() {
-            return None;
+            return Err("its target body is named by a feature with several stored results".into());
         }
-        let members = state.get("members")?.as_array()?;
+        let members = state
+            .get("members")
+            .and_then(Value::as_array)
+            .ok_or(NO_RESULT)?;
         if members.len() > 10_000 {
-            return None;
+            return Err(
+                "its target body is named by a feature whose stored result holds more than 10000 entries"
+                    .into(),
+            );
         }
-        let mut bodies = members.iter().filter(|member| kind(member) == Some("body"));
-        let body = bodies.next()?.get("id")?.as_str()?;
-        if body.is_empty() || bodies.next().is_some() {
-            return None;
+        let bodies: Vec<&Value> = members
+            .iter()
+            .filter(|member| kind(member) == Some("body"))
+            .collect();
+        let body = match bodies.as_slice() {
+            [body] => text(body, "id")
+                .filter(|id| !id.is_empty())
+                .ok_or(NO_RESULT)?,
+            [] => return Err(NO_NEW_BODY.into()),
+            several => {
+                return Err(format!(
+                    "its target body is named by a feature that made {} bodies; exactly one is supported",
+                    several.len()
+                ))
+            }
+        };
+        // The result says what the feature made, not that the body is still there.
+        if plan
+            .input_topologies
+            .iter()
+            .filter(|state| super::implicit_input_of(state, feature))
+            .filter_map(|state| state.get("bodies").and_then(Value::as_array))
+            .any(|held| {
+                !held.iter().any(|id| {
+                    id.as_str()
+                        .is_some_and(|id| id == body || id == super::states::OMITTED_BODIES)
+                })
+            })
+        {
+            return Err(
+                "its target body is not in the stored state right before this feature".into(),
+            );
         }
         let resolved = json!([{"kind":"body","value":body}]);
         if pick
             .get("resolved")
             .is_some_and(|stated| stated != &resolved)
         {
-            return None;
+            return Err("its target body differs from the one the feature it names made".into());
         }
-        pick.as_object_mut()?.insert("resolved".into(), resolved);
+        pick.as_object_mut()
+            .ok_or(UNRESOLVED)?
+            .insert("resolved".into(), resolved);
     }
-    Some(result)
+    Ok(result)
 }

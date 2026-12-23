@@ -1672,15 +1672,18 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
+    // Inventor states that every piece stays as its kept pieces.
+    let every_piece =
+        all || definition.pointer("/kept/kind").and_then(Value::as_str) == Some("all");
     // One piece can keep the id of the body that was split, so the split did not make it.
-    let split = selected_id(selection).filter(|id| all && ctx.row("bodies", id).is_some());
+    let split = selected_id(selection).filter(|id| every_piece && ctx.row("bodies", id).is_some());
     let made = outputs.len();
     if let Some(id) = split.filter(|id| !outputs.iter().any(|out| out == id)) {
         outputs.push(id.to_owned());
     }
     // The outputs leave out a piece that a later feature changes or consumes; the bodies of the
     // split's own result state do not.
-    let pieces = if all {
+    let pieces = if every_piece {
         let changed = ctx
             .arena("feature_result_topologies")
             .iter()
@@ -1753,7 +1756,7 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
     }
     // Only one piece can be named, so which it is has to be sure.
     let base = cut
-        .filter(|_| !all || pieces == 2)
+        .filter(|_| !every_piece || pieces == 2)
         .and_then(|(body, _)| ctx.row("bodies", body))
         .and_then(|row| row.get("name"))
         .and_then(Value::as_str)
@@ -1785,7 +1788,7 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
             ctx.named_bodies.push((cut.clone(), piece.clone()));
         }
         // The bodies still named are not all there are.
-        _ if all => ctx.unnamed_bodies = true,
+        _ if every_piece => ctx.unnamed_bodies = true,
         _ => {}
     }
     let out = feature(
@@ -1831,6 +1834,31 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without stored geometry nothing tells the two pieces apart, so a later step must know
+    /// that a body without a name exists.
+    #[test]
+    fn an_inventor_split_with_pieces_it_cannot_name_says_so() {
+        let source = json!({"id": "split", "name": "Split", "outputs": ["low", "high"]});
+        let split = |kept: Value| {
+            json!({"targets": {"kind": "bodies", "value": ["body"]}, "kept": kept,
+                "tool": {"kind": "plane", "value": {"frame": {
+                    "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+                    "normal": {"x": 0.0, "y": 0.0, "z": 1.0}}}}})
+        };
+        let model = json!({});
+        for (kept, unnamed) in [
+            (json!({"kind": "all", "value": {"form": "bodies"}}), true),
+            (Value::Null, false),
+        ] {
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("body".into(), "Block".into()));
+            let out = split_bodies(&source, &split(kept), &mut ctx).unwrap();
+            assert_eq!(out["body"], "Block");
+            assert!(ctx.named_bodies.is_empty());
+            assert_eq!(ctx.unnamed_bodies, unnamed);
+        }
+    }
 
     #[test]
     fn a_combine_refuses_one_body_as_target_and_tool() {

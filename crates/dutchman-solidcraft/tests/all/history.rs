@@ -44061,6 +44061,164 @@ fn unread_split_fixture(z: &[f64], recorded: bool, later: bool, unread: bool) ->
     }
 }
 
+/// A cube split at z = 5 the way Inventor states it: the target is named by the extrude, with
+/// Inventor's own record beside it. The cube is stored only right after the extrude. `halves`
+/// gives each final piece's id prefix and the height it starts at, and a later step removes
+/// the piece `removed`. `plane_first` puts the plane before the extrude.
+fn inventor_split_by_producer(
+    halves: [(&str, f64); 2],
+    removed: Option<&str>,
+    plane_first: bool,
+) -> Model {
+    let named =
+        |value: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[value]}});
+    let block = design_feature(
+        1,
+        "Block",
+        design_extrude(
+            1,
+            design_span(json!({"kind":"at_origin"}), design_amount(10.0)),
+            json!({"kind":"new_body"}),
+        ),
+    );
+    let plane = design_feature(
+        2,
+        "Plane",
+        json!({"kind":"datum","value":{
+            "element":{"kind":"plane","value":{"inputs":[],"after":[],"resolved_in":{},
+                "resolved":{"origin":{"x":0.0,"y":0.0,"z":5.0},
+                    "normal":{"x":0.0,"y":0.0,"z":1.0},
+                    "x_axis":{"x":1.0,"y":0.0,"z":0.0}}}},
+            "native_options":{},"source_settings":{}}}),
+    );
+    let mut targets = named(json!({
+        "target":{"kind":"feature_result","value":"se:design:feature#1"},
+        "native":{"codec":"inventor","value":{"kind":"text","value":"synthetic:property#7"}}}));
+    targets["native"] = json!(["synthetic:property#7"]);
+    let split = design_feature(
+        3,
+        "Split",
+        json!({"kind":"split","value":{
+            "native_options":{"inventor:property_6_boolean":{"kind":"bool",
+                "value":{"kind":"literal","value":false}}},
+            "source_settings":{},
+            "mode":{"kind":"by_tools","targets":targets,
+                "tools":{"kind":"plane","inputs":[{
+                    "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                    "reference":{"kind":"picks","value":named(json!({
+                        "target":{"kind":"datum","value":{"feature":"se:design:feature#2"}}}))}}],
+                    "after":[],"resolved_in":{}},
+                "method":{"kind":"intersect"},
+                "kept":{"kind":"all","value":{"form":"bodies"}}}}}),
+    );
+    let mut features = if plane_first {
+        vec![plane, block, split]
+    } else {
+        vec![block, plane, split]
+    };
+    if let Some(piece) = removed {
+        features.push(design_feature(
+            4,
+            "Remove",
+            json!({"kind":"delete_bodies","value":{
+                "bodies":named(json!({"target":{"kind":"body",
+                    "value":format!("synthetic:{piece}:body#0")}})),
+                "retain":"delete_selected","native_options":{},"source_settings":{}}}),
+        ));
+    }
+    let model = design_cube(features, &[(1, 1)], None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let cube = wire["geometry"].clone();
+    let mut pieces = cube.clone();
+    for rows in pieces.as_object_mut().unwrap().values_mut() {
+        *rows = json!([]);
+    }
+    for (prefix, z) in halves {
+        let mut half: Value = serde_json::from_str(
+            &cube
+                .to_string()
+                .replace("synthetic:cube:", &format!("synthetic:{prefix}:")),
+        )
+        .unwrap();
+        half["bodies"][0]["transform"] = json!([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.5, z]
+        ]);
+        for (arena, rows) in half.as_object().unwrap() {
+            pieces[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().iter().cloned());
+        }
+    }
+    let state = |n: u32, records: &Value| {
+        json!({"id":format!("se:design:evaluation#{n}"),
+            "scope":"se:design:product-definition#1", "status":"current",
+            "of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":format!("se:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],
+                "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}})
+    };
+    wire["design"]["evaluations"] = json!([state(1, &cube), state(3, &pieces)]);
+    wire["geometry"] = pieces;
+    let ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    Model {
+        ir: ir.into(),
+        ..model
+    }
+}
+
+#[test]
+fn an_inventor_split_named_by_its_feature_rebuilds_and_names_each_piece() {
+    let _integration_test = crate::parallel_test();
+    // The ids of the pieces change places, so no order can tell which piece is which.
+    for (low, high) in [("a", "b"), ("b", "a")] {
+        for plane_first in [false, true] {
+            let halves = [(low, 0.0), (high, 5.0)];
+            for (removed, upper) in [(low, false), (high, true)] {
+                let model = inventor_split_by_producer(halves, Some(removed), plane_first);
+                let (document, report) = projected(model);
+                let line = history_line(&report);
+                let features = document["features"].as_array().unwrap();
+                let of = |kind: &str| -> Vec<&Value> {
+                    features.iter().filter(|f| f["type"] == kind).collect()
+                };
+                let (splits, removes) = (of("split"), of("remove"));
+                assert_eq!((splits.len(), removes.len()), (1, 1), "{line}");
+                assert!(of("import").is_empty(), "{line}");
+                // The body the extrude made is the split one; its name stays on the upper side.
+                assert_eq!(
+                    splits[0]["body"],
+                    of("extrude")[0]["body_names"][0],
+                    "{line}"
+                );
+                let want = if upper {
+                    &splits[0]["body"]
+                } else {
+                    &splits[0]["body_names"][0]
+                };
+                assert_eq!(removes[0]["bodies"], json!([want]), "{line}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_piece_of_an_inventor_split_that_cannot_be_told_apart_stops_the_later_step() {
+    let _integration_test = crate::parallel_test();
+    // Both stored pieces reach across the plane, so neither lies on one side of it.
+    let halves = [("a", 2.0), ("b", 3.0)];
+    for removed in ["a", "b"] {
+        let model = inventor_split_by_producer(halves, Some(removed), false);
+        let (document, report) = projected(model);
+        let line = history_line(&report);
+        let types = types(&document);
+        assert!(types.iter().any(|(kind, _)| kind == "split"), "{line}");
+        assert!(!types.iter().any(|(kind, _)| kind == "remove"), "{line}");
+    }
+}
+
 fn has_unread_split_note(report: &Report) -> bool {
     report.losses().iter().any(|loss| {
         loss.code.as_deref() == Some("history/split-options-unread")
