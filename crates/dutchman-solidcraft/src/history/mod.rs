@@ -1731,6 +1731,17 @@ impl<'a> Context<'a> {
         ));
     }
 
+    /// How far, in millimeters, the source allows an end it stores of an edge to lie from its
+    /// curve, up to what the edge proof takes.
+    fn stored_slack(&self) -> f64 {
+        self.source
+            .map(|source| source.ir.tolerances.linear)
+            .filter(|linear| linear.is_finite() && *linear > 0.0)
+            .map_or(0.0, |linear| {
+                linear.min(crate::tolerances::EDGE_STORED_END_MM)
+            })
+    }
+
     fn states(&self) -> Option<&dutchman_core::design_history::states::StateIndex<'a>> {
         self.states.as_deref()
     }
@@ -3085,15 +3096,17 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        let assumed = base::assumed_pick(feature, ctx.design, source_losses);
+        let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_chain(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
-            .or_else(|| base::assumed_pick(feature, ctx.design, source_losses))
+            .or_else(|| assumed.clone().filter(|_| !judged))
         {
             Err(reason)
         } else {
-            infer::map(
+            let mapped = infer::map(
                 feature,
                 &mut ctx,
                 report,
@@ -3102,7 +3115,26 @@ fn map_into(
                 last_builder == Some(position),
                 check,
             )
-            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features))
+            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features));
+            match assumed {
+                // The step is kept only if its result is the source's, so a wrong pick
+                // can't pass.
+                Some(reason) if !mapped.as_ref().is_ok_and(judged_by_result) => {
+                    ctx.builds = builds;
+                    ctx.named_bodies.truncate(named_bodies);
+                    ctx.unnamed_bodies = unnamed_bodies;
+                    ctx.extra.clear();
+                    ctx.blends.truncate(blends);
+                    ctx.terminal_faces.truncate(terminal_faces);
+                    ctx.profile_unverified = false;
+                    ctx.profile_mismatch = false;
+                    ctx.inferred = None;
+                    ctx.measured = None;
+                    history.features.truncate(before);
+                    Err(reason)
+                }
+                _ => mapped,
+            }
         };
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
         // refuses the feature when it replays. A hollow coil brings the body it cuts.
@@ -4065,6 +4097,11 @@ fn replay_for(
         return replay(history, steps, false);
     }
     replayed
+}
+
+/// Whether `mapped` is kept only if its result matches the source's.
+fn judged_by_result(mapped: &Mapped) -> bool {
+    matches!(mapped, Mapped::Feature(built) if built.get(extrude::BASE_FACE_RESULT).is_some())
 }
 
 /// Why a face extrude on an imported base is refused when no check of the source's result
@@ -6846,6 +6883,9 @@ mod tests {
             "{missing}"
         );
         assert!(super::base_face_refusal(Ok(infer::Fit::Unknown)).is_some());
+        assert!(
+            super::base_face_refusal(Ok(infer::Fit::Exhausted("out of time".to_owned()))).is_some()
+        );
     }
 
     #[test]

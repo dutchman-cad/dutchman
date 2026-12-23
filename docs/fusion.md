@@ -28,7 +28,8 @@ A Move/Copy Body pick binds the same way, to a body its own input holds. Shell, 
 Offset Face picks that carry the name are still refused. The
 rule is not only Fusion's: cadmpeg's SolidWorks and FreeCAD readers also state picks this way.
 A pick with no resolved identity, or whose cached surface differs from the face's, stays a named
-loss, and so does a step whose pick cadmpeg reports as assumed.
+loss, and so does a step whose pick cadmpeg reports as assumed. An extrude of a face of an
+imported base is the exception: it is kept when its result matches the source's.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved
@@ -128,6 +129,14 @@ the final geometry with "an extrude that combines with only some bodies needs So
 from the input state instead where the older rule reaches it, from SolidCraft 0.60. A native
 pick with no resolved identity names nothing: unless the picks are proven to be every input
 body, the extrude stops the history.
+
+A step that removes bodies can pick one only by a number of the source. It is then the body that
+the state before the step holds and the state after it does not. The step stops the history when
+the number of such bodies is not the number of different picks.
+
+A target body keeps the name of the step that made it. The bodies a step makes are those its
+stored end state holds and the state before it does not. After a sketch or a work plane, which
+store no state, the state before is the one of the last step that changed a body.
 
 On SolidCraft 0.44 and newer, a consumed boolean tool with no final body row
 keeps a name only when its identity is proved: the source retains exactly one
@@ -1049,6 +1058,12 @@ transform, and each component as a product definition.
   this component's coordinates. A component placed more than once also takes the sketch when
   exactly one of its instances puts the selected profile on the part. If none or several do,
   the history stops at the feature that uses it.
+  A step owned by a component without bodies goes to the part whose body it changed when the
+  stored result shows where the step was made: a fillet, chamfer, shell, face offset or face
+  removal works on the body's own faces, an extrude must have a face on its sketch plane and
+  side faces along its profile, and a revolve must have a cylinder and a flat face about its
+  axis where its profile has them. The part's component can have been moved since. When the result
+  shows no place, or more than one, the history stops at the step.
   Root-owned history goes to the design's loose-body component when it exists.
   Each sketch is written under the part that owns it, once per part however often it is
   placed, and a sketch owned by a component that holds no bodies goes under that component;
@@ -1057,6 +1072,9 @@ transform, and each component as a product definition.
   A sketch the part's history builds nothing on, or that the source hides, starts hidden.
   The component's history is then mapped and checked like a single part's; when it does not
   map, the component keeps its bodies as an import and the report names its first blocker.
+  Steps of a design inserted more than once go to the part whose body they change when every
+  insertion holds that part at the same place inside the design. Where the insertions differ, the
+  steps are in no part.
 - **When it does not,** the design converts as stored and the report says so (Degraded,
   `components`): the geometry is written once, so a placement whose geometry the file does
   not store separately is not shown.

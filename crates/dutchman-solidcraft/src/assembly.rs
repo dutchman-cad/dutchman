@@ -2471,10 +2471,20 @@ fn retain_unassigned_rows(
             .and_then(|feature| feature.get("suppressed"))
             .and_then(|state| state.get("value").unwrap_or(state).as_bool())
             == Some(true);
+        // The occurrences hold where components are, whether or not the source's own step for a
+        // placement is resolved.
+        let places = kind == "place"
+            || (kind == "unresolved"
+                && stated
+                    .and_then(|feature| feature.pointer("/definition/operation/value/family"))
+                    .and_then(Value::as_str)
+                    == Some("place"));
         let (status, reason) = if suppressed {
             (FeatureStatus::LeftOut, "suppressed in the source")
         } else if matches!(kind, "sketch" | "spatial_sketch" | "datum") {
             (FeatureStatus::NotNeeded, "no rebuilt step uses it")
+        } else if places {
+            (FeatureStatus::NotNeeded, "changes no shape")
         } else if let Some(stated) = history::shapeless(row) {
             stated
         } else {
@@ -3234,6 +3244,11 @@ mod feature_history_accounting_tests {
             ),
             ("Suppressed shape", native("test:Fillet"), true),
             ("Placement", native("f3d:Position"), false),
+            (
+                "Component Insert",
+                json!({"kind":"unresolved","value":{"family":"place","native_options":{},"source_settings":{}}}),
+                false,
+            ),
         ];
         let members: Vec<_> = (1..=steps.len())
             .map(|n| json!({"kind":"feature","value":id(n)}))
@@ -3275,6 +3290,7 @@ mod feature_history_accounting_tests {
         assert!(shape.reason.as_deref().unwrap().contains("no stored state"));
         assert_eq!(row("Unused sketch").status, FeatureStatus::NotNeeded);
         assert_eq!(row("Suppressed shape").status, FeatureStatus::LeftOut);
+        assert_eq!(row("Component Insert").status, FeatureStatus::NotNeeded);
         assert!(blocked_since(&rows, 0));
         // Only a shape step leaves the history incomplete.
         assert!(!blocked_since(&rows, 1));

@@ -18,6 +18,7 @@ mod position_skeleton;
 mod position_smart;
 mod primitive_frame;
 pub(crate) mod products;
+mod profile_frame;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
@@ -4973,6 +4974,13 @@ fn slice(
         HistoryOwner::Root => Some(IDENTITY),
         HistoryOwner::Unknown => None,
     };
+    // Where this part's component sits in the component `owner` that holds it, for a part with
+    // more than one place in the world: a design inserted twice holds its components the same way
+    // each time.
+    let inside = |owner: &str| match frame_of {
+        HistoryOwner::Definition(id) if here_world.is_none() => pose_inside(occurrences, id, owner),
+        _ => None,
+    };
     let mut body_owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for part in wire
         .get("product_definitions")
@@ -5001,23 +5009,59 @@ fn slice(
                     && bodiless.contains(owner.as_str())
                     && here_world
                         .zip(world(&owner))
+                        .or_else(|| Some((inside(&owner)?, IDENTITY)))
                         .is_some_and(|(here, there)| poses::close(&here, &there))
             })
     };
-    // A primitive whose frame is proven to be in the coordinates of the body it made: where its
-    // component is placed, and how often, says nothing more.
-    let framed = |row: &Value| {
-        definition.is_some()
-            && row
+    // The steps of a component without bodies that changed this part's bodies, with the movement
+    // that takes what they draw into the part's coordinates: where that component is placed, and
+    // how often, says nothing more.
+    let mut placed: BTreeMap<&str, Placement3x4> = BTreeMap::new();
+    if let (Some(definition), Some(index)) = (definition, state_index) {
+        let lookup = slices.lookup(&model.ir)?;
+        for feature in &model.ir.design.features {
+            let id = feature.id.as_str();
+            if !index.feature_bodies.get(id).is_some_and(|changed| {
+                !changed.is_empty() && changed.iter().all(|body| bodies.contains(&body.as_str()))
+            }) {
+                continue;
+            }
+            let Some(owner) = rows
+                .get(id)
+                .and_then(|entry| feature_owner(entry.row))
+                .filter(|owner| owner != definition && bodiless.contains(owner.as_str()))
+            else {
+                continue;
+            };
+            if index.framed.contains(id) || draws_nothing(&model.ir, lookup, feature)? {
+                placed.insert(id, IDENTITY);
+                continue;
+            }
+            let Some(evidence) = index.evidence.get(id) else {
+                continue;
+            };
+            let between = match inside(&owner) {
+                Some(within) => Some(inverse(&within)),
+                None => here_world
+                    .zip(world(&owner))
+                    .map(|(here, there)| compose(&inverse(&here), &there)),
+            };
+            // Drawn where the body still is, or before its component moved to its place.
+            let fits: Vec<Placement3x4> = std::iter::once(IDENTITY)
+                .chain(between.filter(|by| !poses::close(by, &IDENTITY)))
+                .filter(|by| evidence.fits(by))
+                .collect();
+            if let [by] = fits.as_slice() {
+                placed.insert(id, *by);
+            }
+        }
+    }
+    let adopted = |row: &Value| {
+        (beside(row)
+            || row
                 .get("id")
                 .and_then(Value::as_str)
-                .is_some_and(|id| state_index.is_some_and(|index| index.framed.contains(id)))
-            && feature_owner(row).is_some_and(|owner| {
-                Some(owner.as_str()) != definition && bodiless.contains(owner.as_str())
-            })
-    };
-    let adopted = |row: &Value| {
-        (beside(row) || framed(row))
+                .is_some_and(|id| placed.contains_key(id)))
             && row
                 .get("id")
                 .and_then(Value::as_str)
@@ -5196,6 +5240,9 @@ fn slice(
         // The datums they use, each with the first step that does.
         let mut datums: BTreeMap<String, String> = BTreeMap::new();
         let mut unprojected: Vec<&str> = Vec::new();
+        // The sketches whose place in the part their step's result shows. `None` when two steps
+        // show different ones.
+        let mut shown: BTreeMap<&str, Option<Placement3x4>> = BTreeMap::new();
         let lookup = slices.lookup(&model.ir)?;
         // A step that isn't projected names its sketches only in the design.
         let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = model
@@ -5212,6 +5259,18 @@ fn slice(
             let row = entry.row;
             if !(owned(row) || adopted(row)) {
                 continue;
+            }
+            if let Some((by, evidence)) = placed
+                .get(id)
+                .filter(|_| !beside(row))
+                .zip(state_index.and_then(|index| index.evidence.get(*id)))
+            {
+                shown
+                    .entry(evidence.sketch.as_str())
+                    .and_modify(|held| {
+                        *held = held.filter(|held| poses::close(held, by));
+                    })
+                    .or_insert(Some(*by));
             }
             if let Some(feature) = stated.get(id) {
                 let needs = lookup.needs(&model.ir, feature)?;
@@ -5290,9 +5349,21 @@ fn slice(
                 continue;
             };
             let there = there.as_deref();
+            let proven = match shown.get(sketch) {
+                Some(None) => {
+                    taken.left_out.insert(
+                        sketch.to_owned(),
+                        why("the steps that use it were made with this part's component at different places"),
+                    );
+                    continue;
+                }
+                Some(Some(by)) => Some(*by),
+                None => None,
+            };
             // The part's own component: one frame, wherever and however often it is placed.
             let same = matches!((frame_of, there), (HistoryOwner::Definition(here), Some(there)) if here == there);
-            let there = if same {
+            let within = there.filter(|_| !same).and_then(&inside);
+            let there = if same || within.is_some() || proven.is_some() {
                 None
             } else {
                 match there.map_or(Some(IDENTITY), world) {
@@ -5319,7 +5390,8 @@ fn slice(
                 continue;
             }
             let movement = match (here, there) {
-                (_, None) => Some(IDENTITY),
+                _ if proven.is_some() => proven,
+                (_, None) => Some(within.map_or(IDENTITY, |within| inverse(&within))),
                 (Some(here), Some(there)) => Some(compose(&inverse(&here), &there)),
                 (None, Some(there)) => sketch_instance::choose(
                     slices,
@@ -5424,15 +5496,26 @@ fn slice(
                 HistoryOwner::Root => None,
                 HistoryOwner::Unknown => continue,
             };
+            let drawn = placed.get(step.as_str()).filter(|_| {
+                rows.get(step.as_str()).is_some_and(|entry| {
+                    !beside(entry.row) && feature_owner(entry.row).as_deref() == there
+                })
+            });
             let by = if here_id == there {
                 Ok(IDENTITY)
+            } else if let Some(by) = drawn {
+                Ok(*by)
             } else {
+                let (to, from) = match there.and_then(&inside) {
+                    Some(within) => (Some(within), Some(IDENTITY)),
+                    None => (here, there.and_then(world)),
+                };
                 lookup.movement(
                     &histories,
                     occurrences,
                     (step, datum),
-                    (here_id, here),
-                    (there, there.and_then(world)),
+                    (here_id, to),
+                    (there, from),
                 )
             };
             // One already here, at the same place, is right as it is.
@@ -5653,6 +5736,29 @@ fn typed_part(
     Ok(ir)
 }
 
+/// Whether `feature` works only on faces, edges or bodies the model holds already, and so states
+/// nothing in the coordinates of its component.
+fn draws_nothing(
+    ir: &cadmpeg_ir::CadIr,
+    lookup: &foreign::Lookup,
+    feature: &cadmpeg_ir::design::feature::Feature,
+) -> Result<bool, String> {
+    use cadmpeg_ir::design::feature::FeatureOperation as Operation;
+    if !matches!(
+        feature.definition.operation,
+        Operation::Stored { .. }
+            | Operation::Fillet(_)
+            | Operation::Chamfer(_)
+            | Operation::Shell(_)
+            | Operation::Offset(_)
+            | Operation::DeleteFaces(_)
+    ) {
+        return Ok(false);
+    }
+    let needs = lookup.needs(ir, feature)?;
+    Ok(needs.sketches.is_empty() && needs.datums.is_empty())
+}
+
 /// The sketch a feature builds, when it builds one.
 fn sketched(row: &Value) -> Option<&str> {
     row.pointer("/definition/value/value/sketch/sketch")
@@ -5776,6 +5882,41 @@ fn single_world(occurrences: &[Value], definition: Option<&str>) -> Option<Place
         row = above;
     }
     None
+}
+
+/// Where component `definition` sits in the component `holder` around it, when every place of
+/// `definition` is inside a `holder` and all of them agree. `None` otherwise, and for a placement
+/// that is not rigid.
+fn pose_inside(occurrences: &[Value], definition: &str, holder: &str) -> Option<Placement3x4> {
+    let mut found: Option<Placement3x4> = None;
+    for placed in occurrences
+        .iter()
+        .filter(|row| scope(row) == Some("local") && definition_key(row) == Some(definition))
+    {
+        let mut row = placed;
+        let mut pose = transform(row).ok()?;
+        let mut depth = 0;
+        loop {
+            let parent = row.pointer("/parent/occurrence").and_then(Value::as_str)?;
+            row = occurrences
+                .iter()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(parent))?;
+            if definition_key(row) == Some(holder) {
+                break;
+            }
+            pose = compose(&transform(row).ok()?, &pose);
+            depth += 1;
+            if depth > MAX_DEPTH {
+                return None;
+            }
+        }
+        match &found {
+            Some(known) if !poses::close(known, &pose) => return None,
+            Some(_) => {}
+            None => found = Some(pose),
+        }
+    }
+    found
 }
 
 /// The file name in a stored path, whichever separators the saving machine used.
@@ -7847,6 +7988,18 @@ mod tests {
     /// One root timeline, a bodyless owner, colocated children and a turned outer
     /// placement. Historical body ids differ from the final body's id.
     fn root_timeline_part(moved: bool, mixed: bool, stored: bool, scope_owner: bool) -> Model {
+        root_timeline_part_placed(moved, mixed, stored, scope_owner, None)
+    }
+
+    /// [`root_timeline_part`], with the whole design placed a second time when `second` is given:
+    /// that many millimetres apart is the part's component inside the second one.
+    fn root_timeline_part_placed(
+        moved: bool,
+        mixed: bool,
+        stored: bool,
+        scope_owner: bool,
+        second: Option<f64>,
+    ) -> Model {
         use crate::design_history::tests as design;
         let mut model = component_histories(
             design::scopes(
@@ -8006,6 +8159,25 @@ mod tests {
             let child_world = single_world(occurrences, Some("f3d:model:component#block")).unwrap();
             assert!(poses::close(&root_world, &child_world));
         }
+        if let Some(apart) = second {
+            let mut copies = occurrences.clone();
+            for row in &mut copies {
+                row["id"] = json!(format!("{}-again", row["id"].as_str().unwrap()));
+                if row["parent"]["occurrence"].is_string() {
+                    row["parent"]["occurrence"] = json!("synthetic:fixture:occurrence#root-again");
+                } else {
+                    row["transform"][0][3] = json!(90.0);
+                }
+                if definition_key(row) == Some("f3d:model:component#block") {
+                    row["transform"][0][3] = json!(apart);
+                }
+            }
+            occurrences.extend(copies);
+            assert_eq!(
+                single_world(occurrences, Some("f3d:model:component#block")),
+                None
+            );
+        }
         if stored {
             let step = document["model"]["features"]
                 .as_array_mut()
@@ -8117,6 +8289,30 @@ mod tests {
         assert!(feature_ids(&part).contains(&design::feature_id(2)));
     }
 
+    #[test]
+    fn a_design_inserted_twice_keeps_the_steps_of_its_parts() {
+        use crate::design_history::tests as design;
+        let once = root_timeline_part(false, false, true, false);
+        let twice = root_timeline_part_placed(false, false, true, false, Some(0.0));
+        assert_eq!(feature_ids(&twice), feature_ids(&once));
+        for number in [1, 2] {
+            let plane = |part: &Model| {
+                part.ir
+                    .design
+                    .sketches
+                    .iter()
+                    .find(|sketch| sketch.id.as_str() == design::sketch_id(number))
+                    .map(|sketch| serde_json::to_value(&sketch.plane).unwrap())
+            };
+            assert!(plane(&twice).is_some());
+            assert_eq!(plane(&twice), plane(&once));
+        }
+        // The two insertions hold the component in different places, so neither says where its
+        // steps are.
+        let apart = root_timeline_part_placed(false, false, true, false, Some(8.0));
+        assert!(!feature_ids(&apart).contains(&design::feature_id(1)));
+    }
+
     /// Why the slice `part` holds `step` as a refused step, when it does.
     fn refusal(part: &Model, step: &str) -> Option<String> {
         let feature = part
@@ -8132,25 +8328,52 @@ mod tests {
             .map(str::to_owned)
     }
 
-    /// The slice of `Block`, whose body a box primitive of the document's own timeline built,
-    /// without a stated owner. The primitive's frame stands at `x`, and Block is placed once for
-    /// each of `places`, along x. With `cut`, a step Block owns changes the body afterwards.
-    fn block_from_a_primitive(x: f64, places: &[f64], cut: bool) -> Model {
+    /// The step that builds Block's 10 mm cube: a box whose corner is at this x, or an extrude of
+    /// a square whose corner is there.
+    #[derive(Clone, Copy)]
+    enum First {
+        Box(f64),
+        Extrude(f64),
+    }
+
+    /// The slice of `Block`, whose body `first` built, a step of the document's own timeline
+    /// without a stated owner. Block is placed once for each of `places`, along x. With `cut`, a
+    /// step Block owns changes the body afterwards.
+    fn block_from(first: First, places: &[f64], cut: bool) -> Model {
         use crate::design_history::tests as design;
         let size = json!({"kind": "literal", "value": 10.0});
         let axis = design::xyz;
-        let mut features = vec![design::feature(
-            1,
-            "Box",
-            json!({"kind": "primitive", "value": {
-                "shape": {"kind": "box", "value": {"size": [size, size, size]}},
-                "placement": design::construction(json!({
-                    "origin": axis([x, 0.0, 0.0]), "x_axis": axis([1.0, 0.0, 0.0]),
-                    "y_axis": axis([0.0, 1.0, 0.0]), "z_axis": axis([0.0, 0.0, 1.0])})),
-                "output": design::output(design::new_body()),
-                "native_options": {}, "source_settings": {}}}),
-        )];
         let mut sketches = Vec::new();
+        let mut features = match first {
+            First::Box(x) => vec![design::feature(
+                1,
+                "Box",
+                json!({"kind": "primitive", "value": {
+                    "shape": {"kind": "box", "value": {"size": [size, size, size]}},
+                    "placement": design::construction(json!({
+                        "origin": axis([x, 0.0, 0.0]), "x_axis": axis([1.0, 0.0, 0.0]),
+                        "y_axis": axis([0.0, 1.0, 0.0]), "z_axis": axis([0.0, 0.0, 1.0])})),
+                    "output": design::output(design::new_body()),
+                    "native_options": {}, "source_settings": {}}}),
+            )],
+            First::Extrude(x) => {
+                let mut square = design::square_sketch(3, 4);
+                square.0["plane"]["resolved"]["origin"] = axis([x, 0.0, 0.0]);
+                sketches.push(square);
+                vec![
+                    design::feature(
+                        4,
+                        "Square",
+                        json!({"kind": "sketch", "value": design::sketch_id(3)}),
+                    ),
+                    design::feature(
+                        1,
+                        "Extrude",
+                        design::extrude(3, Some(design::blind(10.0)), design::new_body()),
+                    ),
+                ]
+            }
+        };
         if cut {
             features.push(design::feature(
                 2,
@@ -8250,7 +8473,7 @@ mod tests {
         // Placed elsewhere, and placed twice: the frame is the body's own either way.
         for places in [&[8.0][..], &[8.0, 30.0][..]] {
             for cut in [false, true] {
-                let part = block_from_a_primitive(0.0, places, cut);
+                let part = block_from(First::Box(0.0), places, cut);
                 let step = part
                     .ir
                     .design
@@ -8274,7 +8497,7 @@ mod tests {
     fn a_part_stops_at_a_primitive_it_cannot_prove_its_own() {
         use crate::design_history::tests as design;
         // The frame doesn't fit the body, and Block sits elsewhere.
-        let part = block_from_a_primitive(3.0, &[8.0], true);
+        let part = block_from(First::Box(3.0), &[8.0], true);
         assert_eq!(
             refusal(&part, &design::feature_id(1)).as_deref(),
             Some("it changes this part's body, but its place in the part is not proven")
@@ -8288,6 +8511,45 @@ mod tests {
             "it changes this part's body, but its place in the part is not proven"
         );
         assert!(feature_ids(&part).contains(&design::feature_id(2)));
+    }
+
+    #[test]
+    fn a_part_takes_the_extrude_its_body_places() {
+        use crate::design_history::tests as design;
+        // Drawn where the body still is, wherever and however often Block is placed, and drawn
+        // at Block's place in the design.
+        for (x, places) in [
+            (0.0, &[8.0][..]),
+            (0.0, &[8.0, 30.0][..]),
+            (8.0, &[8.0][..]),
+        ] {
+            let part = block_from(First::Extrude(x), places, false);
+            assert_eq!(refusal(&part, &design::feature_id(1)), None);
+            assert_eq!(
+                feature_ids(&part),
+                [design::feature_id(4), design::feature_id(1)]
+            );
+            let sketch = part
+                .ir
+                .design
+                .sketches
+                .iter()
+                .find(|sketch| sketch.id.as_str() == design::sketch_id(3))
+                .expect("the sketch of the extrude is taken over");
+            let plane = serde_json::to_value(&sketch.plane).unwrap();
+            let at = plane["resolved"]["origin"]["x"].as_f64().unwrap();
+            assert!(at.abs() < 1e-9, "drawn at {x}, taken over at {at}");
+        }
+    }
+
+    #[test]
+    fn a_part_stops_at_an_extrude_its_body_does_not_place() {
+        use crate::design_history::tests as design;
+        let part = block_from(First::Extrude(3.0), &[8.0], true);
+        assert_eq!(
+            refusal(&part, &design::feature_id(1)).as_deref(),
+            Some("it changes this part's body, but its place in the part is not proven")
+        );
     }
 
     #[test]

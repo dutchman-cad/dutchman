@@ -5,7 +5,7 @@
 //! lies where the stated frame puts it, the frame is in the same coordinates, wherever and however
 //! often the body's component is placed. Nothing else about the step is taken as evidence.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::design::feature::Feature;
 use cadmpeg_ir::document::Topology;
@@ -14,15 +14,15 @@ use serde_json::Value;
 use crate::placement::IDENTITY;
 
 /// How far, in millimeters, a point may lie from where the frame puts it.
-const NEAR: f64 = 1e-6;
+pub(super) const NEAR: f64 = 1e-6;
 
 /// The largest sine of the angle between two directions taken as parallel.
-const PARALLEL: f64 = 1e-9;
+pub(super) const PARALLEL: f64 = 1e-9;
 
 /// The most faces a whole primitive has: a box's six.
 const MAX_FACES: usize = 6;
 
-type Vector = [f64; 3];
+pub(super) type Vector = [f64; 3];
 
 /// A primitive's stated frame.
 struct Frame {
@@ -43,7 +43,7 @@ pub(super) fn matches_body(feature: &Feature, body: &str, records: &Topology) ->
     else {
         return false;
     };
-    let (Some(frame), Some(faces)) = (frame(operation), surfaces(body, records)) else {
+    let (Some(frame), Some(faces)) = (frame(operation), surfaces(body, records, MAX_FACES)) else {
         return false;
     };
     match operation.pointer("/shape/kind").and_then(Value::as_str) {
@@ -79,8 +79,12 @@ fn frame(operation: &Value) -> Option<Frame> {
 }
 
 /// The solved surface of each face of `body`, as `(kind, value)`. `None` when the body is placed
-/// away from its own records, has more faces than a primitive, or has a face without one.
-fn surfaces(body: &str, records: &Topology) -> Option<Vec<(String, Value)>> {
+/// away from its own records, has more than `most` faces, or has a face without one.
+pub(super) fn surfaces(
+    body: &str,
+    records: &Topology,
+    most: usize,
+) -> Option<Vec<(String, Value)>> {
     let row = records.bodies.iter().find(|row| row.id.as_str() == body)?;
     if let Some(transform) = &row.transform {
         if serde_json::to_value(transform).ok()? != serde_json::to_value(IDENTITY).ok()? {
@@ -99,19 +103,21 @@ fn surfaces(body: &str, records: &Topology) -> Option<Vec<(String, Value)>> {
         .filter(|shell| regions.contains(shell.region.as_str()))
         .map(|shell| shell.id.as_str())
         .collect();
+    let carriers: BTreeMap<&str, &cadmpeg_ir::geometry::Surface> = records
+        .surfaces
+        .iter()
+        .map(|surface| (surface.id.as_str(), surface))
+        .collect();
     let mut found = Vec::new();
     for face in records
         .faces
         .iter()
         .filter(|face| shells.contains(face.shell.as_str()))
     {
-        if found.len() >= MAX_FACES {
+        if found.len() >= most {
             return None;
         }
-        let surface = records
-            .surfaces
-            .iter()
-            .find(|surface| surface.id == face.surface)?;
+        let surface = carriers.get(face.surface.as_str())?;
         let geometry = serde_json::to_value(&surface.geometry).ok()?;
         if geometry.get("kind").and_then(Value::as_str) != Some("solved") {
             return None;
@@ -205,11 +211,11 @@ fn height(plane: &Value, origin: Vector, axis: Vector) -> Option<f64> {
     Some(dot(minus(field(plane, "origin")?, origin), axis))
 }
 
-fn field(row: &Value, key: &str) -> Option<Vector> {
+pub(super) fn field(row: &Value, key: &str) -> Option<Vector> {
     vector(row.get(key)?)
 }
 
-fn vector(value: &Value) -> Option<Vector> {
+pub(super) fn vector(value: &Value) -> Option<Vector> {
     let at = |key: &str| {
         value
             .get(key)
@@ -219,29 +225,29 @@ fn vector(value: &Value) -> Option<Vector> {
     Some([at("x")?, at("y")?, at("z")?])
 }
 
-fn dot([a, b, c]: Vector, [x, y, z]: Vector) -> f64 {
+pub(super) fn dot([a, b, c]: Vector, [x, y, z]: Vector) -> f64 {
     a * x + b * y + c * z
 }
 
-fn cross([a, b, c]: Vector, [x, y, z]: Vector) -> Vector {
+pub(super) fn cross([a, b, c]: Vector, [x, y, z]: Vector) -> Vector {
     [b * z - c * y, c * x - a * z, a * y - b * x]
 }
 
-fn minus([a, b, c]: Vector, [x, y, z]: Vector) -> Vector {
+pub(super) fn minus([a, b, c]: Vector, [x, y, z]: Vector) -> Vector {
     [a - x, b - y, c - z]
 }
 
-fn length(v: Vector) -> f64 {
+pub(super) fn length(v: Vector) -> f64 {
     dot(v, v).sqrt()
 }
 
-fn unit(v: Vector) -> Option<Vector> {
+pub(super) fn unit(v: Vector) -> Option<Vector> {
     let size = length(v);
     (size.is_finite() && size > PARALLEL).then(|| v.map(|n| n / size))
 }
 
 /// Whether two unit directions lie along one line, either way.
-fn parallel(a: Vector, b: Vector) -> bool {
+pub(super) fn parallel(a: Vector, b: Vector) -> bool {
     length(cross(a, b)) <= PARALLEL
 }
 

@@ -324,6 +324,9 @@ pub(super) struct Input {
     /// Authoritative closed source circle, from its input edge's own carrier, and its owning
     /// replay body when the input topology holds exactly one body that is a unique earlier name.
     circle: Option<(Circle, Option<String>)>,
+    /// How far, in millimeters, the source allows its stored ends to lie from where its curve
+    /// ends.
+    slack: f64,
 }
 
 impl Input {
@@ -1566,6 +1569,7 @@ fn stored_inputs(
         .map(|(_, name)| name)
         .filter(|name| ctx.named_bodies.iter().filter(|(_, n)| n == *name).count() == 1)
         .cloned();
+    let slack = ctx.stored_slack();
     let mut inputs = Vec::new();
     let mut points = Vec::new();
     for edge in ids {
@@ -1641,6 +1645,7 @@ fn stored_inputs(
                 length: std::f64::consts::TAU * circle.radius,
                 straight: false,
                 circle: Some((circle, owner.clone())),
+                slack,
             }
         } else if on_segment(point, ends) {
             if !parallel(sub(ends.1, ends.0), tangent) {
@@ -1653,6 +1658,7 @@ fn stored_inputs(
                 length: distance(ends.0, ends.1),
                 straight: true,
                 circle: None,
+                slack,
             }
         } else {
             let length = arc_length(point, ends, tangent).ok_or(
@@ -1665,6 +1671,7 @@ fn stored_inputs(
                 length,
                 straight: false,
                 circle: None,
+                slack,
             }
         };
         // A curved edge's faces are proven square on SolidCraft's replay ([`prove`]).
@@ -2309,6 +2316,7 @@ fn generated(selection: &Value, ctx: &Context) -> Result<(Vec<Input>, Vec<V3>), 
             length: distance(ends.0, ends.1),
             straight: true,
             circle: None,
+            slack: 0.0,
         });
         points.push(point);
     }
@@ -2592,9 +2600,13 @@ pub(crate) fn prove(
             if straight(edge) != input.straight {
                 return Err(INPUT_KIND.to_owned());
             }
-            if !same(input.ends, (edge.start, edge.end)) {
+            let slack = if same(input.ends, (edge.start, edge.end)) {
+                0.0
+            } else if !pending.path && stored_ends_fit(input, edge) {
+                input.slack
+            } else {
                 return Err(INPUT_ENDS.to_owned());
-            }
+            };
             // A curved sweep path needs its exact measured arc; other edges use the rebuilt
             // length check, which allows a curve's displayed polyline.
             let fits = if pending.path && !input.straight {
@@ -2603,7 +2615,7 @@ pub(crate) fn prove(
                 )?;
                 same_length(measured, input.length)
             } else {
-                rebuilt_length(edge, input)
+                rebuilt_length(edge, input, slack)
             };
             if !fits {
                 return Err(INPUT_LENGTH.to_owned());
@@ -2695,6 +2707,7 @@ fn picked<'a>(
                 length: edge.length,
                 straight: straight(edge),
                 circle: None,
+                slack: 0.0,
             };
             found.push((index, input, edge, edges));
         }
@@ -4132,16 +4145,35 @@ fn closed(edge: &ReplayedEdge) -> bool {
 /// Whether `edge`'s reported length fits `input`. A straight edge's is exact. SolidCraft
 /// reports a curved edge's length along the polyline it displays, whose points lie on the
 /// curve: never shorter than the chord between its ends, never longer than the curve. Two
-/// polylines of one arc differ only in how finely they follow it.
-fn rebuilt_length(edge: &ReplayedEdge, input: &Input) -> bool {
+/// polylines of one arc differ only in how finely they follow it. Each end may lie `slack`
+/// further out than the source stores it.
+fn rebuilt_length(edge: &ReplayedEdge, input: &Input, slack: f64) -> bool {
+    let fits = |longest: f64| {
+        same_length(edge.length, longest) || (edge.length - longest).abs() <= 2.0 * slack
+    };
     if input.straight {
-        return same_length(edge.length, input.length);
+        return fits(input.length);
     }
     let chord = distance(edge.start, edge.end);
     edge.length.is_finite()
         && edge.length > chord
         && !same_length(edge.length, chord)
-        && (edge.length <= input.length || same_length(edge.length, input.length))
+        && (edge.length <= input.length || fits(input.length))
+}
+
+/// Whether `edge` is `input` with ends the source stored within its own tolerance. The middle
+/// of the source's curve must still be the middle of the rebuilt edge, so that the curve itself
+/// ends where the rebuilt edge does.
+fn stored_ends_fit(input: &Input, edge: &ReplayedEdge) -> bool {
+    let close = |a: V3, b: V3| {
+        a.iter()
+            .zip(b)
+            .all(|(a, b)| (a - b).abs() <= TOLERANCE + input.slack)
+    };
+    let (start, end) = input.ends;
+    near(input.point, edge.mid)
+        && ((close(start, edge.start) && close(end, edge.end))
+            || (close(start, edge.end) && close(end, edge.start)))
 }
 
 fn same_length(a: f64, b: f64) -> bool {
@@ -4252,6 +4284,7 @@ mod tests {
             length: 10.0,
             straight: true,
             circle: None,
+            slack: 0.0,
         }
     }
 
@@ -4284,6 +4317,7 @@ mod tests {
                 },
                 Some("Rim".to_owned()),
             )),
+            slack: 0.0,
         }
     }
 
@@ -4910,6 +4944,7 @@ mod tests {
             length: 3.5,
             straight: true,
             circle: None,
+            slack: 0.0,
         };
         let bodies = vec![("B".to_owned(), vec![long.clone(), short.clone()])];
         let found = super::candidates(&proof(vec![between]), &bodies, 24).unwrap();
@@ -5150,6 +5185,58 @@ mod tests {
     }
 
     #[test]
+    fn stored_ends_may_miss_the_rebuilt_ones_by_the_tolerance_of_the_source() {
+        const OFF: f64 = 1e-5;
+        let selected = |input: &super::Input, edge: &crate::verify::ReplayedEdge| {
+            super::prove(
+                &proof(vec![input.clone()]),
+                &vec![("B".to_owned(), vec![edge.clone()])],
+                &[],
+            )
+        };
+        let line = straight_input(0.0);
+        // A quarter circle, reported with the length of its displayed polyline.
+        let mut arc = circle_input();
+        arc.ends = ([5.0, 0.0, 10.0], [0.0, 5.0, 10.0]);
+        arc.point = super::scale([1.0, 1.0, 0.0], 5.0 * std::f64::consts::FRAC_1_SQRT_2);
+        arc.point[2] = 10.0;
+        arc.tangent = super::scale([-1.0, 1.0, 0.0], std::f64::consts::FRAC_1_SQRT_2);
+        arc.length = 2.5 * std::f64::consts::PI;
+        arc.circle = None;
+        for (mut input, along) in [(line, [0.0, 0.0, 1.0]), (arc, [-1.0, 0.0, 0.0])] {
+            let mut edge = rebuilt(&input);
+            if !input.straight {
+                edge.length -= 1e-3;
+            }
+            edge.end = super::add(edge.end, super::scale(along, OFF));
+            // The source states no tolerance.
+            let refused = selected(&input, &edge).unwrap_err();
+            assert!(refused.contains("has other ends"), "{refused}");
+            input.slack = OFF;
+            assert_eq!(
+                selected(&input, &edge).unwrap()[0].points,
+                vec![input.point]
+            );
+            // The same ends, the other way around.
+            let mut turned = edge.clone();
+            std::mem::swap(&mut turned.start, &mut turned.end);
+            assert!(selected(&input, &turned).is_ok());
+            // Further out than the source allows.
+            let mut far = edge.clone();
+            far.end = super::add(far.end, super::scale(along, OFF));
+            assert!(selected(&input, &far).is_err());
+            // Another middle: the curve itself ends elsewhere.
+            let mut shifted = edge.clone();
+            shifted.mid = super::add(shifted.mid, super::scale(input.tangent, OFF));
+            assert!(selected(&input, &shifted).is_err());
+            // A sweep path runs between the source's own ends.
+            let mut path = proof(vec![input.clone()]);
+            path.path = true;
+            assert!(super::prove(&path, &vec![("B".to_owned(), vec![edge])], &[]).is_err());
+        }
+    }
+
+    #[test]
     fn a_refused_midpoint_says_which_proof_failed() {
         let (a, b) = (straight_input(0.0), straight_input(20.0));
         let pending = proof(vec![a.clone()]);
@@ -5181,6 +5268,7 @@ mod tests {
         let mut curved = proof(vec![super::Input {
             straight: false,
             circle: None,
+            slack: 0.0,
             length: 12.0,
             ..a.clone()
         }]);
@@ -5231,6 +5319,7 @@ mod tests {
             length,
             straight: false,
             circle: None,
+            slack: 0.0,
         };
         let polyline = 24.0 * (std::f64::consts::PI / 16.0).sin();
         let edge = |length: f64| crate::verify::ReplayedEdge {
@@ -5293,6 +5382,7 @@ mod tests {
             length: 3.0 * std::f64::consts::PI,
             straight: false,
             circle: None,
+            slack: 0.0,
         };
         let line = super::Input {
             point: [6.0, -4.0, 0.0],
@@ -5301,6 +5391,7 @@ mod tests {
             length: 8.0,
             straight: true,
             circle: None,
+            slack: 0.0,
         };
         let mut replayed_arc = rebuilt(&arc);
         replayed_arc.length = 48.0 * (std::f64::consts::PI / 16.0).sin();
@@ -6699,6 +6790,7 @@ mod tests {
             length: std::f64::consts::PI,
             straight: false,
             circle: None,
+            slack: 0.0,
         };
         let along = |end: [f64; 3], direction: [f64; 3]| {
             super::end_tangent(&quarter, end).is_some_and(|t| super::parallel(t, direction))
@@ -6841,6 +6933,7 @@ mod tests {
             length: 10.0,
             straight: true,
             circle: None,
+            slack: 0.0,
         }
     }
 
@@ -7104,6 +7197,7 @@ mod tests {
                 length: 5.0 * std::f64::consts::FRAC_PI_2,
                 straight: false,
                 circle: None,
+                slack: 0.0,
             }
         };
         assert!(super::runs_on_from_straight(&[arc(0.0), top_front(0.0)]));
@@ -7647,6 +7741,7 @@ mod tests {
             length: std::f64::consts::PI,
             straight: false,
             circle: None,
+            slack: 0.0,
         }
     }
 
@@ -7881,6 +7976,7 @@ mod tests {
             length: 8.0,
             straight: true,
             circle: None,
+            slack: 0.0,
         };
         let edge = crate::verify::ReplayedEdge {
             name: "F1:+z|F1:-y".to_owned(),
@@ -7911,6 +8007,7 @@ mod tests {
             length: 8.0,
             straight: true,
             circle: None,
+            slack: 0.0,
         }
     }
 

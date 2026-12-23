@@ -2610,8 +2610,9 @@ pub(super) fn operation(op: Option<&Value>) -> Result<&'static str, String> {
     }
 }
 
-/// The name of the one body a new-body extrude makes when the final model leaves it out and
-/// cadmpeg lists it in the extrude's result state, so a later feature can select it.
+/// The name of the one body a new-body extrude makes when cadmpeg lists it in the extrude's
+/// result state and not among its outputs, because the final model leaves it out or a later
+/// feature changes it. The later feature can then select it.
 fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     let id = feature.get("id").and_then(Value::as_str)?;
     let states: Vec<&Value> = ctx
@@ -2632,9 +2633,25 @@ fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>
     let [local] = bodies.as_slice() else {
         return None;
     };
-    let name = (1..)
-        .map(|next| format!("Body {next}"))
-        .find(|candidate| !ctx.body_name_taken(candidate))?;
+    // A later step changes this body, and the final model still holds it: it is that body from
+    // here on, with its name and color.
+    let kept = ctx.row("bodies", local);
+    let name = kept
+        .and_then(|row| row.get("name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty() && !ctx.body_name_taken(name))
+        .map(str::to_owned)
+        .or_else(|| {
+            (1..)
+                .map(|next| format!("Body {next}"))
+                .find(|candidate| !ctx.body_name_taken(candidate))
+        })?;
+    if let Some(row) = kept {
+        if let Some(look) = row.get("color").and_then(look) {
+            ctx.looks.insert(name.clone(), look);
+        }
+        ctx.named_bodies.push(((*local).to_owned(), name.clone()));
+    }
     ctx.generated_bodies
         .push(((id.to_owned(), (*local).to_owned()), name.clone()));
     Some(vec![name])
@@ -2839,6 +2856,40 @@ mod tests {
         assert!(boolean_targets(&json!({"id":"other","ordinal":3}), &definition, &ctx).is_err());
         ctx.named_bodies.truncate(1);
         assert!(boolean_targets(&consumer, &definition, &ctx).is_err());
+    }
+
+    #[test]
+    fn a_new_body_a_later_step_changes_keeps_its_final_name_and_can_be_a_target() {
+        let made = ["test:brep:body#1", "test:brep:body#2"];
+        let model = json!({
+            "bodies":[{"id":made[0],"name":"Lid","color":{"r":1.0,"g":0.0,"b":0.0,"a":1.0}}],
+            "feature_result_topologies":[
+                {"id":"r1","output_of":"lid","members":[{"kind":"body","id":made[0]}]},
+                {"id":"r2","output_of":"tool","members":[{"kind":"body","id":made[1]}]}],
+            "feature_input_topologies":[{"id":"input","input_of":"consumer",
+                "bodies":["test:brep:body#0",made[0],made[1]]}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+        ctx.named_bodies
+            .push(("test:brep:body#0".into(), "Box".into()));
+        for (feature, name) in [("lid", "Lid"), ("tool", "Body 1")] {
+            assert_eq!(
+                body_names(&json!({"id":feature}), &mut ctx, "new_body"),
+                Some(vec![name.to_owned()])
+            );
+        }
+        assert!(!ctx.unnamed_bodies);
+        assert!(ctx.looks.contains_key("Lid"));
+        let consumer = json!({"id":"consumer","ordinal":3});
+        let targets = |ids: &[&str]| json!({"targets":{"kind":"historical","value":{"state":"input","bodies":ids}}});
+        assert_eq!(
+            boolean_targets(&consumer, &targets(&made), &ctx).unwrap(),
+            Some(vec!["Lid".into(), "Body 1".into()])
+        );
+        // Two producers that list one id say nothing about which body it is.
+        ctx.generated_bodies
+            .push((("other".into(), made[1].into()), "Body 2".into()));
+        assert!(boolean_targets(&consumer, &targets(&made[1..]), &ctx).is_err());
     }
 
     #[test]
