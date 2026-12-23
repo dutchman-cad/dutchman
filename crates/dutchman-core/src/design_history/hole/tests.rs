@@ -937,3 +937,41 @@ fn a_creo_entry_face_that_restates_its_placements_is_not_bound() {
             .contains("native selection"));
     }
 }
+
+#[test]
+fn a_later_blind_hole_takes_the_only_body_only_beside_a_saved_solid() {
+    fn step(key: u32, name: &str, operation: Value) -> Value {
+        let mut row = feature(key, name, operation);
+        row["suppressed"] = lit(json!(false));
+        row
+    }
+    fn blind_hole() -> Value {
+        hole(bore(4.0), |value| {
+            value["extent"] = json!({"kind": "amount", "value": lit(json!(5.0))});
+        })
+    }
+    fn only_body(plan: &super::Plan, key: u32) -> bool {
+        super::super::ops::sole_body_without_state(&feature_id(key), plan)
+    }
+    let ir = design_only(
+        vec![
+            step(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            step(2, "First", blind_hole()),
+            step(3, "Later", blind_hole()),
+        ],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
+
+    plan.final_body_count = Some(1);
+    assert!(only_body(&plan, 2));
+    assert!(only_body(&plan, 3));
+
+    // A general body can be a piece the first hole left, so it confirms no count.
+    plan.final_body_count = Some(0);
+    plan.saved_general_count = 1;
+    assert!(only_body(&plan, 2));
+    assert!(!only_body(&plan, 3));
+}
