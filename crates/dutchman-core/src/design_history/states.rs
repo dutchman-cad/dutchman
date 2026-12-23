@@ -45,6 +45,9 @@ pub struct StateBody {
 /// anything about that face.
 pub(super) type PinnedFaces = BTreeMap<String, Result<Value, &'static str>>;
 
+/// The edges of one flat stored face, each as points along it.
+pub(super) type FlatFace = Vec<Vec<[f64; 3]>>;
+
 /// Where a feature stands: its scope, the position before it and the position after it.
 struct Place<'a> {
     scope: &'a DesignScope,
@@ -1203,6 +1206,81 @@ impl<'a> StateIndex<'a> {
     }
     /// Sample the model immediately after a feature, without crossing a body change.
     pub(super) fn result_topology(&self, feature: &str) -> Option<Value> {
+        let mut topology = self.sampled_input(&self.result_state(feature)?)?;
+        let fields = topology.as_object_mut()?;
+        fields.insert("id".into(), json!(format!("design-result:{feature}")));
+        fields.insert("output_of".into(), json!(feature));
+        Some(topology)
+    }
+
+    /// The flat faces of the one solid `feature` made, from the model stored immediately after
+    /// it. `None` unless exactly one body is new there and each of its faces can be read.
+    pub(super) fn new_solid_flats(&self, feature: &str) -> Option<Vec<FlatFace>> {
+        let state = self.result_state(feature)?;
+        let records = state.state.records();
+        // Without a stored input every body counts as new, so a second one refuses.
+        let before: BTreeSet<String> = match input_evaluation(self, feature, None) {
+            Some(evaluation) => self
+                .resolve(evaluation)?
+                .state
+                .records()
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str().to_owned())
+                .collect(),
+            None => BTreeSet::new(),
+        };
+        let mut new = records
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str())
+            .filter(|body| !before.contains(*body));
+        let body = new.next()?;
+        if new.next().is_some() {
+            return None;
+        }
+        let topology = self.sampled_input(&state)?;
+        let rows = |key: &str| topology.get(key).and_then(Value::as_array);
+        if !rows("solid_bodies")?.iter().any(|solid| solid == body) {
+            return None;
+        }
+        let owned: BTreeSet<&str> = rows("face_owners")?
+            .iter()
+            .filter(|row| row.get("body").and_then(Value::as_str) == Some(body))
+            .filter_map(|row| row.get("face")?.as_str())
+            .collect();
+        let face_of = |row: &Value| {
+            row.get("face")
+                .and_then(Value::as_str)
+                .is_some_and(|face| owned.contains(face))
+        };
+        if rows("unsampled_faces")?.iter().any(face_of) {
+            return None;
+        }
+        let mut flats = Vec::new();
+        for row in rows("face_geometry")?.iter().filter(|row| face_of(row)) {
+            if row.pointer("/surface/kind").and_then(Value::as_str) != Some("plane") {
+                continue;
+            }
+            let face = row.get("face")?;
+            let edges = rows("edge_geometry")?
+                .iter()
+                .filter(|edge| {
+                    edge.get("faces")
+                        .and_then(Value::as_array)
+                        .is_some_and(|faces| faces.contains(face))
+                })
+                .map(|edge| {
+                    crate::input_edges::outline_in(records, edge.get("edge")?.as_str()?, body)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            flats.push(edges);
+        }
+        Some(flats)
+    }
+
+    /// The one current state stored immediately after a feature.
+    fn result_state(&self, feature: &str) -> Option<Rc<StoredState>> {
         let place = self.outputs.places.get(feature)?;
         let exact = |position: &Position| -> Option<Option<&Evaluation>> {
             let (kind, id) = position_key(position);
@@ -1267,11 +1345,7 @@ impl<'a> StateIndex<'a> {
         }) {
             return None;
         }
-        let mut topology = self.sampled_input(&state)?;
-        let fields = topology.as_object_mut()?;
-        fields.insert("id".into(), json!(format!("design-result:{feature}")));
-        fields.insert("output_of".into(), json!(feature));
-        Some(topology)
+        Some(state)
     }
 
     /// Whether the states stored exactly before and after `feature` hold different numbers of

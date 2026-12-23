@@ -594,6 +594,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .cloned()
         .collect();
     plan.collect_pinned_faces(&outputs_index);
+    plan.collect_made_flats(&outputs_index);
     outputs_index.release_samples();
     // Features with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated = plan
@@ -880,6 +881,9 @@ struct Plan<'a> {
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
     result_topologies: Vec<Value>,
+    /// The flat faces of the one new solid each loft made, for lofts with a section whose
+    /// source names its sketch and not the region.
+    made_flats: BTreeMap<String, Vec<states::FlatFace>>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, &'a Value>,
@@ -927,6 +931,23 @@ impl<'a> Plan<'a> {
                 })
             })
             .map(|id| (id.clone(), index.unique_hole_target(id)))
+            .collect();
+    }
+
+    /// Reads the stored result of every loft that makes a new solid from a section stated only
+    /// by its sketch.
+    fn collect_made_flats(&mut self, index: &states::StateIndex<'_>) {
+        self.made_flats = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features
+                    .get(*id)
+                    .and_then(|feature| feature.pointer("/definition/operation"))
+                    .is_some_and(loft::reads_made_solid)
+            })
+            .filter_map(|id| Some((id.clone(), index.new_solid_flats(id)?)))
             .collect();
     }
 
@@ -1196,6 +1217,7 @@ impl<'a> Plan<'a> {
             final_body_count: None,
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
+            made_flats: BTreeMap::new(),
             positions,
             order,
             features,

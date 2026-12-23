@@ -141,6 +141,118 @@ pub(crate) fn sample_in(
     .flatten()
 }
 
+/// Most points kept of one outline edge.
+const OUTLINE_POINTS: usize = 16_384;
+/// How far (mm) a stored edge may bulge from the straight lines between its outline points.
+const OUTLINE_FLAT: f64 = 1e-4;
+
+/// Points along a stored edge, ends included, so close together that the straight lines between
+/// them follow it. `None` where the edge has no readable curve or needs too many points.
+pub(crate) fn outline_in(
+    geometry: &cadmpeg_ir::document::Topology,
+    id: &str,
+    body: &str,
+) -> Option<Vec<[f64; 3]>> {
+    // The same guard as [`sample_in`]: evaluation is third-party code on file-controlled geometry.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let transform = geometry
+            .bodies
+            .iter()
+            .find(|row| row.id.as_str() == body)?
+            .transform
+            .unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
+        if !rigid(transform) {
+            return None;
+        }
+        let placed = |point: cadmpeg_ir::units::FinitePoint3| {
+            let point = transform.apply_point(point.get())?.get();
+            Some([point.x, point.y, point.z])
+        };
+        let edge = geometry.edges.iter().find(|edge| edge.id.as_str() == id)?;
+        let curve = geometry
+            .curves
+            .iter()
+            .find(|curve| Some(&curve.id) == edge.curve())?;
+        let kind = curve_kind(curve.geometry.solved()?)?;
+        if kind == "line" {
+            let position = |id: &cadmpeg_ir::ids::VertexId| {
+                let vertex = geometry.vertices.iter().find(|v| v.id == *id)?;
+                geometry
+                    .points
+                    .iter()
+                    .find(|p| p.id == vertex.point)
+                    .map(|p| p.position())
+            };
+            return Some(vec![
+                placed(position(edge.start()?)?)?,
+                placed(position(edge.end()?)?)?,
+            ]);
+        }
+        let [a, b] = edge.param_range()?.get();
+        if a >= b || (matches!(kind, "circle" | "ellipse") && b - a > std::f64::consts::TAU) {
+            return None;
+        }
+        let arena = DecodeArena::new();
+        let policy = DecodePolicy::desktop();
+        let (ctx, _) = DecodeContext::from_root_bytes(&[], &arena, &policy).ok()?;
+        let at = |parameter: f64| {
+            placed(cadmpeg_ir::eval::decode::curve_point(&ctx, &curve.geometry, parameter).ok()?)
+        };
+        let cut = |piece: u32| {
+            if piece == 64 {
+                b
+            } else {
+                a + (b - a) * f64::from(piece) / 64.0
+            }
+        };
+        let mut points = vec![at(a)?];
+        // The next stretch along the edge is always the last entry.
+        let mut open: Vec<(f64, f64, u8)> = (0..64_u32)
+            .rev()
+            .map(|piece| (cut(piece), cut(piece + 1), 0))
+            .collect();
+        while let Some((from, to, depth)) = open.pop() {
+            let (start, end) = (*points.last()?, at(to)?);
+            let mut flat = true;
+            for part in [0.25, 0.5, 0.75] {
+                let between = at(from + (to - from) * part)?;
+                flat &= off_segment(between, start, end) <= OUTLINE_FLAT;
+            }
+            if flat {
+                points.push(end);
+                if points.len() > OUTLINE_POINTS {
+                    return None;
+                }
+            } else if depth == 24 {
+                return None;
+            } else {
+                let middle = from + (to - from) * 0.5;
+                open.push((middle, to, depth + 1));
+                open.push((from, middle, depth + 1));
+            }
+        }
+        ctx.finish_session().ok()?;
+        Some(points)
+    }))
+    .ok()
+    .flatten()
+}
+
+/// The distance from `p` to the straight line between `a` and `b`, its ends included.
+pub(crate) fn off_segment([x, y, z]: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ([ax, ay, az], [bx, by, bz]) = (a, b);
+    let (dx, dy, dz) = (bx - ax, by - ay, bz - az);
+    let length = dx * dx + dy * dy + dz * dz;
+    let along = if length > 0.0 {
+        (((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (x - ax - along * dx)
+        .hypot(y - ay - along * dy)
+        .hypot(z - az - along * dz)
+}
+
 fn curve_kind(mut geometry: &SolvedCurveGeometry) -> Option<&'static str> {
     for _ in 0..64 {
         match geometry {
@@ -703,6 +815,25 @@ mod curved_tests {
         let sample = sampled(&ir).unwrap();
         assert_eq!(sample["carrier"]["curve"], circle);
         assert_eq!(sample["carrier"]["range"], range);
+    }
+
+    #[test]
+    fn an_outline_follows_a_curved_edge_and_keeps_the_ends_of_a_straight_one() {
+        let circle = json!({"kind":"circle","center":point(0.,0.),
+            "axis":{"x":0.,"y":0.,"z":1.},"ref_direction":point(1.,0.),"radius":4.});
+        let whole = json!([0., std::f64::consts::TAU]);
+        let ir = model(circle, whole, [point(4., 0.), point(4., 0.)]);
+        let body = ir.geometry.bodies[0].id.as_str();
+        let outline = |edge: &str| outline_in(&ir.geometry, edge, body);
+        let round = outline(ir.geometry.edges[0].id.as_str()).unwrap();
+        for pair in round.windows(2) {
+            let middle = [0, 1, 2].map(|k| (pair[0][k] + pair[1][k]) / 2.);
+            assert!((pair[0][0].hypot(pair[0][1]) - 4.).abs() < 1e-8);
+            assert!((middle[0].hypot(middle[1]) - 4.).abs() <= OUTLINE_FLAT);
+        }
+        assert!(off_segment(round[0], round[round.len() - 1], round[round.len() - 1]) < 1e-8);
+        assert_eq!(outline(ir.geometry.edges[1].id.as_str()).unwrap().len(), 2);
+        assert!(outline("no such edge").is_none());
     }
 
     #[test]

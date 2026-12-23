@@ -12,7 +12,10 @@ sections and rails, circular pipes, and pattern placements decode for history ma
 More extrude profiles and face ends, fillet edge selections, body moves, and component
 placements resolve. Mapping still depends on the resolved operands each feature needs.
 A loft section reported as a native profile has no resolved boundary or point for the writer
-to use. It remains a named loss, with the original shape retained. Resolved historical face
+to use. When the loft makes a new solid and the file keeps the model right after it, the solid's
+flat end face in the section's sketch plane shows which outline was lofted: Dutchman takes the
+whole lines, arcs, and circles of the sketch that run along that face's one edge loop. Otherwise the
+section remains a named loss, with the original shape retained. Resolved historical face
 boundaries and terminal points already have editable sketch representations; Dutchman does
 not interpret native selection identifiers.
 A face or body pick can carry the source's own name for it beside the one face or body cadmpeg
