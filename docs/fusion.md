@@ -1683,6 +1683,9 @@ several times. Every face of the one body it made must then lie exactly where th
 position puts it. A cone that ends in a point states no direction this way and isn't given to
 such a part.
 
+A cut or an intersection that names all its target bodies changes only those. A body that stands
+in the stored state next to it, but in no finished part, doesn't make it a step of several parts.
+
 When a step of that timeline changes a part's body but can't be given to the part, the part's
 history stops at that step and the report names it with the reason. The steps before it stay.
 
