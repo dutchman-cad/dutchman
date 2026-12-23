@@ -254,15 +254,18 @@ fn changed(bytes: &[u8], mut edit: impl FnMut(&str, &mut Value)) -> Vec<u8> {
 /// Each studio deliberately uses the same STEP bytes and history IDs: file scopes,
 /// rather than global body names, must distinguish them.
 fn assembly_bundle(missing: bool) -> Vec<u8> {
-    let source = fixture("plate-fillet");
-    let mut archive = zip::ZipArchive::new(Cursor::new(&source)).unwrap();
+    assembly_of(&plate("MODEL"), missing)
+}
+
+fn assembly_of(source: &[u8], missing: bool) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(source)).unwrap();
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let mut put = |name: &str, data: &[u8]| {
         zip.start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
         zip.write_all(data).unwrap();
     };
-    let (single, _) = read(&source);
+    let (single, _) = read(source);
     let single = single.unwrap();
     let body_name = single.ir.geometry.bodies[0].name.clone().unwrap();
     let mut manifest = Value::Null;
@@ -316,7 +319,7 @@ fn assembly_bundle(missing: bool) -> Vec<u8> {
 
 #[test]
 fn assembly_instances_keep_studio_history_and_saved_transforms() {
-    let (single, _) = read(&fixture("plate-fillet"));
+    let (single, _) = read(&plate("MODEL"));
     let single = single.unwrap();
     let (model, report) = read(&assembly_bundle(false));
     let model = model.unwrap();
@@ -379,9 +382,9 @@ fn assembly_unavailable_external_document_keeps_captured_instances() {
         .any(|loss| loss.code.as_deref() == Some("onshape/assembly.reference-unresolved")));
 }
 
-#[test]
-fn assembly_subassembly_placements_keep_saved_world_positions() {
-    let bytes = changed(&assembly_bundle(false), |path, value| {
+/// The first two instances of an assembly bundle, moved into a subassembly.
+fn with_subassembly(bytes: &[u8]) -> Vec<u8> {
+    changed(bytes, |path, value| {
         if path != "assemblies/assembly/definition.json" {
             return;
         }
@@ -398,7 +401,45 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
         occurrences[0]["path"] = json!(["sub", "one"]);
         occurrences[1]["path"] = json!(["sub", "two"]);
         occurrences.push(json!({"path":["sub"], "transform":[0,-1,0,0.1,1,0,0,0,0,0,1,0,0,0,0,1]}));
-    });
+    })
+}
+
+/// Stored states after a step leave cadmpeg's rollback evidence incomplete, so the in-tree reader
+/// reads the assembly: every part at its position in the whole assembly, without subassemblies.
+#[test]
+fn an_assembly_with_stored_states_places_every_part_in_one_list() {
+    let (model, report) = read(&with_subassembly(&assembly_of(
+        &fixture("plate-fillet"),
+        false,
+    )));
+    let model = model.unwrap();
+    assert!(
+        report.losses().iter().any(|loss| loss
+            .detail
+            .contains("does not state complete rollback evidence")),
+        "{:?}",
+        report.losses()
+    );
+    let assembly = model.assembly.as_ref().unwrap();
+    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
+    assert!(assembly.parts.iter().all(|part| part.assembly.is_none()));
+    let origin = |index: usize| {
+        let [x, y, z] = assembly.placements[index].transform;
+        [x[3], y[3], z[3]]
+    };
+    for (index, expected) in [[0., 0., 0.], [40., 20., 3.], [-10., 0., 0.]]
+        .into_iter()
+        .enumerate()
+    {
+        for (actual, expected) in origin(index).into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-9, "{:?}", origin(index));
+        }
+    }
+}
+
+#[test]
+fn assembly_subassembly_placements_keep_saved_world_positions() {
+    let bytes = with_subassembly(&assembly_bundle(false));
     let (model, report) = read(&bytes);
     let model = model.unwrap();
     assert!(read_by_codec(&model), "{:?}", report.losses());
