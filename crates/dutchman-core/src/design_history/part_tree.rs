@@ -12,7 +12,10 @@
 //!   Boolean would change it.
 //! - A placement of a result, and a box or a torus turned off the axes SolidCraft builds it on,
 //!   becomes a move after the step. Every size stays on the step the file states it on.
-//! - An object that is hidden and that nothing shown uses builds no body.
+//! - An object that is hidden and that nothing shown uses builds no body. A shown object without
+//!   a shape is refused, so that its row and its reason stay.
+//! - A compound is written as a join. Unless its objects are shown to be apart ([`apart`]), the
+//!   join is marked, and the writer keeps it only when a check compares it with the source.
 //!
 //! Only what the design states is read. A design that is not such a group is left alone.
 
@@ -20,6 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
+
+mod apart;
 
 use super::json::{kind, member, payload, rows, text, vector, xyz};
 use super::{datum, ops, parameters, sketch, timeline, Plan};
@@ -67,12 +72,18 @@ pub(super) struct Tree {
     pub results: Vec<Value>,
     /// The names of the hidden objects nothing shown uses.
     pub unused: Vec<String>,
+    /// The names of the compounds whose objects are not shown to be apart.
+    pub joined: Vec<String>,
+    /// The rows that join them.
+    pub unproven: BTreeSet<String>,
 }
 
 /// A Boolean and the objects it takes, its target first when the file names one.
 struct Boolean<'a> {
     op: &'static str,
     shapes: Vec<&'a str>,
+    /// It holds its objects side by side, and does not fuse them.
+    compound: bool,
 }
 
 /// What an object is to the history.
@@ -115,6 +126,8 @@ enum Work {
         /// Each tool, and whether a later step still needs it.
         tools: Vec<(usize, bool)>,
         op: &'static str,
+        /// It stands for a compound whose objects are not shown to be apart.
+        unproven: bool,
     },
     Move {
         body: usize,
@@ -140,11 +153,23 @@ impl Tree {
             .iter()
             .map(|body| body.id.as_str())
             .collect();
-        Self::arrange(design, &bodies)
+        Self::arrange(design, &bodies, || {
+            let native = serde_json::to_value(&ir.native).unwrap_or_default();
+            let document = json!({ "native": native });
+            crate::hidden::hidden_objects(&document)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        })
     }
 
-    /// Arranges the objects of `design`, whose converted bodies are `bodies`.
-    fn arrange(design: &Value, bodies: &BTreeSet<&str>) -> Option<Self> {
+    /// Arranges the objects of `design`, whose converted bodies are `bodies`. `hidden` names
+    /// the objects of the file that it hides.
+    fn arrange(
+        design: &Value,
+        bodies: &BTreeSet<&str>,
+        hidden: impl FnOnce() -> BTreeSet<String>,
+    ) -> Option<Self> {
         let scopes: Vec<&Value> = rows(design, "scopes").collect();
         let [scope] = scopes.as_slice() else {
             return None;
@@ -203,6 +228,22 @@ impl Tree {
                 );
             }
             roles.insert(id, role);
+        }
+        // An object the file shows and holds no shape for did not compute in the source. It is
+        // no unused object: it keeps its row, and nothing is built in its place.
+        let hidden = hidden();
+        let mut shapeless: Vec<&str> = Vec::new();
+        for (id, feature) in &features {
+            let concealed =
+                text(feature, "native_ref").is_some_and(|object| hidden.contains(object));
+            if concealed || shown.contains_key(id) || matches!(roles.get(id), Some(Role::Aside)) {
+                continue;
+            }
+            shapeless.push(*id);
+            faults.entry(*id).or_insert_with(|| {
+                "the file shows it but holds no shape for it, as when it fails to compute"
+                    .to_owned()
+            });
         }
         let inputs = inputs(design, &features);
         let (topological, looped) = sorted(&members, &inputs, &BTreeMap::new());
@@ -278,6 +319,7 @@ impl Tree {
         let aside = |id: &str| matches!(roles.get(id), Some(Role::Aside));
         let mut needed: BTreeSet<&str> = BTreeSet::new();
         let mut open: Vec<&str> = shown.keys().copied().filter(|id| !aside(id)).collect();
+        open.extend(&shapeless);
         while let Some(id) = open.pop() {
             if !needed.insert(id) {
                 continue;
@@ -305,6 +347,32 @@ impl Tree {
             live.insert(id);
             if let Some(Role::Boolean(boolean)) = roles.get(id) {
                 live.extend(&boolean.shapes);
+            }
+        }
+
+        // Which compounds hold objects that may touch or overlap.
+        let binder = parameters::Binder::new(design);
+        let mut bounds: BTreeMap<&str, apart::Bounds> = BTreeMap::new();
+        let mut unproven: BTreeSet<&str> = BTreeSet::new();
+        for id in &topological {
+            let Some(feature) = features.get(id) else {
+                continue;
+            };
+            let held = match roles.get(id) {
+                Some(Role::Solid) => apart::solid(feature, &binder),
+                Some(Role::Boolean(boolean)) => {
+                    if boolean.compound
+                        && boolean.shapes.len() > 1
+                        && !apart::all_apart(&boolean.shapes, &bounds)
+                    {
+                        unproven.insert(*id);
+                    }
+                    apart::combined(boolean.op, &boolean.shapes, &bounds)
+                }
+                _ => None,
+            };
+            if let Some(held) = held.and_then(|held| apart::after_placement(held, feature)) {
+                bounds.insert(*id, held);
             }
         }
 
@@ -363,6 +431,8 @@ impl Tree {
             steps: BTreeMap::new(),
             outputs: BTreeMap::new(),
             results: Vec::new(),
+            joined: Vec::new(),
+            unproven: BTreeSet::new(),
             unused: members
                 .iter()
                 .filter(|id| !aside(id) && !needed.contains(*id))
@@ -373,7 +443,7 @@ impl Tree {
             .into_iter()
             .filter(|id| healthy.contains(id) && !aside(id))
             .collect();
-        tree.write(&order, &features, &roles, &motions, &own, &shown);
+        tree.write(&order, &features, &roles, &motions, &own, &shown, &unproven);
         tree.refusals = faults
             .into_iter()
             .map(|(id, reason)| (id.to_owned(), reason))
@@ -382,6 +452,7 @@ impl Tree {
     }
 
     /// Follows each body through the history in `order`, and writes the steps.
+    #[allow(clippy::too_many_arguments)]
     fn write<'a>(
         &mut self,
         order: &[&'a str],
@@ -390,6 +461,7 @@ impl Tree {
         motions: &BTreeMap<&'a str, Vec<Motion>>,
         own: &BTreeMap<&'a str, Vec<&'a str>>,
         shown: &BTreeMap<&'a str, &'a str>,
+        unproven: &BTreeSet<&'a str>,
     ) {
         // How often each result is still needed. A shown one is needed once more, at the end.
         let mut left: BTreeMap<&str, usize> = BTreeMap::new();
@@ -406,6 +478,8 @@ impl Tree {
         let mut bodies: Vec<Body> = Vec::new();
         let mut now: BTreeMap<&str, usize> = BTreeMap::new();
         let mut drafts: Vec<Draft<'a>> = Vec::new();
+        // An object that only holds another has no row: whoever names it names that one.
+        let mut stands: BTreeMap<&str, &'a str> = BTreeMap::new();
         for id in order.iter().copied() {
             let name = name_of(features, id);
             let steps = self.steps.entry(id.to_owned()).or_default();
@@ -446,7 +520,7 @@ impl Tree {
                             owner: id,
                             id: row,
                             name: format!("{} copy", name_of(features, base)),
-                            uses: vec![base],
+                            uses: vec![stands.get(base).copied().unwrap_or(base)],
                             work: Work::Copy { from: body },
                         });
                         body = bodies.len().saturating_sub(1);
@@ -460,16 +534,26 @@ impl Tree {
                         .collect();
                     if tools.is_empty() {
                         steps.grouped = true;
+                        stands.insert(id, stands.get(base).copied().unwrap_or(base));
                     } else {
+                        let unproven = unproven.contains(id);
+                        if unproven {
+                            self.joined.push(name.clone());
+                        }
                         drafts.push(Draft {
                             owner: id,
                             id: id.to_owned(),
                             name: name.clone(),
-                            uses: boolean.shapes.clone(),
+                            uses: boolean
+                                .shapes
+                                .iter()
+                                .map(|shape| stands.get(shape).copied().unwrap_or(*shape))
+                                .collect(),
                             work: Work::Combine {
                                 target: body,
                                 tools,
                                 op: boolean.op,
+                                unproven,
                             },
                         });
                     }
@@ -493,7 +577,7 @@ impl Tree {
                     owner: id,
                     id: format!("{id}/placement/{}", index.saturating_add(1)),
                     name: format!("{name} placement"),
-                    uses: vec![id],
+                    uses: vec![stands.get(id).copied().unwrap_or(id)],
                     work: Work::Move {
                         body,
                         motion: motion.clone(),
@@ -550,7 +634,12 @@ impl Tree {
                 definition: moved(&selection(&[body], bodies), &motion, false),
                 dependencies,
             }),
-            Work::Combine { target, tools, op } => {
+            Work::Combine {
+                target,
+                tools,
+                op,
+                unproven,
+            } => {
                 // One step keeps all of its tools or none, and names them all in one way.
                 let mut sets: BTreeMap<(bool, bool), Vec<usize>> = BTreeMap::new();
                 for (tool, again) in tools {
@@ -563,6 +652,13 @@ impl Tree {
                         "operands": {"target": selection(&[target], bodies),
                             "tools": selection(&tools, bodies)},
                         "op": op, "keep_tools": again}});
+                    if unproven {
+                        self.unproven.insert(if index == last {
+                            id.clone()
+                        } else {
+                            format!("{id}/part/{}", index.saturating_add(1))
+                        });
+                    }
                     if index == last {
                         steps.operation = Some((definition, dependencies.clone()));
                     } else {
@@ -701,6 +797,10 @@ fn role<'a>(feature: &'a Value, members: &BTreeSet<&str>) -> Result<Role<'a>, St
     if kind(operation) == Some("combine") {
         return boolean(feature, members).map(Role::Boolean);
     }
+    // The design states a primitive whole but for a skew, which it has no field for.
+    if kind(operation) == Some("primitive") && feature.get("unstated").is_some() {
+        return Err("it is skewed, and the reader does not state a skewed solid yet".to_owned());
+    }
     Ok(if makes_a_body(operation) {
         Role::Solid
     } else {
@@ -757,7 +857,11 @@ fn boolean<'a>(feature: &'a Value, members: &BTreeSet<&str>) -> Result<Boolean<'
                 .to_owned(),
         );
     }
-    Ok(Boolean { op, shapes })
+    Ok(Boolean {
+        op,
+        shapes,
+        compound: stated == Some("compound"),
+    })
 }
 
 fn operands<'a>(

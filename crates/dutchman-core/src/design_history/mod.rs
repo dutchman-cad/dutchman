@@ -194,6 +194,11 @@ pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 pub const CODE_UNUSED_OBJECT: &str = "design-history/unused-object";
 /// A FreeCAD Part object that only holds one other object, so no row stands for it.
 pub const CODE_GROUPED_OBJECT: &str = "design-history/grouped-object";
+/// A FreeCAD compound written as a join, whose objects are not shown to be apart.
+pub const CODE_JOINED_COMPOUND: &str = "design-history/compound-may-overlap";
+/// The source property of the rows that join such a compound: a writer keeps them only when it
+/// compares their result with the source.
+pub const UNPROVEN_JOIN: &str = "unproven_join";
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,6 +348,14 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 name,
                 CODE_UNUSED_OBJECT,
                 "left out of the history: it is hidden, and no shown object uses it",
+            );
+        }
+        for name in &tree.joined {
+            report.push_coded(
+                Severity::Degraded,
+                name,
+                CODE_JOINED_COMPOUND,
+                "written as a join, but its objects are not shown to be apart: if they touch or overlap, the shape differs",
             );
         }
         plan.part_tree = Some(tree);
@@ -646,6 +659,18 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .collect();
     let mut bound = BTreeSet::new();
     for row in &mut out.features {
+        let unproven = plan.part_tree.as_ref().is_some_and(|tree| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| tree.unproven.contains(id))
+        });
+        if let Some(properties) = row
+            .get_mut("source_properties")
+            .and_then(Value::as_object_mut)
+            .filter(|_| unproven)
+        {
+            properties.insert(UNPROVEN_JOIN.to_owned(), json!("true"));
+        }
         if let Some(id) = row.get("id").and_then(Value::as_str) {
             if let Some(made) = plan
                 .part_tree

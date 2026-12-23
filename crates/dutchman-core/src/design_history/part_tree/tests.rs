@@ -31,7 +31,7 @@ fn at(origin: [f64; 3]) -> Value {
 }
 
 fn object(name: &str, kind: &str, value: Value) -> Value {
-    json!({"id": id(name), "name": name,
+    json!({"id": id(name), "name": name, "native_ref": id(name),
         "definition": {"operation": {"kind": kind, "value": value}}})
 }
 
@@ -100,10 +100,25 @@ fn document(mut objects: Vec<Value>, sketches: Vec<(Value, Vec<Value>)>) -> Valu
     })
 }
 
+/// Arranges `design` as the app leaves a document: it shows `shown` and hides the rest.
 fn arrange(design: &Value, shown: &[&str]) -> Option<Tree> {
+    arrange_with_failed(design, shown, &[])
+}
+
+/// As [`arrange`], where the document also shows `failed`, which have no body.
+fn arrange_with_failed(design: &Value, shown: &[&str], failed: &[&str]) -> Option<Tree> {
+    let visible: BTreeSet<String> = shown.iter().chain(failed).map(|name| id(name)).collect();
+    let hidden: BTreeSet<String> = design["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|feature| feature["id"].as_str())
+        .filter(|object| !visible.contains(*object))
+        .map(str::to_owned)
+        .collect();
     let shown: Vec<String> = shown.iter().map(|name| body(name)).collect();
     let shown: BTreeSet<&str> = shown.iter().map(String::as_str).collect();
-    Tree::arrange(design, &shown)
+    Tree::arrange(design, &shown, || hidden)
 }
 
 fn order(tree: &Tree) -> Vec<&str> {
@@ -523,4 +538,128 @@ fn a_motion_turns_the_model_axes_onto_the_stated_frame() {
     // A mirrored frame is no rigid move.
     let mirrored = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]);
     assert!(motion(&mirrored).is_err());
+}
+
+#[test]
+fn a_shown_object_without_a_shape_is_refused_and_not_called_unused() {
+    let failed = object("Failed", "fillet", json!({}));
+    let design = document(
+        vec![
+            cube("A"),
+            cube("B"),
+            boolean("Cut", "cut", Some("A"), &["B"]),
+            failed,
+            boolean("Lost", "cut", Some("C"), &["D"]),
+            cube("C"),
+            cube("D"),
+            cube("Spare"),
+        ],
+        vec![],
+    );
+    let tree = arrange_with_failed(&design, &["Cut"], &["Failed", "Lost"]).unwrap();
+    for name in ["Failed", "Lost"] {
+        assert!(
+            tree.refusals[&id(name)].contains("holds no shape"),
+            "{name}"
+        );
+        assert!(order(&tree).contains(&name));
+        assert!(!tree.steps.contains_key(&id(name)));
+    }
+    // What the failed cut takes stays in the history, and only what nothing shows is left out.
+    assert_eq!(tree.unused, ["Spare"]);
+}
+
+#[test]
+fn a_skewed_primitive_is_refused_with_what_uses_it() {
+    let mut skewed = solid(
+        "Skew",
+        json!({"kind": "cylinder", "value": {
+            "radius": {"kind": "radius", "value": literal(5.0)},
+            "height": literal(10.0), "angle": literal(std::f64::consts::TAU)}}),
+    );
+    skewed["unstated"] = json!("members");
+    let design = document(
+        vec![
+            cube("B"),
+            boolean("Cut", "cut", Some("Skew"), &["B"]),
+            skewed,
+        ],
+        vec![],
+    );
+    let tree = arrange(&design, &["Cut"]).unwrap();
+    assert!(tree.refusals[&id("Skew")].contains("skewed"));
+    assert!(tree.refusals[&id("Cut")].contains("it uses Skew"));
+}
+
+#[test]
+fn a_compound_is_marked_unless_its_objects_are_shown_to_be_apart() {
+    let moved = |name: &str, x: f64| {
+        let mut cube = cube(name);
+        cube["definition"]["operation"]["value"]["placement"] = at([x, 0.0, 0.0]);
+        cube
+    };
+    // 10 mm boxes: they overlap at 5, touch at 10, and are apart at 11.
+    for (x, apart) in [(5.0, false), (10.0, false), (11.0, true)] {
+        let design = document(
+            vec![
+                cube("A"),
+                moved("B", x),
+                boolean("Both", "compound", None, &["A", "B"]),
+            ],
+            vec![],
+        );
+        let tree = arrange(&design, &["Both"]).unwrap();
+        assert_eq!(tree.joined.is_empty(), apart, "{x}");
+        assert_eq!(tree.unproven.contains(&id("Both")), !apart, "{x}");
+    }
+    // A fuse of the same boxes is a join in the source too.
+    let design = document(
+        vec![
+            cube("A"),
+            moved("B", 5.0),
+            boolean("Fuse", "join", None, &["A", "B"]),
+        ],
+        vec![],
+    );
+    assert!(arrange(&design, &["Fuse"]).unwrap().joined.is_empty());
+    // An object with no stated box proves nothing, and a placed compound is measured where it
+    // stands.
+    let mut placed = boolean("Pair", "compound", None, &["A", "B"]);
+    placed["placement"] = at([40.0, 0.0, 0.0]);
+    for (other, apart) in [(cube("C"), true), (moved("C", 45.0), false)] {
+        let design = document(
+            vec![
+                cube("A"),
+                moved("B", 20.0),
+                placed.clone(),
+                other,
+                boolean("All", "compound", None, &["C", "Pair"]),
+            ],
+            vec![],
+        );
+        let tree = arrange(&design, &["All"]).unwrap();
+        assert_eq!(tree.joined.is_empty(), apart, "{:?}", tree.joined);
+    }
+}
+
+#[test]
+fn rows_never_depend_on_an_object_without_a_row() {
+    let mut one = boolean("One", "compound", None, &["A"]);
+    one["placement"] = at([30.0, 0.0, 0.0]);
+    let design = document(
+        vec![
+            cube("A"),
+            cube("B"),
+            one,
+            boolean("Cut", "cut", Some("One"), &["B"]),
+        ],
+        vec![],
+    );
+    let tree = arrange(&design, &["Cut"]).unwrap();
+    let (_, uses) = tree.steps[&id("Cut")].operation.as_ref().unwrap();
+    assert_eq!(uses, &[id("A"), id("B")]);
+    let [placement] = tree.steps[&id("One")].after.as_slice() else {
+        panic!("the compound is placed");
+    };
+    assert_eq!(placement.dependencies, [id("A")]);
 }
