@@ -2759,7 +2759,8 @@ impl Rows {
     }
 
     /// Assembles the rows. They are moved: `json!` would copy every one of them. The plan loses
-    /// its input and result topologies to the rows.
+    /// its input and result topologies to the rows, except the inputs of steps that keep no
+    /// input in the rows.
     fn finish(self, report: &mut Report, plan: &mut Plan<'_>) -> Option<(Value, Projected)> {
         if self.features.is_empty() {
             return None;
@@ -2798,15 +2799,15 @@ impl Rows {
             })
             .filter_map(|row| text(row, "id").map(str::to_owned))
             .collect();
-        plan.input_topologies
-            .retain(|state| text(state, "input_of").is_some_and(|id| admitted.contains(id)));
+        let (inputs, refused): (Vec<Value>, Vec<Value>) =
+            std::mem::take(&mut plan.input_topologies)
+                .into_iter()
+                .partition(|state| text(state, "input_of").is_some_and(|id| admitted.contains(id)));
+        plan.input_topologies = refused;
         let constraints = sketch::constraints(plan.design, &self.sketches);
         let rows: serde_json::Map<String, Value> = [
             ("sketch_constraints", Value::from(constraints)),
-            (
-                "feature_input_topologies",
-                Value::from(std::mem::take(&mut plan.input_topologies)),
-            ),
+            ("feature_input_topologies", Value::from(inputs)),
             (
                 "feature_result_topologies",
                 Value::from(std::mem::take(&mut plan.result_topologies)),

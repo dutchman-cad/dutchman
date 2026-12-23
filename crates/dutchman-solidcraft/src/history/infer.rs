@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 pub(super) mod line_rings;
 #[path = "infer_split.rs"]
 mod split;
-pub(super) use split::REFUSAL as SPLIT_OPTIONS;
+pub(super) use split::refusal as split_refusal;
 
 /// What measuring one candidate's replay against the source found.
 #[derive(Clone, Debug, PartialEq)]

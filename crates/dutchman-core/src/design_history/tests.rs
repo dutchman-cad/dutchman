@@ -4209,7 +4209,8 @@ fn split_box_native_options_do_not_prove_the_kept_side() {
     project(&mut ir, &mut report).unwrap();
     assert_eq!(operation(&rows(&ir)[1])["kind"], "split_body");
 
-    // The source's own settings have no design effect, so stating some does not stop the split.
+    // A source setting nobody reads does not stop the split here: the row names it, and the
+    // writer keeps the split only when the rebuilt pieces match the recorded ones.
     let mut settled = split.clone();
     settled["value"]["source_settings"] =
         json!({"test:setting":{"kind":"bool","value":{"kind":"literal","value":true}}});
@@ -4291,9 +4292,19 @@ fn a_body_split_with_unread_options_names_them_for_the_writer() {
         (Some("split_body"), 0)
     );
     assert_eq!(unread["value"]["unread_options"], json!(["test:side"]));
-    // Unread source settings stay refused, beside unread options too.
-    let (refused, unprojected) = project_split(option.clone(), option, body);
-    assert_eq!((refused["kind"].as_str(), unprojected), (Some("native"), 1));
+    // A source setting nobody reads is named the same way, alone and beside an option.
+    let setting = json!({"test:setting":{"kind":"bool","value":{"kind":"literal","value":true}}});
+    let (unread, unprojected) = project_split(json!({}), setting.clone(), body.clone());
+    assert_eq!(
+        (unread["kind"].as_str(), unprojected),
+        (Some("split_body"), 0)
+    );
+    assert_eq!(unread["value"]["unread_options"], json!(["test:setting"]));
+    let (unread, _) = project_split(option, setting, body);
+    assert_eq!(
+        unread["value"]["unread_options"],
+        json!(["test:side", "test:setting"])
+    );
 }
 
 fn helix_after_a_block(options: Value) -> CadIr {
@@ -4986,7 +4997,7 @@ fn an_unresolved_outside_history_sketch_stays_refused_without_exposing_its_id() 
     assert!(report
         .losses()
         .iter()
-        .any(|l| l.detail.contains("not supported yet")));
+        .any(|l| l.code.as_deref() == Some(CODE_FEATURE)));
     assert!(report
         .losses()
         .iter()

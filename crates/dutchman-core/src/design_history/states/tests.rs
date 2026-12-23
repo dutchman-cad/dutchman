@@ -1663,7 +1663,7 @@ fn finishing_the_rows_moves_them_instead_of_copying_them() {
     let ir = history(|_, _| Vec::new());
     let design = crate::design_history::history_design(&ir).unwrap();
     let mut plan = crate::design_history::Plan::new(&design).unwrap();
-    plan.input_topologies = vec![json!({"id": "input"})];
+    plan.input_topologies = vec![json!({"id": "input", "input_of": "feature"})];
     let input = plan.input_topologies[0]["id"].as_str().unwrap().as_ptr();
     let mut out = crate::design_history::Rows::default();
     out.features.push(json!({"id": "feature"}));
@@ -1681,6 +1681,32 @@ fn finishing_the_rows_moves_them_instead_of_copying_them() {
     assert_eq!(
         rows["features"][0]["id"].as_str().unwrap().as_ptr(),
         feature
+    );
+}
+
+#[test]
+fn the_plan_keeps_the_input_of_a_step_whose_row_has_none() {
+    let ir = history(|_, _| Vec::new());
+    let design = crate::design_history::history_design(&ir).unwrap();
+    let mut plan = crate::design_history::Plan::new(&design).unwrap();
+    plan.input_topologies = vec![
+        json!({"id": "a", "input_of": "onshape:refused"}),
+        json!({"id": "b", "input_of": "feature"}),
+    ];
+    let mut out = crate::design_history::Rows::default();
+    out.features.push(json!({"id": "onshape:refused",
+        "definition": {"kind": "operation", "value": {"kind": "native"}}}));
+    out.features.push(json!({"id": "feature"}));
+    let (rows, _) = out
+        .finish(&mut crate::Report::default(), &mut plan)
+        .unwrap();
+    assert_eq!(
+        rows["feature_input_topologies"],
+        json!([{"id": "b", "input_of": "feature"}])
+    );
+    assert_eq!(
+        plan.input_topologies,
+        [json!({"id": "a", "input_of": "onshape:refused"})]
     );
 }
 

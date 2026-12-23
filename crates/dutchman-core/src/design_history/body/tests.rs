@@ -367,7 +367,9 @@ fn every_tool_may_keep_all_pieces_and_a_body_split_needs_no_method() {
         .as_object_mut()
         .unwrap()
         .remove("extend");
-    assert!(normalize(&unread).unwrap_err().contains("tool extension"));
+    assert!(normalize(&unread)
+        .unwrap_err()
+        .contains("Extend Splitting Tool"));
 
     // A face split without a method is one whose method was not read, and a sketch curve
     // projected along its normal is another method.
@@ -1619,6 +1621,7 @@ fn delete_and_move_resolve_only_proven_input_bodies() {
         "bodies":["test:model:body#1","test:model:body#2"],"faces":["test:model:face#1"],
         "face_owners":[{"face":"test:model:face#1","body":"test:model:body#1"}],
         "face_geometry":[{"face":"test:model:face#1","surface":surface,"reversed":false}]})];
+    plan.input_topologies_by_feature = [("consumer".to_owned(), vec![0])].into();
     let sketches = Sketches::new(&design);
     let binder = Binder::new(&design);
     for operation in ["delete_bodies", "transform_bodies"] {

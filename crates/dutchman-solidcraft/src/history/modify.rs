@@ -1272,7 +1272,7 @@ pub(super) fn split(
 ) -> Result<Value, String> {
     // Only the measured trial, which takes this field off its copy, may map such a split.
     if definition.get("unread_options").is_some() {
-        return Err(super::infer::SPLIT_OPTIONS.to_owned());
+        return Err(super::infer::split_refusal(definition));
     }
     let names = ctx.named_bodies.clone();
     let generated = ctx.generated_bodies.clone();
