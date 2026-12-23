@@ -550,7 +550,11 @@ Solid Edge stores every edge a round or chamfer takes. When SolidCraft refuses s
 because its tangent chains reach past those edges, the blend is tried again with only its listed
 edges (`tangent_chain: false`, targets 0.60 or newer) and reported with the Degraded loss
 `history/blend-listed-edges`. This needs more than one edge, and does not apply to a
-variable-radius fillet.
+variable-radius fillet. The other blends of the same source step, one for each further body,
+take their listed edges only too. The replays that prove an earlier step, such as an outside cut
+or a cut to the next face, make the same retry. If the replay still differs after the retry and
+nothing names the step that differs, the history stops at the refused blend and keeps the steps
+before it.
 
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
