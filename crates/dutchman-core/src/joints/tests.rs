@@ -113,7 +113,7 @@ fn a_fusion_component_grounded_to_its_parent_is_not_joined_to_the_design() {
     assert_eq!(ids(&result.rows), [json!("fixed"), json!("a:ground")]);
     // Nor is it reported as a lost joint when the design's joints can't be read.
     let lost = unread(&wire, "assembly", "a reason");
-    assert_eq!(ids(&lost), [json!("a:ground"), json!("fixed")]);
+    assert_eq!(ids(&lost), [json!("a:ground"), json!("fixed:unread:0")]);
 }
 #[test]
 fn place_constraints_use_feature_order_and_suppression() {
