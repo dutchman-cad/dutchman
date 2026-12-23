@@ -46,3 +46,33 @@ fn a_nested_shell_result_is_shared_and_read_back() {
     assert_ne!(shared, full);
     assert_eq!(*parts.whole(&shared), full);
 }
+
+#[test]
+fn entries_are_numbered_as_the_rows_name_them() {
+    let full: Vec<Value> = (1..=4)
+        .map(|step| {
+            let mut full = row(step, 5, step);
+            full["shell_result"] = row(step + 10, 5, 0);
+            full
+        })
+        .collect();
+    let shared = |order: &[usize]| {
+        let mut parts = Parts::default();
+        let mut rows = vec![Value::Null; full.len()];
+        for at in order {
+            rows[*at].clone_from(&full[*at]);
+            parts.share(&mut rows[*at]);
+        }
+        (parts, rows)
+    };
+    let (expected, rows_in_turn) = shared(&[0, 1, 2, 3]);
+    let (mut parts, mut rows) = shared(&[2, 0, 3, 1]);
+    assert_ne!(rows, rows_in_turn);
+    parts.follow(rows.iter_mut());
+    assert_eq!(rows, rows_in_turn);
+    // An entry shared later is found under its new number.
+    let mut again = full[3].clone();
+    parts.share(&mut again);
+    assert_eq!(again, rows[3]);
+    assert_eq!(parts.into_entries(), expected.into_entries());
+}

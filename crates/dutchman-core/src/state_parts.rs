@@ -86,6 +86,61 @@ impl Parts {
         at
     }
 
+    /// Numbers the entries in the order `rows`, which hold all that is in use, name them.
+    pub(crate) fn follow<'r>(&mut self, rows: impl Iterator<Item = &'r mut Value>) {
+        let mut old: Vec<Option<Value>> = std::mem::take(&mut self.entries)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut numbers: Vec<Option<usize>> = vec![None; old.len()];
+        for row in rows {
+            self.follow_row(row, &mut old, &mut numbers);
+        }
+        for places in self.places.values_mut() {
+            *places = places
+                .iter()
+                .filter_map(|at| numbers.get(*at).copied().flatten())
+                .collect();
+        }
+        self.places.retain(|_, places| !places.is_empty());
+    }
+
+    fn follow_row(
+        &mut self,
+        row: &mut Value,
+        old: &mut [Option<Value>],
+        numbers: &mut [Option<usize>],
+    ) {
+        let Some(fields) = row.as_object_mut() else {
+            return;
+        };
+        for key in SHARED {
+            let places = fields
+                .get_mut(key)
+                .and_then(|list| list.get_mut(HELD))
+                .and_then(Value::as_array_mut);
+            for place in places.into_iter().flatten() {
+                let at = place.as_u64().and_then(|at| usize::try_from(at).ok());
+                let Some(number) = at.and_then(|at| numbers.get_mut(at)) else {
+                    continue;
+                };
+                if number.is_none() {
+                    let entry = at.and_then(|at| old.get_mut(at)).and_then(Option::take);
+                    *number = entry.map(|entry| {
+                        self.entries.push(entry);
+                        self.entries.len().saturating_sub(1)
+                    });
+                }
+                if let Some(number) = *number {
+                    *place = Value::from(number);
+                }
+            }
+        }
+        if let Some(nested) = fields.get_mut(NESTED) {
+            self.follow_row(nested, old, numbers);
+        }
+    }
+
     /// [`whole`], while the store is still being built.
     pub(crate) fn whole<'a>(&self, row: &'a Value) -> Cow<'a, Value> {
         unpacked(&self.entries, row)

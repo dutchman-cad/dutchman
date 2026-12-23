@@ -101,6 +101,61 @@ fn a_body_only_a_stored_state_holds_is_the_one_its_feature_made() {
     assert!(made_by(&ir, &feature_id(2)).is_empty());
 }
 
+/// Two bodies, the second made after a sketch and removed by a later cut.
+fn second_body_after_a_sketch() -> (CadIr, String, String) {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            sketch_feature(2),
+            feature(3, "Second", extrude(2, Some(blind(2.0)), new_body())),
+            feature(4, "Hole", extrude(2, Some(blind(1.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let first = serde_json::to_value(&ir.geometry).unwrap();
+    let second = elsewhere(&ir);
+    let mut both = first.clone();
+    for (arena, rows) in both.as_object_mut().unwrap() {
+        if let (Some(rows), Some(more)) = (rows.as_array_mut(), second[arena].as_array()) {
+            rows.extend(more.iter().cloned());
+        }
+    }
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    // No state is stored after the sketch, as in a file that stores one per solid step.
+    wire["design"]["evaluations"] =
+        json!([state(1, 1, &first), state(2, 3, &both), state(3, 4, &first)]);
+    (
+        crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+        "synthetic:cube:body#0".to_owned(),
+        "synthetic:earlier:body#0".to_owned(),
+    )
+}
+
+#[test]
+fn a_step_after_a_sketch_makes_only_the_bodies_the_step_before_the_sketch_did_not_leave() {
+    let (ir, first, second) = second_body_after_a_sketch();
+    let made: Vec<String> = made_by(&ir, &feature_id(3))
+        .into_iter()
+        .map(|body| body.id)
+        .collect();
+    assert_eq!(made, [second.clone()]);
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(index.new_bodies(&feature_id(3)), Some(vec![second]));
+    assert_eq!(index.final_outputs(&feature_id(1)), [first]);
+    assert!(index.final_outputs(&feature_id(3)).is_empty());
+}
+
+#[test]
+fn a_step_that_only_takes_bodies_out_of_the_model_shows_which() {
+    let (ir, _, second) = second_body_after_a_sketch();
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(index.removed_bodies(&feature_id(4)), Some(vec![second]));
+    // The other two steps each add a body.
+    assert_eq!(index.removed_bodies(&feature_id(3)), None);
+    assert_eq!(index.removed_bodies(&feature_id(1)), None);
+}
+
 #[test]
 fn a_body_the_state_before_a_feature_holds_and_after_it_does_not_is_consumed_by_it() {
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
@@ -744,7 +799,11 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
                 "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
                 "picks":{"kind":"unread"}}}});
         let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
-        plan.collect_join_proofs(&super::StateIndex::new(&ir));
+        crate::design_history::state_pass::read(
+            &mut plan,
+            &super::StateIndex::new(&ir),
+            &std::collections::BTreeSet::new(),
+        );
         assert_eq!(plan.proven_joins.get(&feature_id(2)), target.as_ref());
         assert_eq!(
             target.as_deref(),
@@ -1032,11 +1091,13 @@ fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
         .map(|n| state(n, n, &records))
         .collect::<Vec<_>>());
     let ir = crate::ir_wire::from_value(wire.clone()).unwrap();
-    let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+    let plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
     let index = super::StateIndex::new(&ir);
-    plan.collect_join_proofs(&index);
-    assert!(plan.proven_joins.is_empty());
-    assert_eq!(index.resolve_calls.get(), 0);
+    assert!(!plan
+        .order
+        .members
+        .iter()
+        .any(|id| plan.reads_join_proof(id)));
     // The fixture really has resolvable adjacent states: the previous eager loop
     // would visit them even though no cut can read the resulting proof.
     assert!(index.unique_join(&feature_id(2)).is_none());
@@ -1337,15 +1398,15 @@ fn hole_target_uses_complete_topology_at_its_own_endpoints() {
             }}
         });
         let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
-        plan.collect_hole_proofs(&index);
+        plan.collect_hole_proofs(|id| index.unique_hole_target(id));
         assert!(plan.hole_targets.is_empty());
         plan.input_topologies.push(json!({"input_of":feature_id(2),
             "bodies":["synthetic:earlier:body#0","synthetic:second:body#0"]}));
         // The lookup is by the plan's per-feature index, not a scan of every state.
-        plan.collect_hole_proofs(&index);
+        plan.collect_hole_proofs(|id| index.unique_hole_target(id));
         assert!(plan.hole_targets.is_empty());
         plan.input_index.take();
-        plan.collect_hole_proofs(&index);
+        plan.collect_hole_proofs(|id| index.unique_hole_target(id));
         assert_eq!(plan.hole_targets.get(&feature_id(2)), Some(&result));
         match case {
             "one" | "forward_base" | "name_collision" => {
@@ -1729,23 +1790,268 @@ fn the_history_readers_get_no_stored_records_of_an_evaluation() {
     assert_eq!(read, stated);
 }
 
+/// What the reads since the last call did.
+fn work() -> super::StateWork {
+    super::STATE_WORK.take()
+}
+
 #[test]
-fn samples_are_kept_only_as_far_as_the_room_given() {
-    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+fn a_sample_is_found_again_by_the_state_it_was_made_for() {
+    let mut ir = history(|earlier, _| (1..=70).map(|n| state(n, 1, earlier)).collect());
+    // The last evaluation changes nothing in the first one, and shares its state.
+    let base = ir.design.evaluations[0].id.clone();
+    let alias = ir.design.evaluations[69].content.as_mut().unwrap();
+    alias.base = cadmpeg_ir::design::evaluation::StateBase::Evaluation(base);
+    alias.delta = cadmpeg_ir::design::evaluation::StateDelta::default();
     let index = super::StateIndex::new(&ir);
+    work();
     let first = index.resolve(&ir.design.evaluations[0]).unwrap();
+    let sample = index.sampled_input(&first);
+    assert!(sample.is_some());
+    for evaluation in &ir.design.evaluations[1..69] {
+        index.resolve(evaluation).unwrap();
+    }
+    // The first state made room for others, and is composed again.
+    let again = index.resolve(&ir.design.evaluations[0]).unwrap();
+    assert!(!std::rc::Rc::ptr_eq(&first, &again));
+    assert_eq!(index.sampled_input(&again), sample);
+    let alias = index.resolve(&ir.design.evaluations[69]).unwrap();
+    assert_eq!(index.sampled_input(&alias), sample);
+    assert_eq!(work().sampled.into_values().collect::<Vec<_>>(), [1]);
+    // Only one sample is kept.
     let second = index.resolve(&ir.design.evaluations[1]).unwrap();
-    let held = || index.sampled.borrow().len();
-    let one = index.sampled_input(&first);
     index.sampled_input(&second);
-    assert_eq!(held(), 1);
-    index.keep_samples(2);
-    assert_eq!(index.sampled_input(&first), one);
-    assert_eq!(held(), 2);
-    index.sampled_input(&second);
-    assert_eq!(held(), 2);
-    index.release_samples();
-    assert_eq!(held(), 0);
+    index.sampled_input(&again);
+    assert_eq!(work().sampled.into_values().collect::<Vec<_>>(), [1, 1]);
+    index.release_states();
+    assert!(index.sampled.borrow().is_none());
+    assert!(index.resolved.borrow().is_empty());
+}
+
+/// How the states of a history are stored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stored {
+    /// Each one whole.
+    Whole,
+    /// The first one whole, each later one as a change of the one before it.
+    Forward,
+    /// The last one whole, each earlier one as a change of the next, as Fusion stores them.
+    Backward,
+}
+
+const STEPS: u32 = 150;
+
+fn pin(n: u32) -> Value {
+    json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature_id(n)}}})
+}
+
+/// `STEPS` steps that read their states in every way the projection does, with a state after
+/// each step. Every fifth step leaves the state as it was.
+fn long_history(stored: Stored) -> CadIr {
+    let mut features = vec![feature(1, "Base", extrude(1, Some(blind(5.0)), new_body()))];
+    let mut sketches = vec![square_sketch(1, 1)];
+    for n in 2..=STEPS {
+        let operation = match n % 5 {
+            2 => crate::design_history::tests::native("sldprt:Remark"),
+            3 if n > 5 => {
+                let set = |at: Value| {
+                    json!({"kind":"edges","edges":{"at":at,"picks":{"kind":"named","value":[{
+                        "target":{"kind":"feature_result","value":feature_id(1)},
+                        "resolved":[{"kind":"edge","value":"synthetic:earlier:edge#0"}]}]}},
+                        "section":{"size":{"kind":"radius","value":{"kind":"literal","value":1.0}}},
+                        "hold":[null,null]})
+                };
+                json!({"kind":"fillet","value":{"sets":[set(pin(3)),set(pin(4)),set(pin(3))],
+                    "controls":{"corners":[],"limits":[],"transitions":[]},
+                    "native_options":{},"source_settings":{}}})
+            }
+            kind => {
+                sketches.push(square_sketch(n, n));
+                let mut operation = extrude(n, Some(blind(2.0)), cut());
+                let picks = match kind {
+                    0 => json!({"kind":"unread"}),
+                    _ => json!({"kind":"named","value":[
+                        {"target":{"kind":"feature_result","value":feature_id(1)}}]}),
+                };
+                operation["value"]["output"]["boolean"] = json!({"kind":"apply",
+                    "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+                    "picks":picks}});
+                operation
+            }
+        };
+        features.push(feature(n, "Step", operation));
+    }
+    let ir = design_only(features, sketches, None);
+    let whole = elsewhere(&ir);
+    let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    // The state after a step that changes nothing is the one before it.
+    let look = |n: u32| if n % 5 == 2 { n - 1 } else { n };
+    let body = |n: u32| {
+        let mut body = whole["bodies"][0].clone();
+        body["name"] = json!(format!("Look {}", look(n)));
+        json!([body])
+    };
+    let evaluations: Vec<Value> = (1..=STEPS)
+        .map(|n| {
+            let base = match stored {
+                Stored::Whole => None,
+                Stored::Forward => (n > 1).then(|| n - 1),
+                Stored::Backward => (n < STEPS).then(|| n + 1),
+            };
+            let Some(base) = base else {
+                let mut records = whole.clone();
+                records["bodies"] = body(n);
+                return state(n, n, &records);
+            };
+            let mut records = nothing.clone();
+            if look(base) != look(n) {
+                records["bodies"] = body(n);
+            }
+            let mut change = state(n, n, &records);
+            change["content"]["base"] =
+                json!({"kind":"evaluation","value":format!("test:design:evaluation#{base}")});
+            change
+        })
+        .collect();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = Value::Array(evaluations);
+    crate::ir_wire::from_value(wire).unwrap()
+}
+
+/// The features whose implicit input state is among the projected rows.
+fn implicit_inputs(rows: &Value) -> Vec<&Value> {
+    rows["feature_input_topologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row.get("selection_at").is_none())
+        .collect()
+}
+
+#[test]
+fn a_projection_composes_and_samples_each_state_of_a_long_history_once() {
+    let mut expected: Option<(Value, String)> = None;
+    for stored in [Stored::Whole, Stored::Forward, Stored::Backward] {
+        let ir = long_history(stored);
+        let mut report = crate::Report::default();
+        work();
+        let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+        let done = work();
+        // A state that repeats its base is not composed at all.
+        let shared = if stored == Stored::Whole {
+            0
+        } else {
+            STEPS / 5
+        };
+        assert_eq!(done.composed.len(), (STEPS - shared) as usize, "{stored:?}");
+        assert!(done.composed.values().all(|n| *n == 1), "{stored:?}");
+        assert!(done.sampled.len() > 64, "{stored:?}");
+        assert!(done.sampled.values().all(|n| *n == 1), "{stored:?}");
+        // The answers are those of a reader that asks one question only.
+        let inputs = implicit_inputs(&rows);
+        for row in [inputs[0], inputs[70], inputs[inputs.len() - 1]] {
+            let id = row["input_of"].as_str().unwrap();
+            assert_eq!(input_topology(&ir, id).as_ref(), Some(row), "{stored:?}");
+        }
+        // Each blend has the two positions it pins, one of them named twice.
+        let pinned: Vec<&Value> = rows["feature_input_topologies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["input_of"] == feature_id(148) && row.get("selection_at").is_some())
+            .map(|row| &row["selection_at"])
+            .collect();
+        assert_eq!(pinned, [&pin(3), &pin(4)], "{stored:?}");
+        // Steps between two equal states are left out.
+        assert!(!rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == feature_id(147)));
+        // Which evaluation last wrote a body depends on how the states are stored.
+        let mut rows = rows;
+        for state in rows["feature_input_topologies"].as_array_mut().unwrap() {
+            state["body_writers"].take();
+        }
+        let found = (rows, format!("{report:?}"));
+        match &expected {
+            Some(expected) => assert!(found == *expected, "{stored:?} reads other rows"),
+            None => expected = Some(found),
+        }
+    }
+}
+
+#[test]
+fn a_missing_state_ends_the_states_built_on_it_and_is_not_tried_again() {
+    // The state after step 40 is stated without content.
+    let mut ir = long_history(Stored::Forward);
+    ir.design.evaluations[39].content = None;
+    work();
+    let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
+    let done = work();
+    assert!(done.composed.values().all(|n| *n == 1));
+    assert!(done.composed.contains_key("test:design:evaluation#39"));
+    assert!(!done.composed.contains_key("test:design:evaluation#41"));
+    // Step 41 reads the nearest earlier state. No later step falls back to it.
+    let inputs = implicit_inputs(&rows);
+    let last = inputs[inputs.len() - 1];
+    assert_eq!(last["input_of"], feature_id(41));
+    assert_eq!(Some(last), input_topology(&ir, &feature_id(41)).as_ref());
+
+    // The first state builds on a position the design does not have: composing it fails, once.
+    let mut wire = serde_json::to_value(&long_history(Stored::Forward)).unwrap();
+    wire["design"]["evaluations"][0]["content"]["base"] = json!({"kind":"current","value":
+        {"kind":"after","value":{"kind":"feature","value":feature_id(999)}}});
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    work();
+    let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
+    assert!(implicit_inputs(&rows).is_empty());
+    let done = work();
+    assert_eq!(
+        done.composed.into_iter().collect::<Vec<_>>(),
+        [("test:design:evaluation#1".to_owned(), 1)]
+    );
+}
+
+#[test]
+fn many_tool_results_do_not_push_out_the_state_they_build_on() {
+    let ir = history(|earlier, nothing| {
+        let on_first = |mut evaluation: Value, name: &str| {
+            let mut body = earlier["bodies"][0].clone();
+            body["name"] = json!(name);
+            evaluation["content"]["delta"]["records"]["bodies"] = json!([body]);
+            evaluation["content"]["base"] =
+                json!({"kind":"evaluation","value":"test:design:evaluation#1"});
+            evaluation
+        };
+        let mut evaluations = vec![
+            state(1, 1, earlier),
+            on_first(state(2, 2, nothing), "After"),
+        ];
+        for n in 3..=90 {
+            let mut tool = on_first(state(n, 2, nothing), "Tool");
+            tool["of"] = json!({"kind":"tool","value":feature_id(2)});
+            evaluations.push(tool);
+        }
+        evaluations
+    });
+    work();
+    let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
+    let done = work();
+    assert_eq!(done.composed["test:design:evaluation#1"], 1);
+    assert_eq!(done.composed.len(), 90);
+    // The tools are read for the bodies they name, then for the bodies they hold.
+    assert!(
+        done.composed.values().all(|n| *n <= 2),
+        "{:?}",
+        done.composed
+    );
+    let results = rows["feature_result_topologies"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(
+        results[1]["members"],
+        json!([{"kind":"body","id":"synthetic:earlier:body#0"}])
+    );
 }
 
 fn pinned_at(feature: u32) -> Value {
@@ -2697,4 +3003,187 @@ fn steps_on_an_unchanged_body_share_the_entries_of_their_input_rows() {
         model[crate::state_parts::ARENA].as_array().map(Vec::len),
         held
     );
+}
+
+/// Adds a second body, with ids of its own, to each state of `design` that is stored whole.
+fn add_a_second_body(design: &mut Value) {
+    for evaluation in design["evaluations"].as_array_mut().unwrap() {
+        let records = &mut evaluation["content"]["delta"]["records"];
+        if records["faces"].as_array().is_none_or(Vec::is_empty) {
+            continue;
+        }
+        let second: Value = serde_json::from_str(
+            &records
+                .to_string()
+                .replace("synthetic:earlier:", "synthetic:second:"),
+        )
+        .unwrap();
+        for (arena, rows) in records.as_object_mut().unwrap() {
+            if let (Some(rows), Some(more)) = (rows.as_array_mut(), second[arena].as_array()) {
+                rows.extend(more.iter().cloned());
+            }
+        }
+    }
+}
+
+/// The input row of the feature `n` that no selection pins.
+fn own_input(plan: &crate::design_history::Plan<'_>, n: u32) -> Value {
+    let id = feature_id(n);
+    plan.input_topologies
+        .iter()
+        .find(|row| row["input_of"] == id && row.get("selection_at").is_none())
+        .map(|row| plan.whole(row).into_owned())
+        .unwrap()
+}
+
+#[test]
+fn the_pass_gives_each_reader_the_answer_it_gets_alone() {
+    use std::collections::{BTreeMap, BTreeSet};
+    for (stored, two_bodies) in [
+        (Stored::Whole, false),
+        (Stored::Forward, false),
+        (Stored::Backward, false),
+        (Stored::Whole, true),
+        (Stored::Forward, true),
+        (Stored::Backward, true),
+    ] {
+        let case = format!("{stored:?}, two bodies: {two_bodies}");
+        let mut wire = crate::ir_wire::to_value(&long_history(stored)).unwrap();
+        if two_bodies {
+            add_a_second_body(&mut wire["design"]);
+        }
+        let ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+        let from_pinned = |n: u32| {
+            let mut operation = extrude(1, Some(blind(2.0)), new_body());
+            operation["value"]["span"] = json!({"start":{"value":{"target":{
+                "at":pin(n),"picks":{"kind":"named","value":[{
+                    "target":{"kind":"feature_result","value":feature_id(1)},
+                    "resolved":[{"kind":"face","value":"synthetic:earlier:face#0"}]}]}}}}});
+            operation
+        };
+        let unread = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+        for (n, operation) in [
+            (100, json!({"kind":"shell","value":{}})),
+            (110, json!({"kind":"hole","value":{"targets":unread}})),
+            (120, from_pinned(4)),
+            // The state before the step is its input, not an earlier state.
+            (125, from_pinned(124)),
+        ] {
+            wire["design"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == feature_id(n))
+                .unwrap()["definition"]["operation"] = operation;
+        }
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        work();
+        crate::design_history::state_pass::read(
+            &mut plan,
+            &super::StateIndex::new(&ir),
+            &BTreeSet::new(),
+        );
+        let done = work();
+        assert!(done.composed.values().all(|n| *n == 1), "{case}");
+        assert!(done.sampled.values().all(|n| *n == 1), "{case}");
+
+        // Each answer again, from an index that is asked for nothing else.
+        let alone = || super::StateIndex::new(&ir);
+        let shell = alone().shell_result(&feature_id(100));
+        assert_eq!(shell.is_some(), !two_bodies, "{case}");
+        assert_eq!(own_input(&plan, 100).get("shell_result"), shell.as_ref());
+        let holes = if two_bodies {
+            BTreeMap::from([(
+                feature_id(110),
+                alone().unique_hole_target(&feature_id(110)),
+            )])
+        } else {
+            BTreeMap::new()
+        };
+        assert_eq!(plan.hole_targets, holes, "{case}");
+        let faces = BTreeSet::from(["synthetic:earlier:face#0"]);
+        let held = alone()
+            .pinned_faces(&feature_id(120), &pin(4), &faces)
+            .unwrap();
+        assert_eq!(
+            plan.pinned_faces,
+            BTreeMap::from([((feature_id(120), feature_id(4)), held)]),
+            "{case}"
+        );
+        assert!(!plan.stored_inputs.is_empty(), "{case}");
+        for id in &plan.order.members {
+            assert_eq!(
+                plan.stored_inputs.contains(id),
+                plan.joins_unread_targets(id) && alone().input_may_hold_bodies(id),
+                "{case} {id}"
+            );
+        }
+        let named = plan.named_producers();
+        assert!(!named.is_empty());
+        for id in named {
+            let window = alone()
+                .body_windows(&BTreeSet::from([id]))
+                .remove(id)
+                .map(|window| (window.bodies, window.stored_after));
+            let read = plan
+                .target_windows
+                .get(id)
+                .map(|window| (window.bodies.clone(), window.stored_after.clone()));
+            assert_eq!(read, window, "{case} {id}");
+            assert_eq!(
+                plan.target_producers.get(id).cloned(),
+                alone().new_bodies(id),
+                "{case} {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_pass_marks_a_corner_whose_step_changes_the_stored_body() {
+    for changes in [false, true] {
+        let ir = history(|earlier, nothing| {
+            let after = if changes { nothing } else { earlier };
+            vec![state(1, 1, earlier), state(2, 2, after)]
+        });
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"] =
+            json!({"kind":"sheet_metal","value":{"kind":{"kind":"unchanged_corner"}}});
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        crate::design_history::state_pass::read(
+            &mut plan,
+            &super::StateIndex::new(&ir),
+            &std::collections::BTreeSet::new(),
+        );
+        assert_eq!(
+            own_input(&plan, 2).get("corner_changes"),
+            changes.then(|| json!(true)).as_ref()
+        );
+    }
+}
+
+/// States that bound no window are passed over by every window that meets them.
+#[test]
+fn a_window_ends_at_the_next_state_that_resolves() {
+    let mut ir = long_history(Stored::Whole);
+    // The states after steps 3 to 6 build on a position the design does not have.
+    for evaluation in &mut ir.design.evaluations[2..6] {
+        evaluation.content.as_mut().unwrap().base =
+            serde_json::from_value(json!({"kind":"current","value":
+                {"kind":"after","value":{"kind":"feature","value":feature_id(999)}}}))
+            .unwrap();
+    }
+    let index = super::StateIndex::new(&ir);
+    let ids: Vec<String> = (1..=8).map(feature_id).collect();
+    let named = ids.iter().map(String::as_str).collect();
+    let windows = index.windows(&named);
+    // In any order, each window ends where it does when it is read alone.
+    for at in [4, 2, 5, 3, 0, 7, 1, 6] {
+        let window = index.body_window(&windows, &ids[at]).unwrap();
+        let expected = if (2..6).contains(&at) { 6 } else { at };
+        assert_eq!(window.stored_after, ids[expected], "{at}");
+        // The last state before steps 4 to 7 does not resolve, so all bodies count as new.
+        let unknown = at == 0 || (3..=6).contains(&at);
+        assert_eq!(window.bodies.is_empty(), !unknown, "{at}");
+    }
 }
