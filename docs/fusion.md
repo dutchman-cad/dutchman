@@ -771,13 +771,15 @@ Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the lette
 font, bold, baseline start, angle, height, and the horizontal (left, center, right) and vertical
 (top, middle, bottom) alignment are kept. Width scaling, a medium weight, and top or bottom
 anchoring (which can sit differently in SolidCraft's font box) are reported as degraded notes.
-A text with no stored placement, such as one laid out along a curve, is left out of its sketch
-with a degraded note, and the rest of the sketch maps.
+A text with no stored placement, or one laid out along a curve, is left out of its sketch
+with a degraded note, and the rest of the sketch maps. For fonts whose capital height is not
+known, the font's nominal height is used with a degraded note, and a step that takes those
+letters is refused. See [Feature by feature](history.md#feature-by-feature) for the steps that
+can take letters.
 
-The place of a text in a design's own history isn't read yet. When no step uses the sketch as a
-whole, a region of it, or the text, the text is left out with a degraded note and the other curves
-stay. When a step does, the history stops at the sketch, because the letters can be part of what
-the step uses.
+Where a design's own history doesn't state the place of a text, the text is left out of its
+sketch with a degraded note that names what is missing, and the other curves stay. A step that
+takes the letters is not converted. An extrude of a region picked beside the text still is.
 
 ## Sketches without a timeline row
 

@@ -294,6 +294,23 @@ A design can hold several modeling timelines, such as two bodies built side by s
 first one editable and imports the shapes of the others beside it, on SolidCraft 0.69 and newer. A step
 that uses another timeline's result stops the history there, with the reason in the report.
 
+### With a SolidCraft older than 0.69
+
+A design written for SolidCraft 0.69 needs 0.69 or newer to open. What you get with an older one
+depends on the target:
+
+- When Dutchman finds your SolidCraft on the computer that converts, it writes for that release
+  unless you choose another target. The file opens in it.
+- When the converting computer has no SolidCraft, or the file is for somebody else, name their
+  release with `--solidcraft-version x.y.z`. Without it the target is 0.69.
+
+For a target older than 0.69, a feature that needs 0.69 is not rebuilt. The steps before the first
+step that can't be rebuilt stay editable. From that step on the part comes in as its final shape,
+and the report gives the step's reason; the steps after it say
+they follow it. The reason names 0.69 when Dutchman can write that step for it. A step the file stores a body for can instead be kept as a
+[frozen shape](history.md#a-step-kept-as-a-frozen-shape), and later steps go on. A design with
+several modeling timelines, of which 0.69 keeps the first editable, keeps none of them below 0.69.
+
 ## Your first conversion
 
 You need a native CAD file: your own, or one of the small test files below. To see converted
@@ -642,7 +659,7 @@ when the result also contains the original imported shape.
 
 Clamped sketch splines with nonuniform spacing or repeated interior knots convert as chains
 of exact spline pieces, up to 200 pieces, instead of leaving out the sketch. Periodic
-splines are clamped first. Uniform splines stay one spline. Endpoints are shared, and
+and unclamped splines are clamped first. Uniform splines stay one spline. Endpoints are shared, and
 profiles and sweep paths select the whole chain. Constraints that cannot apply to a chain
 are left out with an Info message; the solved geometry remains exact. A loft through such a
 chain is not mapped yet (more edges in a section would change the lofted surface).
@@ -1099,6 +1116,16 @@ sweep along the sketch normal to one or both sides, and material on one side. On
 of a base sheet maps to an edge flange for each bend. Their thickness, bend radius and
 supplied K-factor become a sheet rule. Unsupported contour forms keep the original geometry
 and report the reason; see [sheet-metal history](history.md#sheet-metal).
+
+An extrude or cut that names only its sketch, when that sketch has several separate profiles, is
+first written with all of them. When SolidCraft's check rejects that, Dutchman rebuilds the step
+with each profile alone (with its holes) and with all but one, in at most 32 trials. It compares
+each with the exact bodies the source stores right after the step, or with the final shape when no
+later step changes the geometry. Exactly one matching solid keeps the step editable, and the note
+`history/sketch-profiles-measured` names the sketch and how many profiles were taken. No match,
+several, an unmeasured trial, or nothing to compare with keeps the refusal. All such steps of one
+design, or of one part in an assembly, share two minutes from the first one measured; nothing new
+is started after that, and a step still unmeasured keeps the refusal.
 
 A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
 region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
@@ -2035,7 +2062,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.70. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.70 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.70. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](#with-a-solidcraft-older-than-069). In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.70 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
@@ -2264,6 +2291,14 @@ opens as an open surface, or when SolidCraft can't measure a volume for it.
 With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
 we couldn't read. Faces that SolidCraft merges are not missing. A flat-sided cavity less than
 0.001 mm across, which SolidCraft leaves out, isn't either.
+
+A solid shows that nothing else is gone by closing. A surface body can't, so we compare the
+faces of the surface bodies on their own, and count how many neighbouring faces lie on one
+surface and can be merged. When more faces than that are gone, the rest are reported as
+missing. When we can't compare them, a note says so. In an assembly we count the surface faces
+of all placed parts together first, and open the parts with surfaces one by one only when too
+few are there. If each of those is whole on its own, we report that the assembly has too few
+surface faces, so you can check it.
 
 Many files also keep a preview of the part for the screen. With SolidCraft installed, we compare
 the result with it, since we can miss a whole body without noticing. When the preview is clearly

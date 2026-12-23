@@ -189,6 +189,14 @@ circle or ellipse used as a hole runs opposite to its outer-boundary direction.
 These remain whole sketch loops; recovering direction does not trim their curves
 or include unselected sketch geometry.
 
+A text whose outline the reader states as sketch curves is kept as those curves, and the
+text itself gets no second row. A step that takes the whole sketch takes the letters'
+loops with the sketch's other closed curves: a loop inside an odd number of others is a
+hole, so the inside of an "o" is not part of the profile. The loops must close, and they
+must not touch or cross; this is proved from the exact lines, arcs, and splines. When a
+loop does not close, a segment is missing, or two loops cross, the step is refused and the
+reason names the text. A step that picks regions takes only those.
+
 Assembly completeness counts a component refused for missing placement once.
 Bodies covered by that refusal do not add duplicate missing-occurrence entries;
 independent decoded bodies with no written occurrence still count as omissions.
