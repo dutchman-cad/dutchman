@@ -948,7 +948,7 @@ const MAX_WHOLE_PROFILES: usize = 128;
 /// design: each boundary's curve ids in ascending order, and its holes in ascending order. The
 /// identity SolidCraft matches is the set of curves in each loop, so sorting changes no match;
 /// a hole list out of order (`c10` sorts before `c2`) is refused as damaged by 0.18.2 to 0.22.1.
-fn sorted_whole(mut selection: Value) -> Result<Value, String> {
+pub(super) fn sorted_whole(mut selection: Value) -> Result<Value, String> {
     let sort = |boundary: &mut Value| {
         if let Some(ids) = boundary.as_array_mut() {
             ids.sort_by(|a, b| a.as_str().cmp(&b.as_str()));

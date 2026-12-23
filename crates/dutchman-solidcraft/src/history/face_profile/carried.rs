@@ -47,7 +47,11 @@ pub(in super::super) enum Fill {
 /// What the replay found, ready to write.
 #[derive(Debug)]
 pub(crate) enum Found {
-    Sketch(Value),
+    /// The profile sketch, and which of its regions the face covers.
+    Sketch {
+        sketch: Value,
+        profiles: Value,
+    },
     Fields(Vec<(&'static str, Value)>),
 }
 
@@ -242,7 +246,9 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
             let mut found = proof.clone();
             (found.origin, found.x, found.y) = (origin, x, y);
             found.faces = vec![boundary];
-            sketch = Some(found.sketch(false)?.0);
+            let (drawn, mapped) = found.sketch(false)?;
+            let profiles = super::selection(&found.faces, &mapped, (origin, x, y))?;
+            sketch = Some((drawn, profiles));
         } else {
             points.push(point_in(&boundary, true, true)?);
         }
@@ -252,7 +258,10 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
         .map(|(name, _)| name)
         .ok_or(INCOMPLETE)?;
     Ok(match carried.fill {
-        Fill::Sketch => Found::Sketch(sketch.ok_or(INCOMPLETE)?),
+        Fill::Sketch => {
+            let (sketch, profiles) = sketch.ok_or(INCOMPLETE)?;
+            Found::Sketch { sketch, profiles }
+        }
         Fill::Faces { body } => {
             let mut fields = vec![("faces", json!(points))];
             if body {

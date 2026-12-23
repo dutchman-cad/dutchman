@@ -435,6 +435,7 @@ pub(super) fn map(
         carried: None,
     };
     let (sketch, mapped) = proof.sketch(false)?;
+    let profiles = selection(&proof.faces, &mapped, (origin, x, y))?;
     let key = format!(
         "historical-face:{}{}",
         feature.get("id").and_then(Value::as_str).unwrap_or("?"),
@@ -460,7 +461,7 @@ pub(super) fn map(
         path: false,
         chain: false,
     });
-    Ok((key, json!({"type": "all"})))
+    Ok((key, profiles))
 }
 
 impl Proof {
@@ -2099,13 +2100,96 @@ fn plane(faces: &[Boundary], points: &[V3]) -> Result<(V3, V3), String> {
 /// The area of a face: its loops chained from its edges, with the loops inside an odd number
 /// of others taken away, in the frame `origin`, `x`, `y`.
 fn area(face: &Boundary, origin: V3, x: V3, y: V3) -> Result<f64, String> {
+    let rings = rings(face, origin, x, y)?;
+    let mut total = 0.0;
+    for (i, (size, _)) in rings.iter().enumerate() {
+        total += if around(&rings, i).len() % 2 == 0 {
+            *size
+        } else {
+            -*size
+        };
+    }
+    if total.is_finite() && total > 0.0 {
+        Ok(total)
+    } else {
+        Err("its face has no positive area".to_owned())
+    }
+}
+
+/// One loop of a face in its plane: the area it encloses and a polygon that follows it.
+type Ring = (f64, Vec<[f64; 2]>);
+
+/// The other rings that ring `index` lies inside.
+fn around(rings: &[Ring], index: usize) -> Vec<usize> {
+    let Some(at) = rings.get(index).and_then(|(_, polygon)| polygon.first()) else {
+        return Vec::new();
+    };
+    rings
+        .iter()
+        .enumerate()
+        .filter(|(other, (_, polygon))| *other != index && inside(polygon, *at))
+        .map(|(other, _)| other)
+        .collect()
+}
+
+/// The profile selection of a sketch of the boundaries of `faces`. SolidCraft fills the inner
+/// loops of a sketch taken whole, so a face with a hole is named by its outline and its holes.
+fn selection(
+    faces: &[Boundary],
+    mapped: &super::sketch::Mapped,
+    (origin, x, y): (V3, V3, V3),
+) -> Result<Value, String> {
+    let mut whole = Vec::new();
+    let mut holes = false;
+    let mut first: usize = 0;
+    for face in faces {
+        let loops = loops(&face.edges)?;
+        let rings = rings(face, origin, x, y)?;
+        let around: Vec<Vec<usize>> = (0..rings.len()).map(|i| around(&rings, i)).collect();
+        let curves = |index: usize| -> Result<Vec<String>, String> {
+            let ring = loops.get(index).ok_or(BAD)?;
+            let entities = ring
+                .iter()
+                .map(|(edge, _)| format!("face-edge-{}", first.saturating_add(*edge)))
+                .collect();
+            mapped
+                .boundaries(vec![entities])?
+                .pop()
+                .ok_or_else(|| BAD.to_owned())
+        };
+        for (index, outer) in around.iter().enumerate() {
+            if outer.len() % 2 != 0 {
+                continue;
+            }
+            let inner = around
+                .iter()
+                .enumerate()
+                .filter(|(_, rings)| {
+                    rings.contains(&index) && rings.len() == outer.len().saturating_add(1)
+                })
+                .map(|(hole, _)| curves(hole))
+                .collect::<Result<Vec<_>, _>>()?;
+            holes |= !inner.is_empty();
+            whole.push(json!({"outer": curves(index)?, "holes": inner}));
+        }
+        first = first.saturating_add(face.edges.len());
+    }
+    if holes {
+        super::profile::sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
+    } else {
+        Ok(json!({"type": "all"}))
+    }
+}
+
+/// The loops of `face` in its plane, in the order [`loops`] gives them.
+fn rings(face: &Boundary, origin: V3, x: V3, y: V3) -> Result<Vec<Ring>, String> {
     let normal = unit(cross(x, y)).ok_or("its face has no plane")?;
     let loops = loops(&face.edges)?;
     let flat = |p: V3| {
         let d = sub(p, origin);
         [dot(d, x), dot(d, y)]
     };
-    let mut rings: Vec<(f64, Vec<[f64; 2]>)> = Vec::new();
+    let mut rings: Vec<Ring> = Vec::new();
     for ring in &loops {
         let mut twice = 0.0;
         let mut polygon = Vec::new();
@@ -2143,25 +2227,12 @@ fn area(face: &Boundary, origin: V3, x: V3, y: V3) -> Result<f64, String> {
                 }
             }
         }
+        if polygon.is_empty() {
+            return Err(BAD.to_owned());
+        }
         rings.push((twice.abs() / 2.0, polygon));
     }
-    let mut total = 0.0;
-    for (i, (size, polygon)) in rings.iter().enumerate() {
-        let Some(at) = polygon.first() else {
-            return Err(BAD.to_owned());
-        };
-        let depth = rings
-            .iter()
-            .enumerate()
-            .filter(|(j, (_, other))| *j != i && inside(other, *at))
-            .count();
-        total += if depth % 2 == 0 { *size } else { -*size };
-    }
-    if total.is_finite() && total > 0.0 {
-        Ok(total)
-    } else {
-        Err("its face has no positive area".to_owned())
-    }
+    Ok(rings)
 }
 
 const ARC_STEPS: u32 = 16;
@@ -3720,6 +3791,34 @@ mod tests {
     fn a_circle_inside_a_circle_is_a_hole() {
         let area = face(vec![circle(10.0), circle(4.0)]);
         assert!((area - std::f64::consts::PI * 84.0).abs() < 1e-6, "{area}");
+    }
+
+    #[test]
+    fn a_face_with_a_hole_is_named_by_its_outline_and_its_hole() {
+        let picked = |edges: Vec<Edge>, mirrored: bool| {
+            let proof = proof_of(Boundary {
+                source_id: None,
+                edges,
+                area: 0.0,
+            });
+            let (_, mapped) = proof.sketch(mirrored).unwrap();
+            selection(&proof.faces, &mapped, FRAME).unwrap()
+        };
+        assert_eq!(picked(vec![circle(10.0)], false), json!({"type": "all"}));
+        for mirrored in [false, true] {
+            // The inner loop can come first.
+            assert_eq!(
+                picked(vec![circle(4.0), circle(10.0)], mirrored),
+                json!({"type": "whole_boundaries",
+                    "profiles": [{"outer": ["c2"], "holes": [["c1"]]}]})
+            );
+        }
+        // An island in the hole is a region of its own.
+        assert_eq!(
+            picked(vec![circle(10.0), circle(6.0), circle(2.0)], false),
+            json!({"type": "whole_boundaries", "profiles": [
+                {"outer": ["c1"], "holes": [["c2"]]}, {"outer": ["c3"], "holes": []}]})
+        );
     }
 
     #[test]

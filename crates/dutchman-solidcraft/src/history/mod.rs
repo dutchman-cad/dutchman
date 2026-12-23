@@ -3875,8 +3875,9 @@ enum Proven {
     },
     /// A sweep path bound to the unique earlier body carrying all its edges.
     Path,
-    /// A face profile's sketch rewritten on the other side of its plane, if it had to be.
-    Sketch(Option<Value>),
+    /// A face profile's sketch rewritten on the other side of its plane, if it had to be, and
+    /// the regions of it the face covers when they weren't known before.
+    Sketch(Option<(Value, Option<Value>)>),
     /// A hole axis signed to enter the proven face.
     Hole(sketch::V3),
     InferredHole(String),
@@ -4132,8 +4133,8 @@ fn prove_blend_inputs(
                             },
                         ) => face_profile::carried::find(face, carried, before).map(|found| {
                             match found {
-                                face_profile::carried::Found::Sketch(sketch) => {
-                                    Proven::Sketch(Some(sketch))
+                                face_profile::carried::Found::Sketch { sketch, profiles } => {
+                                    Proven::Sketch(Some((sketch, Some(profiles))))
                                 }
                                 face_profile::carried::Found::Fields(fields) => {
                                     Proven::Faces(fields)
@@ -4153,7 +4154,7 @@ fn prove_blend_inputs(
                                 Ok(Proven::Hole(direction))
                             } else if mirrored && face.transform_refusal.is_none() {
                                 face.sketch(true)
-                                    .map(|(sketch, _)| Proven::Sketch(Some(sketch)))
+                                    .map(|(sketch, _)| Proven::Sketch(Some((sketch, None))))
                             } else {
                                 Ok(Proven::Sketch(None))
                             }
@@ -4261,13 +4262,22 @@ fn prove_blend_inputs(
                     .features
                     .iter_mut()
                     .find(|feature| feature.get("id").and_then(Value::as_u64) == id);
-                if let (Some(mirrored), Some(target)) = (mirrored, target) {
+                if let (Some((mirrored, profiles)), Some(target)) = (mirrored, target) {
                     for key in ["plane", "sketch"] {
                         if let (Some(value), Some(fields)) =
                             (mirrored.get(key), target.as_object_mut())
                         {
                             fields.insert(key.to_owned(), value.clone());
                         }
+                    }
+                    if let (Some(profiles), Some(fields)) = (
+                        profiles,
+                        history
+                            .features
+                            .get_mut(pending.feature.saturating_add(inserted))
+                            .and_then(Value::as_object_mut),
+                    ) {
+                        fields.insert("profiles".to_owned(), profiles);
                     }
                     if let Some(feature) = history
                         .features
