@@ -155,7 +155,11 @@ fn leaves_open(row: &Value) -> bool {
                 .and_then(Value::as_array)
                 .is_some_and(|found| !found.is_empty())
         };
-        if (kind("target") == Some("native") && !resolved()) || kind("picks") == Some("unread") {
+        // A face or edge pick the source did not resolve can be one of any body.
+        if ((kind("target") == Some("native") || kind("resolution") == Some("unresolved"))
+            && !resolved())
+            || kind("picks") == Some("unread")
+        {
             return true;
         }
         // A Boolean that doesn't list its bodies works on any it meets.
@@ -373,12 +377,16 @@ pub(super) fn find(
                         Operation::Stored { .. } | Operation::DeleteBodies(_)
                     ));
             // The step a body vanishes in can have used it up without naming it.
+            // A step of another timeline has no place in this one, so it can come at any time.
             let open = !drawn
-                && at.is_some_and(|at| {
-                    at > start
-                        && at <= until
-                        && (at > life.last && removal.is_none() || leaves_open(row))
-                });
+                && at.map_or_else(
+                    || leaves_open(row),
+                    |at| {
+                        at > start
+                            && at <= until
+                            && (at > life.last && removal.is_none() || leaves_open(row))
+                    },
+                );
             if reads && (stated || open) {
                 users.push(User {
                     step: step.clone(),
@@ -537,5 +545,24 @@ impl Consumed {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::leaves_open;
+
+    #[test]
+    fn an_unresolved_face_or_edge_pick_leaves_its_body_open() {
+        let row = |resolution: serde_json::Value| {
+            json!({"operation":{"kind":"extrude","value":{"extent":{"face":{"picks":{
+                "kind":"named","value":[{"resolution":resolution}]}}}}}})
+        };
+        assert!(leaves_open(&row(
+            json!({"kind":"unresolved","reason":"not_found"})
+        )));
+        assert!(!leaves_open(&row(json!({"kind":"alias"}))));
     }
 }

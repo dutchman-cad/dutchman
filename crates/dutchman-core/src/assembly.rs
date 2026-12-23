@@ -8362,6 +8362,23 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_step_of_another_timeline_may_use_a_removed_body() {
+        let model = consumed_history(removal, false, 0.0);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        // `Block` is the step of the other timeline.
+        wire["design"]["features"][0]["definition"]["operation"] =
+            crate::design_history::tests::native("f3d:Unread");
+        let model = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..model
+        };
+        for step in unclaimed(&model, &[2, 3]) {
+            assert!(step.needed, "{step:?}");
+            assert!(step.reason.contains("may use it"), "{step:?}");
+        }
+    }
+
+    #[test]
     fn a_step_that_does_not_show_what_it_uses_keeps_the_refusal() {
         let unread = |_: &str| crate::design_history::tests::native("f3d:Unread");
         let [step] = unclaimed(&consumed_history(unread, false, 0.0), &[2])
