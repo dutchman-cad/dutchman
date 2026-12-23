@@ -745,3 +745,66 @@ fn a_thin_loft_without_one_stated_side_is_refused() {
         assert!(error.contains(reason), "{reason}: {error}");
     }
 }
+
+/// A circle around the origin split by a line, and what a pick of one part of it can state.
+#[test]
+fn a_section_that_states_its_boundary_curves_takes_the_one_region_they_fit() {
+    use super::super::tests::{sketch_id, square_sketch};
+    let (mut sketch, _) = square_sketch(1, 1);
+    sketch["plane"]["resolved"]["origin"]["z"] = json!(4.0);
+    let row = |id: &str, value: Value| {
+        json!({"id":id,"sketch":sketch_id(1),"construction":false,
+            "definition":{"kind":"free","value":value}})
+    };
+    let circle = |id: &str, radius: f64| {
+        row(
+            id,
+            json!({"kind":"circle","value":{"center":{"u":0.0,"v":0.0},"radius":radius}}),
+        )
+    };
+    let chord = row(
+        "chord",
+        json!({"kind":"line","value":{"start":{"u":-6.0,"v":1.0},"end":{"u":6.0,"v":1.0}}}),
+    );
+    let round = |radius: f64, z: f64| {
+        json!({"kind":"circle","center":{"x":0.0,"y":0.0,"z":z},
+            "axis":{"x":0.0,"y":0.0,"z":-1.0},"radius":radius})
+    };
+    let straight = json!({"kind":"line","origin":{"x":90.0,"y":1.0,"z":4.0},
+        "direction":{"x":-1.0,"y":0.0,"z":0.0}});
+    let run = |entities: Value, witness: Value| {
+        let design = json!({"sketches":[sketch.clone()],"sketch_entities":entities});
+        let sketches = Sketches::new(&design);
+        sketches.witnessed_region(&sketch_id(1), &witness)
+    };
+    let rings = json!([circle("outer", 5.0), circle("inner", 2.0)]);
+    let region = run(rings.clone(), json!({"curves":[round(2.0, 4.0)]}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(region["outer"][0]["entity"], "inner");
+    assert_eq!(region["holes"], json!([]));
+    let region = run(
+        rings.clone(),
+        json!({"curves":[round(2.0, 4.0), round(5.0, 4.0)]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(region["outer"][0]["entity"], "outer");
+    assert_eq!(region["holes"][0][0]["entity"], "inner");
+    // Another size, another plane, and the edge of a region without its hole.
+    for curve in [round(3.0, 4.0), round(2.0, 4.5), round(5.0, 4.0)] {
+        let reason = run(rings.clone(), json!({"curves":[curve]})).unwrap_err();
+        assert!(reason.contains("fit no closed region"), "{reason}");
+    }
+    // Both parts of a split circle run along the same circle and line.
+    let split = json!([circle("outer", 5.0), chord]);
+    let curves = json!([round(5.0, 4.0), straight]);
+    let reason = run(split.clone(), json!({"curves":curves})).unwrap_err();
+    assert!(reason.contains("fit 2 closed regions"), "{reason}");
+    let at = json!({"curves":curves,"point":{"x":0.0,"y":3.0,"z":4.0}});
+    assert!(run(split, at).unwrap().is_some());
+    // No curves at all, and one of another kind.
+    assert_eq!(run(rings.clone(), json!({"curves":[]})), Ok(None));
+    let reason = run(rings, json!({"curves":[{"kind":"nurbs"}]})).unwrap_err();
+    assert!(reason.contains("not all lines and circles"), "{reason}");
+}

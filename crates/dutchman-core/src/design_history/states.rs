@@ -2197,19 +2197,88 @@ impl<'a> StateIndex<'a> {
             if row.pointer("/surface/kind").and_then(Value::as_str) != Some("plane") {
                 continue;
             }
-            let face = row.get("face")?;
-            let edges = rows("edge_geometry")?
+            let edges = edges_of(rows("edge_geometry")?, row.get("face")?);
+            flats.push(outlines(records, &edges, body)?);
+        }
+        Some(flats)
+    }
+
+    /// The flat faces a joining `feature` added to the solids stored immediately after it, each
+    /// with its whole outline. Left out are faces in a plane the model before already had a
+    /// face in, and faces that meet an earlier face: such a face can be what an earlier one
+    /// left, or be cut short by the body the feature joined. `None` unless the model right
+    /// before the feature is stored too and every new face can be read.
+    pub(super) fn joined_flats(&self, feature: &str) -> Option<Vec<FlatFace>> {
+        // An older state would make the faces of the steps between look new.
+        let (Some(before), _) = self.around(feature)? else {
+            return self.new_solid_flats(feature);
+        };
+        let (state, omits) = self.result_state(feature, self.result_evaluation(feature)?)?;
+        let earlier = before.records();
+        if omits
+            || earlier.bodies.iter().any(|body| {
+                body.transform
+                    .is_some_and(|placed| placed != cadmpeg_ir::transform::Transform::identity())
+            })
+        {
+            return None;
+        }
+        let known: BTreeSet<&str> = earlier.faces.iter().map(|face| face.id.as_str()).collect();
+        let surfaces = earlier
+            .surfaces
+            .iter()
+            .map(|surface| {
+                serde_json::to_value(surface)
+                    .ok()?
+                    .pointer_mut("/geometry/value")
+                    .map(Value::take)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let records = state.state.records();
+        let topology = self.sampled_input(&state)?;
+        let rows = |key: &str| topology.get(key).and_then(Value::as_array);
+        let named = |row: &Value| -> Option<bool> {
+            Some(known.contains(row.get("face").and_then(Value::as_str)?))
+        };
+        // A new face that is not read could be a second end face in the same plane.
+        if rows("unsampled_faces")?
+            .iter()
+            .any(|row| named(row) != Some(true))
+        {
+            return None;
+        }
+        let mut new = BTreeMap::new();
+        for row in rows("face_geometry")? {
+            let surface = row.get("surface")?;
+            if !named(row)? && !surfaces.iter().any(|old| same_surface(old, surface)) {
+                new.insert(row.get("face")?.as_str()?, surface);
+            }
+        }
+        let mut flats = Vec::new();
+        for (face, surface) in &new {
+            if super::json::kind(surface) != Some("plane") {
+                continue;
+            }
+            let edges = edges_of(rows("edge_geometry")?, &json!(face));
+            let trimmed = edges
                 .iter()
-                .filter(|edge| {
-                    edge.get("faces")
-                        .and_then(Value::as_array)
-                        .is_some_and(|faces| faces.contains(face))
-                })
-                .map(|edge| {
-                    crate::input_edges::outline_in(records, edge.get("edge")?.as_str()?, body)
-                })
-                .collect::<Option<Vec<_>>>()?;
-            flats.push(edges);
+                .flat_map(|edge| super::json::rows(edge, "faces"))
+                .any(|beside| {
+                    beside
+                        .as_str()
+                        .is_none_or(|beside| !new.contains_key(beside))
+                });
+            if trimmed {
+                continue;
+            }
+            let body = rows("face_owners")?
+                .iter()
+                .find(|row| row.get("face").and_then(Value::as_str) == Some(*face))?
+                .get("body")?;
+            if !rows("solid_bodies")?.contains(body) {
+                return None;
+            }
+            flats.push(outlines(records, &edges, body.as_str()?)?);
         }
         Some(flats)
     }
@@ -2778,6 +2847,52 @@ fn nearest_input<'a>(
         .range(..=rank)
         .next_back()
         .map(|(_, evaluation)| *evaluation)
+}
+
+/// The sampled edges that bound `face`.
+fn edges_of<'v>(edges: &'v [Value], face: &Value) -> Vec<&'v Value> {
+    edges
+        .iter()
+        .filter(|edge| {
+            edge.get("faces")
+                .and_then(Value::as_array)
+                .is_some_and(|faces| faces.contains(face))
+        })
+        .collect()
+}
+
+/// Points along each of `edges` of `body`.
+fn outlines(
+    records: &cadmpeg_ir::document::Topology,
+    edges: &[&Value],
+    body: &str,
+) -> Option<FlatFace> {
+    edges
+        .iter()
+        .map(|edge| crate::input_edges::outline_in(records, edge.get("edge")?.as_str()?, body))
+        .collect()
+}
+
+/// Whether two stored surfaces are the same one, or planes that lie in each other.
+fn same_surface(a: &Value, b: &Value) -> bool {
+    // Wider than the distance at which an end face counts as lying in a sketch's plane.
+    const APART: f64 = 1e-5;
+    const TILT: f64 = 1e-6;
+    let plane = |surface: &Value| {
+        (super::json::kind(surface) == Some("plane"))
+            .then(|| {
+                Some((
+                    super::json::vector(surface.get("origin")?)?,
+                    super::json::vector(surface.get("normal")?)?,
+                ))
+            })
+            .flatten()
+    };
+    a == b
+        || plane(a).zip(plane(b)).is_some_and(|((p, n), (q, m))| {
+            use super::stored_solid::{cross, dot, norm, sub};
+            norm(cross(n, m)) <= TILT && dot(sub(p, q), n).abs() <= APART
+        })
 }
 
 fn input_evaluation<'a>(

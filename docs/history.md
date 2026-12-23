@@ -1761,3 +1761,10 @@ states the selected face. Multiple possible regions,
 open or unread curves, text, and regions with holes remain unsupported for these picks;
 the refusal explains the missing proof. Loft holes and Boolean targets keep their existing
 restrictions.
+
+Where the sketch alone leaves several regions, two things can still settle which one is meant. The
+pick can state the lines and circles around its region: Dutchman takes the one closed region whose
+whole boundary, holes included, runs along them within 0.0001 mm and uses each of them. Or the
+stored model right after the loft shows its flat end face in the sketch's plane (see
+[fusion.md](fusion.md)). When several regions fit, or none does, the section is refused and the
+report gives the number of regions where it can be counted.

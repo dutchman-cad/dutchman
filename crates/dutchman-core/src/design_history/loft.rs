@@ -343,14 +343,15 @@ impl Selections<'_> {
     }
 }
 
-/// Whether a loft makes a new solid from a section that names a sketch and neither its region
-/// nor a body face. The solid's own end face can then show the region.
+/// Whether a loft makes or joins a solid from a section that names a sketch and neither its
+/// region nor a body face. The end face it leaves can then show the region.
 pub(super) fn reads_made_solid(operation: &Value) -> bool {
     kind(operation) == Some("loft")
-        && operation
-            .pointer("/value/output/boolean/kind")
-            .and_then(Value::as_str)
-            == Some("new_body")
+        && (joins(operation)
+            || operation
+                .pointer("/value/output/boolean/kind")
+                .and_then(Value::as_str)
+                == Some("new_body"))
         && operation
             .pointer("/value/output/body/kind")
             .and_then(Value::as_str)
@@ -365,6 +366,15 @@ pub(super) fn reads_made_solid(operation: &Value) -> bool {
                         .and_then(Value::as_str)
                         == Some("sketch")
             })
+}
+
+/// Whether a loft adds its solid to bodies that are there before it.
+pub(super) fn joins(operation: &Value) -> bool {
+    operation
+        .pointer("/value/output/boolean")
+        .is_some_and(|boolean| {
+            kind(boolean) == Some("apply") && boolean.get("op").and_then(kind) == Some("join")
+        })
 }
 
 /// Onshape states its default end condition, which constrains nothing beyond the section.

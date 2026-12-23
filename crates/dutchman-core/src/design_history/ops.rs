@@ -1981,17 +1981,29 @@ pub(super) fn native_sketch_profile(
         carrier(sketch, feature, plan, sketches)?;
         let region = match sketches.native_region(sketch, pick.get("witness")) {
             Ok(region) => region,
-            // The solid the feature made still shows which outline of the sketch it took.
-            Err(reason) => match plan.made_flats.get(feature) {
-                Some(flats) if picks.len() == 1 && pick.get("witness").is_none() => {
-                    sketches.outlined_region(sketch, flats).map_err(|why| {
-                        format!(
-                            "{reason}; the feature's stored result does not name one either: {why}"
-                        )
-                    })?
+            Err(reason) => {
+                let counted = |reason: String| match sketches.closed_regions(sketch) {
+                    Some(count) if count > 1 => {
+                        format!("{reason}; the sketch has {count} closed regions")
+                    }
+                    _ => reason,
+                };
+                match (pick.get("witness"), plan.made_flats.get(feature)) {
+                    // The source can state the curves around the region and not name it.
+                    (Some(witness), _) => sketches
+                        .witnessed_region(sketch, witness)?
+                        .ok_or_else(|| counted(reason))?,
+                    // The end face the feature left still shows which outline it took.
+                    (None, Some(flats)) if picks.len() == 1 => {
+                        sketches.outlined_region(sketch, flats).map_err(|why| {
+                            counted(format!(
+                                "{reason}; the feature's stored result does not name one either: {why}"
+                            ))
+                        })?
+                    }
+                    _ => return Err(counted(reason)),
                 }
-                _ => return Err(reason),
-            },
+            }
         };
         let row =
             json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}});

@@ -938,8 +938,8 @@ struct Plan<'a> {
     /// The target lists that name bodies by the steps that made them.
     body_targets: body_targets::BodyTargets,
     result_topologies: Vec<Value>,
-    /// The flat faces of the one new solid each loft made, for lofts with a section whose
-    /// source names its sketch and not the region.
+    /// The flat faces of the one new solid each loft made, or those a joining loft added, for
+    /// lofts with a section whose source names its sketch and not the region.
     made_flats: BTreeMap<String, Vec<states::FlatFace>>,
     order: timeline::Order,
     /// Design feature records by id.
