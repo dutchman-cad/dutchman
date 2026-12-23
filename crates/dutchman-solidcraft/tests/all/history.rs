@@ -5524,6 +5524,10 @@ fn a_sketch_hole_follows_the_plate_when_its_height_changes() {
         let source = unshared_value(&source.ir).unwrap();
         wire["model"]["parameters"] = source["model"]["parameters"].clone();
         wire["model"]["features"][1] = source["model"]["features"][1].clone();
+        // The view states the number; the design binds the length to its parameter.
+        wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]
+            ["termination"]["length_parameter"] =
+            json!({"kind": "parameter", "value": "f3d:model:parameter#1"});
     };
     // The sketch lies on the bottom cap and drills up to the end of the plate, so the
     // hole has to grow with it.
