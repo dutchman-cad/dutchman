@@ -11941,6 +11941,76 @@ fn solidcraft_replays_input_edge_flanges_with_the_expected_shape() {
     }
 }
 
+/// [`input_edge_flange`] on the front edge, then a second step on the back edge.
+fn two_flange_steps() -> Model {
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    let input = input_topology_index(&json!({"model": m.clone()}), "f3d:model:feature#3");
+    let mut state = m["feature_input_topologies"][input].clone();
+    state["id"] = json!("test:sheet:feature-input#second");
+    state["input_of"] = json!("f3d:model:feature#4");
+    m["feature_input_topologies"]
+        .as_array_mut()
+        .unwrap()
+        .push(state);
+    let mut second = m["features"][2].clone();
+    second["id"] = json!("f3d:model:feature#4");
+    second["ordinal"] = json!(3);
+    second["name"] = json!("Second wall");
+    second["definition"]["value"]["value"]["edges"]["value"]["state"] =
+        json!("test:sheet:feature-input#second");
+    second["definition"]["value"]["value"]["edges"]["value"]["edges"] =
+        json!(["test:sheet:historical-edge#back"]);
+    m["features"].as_array_mut().unwrap().push(second);
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn two_flange_steps_in_a_row_are_two_sheet_flanges() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &two_flange_steps(),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["type"], "sheet_flange");
+    assert_eq!(document["features"][2]["edges"], json!([[5.0, 0.0, 1.0]]));
+    assert_eq!(document["features"][3]["type"], "sheet_flange");
+    assert_eq!(document["features"][3]["edges"], json!([[5.0, 10.0, 1.0]]));
+}
+
+#[test]
+fn solidcraft_replays_two_flange_steps_in_a_row() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let design = dir.path().join("mapped.solidcraft");
+    std::fs::write(&design, written(&two_flange_steps()).0).unwrap();
+    let actual = sheet_measurements(&cli, &design, &dir.path().join("actual.json"));
+    // A 10 x 10 x 1 plate; on each of two sides a quarter bend between radii 2 and 3, and a
+    // wall that ends 30 mm above the lower face, 3 of them taken by the bend.
+    let bend = std::f64::consts::PI * (9.0 - 4.0) / 4.0 * 10.0;
+    let volume = 100.0 + 2.0 * (bend + 27.0 * 10.0);
+    assert!(
+        (actual["volume_mm3"].as_f64().unwrap() - volume).abs() / volume < 1e-4,
+        "{actual}"
+    );
+    for (corner, expected) in [("min", [0.0, -3.0, 0.0]), ("max", [10.0, 13.0, 30.0])] {
+        for (axis, at) in expected.into_iter().enumerate() {
+            assert!(
+                (actual["bbox"][corner][axis].as_f64().unwrap() - at).abs() < 1e-6,
+                "{actual}"
+            );
+        }
+    }
+}
+
 #[test]
 fn hems_explain_the_form_or_dimension_that_cannot_be_expressed() {
     let _integration_test = crate::parallel_test();
