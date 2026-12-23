@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::super::extrude::open_join::{stored_frame, swept_heights};
 use super::super::extrude::{self, operation};
+use super::super::open_evidence::{self, Evidence, Turn};
 use super::super::sketch::{cross, dot, number, p2, synthesized, unit, v3, COINCIDENT};
 use super::super::{name, open_region, profile, Context};
 use super::{angle_text, axis, turn, FULL_TURN};
@@ -344,7 +345,18 @@ pub(super) fn map(
             false,
         )
     } else {
-        let (rows, removed) = join_rows(feature, line, &meridian, &entities, side, ctx)?;
+        let stored = [origin, x, y, normal];
+        let turned = Turn {
+            origin: line.origin,
+            direction: line.direction,
+            angle,
+            symmetric,
+        };
+        let within = Evidence::read(definition)
+            .corners
+            .map(|corners| move |p| open_evidence::revolved(stored, turned, corners, p));
+        let holds = within.as_ref().map(|within| within as &dyn Fn(P) -> bool);
+        let (rows, removed) = join_rows(feature, line, &meridian, &entities, side, holds, ctx)?;
         (rows, None, removed)
     };
     let region = ctx.id();
@@ -387,6 +399,9 @@ pub(super) fn map(
         if let Some(fields) = out.as_object_mut() {
             fields.insert(extrude::OUTSIDE_TARGETS.to_owned(), json!(targets));
         }
+    }
+    if op == "join" {
+        Evidence::read(definition).mark(&mut out);
     }
     ctx.blends.push(extrude::result_only());
     Ok(out)
@@ -678,6 +693,7 @@ fn join_rows(
     meridian: &Meridian,
     entities: &[Value],
     side: Option<&str>,
+    holds: Option<&dyn Fn(P) -> bool>,
     ctx: &Context,
 ) -> Result<(Vec<Value>, bool), String> {
     let refused = "an open profile revolve join needs an earlier full revolve about the same axis, or an extrude along it of circles centered on it, that holds its closing edge; not supported yet for this input";
@@ -700,6 +716,8 @@ fn join_rows(
         )
     };
     let mut reason = refused.to_owned();
+    // With a stored box every closing that fits is read, to refuse two that differ.
+    let mut fitting: Vec<(Vec<Value>, bool)> = Vec::new();
     for base in ctx.arena("features").iter().filter(earlier) {
         // A step that is not in the rebuilt history left no material to close against.
         let rebuilt = !suppressed(base)
@@ -713,7 +731,7 @@ fn join_rows(
         let Some(region) = section(base, line, meridian, ctx) else {
             continue;
         };
-        match open_region::enclose_join(entities, side, &region) {
+        match open_evidence::enclose_join(entities, side, &region, holds) {
             Ok(rows) => {
                 let removed = ctx.arena("features").iter().filter(earlier).any(|row| {
                     at(row) > at(base)
@@ -729,12 +747,26 @@ fn join_rows(
                         )
                         && !adds(row)
                 });
-                return Ok((rows, removed));
+                if holds.is_none() {
+                    return Ok((rows, removed));
+                }
+                fitting.push((rows, removed));
             }
             Err(why) => reason = why,
         }
     }
-    Err(reason)
+    let Some((rows, removed)) = fitting.first() else {
+        return Err(reason);
+    };
+    if fitting
+        .iter()
+        .any(|(other, _)| !open_evidence::same_region(rows, other))
+    {
+        return Err(open_evidence::TWO_CLOSINGS.to_owned());
+    }
+    // One of equal closings that no later step touched is enough.
+    let removed = *removed && fitting.iter().all(|(_, removed)| *removed);
+    Ok((rows.clone(), removed))
 }
 
 #[cfg(test)]

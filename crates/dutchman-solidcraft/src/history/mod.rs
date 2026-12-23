@@ -41,6 +41,7 @@ mod move_body;
 mod move_face;
 mod next_end;
 mod offset_surface;
+mod open_evidence;
 mod open_profile;
 mod open_region;
 pub(crate) mod order;
@@ -4503,6 +4504,7 @@ pub(crate) fn prove_blends(
     let checks = take_result_samples(mapping);
     let mut pending = placed_start::take(mapping);
     let mut refused = placed_start::settle(mapping, &mut pending, &mut replay);
+    let boxes = open_evidence::take(mapping);
     let mut stop = hole_sides::settle(mapping, &mut replay);
     prove_inputs(
         mapping,
@@ -4524,6 +4526,7 @@ pub(crate) fn prove_blends(
         hole_sides::stop_at(mapping, Some(stop));
     }
     next_end::prove(mapping, &mut result);
+    open_evidence::refuse(mapping, &boxes, &mut result);
     late_join::prove(mapping, &mut result);
 }
 
@@ -4540,6 +4543,8 @@ pub(crate) enum ResultCheck {
     NextGroup,
     /// That the same cut, ended at the next face, leaves the body the cut through everything does.
     NextWitness,
+    /// That the bodies after a step fill the box the file stores there.
+    StepBox(dutchman_core::design_history::states::measures::Corners),
 }
 
 /// Removes the private result samples from the rows of a history and returns them by row id.

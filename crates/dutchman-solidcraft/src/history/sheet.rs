@@ -756,7 +756,7 @@ fn section_bend(
 
 /// Where a contour flange begins and ends along its travel direction, in mm from the plane of
 /// its profile. A single blind length may be negative.
-fn travel(extent: &Value) -> Result<(f64, f64), String> {
+pub(super) fn travel(extent: &Value) -> Result<(f64, f64), String> {
     let blind = |side: &str| -> Result<f64, String> {
         let side = extent.get(side).ok_or("its extent is malformed")?;
         if number(side.get("draft")).is_some_and(|draft| draft != 0.0) {
@@ -846,10 +846,10 @@ fn open_chain(sketch: &super::sketch::Mapped, entities: &[Value]) -> Result<Vec<
 }
 
 /// A curve of a chain, whether the chain runs along it, and the points it enters and leaves by.
-type Walked<'a> = (&'a super::sketch::Curve, bool, usize, usize);
+pub(super) type Walked<'a> = (&'a super::sketch::Curve, bool, usize, usize);
 
 /// The curves of `entities` as one open chain, in the order the source lists them.
-fn walked_chain<'a>(
+pub(super) fn walked_chain<'a>(
     sketch: &'a super::sketch::Mapped,
     entities: &[Value],
 ) -> Result<Vec<Walked<'a>>, String> {

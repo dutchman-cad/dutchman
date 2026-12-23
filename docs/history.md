@@ -1537,10 +1537,17 @@ that give no length are not supported.
 
 A plane at a slant to the sketch stays a plane. An extrusion to one such plane becomes To Object
 on a construction plane, and an extrusion between two planes, one or both at a slant, becomes
-From Object and To Object. The two planes can meet at the edge of the profile. These are not
+From Object and To Object. The two planes can meet at the edge of the profile.
+An open profile cut or join can end at such planes too. Its planes are measured over the whole
+region the profile is closed to, and must not cross there. A cut's region is its helper
+rectangle, so planes that cross outside the body but inside that rectangle are refused. A join's
+closing edge must be in the material at every height from the lowest to the highest that the
+planes reach over its region; the box the file stores can only refuse it, at the heights over
+each point. These are not
 rebuilt: planes that cross over the profile, a plane that runs almost along the extrusion, a
-taper, a start away from the sketch, and thin, surface, or face-profile extrusions. SolidCraft
-0.69 or newer is needed.
+taper, a start away from the sketch, a cut of everything outside its profile, and thin, surface,
+or face-profile extrusions. SolidCraft 0.69
+or newer is needed.
 
 ### Cuts to the next face
 
@@ -1689,11 +1696,16 @@ file stores no result there, the meeting point must lie outside the measured bod
 before the cut. Otherwise the original geometry stays, with a reason.
 
 An open profile join uses no helper rectangle. It closes on the material that earlier rebuilt
-extrudes and cuts left. Those steps have closed profiles of lines, arcs, and circles, run
-parallel to the join, and have no draft and no thin wall. An extrude has a straight fixed depth,
-and a cut has a fixed depth or runs through everything. The material is taken in the order of
-the history at every height of the join, so the closing edge can lie on walls of several steps,
-including walls that a later cut made. When that material does not close the profile, the join
+extrudes, cuts, and base contour flanges left. Extrudes and cuts have closed profiles of lines,
+arcs, and circles, and have no draft and no thin wall. An extrude has a straight fixed depth,
+and a cut has a fixed depth or runs through everything. A contour flange's section is its chain
+of lines, with the stated thickness on the stated side and a bend at each corner, over the width
+of the flange; a flange attached to edges or with arcs in its section is not read, and the
+reason says so. A step runs along the join or square to it. Of a step square to the join,
+material counts where it fills the join's whole depth, and a cut counts where it reaches any of
+that depth. The material is taken in the order of the history at every height of the join, so
+the closing edge can lie on walls of several steps, including walls that a later cut made.
+When that material does not close the profile, the join
 closes inside one of those extrudes as it was made, which must hold the join's whole depth. The
 open ends run on along their own direction until they are inside the material, and the closing
 edge is straight or on a line parallel to the chord of the profile. The whole closing edge must
@@ -1714,6 +1726,13 @@ that size. A region that is too small is rebuilt around the axis from the measur
 inside one earlier rebuilt body of revolution about the same axis: a full revolve, or an
 extrusion along the axis of circles centered on it. Full and partial turns keep their angle.
 A revolve of selected open curves is not supported.
+
+For an open join of an older Solid Edge part, the file can state the box of the body after the
+step, and that the step created no face that closes its profile. With a stored box, a closing
+counts only when the whole region that the join sweeps lies in it, and two different closings
+that both fit are refused. After the replay, the box around the rebuilt bodies after the step
+must be the stored one. A box that matches proves no join: other shapes can fill the same box.
+Without these values the rules above are unchanged.
 
 An extrusion that runs to both sides of its sketch and names one vertex reaches
 that vertex on one side and goes equally far on the other. It becomes a fixed
