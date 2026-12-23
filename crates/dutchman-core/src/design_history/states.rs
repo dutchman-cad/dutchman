@@ -800,6 +800,22 @@ impl<'a> StateIndex<'a> {
         evaluation.is_some_and(|evaluation| self.resolve(evaluation).is_some())
     }
 
+    /// Whether the stored input state of `feature` leaves a body possible: it holds one, does
+    /// not resolve or is not unique. The sampling bounds of [`Self::input_topology`] play no part.
+    pub(super) fn input_may_hold_bodies(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let Some(rank) = self.outputs.positions.get(&place.before) else {
+            return false;
+        };
+        nearest_input(self, place, *rank).is_some_and(|evaluation| {
+            evaluation
+                .and_then(|evaluation| self.resolve(evaluation))
+                .is_none_or(|state| !state.state.records().bodies.is_empty())
+        })
+    }
+
     /// The exact stored input evaluation projected to selection topology.
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
@@ -1012,6 +1028,26 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     StateIndex::new(ir).input_topology(feature)
 }
 
+/// The nearest stored state at or before `rank` that is the input of a feature at `place`:
+/// `Some(None)` when several states stand at that boundary.
+fn nearest_input<'a>(
+    index: &StateIndex<'a>,
+    place: &Place<'_>,
+    rank: usize,
+) -> Option<Option<&'a Evaluation>> {
+    // A scope that states its own evaluations has its input among them: the nearest
+    // earlier one of another component is that component's shape. Streams that state
+    // none are connected only by the global order.
+    let states = index
+        .scope_evaluations
+        .get(place.scope.definition.as_str())
+        .unwrap_or(&index.input_evaluations);
+    states
+        .range(..=rank)
+        .next_back()
+        .map(|(_, evaluation)| *evaluation)
+}
+
 fn input_evaluation<'a>(
     index: &StateIndex<'a>,
     feature: &str,
@@ -1025,15 +1061,7 @@ fn input_evaluation<'a>(
         }
         (*index.pinned_evaluations.get(position)?)?
     } else {
-        // A scope that states its own evaluations has its input among them: the nearest
-        // earlier one of another component is that component's shape. Streams that state
-        // none are connected only by the global order.
-        let states = index
-            .scope_evaluations
-            .get(place.scope.definition.as_str())
-            .unwrap_or(&index.input_evaluations);
-        let (_, evaluation) = states.range(..=*rank).next_back()?;
-        (*evaluation)?
+        nearest_input(index, place, *rank)??
     };
     Some(evaluation)
 }

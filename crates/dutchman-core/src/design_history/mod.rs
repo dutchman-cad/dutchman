@@ -428,6 +428,22 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    plan.index_input_states();
+    // Read from the states themselves: a state too large to sample has no topology row,
+    // and still holds its bodies.
+    plan.stored_inputs = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| {
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation/value/output"))
+                .is_some_and(ops::unread_join_output)
+        })
+        .filter(|id| outputs_index.input_may_hold_bodies(id))
+        .cloned()
+        .collect();
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
         .order
@@ -679,6 +695,15 @@ struct Plan {
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    /// Features whose only input topology holds exactly one body.
+    single_body_inputs: BTreeSet<String>,
+    /// Unread joins whose stored input state holds a body, cannot be read or is ambiguous.
+    stored_inputs: BTreeSet<String>,
+    /// Features with an earlier possible body producer in their component.
+    after_possible_body: BTreeSet<String>,
+    /// Features the history does not place before every possible body producer of their
+    /// component: see [`unproven_first_bodies`].
+    unproven_first: BTreeSet<String>,
     proven_joins: BTreeMap<String, String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
@@ -736,6 +761,25 @@ impl Plan {
         self.target_producers = named
             .into_iter()
             .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
+            .collect();
+    }
+
+    fn index_input_states(&mut self) {
+        let mut states: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
+        for state in &self.input_topologies {
+            if let Some(id) = text(state, "input_of") {
+                states
+                    .entry(id)
+                    .and_modify(|only| *only = None)
+                    .or_insert(Some(state));
+            }
+        }
+        self.single_body_inputs = states
+            .into_iter()
+            .filter_map(|(id, state)| {
+                let bodies = state?.get("bodies")?.as_array()?;
+                matches!(bodies.as_slice(), [body] if body.is_string()).then(|| id.to_owned())
+            })
             .collect();
     }
 
@@ -829,10 +873,29 @@ impl Plan {
             .enumerate()
             .map(|(position, id)| (id.clone(), position))
             .collect();
+        let mut after_possible_body = BTreeSet::new();
+        let mut producing = BTreeSet::new();
+        for id in &order.members {
+            let owner = owners.get(id).cloned();
+            if producing.contains(&owner) {
+                after_possible_body.insert(id.clone());
+            }
+            let operation = features
+                .get(id)
+                .and_then(|feature| feature.pointer("/definition/operation"));
+            if !matches!(operation.and_then(kind), Some("sketch" | "datum")) {
+                producing.insert(owner);
+            }
+        }
+        let unproven_first = unproven_first_bodies(design, &features, &order);
         Ok(Self {
             design: design.clone(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            single_body_inputs: BTreeSet::new(),
+            stored_inputs: BTreeSet::new(),
+            after_possible_body,
+            unproven_first,
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
@@ -1193,6 +1256,61 @@ impl Plan {
             }
         }
     }
+}
+
+/// The features that are not provably the first of their component to make a body.
+///
+/// The members of an unordered group and of a second root stand at a listed place, not at a
+/// stated one, so a possible producer among them may run before any other feature. A feature
+/// that states no component belongs to the definition of its scope, also when another feature
+/// names that definition.
+fn unproven_first_bodies(
+    design: &Value,
+    features: &BTreeMap<String, Value>,
+    order: &timeline::Order,
+) -> BTreeSet<String> {
+    let unordered: BTreeSet<&str> = json::rows(design, "containers")
+        .filter(|container| kind(container) != Some("ordered"))
+        .flat_map(|container| json::rows(payload(container), "members"))
+        .filter_map(json::member)
+        .filter(|(what, _)| *what == "feature")
+        .map(|(_, id)| id)
+        .collect();
+    let mut rows = Vec::new();
+    // By component: the possible producers, and those among them without a stated place.
+    let mut producers: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for scope in &order.scopes {
+        for id in &scope.members {
+            let feature = features.get(id);
+            let owner = feature
+                .and_then(|feature| text(feature, "component"))
+                .unwrap_or(scope.definition.as_str());
+            let operation = feature.and_then(|feature| feature.pointer("/definition/operation"));
+            let produces = !matches!(operation.and_then(kind), Some("sketch" | "datum"));
+            let loose = (unordered.contains(id.as_str()) || order.refusals.contains_key(id))
+                && !feature.is_some_and(timeline::independent_group_feature);
+            if produces {
+                let (all, unplaced) = producers.entry(owner).or_default();
+                *all += 1;
+                *unplaced += usize::from(loose);
+            }
+            rows.push((id, owner, produces, loose));
+        }
+    }
+    let mut producing = BTreeSet::new();
+    let mut unproven = BTreeSet::new();
+    for (id, owner, produces, loose) in rows {
+        let (all, unplaced) = producers.get(owner).copied().unwrap_or_default();
+        let others = all > usize::from(produces);
+        let others_unplaced = unplaced > usize::from(produces && loose);
+        if producing.contains(owner) || others_unplaced || (loose && others) {
+            unproven.insert(id.clone());
+        }
+        if produces {
+            producing.insert(owner);
+        }
+    }
+    unproven
 }
 
 /// Orders the scopes so that a scope comes after every scope that builds a sketch one of its

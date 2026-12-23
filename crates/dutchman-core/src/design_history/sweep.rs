@@ -38,6 +38,14 @@ pub(super) fn project(
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
     let mut normalized = operation.clone();
+    if let Some(output) = operation.get("output") {
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.insert(
+                "output".into(),
+                super::ops::first_body_output(output, feature, plan),
+            );
+        }
+    }
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
             .pointer("/section/picks/kind")

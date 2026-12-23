@@ -33781,3 +33781,190 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         history_line(&report)
     );
 }
+
+/// Replays `model`, whose feature `name` is the first body, with that step recorded as a
+/// join with unread targets.
+fn assert_first_join_replays(mut model: Model, name: &str, kind: &str, cli: PathBuf) {
+    let mut source = serde_json::to_value(&model.ir).unwrap();
+    let feature = source["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == name)
+        .unwrap();
+    feature["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+        "kind":"apply","op":{"kind":"join"},"targets":{
+            "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    model.ir = dutchman_core::ir_wire::from_value(source).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::With(cli)),
+    );
+    let mapped = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == kind)
+        .unwrap();
+    assert_eq!(mapped["operation"], "new_body");
+    assert!(mapped.get("targets").is_none());
+    assert!(
+        matches!(report.outcome().unwrap().check, Check::Verified),
+        "{report:?}"
+    );
+}
+
+/// The radius 5 mm, height 10 mm cylinder about Z as a full revolve, with its own final body:
+/// two planar caps and one cylindrical band bounded by closed circles.
+fn revolved_cylinder() -> Model {
+    let base = ring_history(json!({"kind": "one_sided",
+        "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}));
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    wire["model"]["sketch_entities"] = json!([
+        line(1, [0.0, 0.0], [5.0, 0.0]),
+        line(2, [5.0, 0.0], [5.0, -10.0]),
+        line(3, [5.0, -10.0], [0.0, -10.0]),
+        line(4, [0.0, -10.0], [0.0, 0.0]),
+    ]);
+    let g = &mut wire["geometry"];
+    let shell = g["shells"][0]["id"].clone();
+    for arena in [
+        "faces", "loops", "coedges", "edges", "vertices", "points", "surfaces", "curves", "pcurves",
+    ] {
+        g[arena] = json!([]);
+    }
+    let id = |kind: &str, n: usize| format!("synthetic:cylinder:{kind}#{n}");
+    let mut push = |arena: &str, row: Value| g[arena].as_array_mut().unwrap().push(row);
+    push(
+        "surfaces",
+        json!({"id":id("surface",2),"geometry":{"kind":"solved","value":{
+            "kind":"cylinder","origin":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":0,"z":1},
+            "ref_direction":{"x":1,"y":0,"z":0},"radius":5.0}}}),
+    );
+    for n in 0..2 {
+        let z = n * 10;
+        push(
+            "surfaces",
+            json!({"id":id("surface",n),"geometry":{"kind":"solved","value":{
+                "kind":"plane","origin":{"x":0,"y":0,"z":z},"normal":{"x":0,"y":0,"z":1},
+                "u_axis":{"x":1,"y":0,"z":0}}}}),
+        );
+        push(
+            "curves",
+            json!({"id":id("curve",n),"geometry":{"kind":"solved","value":{
+                "kind":"circle","center":{"x":0,"y":0,"z":z},"axis":{"x":0,"y":0,"z":1},
+                "ref_direction":{"x":1,"y":0,"z":0},"radius":5.0}}}),
+        );
+        // A closed circular edge still needs its seam vertex for STEP restatement.
+        push(
+            "points",
+            json!({"id":id("point",n),"position":{"x":5.0,"y":0,"z":z}}),
+        );
+        push(
+            "vertices",
+            json!({"id":id("vertex",n),"point":id("point",n)}),
+        );
+        push(
+            "edges",
+            json!({"id":id("edge",n),
+                "carrier":{"curve":id("curve",n),"param_range":[0,std::f64::consts::TAU]},
+                "ends":{"start":id("vertex",n),"end":id("vertex",n)}}),
+        );
+        for band in [false, true] {
+            let k = n + if band { 2 } else { 0 };
+            push(
+                "coedges",
+                json!({"id":id("coedge",k),"edge":id("edge",n),"owner_loop":id("loop",k),
+                    "radial_next":id("coedge",if band {n} else {n+2}),
+                    "sense":if (n==0)==band {"forward"} else {"reversed"},"pcurves":[]}),
+            );
+            push(
+                "loops",
+                json!({"id":id("loop",k),"face":id("face",if band {2} else {n}),
+                    "boundary":{"kind":"ring","coedges":[id("coedge",k)],"vertex_uses":[]}}),
+            );
+        }
+        push(
+            "faces",
+            json!({"id":id("face",n),"shell":shell,"surface":id("surface",n),
+                "sense":if n==0 {"reversed"} else {"forward"},
+                "loops":{"kind":"unspecified","loops":[id("loop",n)]}}),
+        );
+    }
+    push(
+        "faces",
+        json!({"id":id("face",2),"shell":shell,"surface":id("surface",2),"sense":"forward",
+            "loops":{"kind":"unspecified","loops":[id("loop",2),id("loop",3)]}}),
+    );
+    g["shells"][0]["members"] = json!([]);
+    let mut ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    ir.finalize();
+    Model { ir, ..base }
+}
+
+/// Synthetic straight sweep: its join has no body to join at the input.
+#[test]
+fn a_first_join_sweep_replays_as_a_verified_new_body() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    assert_first_join_replays(sweep_history(|_| {}), "Block", "sweep", cli);
+}
+
+#[test]
+fn a_first_join_loft_replays_as_a_verified_new_body() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    assert_first_join_replays(loft_history(10.0, |_| {}), "Block", "loft", cli);
+}
+
+#[test]
+fn a_first_join_revolve_replays_as_a_verified_new_body() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    assert_first_join_replays(revolved_cylinder(), "Ring", "revolve", cli);
+}
+
+#[test]
+fn first_join_sweeps_and_lofts_preserve_other_target_refusals() {
+    for (kind, base) in [
+        ("sweep", sweep_history(|_| {})),
+        ("loft", loft_history(10.0, |_| {})),
+    ] {
+        for (op, bodies, works) in [
+            ("join", json!([]), true),
+            ("join", json!(["synthetic:body#1"]), false),
+            ("cut", json!([]), false),
+            ("intersect", json!([]), false),
+        ] {
+            let mut model = base.clone();
+            let mut source = serde_json::to_value(&model.ir).unwrap();
+            let feature = source["design"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|f| f["name"] == "Block")
+                .unwrap();
+            let id = feature["id"].clone();
+            feature["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":op},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+            // A topology cache is proof of emptiness only when it contains no bodies.
+            model.ir = dutchman_core::ir_wire::from_value(source).unwrap();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["model"]["feature_input_topologies"] = json!([{"id":"synthetic:state#1","input_of":id,"bodies":bodies,"faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_geometry":[],"face_owners":[],"body_writers":[]}]);
+            model.ir = common::legacy::from_value(wire).unwrap();
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            let mapped = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == kind);
+            assert_eq!(mapped.is_some(), works, "{kind} {op}: {report:?}");
+            if let Some(mapped) = mapped {
+                assert_eq!(mapped["operation"], "new_body");
+                assert!(mapped.get("targets").is_none());
+            }
+        }
+    }
+}

@@ -341,3 +341,12 @@ stored state after that feature must hold exactly one new body, and the input of
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
 bodies as well, a Boolean on only some of them stays refused.
+
+A first solid sweep, loft, or revolve recorded as a join with unread input targets creates
+a new body only when the timeline proof used for extrusions rules out every earlier possible
+body producer and every stored input body. A stored input that is too large to sample,
+unreadable, or ambiguous counts as holding a body, for extrusions too. A sweep, loft, or
+revolve also needs a stated place in the history: another possible producer in an unordered
+group or in a second root keeps the refusal. Earlier shape, unread, or imported steps,
+stored bodies, cuts, intersects, and stated picks keep their existing handling. Section and
+path support and replay verification still apply.
