@@ -376,35 +376,38 @@ pub(super) fn named_feature(pick: &Value) -> Option<&str> {
         .flatten()
 }
 
-/// The one body an earlier feature made, while the consumer's input still holds it.
-fn feature_body<'a>(
+/// The one body an earlier feature made, while the consumer's input still holds it. `role` is
+/// what the consumer uses that body as, for the refusal.
+pub(super) fn feature_body<'a>(
     producer: &str,
     feature: &str,
     held: &[Value],
     plan: &'a Plan,
+    role: &str,
 ) -> Result<&'a str, String> {
     let earlier = matches!(
         (plan.positions.get(producer), plan.positions.get(feature)),
         (Some(producer), Some(feature)) if producer < feature
     );
     if !earlier {
-        return Err("its target body is named by a feature that does not come earlier".into());
+        return Err(format!(
+            "its {role} body is named by a feature that does not come earlier"
+        ));
     }
     let made = plan
         .target_producers
         .get(producer)
-        .ok_or("its target body is named by a feature without a stored result")?;
+        .ok_or_else(|| format!("its {role} body is named by a feature without a stored result"))?;
     let [body] = made.as_slice() else {
         return Err(format!(
-            "its target body is named by a feature that made {} bodies; exactly one is supported",
+            "its {role} body is named by a feature that made {} bodies; exactly one is supported",
             made.len()
         ));
     };
     if !held.iter().any(|v| v.as_str() == Some(body)) {
-        return Err(
-            "its target body no longer exists before this feature: an earlier feature consumed it"
-                .into(),
-        );
+        return Err(format!(
+            "its {role} body no longer exists before this feature: an earlier feature consumed it"
+        ));
     }
     Ok(body)
 }
@@ -450,7 +453,7 @@ pub(super) fn input_bodies(
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
         if let Some(producer) = named_feature(pick).filter(|_| pick.get("witness").is_none()) {
-            let body = feature_body(producer, feature, held, plan)?;
+            let body = feature_body(producer, feature, held, plan, "target")?;
             if !bodies.insert(body.to_owned()) {
                 return Err("its body selection repeats a body".into());
             }
