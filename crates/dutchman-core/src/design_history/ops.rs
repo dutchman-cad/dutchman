@@ -1092,7 +1092,7 @@ fn one_body_before(feature: &str, plan: &Plan) -> bool {
         let Some(operation) = row.pointer("/definition/operation") else {
             return false;
         };
-        if matches!(kind(operation), Some("sketch" | "datum")) || plan.constructions.contains(id) {
+        if super::builds_no_body(operation) || plan.constructions.contains(id) {
             continue;
         }
         match super::suppressed(row) {
@@ -1169,13 +1169,7 @@ fn other_components_may_build(feature: &str, plan: &Plan) -> bool {
         || plan.owners.iter().any(|(id, owner)| {
             Some(owner) != plan.owners.get(feature)
                 && !plan.constructions.contains(id)
-                && !matches!(
-                    plan.features
-                        .get(id)
-                        .and_then(|row| row.pointer("/definition/operation"))
-                        .and_then(kind),
-                    Some("sketch" | "datum")
-                )
+                && !step_operation(id, plan).is_some_and(super::builds_no_body)
         })
 }
 
@@ -1225,7 +1219,7 @@ fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<(&'p str, V
         let row = plan.features.get(id)?;
         let operation = row.pointer("/definition/operation")?;
         let kind = kind(operation)?;
-        if matches!(kind, "sketch" | "datum") || super::suppressed(row).ok()? == Some(true) {
+        if super::builds_no_body(operation) || super::suppressed(row).ok()? == Some(true) {
             continue;
         }
         if matches!(kind, "fillet" | "chamfer") {
@@ -1338,10 +1332,7 @@ pub(super) const OTHER_COMPONENTS: &str =
 pub(super) fn one_component_builds(plan: &Plan) -> bool {
     let mut builders = plan.owners.iter().filter(|(id, _)| {
         !plan.constructions.contains(*id)
-            && !matches!(
-                step_operation(id, plan).and_then(kind),
-                Some("sketch" | "datum")
-            )
+            && !step_operation(id, plan).is_some_and(super::builds_no_body)
     });
     let first = builders.next().map(|(_, owner)| owner);
     builders.all(|(_, owner)| Some(owner) == first)
@@ -1356,6 +1347,12 @@ pub(super) fn several_components_may_build(plan: &Plan) -> bool {
 /// Whether the Boolean of `output` takes its body from the timeline: the source leaves the
 /// targets unread and only one body exists. A sheet result is never taken this way.
 pub(super) fn takes_sole_body(output: &Value, feature: &str, plan: &Plan) -> bool {
+    unread_solid_boolean(output) && sole_body_without_state(feature, plan)
+}
+
+/// Whether `output` is a join, cut or intersection of a solid whose targets the source leaves
+/// unread. A new body has no target.
+fn unread_solid_boolean(output: &Value) -> bool {
     output
         .get("body")
         .is_none_or(|body| kind(body) == Some("solid"))
@@ -1365,7 +1362,6 @@ pub(super) fn takes_sole_body(output: &Value, feature: &str, plan: &Plan) -> boo
                     .get("targets")
                     .is_some_and(super::hole::unread_input)
         })
-        && sole_body_without_state(feature, plan)
 }
 
 /// `output` as an extrude, revolve, sweep, or loft reads it: where the only body is the
@@ -1378,6 +1374,53 @@ pub(super) fn settle_sole_body(output: &Value, feature: &str, plan: &Plan) -> Va
         }
     }
     settled
+}
+
+/// The number of named bodies in the one stored input state that `states` yields. `None` where
+/// there is no such state or more than one, or where a body has no name.
+fn stored_body_count<'a>(mut states: impl Iterator<Item = &'a Value>) -> Option<usize> {
+    let state = states.next()?;
+    if states.next().is_some() {
+        return None;
+    }
+    let bodies = state.get("bodies")?.as_array()?;
+    bodies.iter().all(Value::is_string).then_some(bodies.len())
+}
+
+/// The number of bodies in the feature's own stored input state.
+fn input_body_count(feature: &str, plan: &Plan) -> Option<usize> {
+    stored_body_count(
+        plan.input_topologies
+            .iter()
+            .filter(|state| super::implicit_input_of(state, feature)),
+    )
+}
+
+/// `output` as a sweep reads it: [`settle_sole_body`], and a stored input state that holds one
+/// body settles an unread target list as it does for an extrude.
+pub(super) fn settle_input_body(output: &Value, feature: &str, plan: &Plan) -> Value {
+    if unread_solid_boolean(output) && input_body_count(feature, plan) == Some(1) {
+        return super::boolean_scope::unscoped(output);
+    }
+    settle_sole_body(output, feature, plan)
+}
+
+/// How many bodies an unread target list could mean, where the stored input state or else the
+/// earlier steps show several.
+pub(super) fn several_possible_targets(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Option<usize> {
+    if !unread_solid_boolean(output) {
+        return None;
+    }
+    let count = if has_input_state(feature, plan) {
+        input_body_count(feature, plan)?
+    } else {
+        stated_bodies(plan, Some(*plan.positions.get(feature)?))?.count
+    };
+    (count > 1).then_some(count)
 }
 
 /// Whether the timeline alone proves one body before a feature whose source stores no input
@@ -1467,7 +1510,7 @@ fn later_steps_keep_pieces(position: usize, holes_only: bool, plan: &Plan) -> bo
                 return false;
             };
             match kind(operation) {
-                Some("sketch" | "datum" | "fillet" | "chamfer") => true,
+                Some("sketch" | "spatial_sketch" | "datum" | "fillet" | "chamfer") => true,
                 Some("hole") => {
                     holes_only
                         || plan
@@ -1513,7 +1556,7 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
     for (id, _) in steps {
         let operation = step_operation(id, plan)?;
         // Sketches and datums cannot add a body, suppressed or not.
-        if matches!(kind(operation), Some("sketch" | "datum")) || plan.constructions.contains(id) {
+        if super::builds_no_body(operation) || plan.constructions.contains(id) {
             continue;
         }
         if super::suppressed(plan.features.get(id)?).ok()?? {
@@ -1638,23 +1681,13 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
         if let Some(op @ ("join" | "cut" | "intersect")) = boolean.get("op").and_then(kind) {
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
+                && stored_body_count(states()) == Some(1)
             {
-                let mut inputs = states();
-                if let (Some(input), None) = (inputs.next(), inputs.next()) {
-                    if input
-                        .get("bodies")
-                        .and_then(Value::as_array)
-                        .is_some_and(|bodies| {
-                            bodies.len() == 1 && bodies.first().is_some_and(Value::is_string)
-                        })
-                    {
-                        return Ok(match op {
-                            "join" => "join",
-                            "cut" => "cut",
-                            _ => "intersect",
-                        });
-                    }
-                }
+                return Ok(match op {
+                    "join" => "join",
+                    "cut" => "cut",
+                    _ => "intersect",
+                });
             }
         }
     }
@@ -7542,7 +7575,7 @@ pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, Stri
             return Ok(false);
         };
         // Sketches and datums cannot add a body, regardless of suppression.
-        if matches!(kind(operation), Some("sketch" | "datum")) {
+        if super::builds_no_body(operation) {
             continue;
         }
         match super::suppressed(row)? {
@@ -7553,7 +7586,6 @@ pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, Stri
             }
         }
         match kind(operation) {
-            Some("sketch" | "datum") => continue,
             Some("extrude" | "revolve") => {
                 match operation.pointer("/value/output/boolean").and_then(kind) {
                     Some("new_body") if operation.pointer("/value/profile").is_some() => {
@@ -8644,6 +8676,54 @@ mod timeline_body_tests {
         );
         let sheet = json!({"body":{"kind":"sheet"},"boolean": unread("join")});
         assert_eq!(settle_sole_body(&sheet, "hole", &design), sheet);
+    }
+
+    #[test]
+    fn a_3d_sketch_does_not_count_as_a_body() {
+        let sketch = || step(json!({"kind":"spatial_sketch","value":"path"}));
+        for op in ["join", "cut", "intersect"] {
+            let own = extrude(unread(op));
+            assert!(takes(&consumer(vec![block(), sketch()], &own, 1)), "{op}");
+            assert!(!takes(&consumer(vec![sketch()], &own, 1)), "{op}");
+        }
+        assert_eq!(
+            single_body_proof("hole", &plan(vec![sketch(), block()])),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn a_sweep_takes_the_one_body_of_its_stored_input_and_counts_several() {
+        for op in ["join", "cut", "intersect"] {
+            let own = step(json!({"kind":"sweep","value":{"section":{},
+                "output":{"body":{"kind":"solid"},"boolean":unread(op)}}}));
+            let output = &own["definition"]["operation"]["value"]["output"];
+            let settled =
+                json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":op}}});
+            // A step of unknown effect leaves only the stored state as proof.
+            let unknown = || step(json!({"kind":"native"}));
+            let mut design = consumer(vec![unknown()], &own, 1);
+            assert_eq!(&settle_input_body(output, "hole", &design), output, "{op}");
+            assert_eq!(several_possible_targets(output, "hole", &design), None);
+            design.input_topologies = vec![json!({"input_of":"hole","bodies":["a"]})];
+            assert_eq!(settle_input_body(output, "hole", &design), settled, "{op}");
+            assert_eq!(several_possible_targets(output, "hole", &design), None);
+            design.input_topologies = vec![json!({"input_of":"hole","bodies":["a","b","c"]})];
+            assert_eq!(&settle_input_body(output, "hole", &design), output, "{op}");
+            assert_eq!(several_possible_targets(output, "hole", &design), Some(3));
+            // Without a stored state the timeline decides.
+            let one = consumer(vec![block()], &own, 1);
+            assert_eq!(settle_input_body(output, "hole", &one), settled, "{op}");
+            let two = consumer(vec![block(), block()], &own, 2);
+            assert_eq!(&settle_input_body(output, "hole", &two), output, "{op}");
+            assert_eq!(several_possible_targets(output, "hole", &two), Some(2));
+        }
+        // A new body has no target, however many bodies there are.
+        let own = extrude(json!({"kind":"new_body"}));
+        let output = &own["definition"]["operation"]["value"]["output"];
+        let two = consumer(vec![block(), block()], &own, 3);
+        assert_eq!(&settle_input_body(output, "hole", &two), output);
+        assert_eq!(several_possible_targets(output, "hole", &two), None);
     }
 
     #[test]
