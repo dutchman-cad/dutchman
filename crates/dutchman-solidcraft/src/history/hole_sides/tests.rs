@@ -392,6 +392,7 @@ fn mapping(form: &str) -> Mapping {
         reapplied: false,
         final_body: false,
         inferred: None,
+        stated: None,
     };
     Mapping {
         notes: Report::default(),

@@ -109,7 +109,7 @@ pub(super) fn insert(
 /// feature changes them in a way that would apply twice.
 fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
     let later = later_changes(feature, ids, ctx);
-    if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
+    if let Some(twice) = later.iter().find(|row| !reapplies_to(row, ctx)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
              changes it; we need a unique stored body from the end of this base feature \
@@ -431,7 +431,7 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
         return Err("its output already has body history".to_owned());
     }
     let later = later_changes(feature, &ids, ctx);
-    let later_reason = later.iter().find(|row| !reapplies(row)).or(later.first()).map(|change| {
+    let later_reason = later.iter().find(|row| !reapplies_to(row, ctx)).or(later.first()).map(|change| {
         format!(
             "the body it makes is changed by the later feature \"{}\", and the source stores that body only as the design ends, so neither a stored result nor a profile read from its faces can be proven",
             name(change).unwrap_or("?")
@@ -1178,6 +1178,12 @@ fn moves_any(row: &Value, ids: &[&str]) -> bool {
         })
 }
 
+/// [`reapplies`], for a refused feature too when its stated kind alone settles it: a hole does,
+/// whichever of its picks was not read. A refused extrude or sweep may make a body of its own.
+fn reapplies_to(row: &Value, ctx: &Context) -> bool {
+    reapplies(row) || ctx.refused_kind(row) == Some("hole")
+}
+
 /// The active features after `feature` on the timeline that output one of the bodies `ids`,
 /// which they then change, in timeline order.
 fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'a Value> {
@@ -1198,7 +1204,7 @@ fn later_rows<'a>(
     let mut rows: Vec<&'a Value> = ctx
         .arena("features")
         .iter()
-        .filter(|row| !matches!(super::growth_of(row), super::Growth::Inert))
+        .filter(|row| !matches!(ctx.growth_of(row), super::Growth::Inert))
         .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
         // An explicitly empty base may share a retained state's body identities,
         // but it cannot change any of those bodies.
@@ -1940,6 +1946,27 @@ mod tests {
         assert!(!reapplies(&row("fillet", "")));
         assert!(!reapplies(&row("move_body", "")));
         assert!(!reapplies(&row("delete_face", "")));
+        // A refused later hole re-applies whichever pick was not read; a refused extrude may
+        // make a body of its own, so it stays a change nothing is known about.
+        for (kind, again) in [("hole", true), ("extrude", false), ("fillet", false)] {
+            let later = json!({"id": "l", "name": "Later", "ordinal": 2, "outputs": ["body#1"],
+                "definition": {"kind": "operation", "value": {"kind": "native", "value": {
+                    "kind": kind, "parameters": {}, "projection_reason": "a pick is unread"}}}});
+            let model = json!({"features": [base(1), later]});
+            let mut ctx = Context::testing(&model);
+            let changes = later_changes(&base(1), &["body#1"], &ctx);
+            assert_eq!(changes.len(), 1);
+            assert!(!reapplies_to(changes[0], &ctx));
+            ctx.stated.insert(
+                "l".to_owned(),
+                dutchman_core::design_history::StatedFeature {
+                    kind: kind.to_owned(),
+                    reason: Some("a pick is unread".to_owned()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(reapplies_to(changes[0], &ctx), again, "{kind}");
+        }
         // A suppressed later feature, or one making another body, is not a later change.
         let model = json!({"features": [
             base(1),

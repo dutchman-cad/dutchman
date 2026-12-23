@@ -290,6 +290,19 @@ edges named by their two generated faces: a 45-degree one needs faces that meet 
 unequal one needs a straight edge and takes the face for its first distance from the source's final
 body. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
 
+## Steps with an unread pick
+
+A step can state its type and sizes while one of its edges, faces, bodies, or profiles is not
+resolved. The history stops at that step with the reason, and nothing is built from it. Its kind
+and stated values are kept beside the feature rows (`Projected::stated`), never on a row, so a
+reader that looks for the sketches or faces a row uses does not find those of an incomplete step.
+The report shows them as `history.features[].stated`.
+
+The kept kind also answers what the step does to the bodies before it, only where the kind alone
+settles it: a sketch or a datum builds nothing, a fillet or a chamfer only rounds edges, and a hole
+re-applies to a body that already holds it. An extrude, revolve, sweep, or loft can add or remove
+material, so its effect stays unknown.
+
 ## Imported solids
 
 A design feature that stores geometry records where the geometry came from. An imported or

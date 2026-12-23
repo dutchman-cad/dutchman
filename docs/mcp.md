@@ -970,6 +970,10 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history.features[].category` | Refusal category. |
 | `history.features[].upstream` | Project responsible for the refusal. |
 | `history.features[].reason_raw` | Original refusal explanation. |
+| `history.features[].stated` | What the source states about a blocked feature with an operand that was not read. |
+| `history.features[].stated.kind` | Operation, such as fillet or extrude. |
+| `history.features[].stated.values` | Stated values by their place in the operation, in millimeters and radians; `unread` marks an operand that was not read. |
+| `history.features[].stated.truncated` | Whether some values were left out. |
 | `part_positions` | Assembly placement outcome; present when part positions were read. |
 | `part_positions.mode` | Placement mode used: `smart`, `last-shown`, or `first-placed`. |
 | `part_positions.total` | Occurrences considered, each counted once. |

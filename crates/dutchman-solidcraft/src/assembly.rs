@@ -2469,6 +2469,7 @@ fn retain_unassigned_rows(
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: None,
         });
     }
     unproven
@@ -2551,6 +2552,7 @@ fn independent_sketch_outcomes(
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             })
         })
         .collect()

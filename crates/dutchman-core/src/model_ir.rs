@@ -5,12 +5,14 @@
 //! they came from and handed to every later reader. They cannot go stale: the document is
 //! reachable for writing only through `DerefMut`, and that drops them first.
 
+use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
+use crate::design_history::StatedFeature;
 use crate::Report;
 
 /// The arenas of the model-history view that mapping a reference sketch reads.
@@ -27,13 +29,28 @@ pub const SKETCH_ARENAS: &[&str] = &[
 pub struct History {
     rows: Option<Value>,
     notes: Report,
+    stated: BTreeMap<String, StatedFeature>,
 }
 
 impl History {
     fn of(ir: &CadIr) -> Self {
         let mut notes = Report::default();
-        let rows = crate::design_history::project(ir, &mut notes).map(|(rows, _)| rows);
-        Self { rows, notes }
+        let (rows, stated) = match crate::design_history::project(ir, &mut notes) {
+            Some((rows, projected)) => (Some(rows), projected.stated),
+            None => (None, BTreeMap::new()),
+        };
+        Self {
+            rows,
+            notes,
+            stated,
+        }
+    }
+
+    /// What the design states about each feature with an operand that was not read, by
+    /// feature id.
+    #[must_use]
+    pub fn stated(&self) -> &BTreeMap<String, StatedFeature> {
+        &self.stated
     }
 
     /// Records the messages of the projection, in the order it gave them.

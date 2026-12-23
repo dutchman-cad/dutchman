@@ -14,7 +14,9 @@
 //! of the row, or written as the row's own `unresolved` state where the row requires the field,
 //! so the mapper refuses it with its own reason. A feature of a kind not projected
 //! yet, or one whose operands are not projected yet, becomes a `native` row: the mapper reports
-//! it as an unmapped feature and the history stops there. Every projected row carries
+//! it as an unmapped feature and the history stops there. What the design does state about such
+//! a feature (its kind and values) is kept beside the rows in [`Projected::stated`], never on
+//! one. Every projected row carries
 //! `source_properties.projected_from = "design"`, and the report says the history came from the
 //! design layer.
 //!
@@ -71,6 +73,7 @@ mod sheet_boundary;
 mod sketch;
 mod spatial;
 mod spatial_profiles;
+mod stated;
 pub mod states;
 mod stored_profile;
 mod stored_solid;
@@ -93,6 +96,7 @@ use crate::{Report, Severity};
 use json::{kind, payload, text};
 
 pub use parameters::Parameter;
+pub use stated::StatedFeature;
 
 /// The design parameters of every scope the design layer states completely, scope by scope.
 pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
@@ -248,6 +252,9 @@ pub struct Projected {
     pub sketches: usize,
     /// Features left as `native` rows.
     pub unprojected: usize,
+    /// The kind and values of each feature with an operand that was not read, by feature id.
+    /// Empty when every feature was read whole.
+    pub stated: BTreeMap<String, StatedFeature>,
 }
 
 /// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
@@ -344,6 +351,7 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
         features: 0,
         sketches: rows.len(),
         unprojected: 0,
+        stated: BTreeMap::new(),
     };
     let constraints = sketch::constraints(design, &rows);
     report.push(
@@ -2021,7 +2029,8 @@ impl<'a> Plan<'a> {
                     out.spatial_constraints.extend(constraints);
                 }
                 Err(reason) => {
-                    out.operation_feature(header, feature, operation, Err(reason), report)
+                    out.operation_feature(header, feature, operation, Err(reason), report);
+                    out.keep_stated(id, operation, binder);
                 }
             }
             return;
@@ -2243,6 +2252,7 @@ impl<'a> Plan<'a> {
             .flatten()
             .and_then(|value| value.as_ref().ok());
         out.operation_feature(header, feature, operation, built, report);
+        out.keep_stated(id, operation, binder);
         if let (Some(only), Some(properties)) = (
             only_body,
             out.features
@@ -2542,6 +2552,7 @@ struct Rows {
     entities: Vec<Value>,
     unprojected: usize,
     rolled_back: usize,
+    stated: BTreeMap<String, StatedFeature>,
 }
 
 /// What every feature row states about the feature itself.
@@ -2646,6 +2657,29 @@ impl Rows {
             &reason,
             report,
         );
+        // A sketch's values are its curves, which the refusal leaves unread.
+        if let Some(stated) = StatedFeature::of(&json!({"kind": "sketch"}), Some(&reason)) {
+            self.stated.insert(header.id, stated);
+        }
+    }
+
+    /// Keeps the kind and values `operation` states when the row just written for feature `id`
+    /// lacks an operand: the feature was refused, or its row leaves a pick unresolved.
+    fn keep_stated(&mut self, id: &str, operation: &Value, binder: &parameters::Binder<'_>) {
+        let reason = self
+            .features
+            .last()
+            .and_then(|row| row.pointer("/definition/value/value/projection_reason"))
+            .and_then(Value::as_str);
+        if reason.is_none() && !stated::leaves_unread(payload(operation)) {
+            return;
+        }
+        if let Some(mut stated) = StatedFeature::of(operation, reason) {
+            stated.read(operation, binder);
+            // The names of these parameters belong to no row.
+            binder.take();
+            self.stated.insert(id.to_owned(), stated);
+        }
     }
 
     fn operation_feature(
@@ -2945,6 +2979,7 @@ impl Rows {
             features: self.features.len(),
             sketches: self.sketches.len(),
             unprojected: self.unprojected,
+            stated: self.stated,
         };
         // What a shell's side was proved from isn't part of the written design.
         for fields in plan

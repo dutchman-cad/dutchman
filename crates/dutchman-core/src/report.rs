@@ -794,6 +794,9 @@ pub struct FeatureOutcome {
     /// It mapped with a selection the source does not record, which Dutchman inferred: never
     /// an exact reading of the source.
     pub inferred: Option<Inferred>,
+    /// The kind and values the source states for a blocked feature, when one of its picks was
+    /// not read. A step is never built from them.
+    pub stated: Option<crate::design_history::StatedFeature>,
 }
 
 /// Where a partial history hands over to the imported rest of the design: the converted

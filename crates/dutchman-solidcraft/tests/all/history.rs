@@ -11399,14 +11399,14 @@ fn coils_solidcraft_cannot_build_flatten_the_history() {
             outcome.features[0].status,
             dutchman_core::FeatureStatus::Blocked
         );
-        // A history cadmpeg decodes no feature of states that, rather than the row's reason.
-        let stated = if kind == "native" {
-            "no feature history cadmpeg decodes: its one feature is kept in its native form"
-        } else {
-            reason
-        };
+        // A refused coil is still known to be a coil, so the history gives its reason.
+        let stated = outcome.features[0].stated.as_ref();
+        assert_eq!(
+            stated.map(|stated| stated.kind.as_str()),
+            (kind == "native").then_some("helical_sweep")
+        );
         assert!(
-            history_line(&report).contains(stated),
+            history_line(&report).contains(reason),
             "{}",
             history_line(&report)
         );
@@ -28579,6 +28579,217 @@ fn design_point_ends_become_fixed_distances() {
                 && loss.subject.contains("Block")
                 && loss.detail.contains("ended at a vertex")
         }));
+    }
+}
+
+/// One step of each kind with exactly one unread pick, and a value it states besides.
+fn steps_with_an_unread_pick() -> Vec<(&'static str, Value, &'static str, Value)> {
+    let lit = |value: f64| json!({"kind": "literal", "value": value});
+    let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    let placed = |resolved: Value| json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": resolved});
+    let unread = || json!({"at": {"kind": "input"}, "picks": {"kind": "unread"}});
+    let sketch = || {
+        json!({"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+            {"target": {"kind": "sketch", "value": "se:design:sketch#1"}}]}})
+    };
+    let solid = || json!({"body": {"kind": "solid"}, "boolean": {"kind": "new_body"}});
+    let controls = || json!({"corners": [], "limits": [], "transitions": []});
+    let step = |kind: &str, mut value: Value| {
+        value["native_options"] = json!({});
+        value["source_settings"] = json!({});
+        json!({"kind": kind, "value": value})
+    };
+    let pattern = |layout: Value| {
+        step(
+            "pattern",
+            json!({"seeds": {"kind": "features", "features": unread()}, "layout": layout,
+                "instances": {"kind": "implicit", "value": []}}),
+        )
+    };
+    let mut pad = design_extrude(
+        1,
+        design_span(json!({"kind": "at_origin"}), design_amount(7.0)),
+        json!({"kind": "new_body"}),
+    );
+    pad["value"]["profile"] = unread();
+    let mut turn = design_revolve(1, 1.5);
+    turn["value"]["profile"] = unread();
+    vec![
+        ("extrude", pad, "span.end.amount", json!(7.0)),
+        ("revolve", turn, "span.end.amount", json!(1.5)),
+        (
+            "fillet",
+            step(
+                "fillet",
+                json!({"sets": [{"kind": "edges", "edges": unread(),
+                    "section": {"size": {"kind": "radius", "value": lit(2.0)}},
+                    "hold": [null, null]}], "controls": controls()}),
+            ),
+            "sets.0.section.size.radius",
+            json!(2.0),
+        ),
+        (
+            "chamfer",
+            step(
+                "chamfer",
+                json!({"sets": [{"edges": unread(),
+                    "size": {"kind": "distances", "value": {"first": lit(0.5), "second": lit(1.5)}}}],
+                    "controls": controls()}),
+            ),
+            "sets.0.size.distances.second",
+            json!(1.5),
+        ),
+        (
+            "hole",
+            step(
+                "hole",
+                json!({"positions": {"kind": "points", "value": {"points": unread(),
+                        "centers": ["points"]}},
+                    "direction": placed(xyz([0.0, 0.0, -1.0])),
+                    "shape": {"kind": "bore", "diameter": lit(4.0)},
+                    "extent": {"kind": "through_all"}, "series": []}),
+            ),
+            "shape.diameter",
+            json!(4.0),
+        ),
+        (
+            "shell",
+            step(
+                "shell",
+                json!({"removed": unread(), "thickness": {"kind": "one_side",
+                    "value": {"value": lit(1.25), "side": {"kind": "inside"}}}, "faces": []}),
+            ),
+            "thickness.one_side.value",
+            json!(1.25),
+        ),
+        (
+            "draft",
+            step(
+                "draft",
+                json!({"sets": [{"faces": unread(), "angle": {"kind": "one", "value": lit(0.1)}}],
+                    "pull": placed(xyz([0.0, 0.0, 1.0])),
+                    "neutral": placed(json!({"origin": xyz([0.0; 3]), "normal": xyz([0.0, 0.0, 1.0]),
+                        "x_axis": xyz([1.0, 0.0, 0.0])}))}),
+            ),
+            "sets.0.angle.one",
+            json!(0.1),
+        ),
+        (
+            "pattern",
+            pattern(json!({"kind": "linear", "value": {"first": {
+                "direction": placed(xyz([1.0, 0.0, 0.0])),
+                "run": {"spacing": {"kind": "pitch", "value": {
+                    "count": {"kind": "literal", "value": 3}, "pitch": lit(12.0)}},
+                    "increments": []}}}})),
+            "layout.linear.first.run.spacing.pitch.pitch",
+            json!(12.0),
+        ),
+        (
+            "pattern",
+            pattern(json!({"kind": "mirror", "value": {"plane": placed(json!({
+                "origin": xyz([5.0, 0.0, 0.0]), "normal": xyz([1.0, 0.0, 0.0]),
+                    "x_axis": xyz([0.0, 1.0, 0.0])}))}})),
+            "layout.mirror.plane.resolved.origin",
+            json!([5.0, 0.0, 0.0]),
+        ),
+        (
+            "combine",
+            step(
+                "combine",
+                json!({"target": unread(), "tools": {"at": {"kind": "input"}, "picks": {
+                        "kind": "named", "value": [{"target": {"kind": "feature_result",
+                            "value": "se:design:feature#1"}}]}},
+                    "op": {"kind": "cut"}, "tools_after": "consumed"}),
+            ),
+            "op",
+            json!("cut"),
+        ),
+        (
+            "sweep",
+            step(
+                "sweep",
+                json!({"section": sketch(), "path": unread(), "controls": {}, "guides": [],
+                    "limits": {}, "output": solid()}),
+            ),
+            "output.boolean",
+            json!("new_body"),
+        ),
+        (
+            "loft",
+            step(
+                "loft",
+                json!({"sections": [{"form": sketch()}, {"form": {"kind": "profile",
+                        "at": {"kind": "input"}, "picks": {"kind": "unread"}}}],
+                    "cross": [], "guides": [], "shape": {}, "output": solid()}),
+            ),
+            "sections.0.form",
+            json!(["se:design:sketch#1"]),
+        ),
+    ]
+}
+
+#[test]
+fn a_step_with_one_unread_pick_stops_there_and_keeps_its_kind_and_values() {
+    let _integration_test = crate::parallel_test();
+    let block = || {
+        design_feature(
+            1,
+            "Block",
+            design_extrude(
+                1,
+                design_span(json!({"kind": "at_origin"}), design_amount(10.0)),
+                json!({"kind": "new_body"}),
+            ),
+        )
+    };
+    // The same design stopped by a step the source states nothing about.
+    let opaque = json!({"kind": "native", "value": {"kind": "test:Mystery",
+        "native_options": {}, "source_settings": {}}});
+    let (stopped, report) = projected(design_cube(
+        vec![block(), design_feature(2, "Step", opaque)],
+        &[(1, 1)],
+        None,
+    ));
+    let before = report.outcome().unwrap().features.clone();
+    assert!(before.iter().all(|row| row.stated.is_none()));
+    for (kind, operation, place, value) in steps_with_an_unread_pick() {
+        let (document, report) = projected(design_cube(
+            vec![block(), design_feature(2, "Step", operation)],
+            &[(1, 1)],
+            None,
+        ));
+        // Nothing was built from the incomplete step, and the steps before it are the same.
+        let features = document["features"].as_array().unwrap();
+        assert_eq!(
+            features[..2],
+            stopped["features"].as_array().unwrap()[..2],
+            "{kind}"
+        );
+        assert!(
+            features[2..].iter().all(|f| f["type"] == "import"),
+            "{kind}: {:?}",
+            types(&document)
+        );
+        let outcome = report.outcome().unwrap();
+        assert_eq!(outcome.mode, Mode::PartialHistory, "{kind}");
+        assert_eq!(outcome.features.len(), before.len());
+        let (step, earlier) = outcome.features.split_last().unwrap();
+        assert_eq!(earlier, &before[..earlier.len()], "{kind}");
+        assert_eq!(step.name.as_deref(), Some("Step"));
+        assert_eq!(step.status, dutchman_core::FeatureStatus::Blocked);
+        let reason = step.reason.as_deref().unwrap();
+        let stated = step.stated.as_ref().unwrap();
+        assert_eq!(stated.kind, kind);
+        assert_eq!(stated.values.get(place), Some(&value), "{kind}: {stated:?}");
+        assert!(stated.values.values().any(|value| value == "unread"));
+        if let Some(projection) = &stated.reason {
+            assert_eq!(reason, projection);
+        }
+        assert!(
+            history_line(&report).contains(reason),
+            "{kind}: {}",
+            history_line(&report)
+        );
     }
 }
 

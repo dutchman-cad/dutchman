@@ -184,6 +184,7 @@ fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>
         reapplied: false,
         final_body: false,
         inferred: None,
+        stated: None,
     };
     let mut mapping = Mapping {
         withdrawn: Vec::new(),

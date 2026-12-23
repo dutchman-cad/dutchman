@@ -4414,6 +4414,7 @@ mod tests {
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: None,
         };
         let replay = Replay {
             bodies: Vec::new(),

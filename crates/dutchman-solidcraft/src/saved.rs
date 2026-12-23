@@ -241,6 +241,7 @@ pub fn read(bytes: &[u8]) -> Result<SavedDesign, Error> {
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             });
         }
         parts.push(SavedPart {
