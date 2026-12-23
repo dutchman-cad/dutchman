@@ -1513,7 +1513,7 @@ Signed horizontal and vertical sketch distances that map to positive magnitudes 
 their constraints and expression dependencies without a constraint-loss message. Report
 fields and verification statuses are unchanged.
 
-Sketch B-splines use the existing feature status and reason fields. Periodic curves are
+Sketch B-splines use the existing feature status and reason fields. Periodic and unclamped curves are
 clamped by exact endpoint knot insertion. Clamped uniform curves (including equal-weight
 rational curves) stay one spline; other spacing and repeated interior knots become exact
 spline chains, up to 200 pieces. Constraints that cannot apply to a chain are reported as
