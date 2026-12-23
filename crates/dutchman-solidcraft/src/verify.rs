@@ -1769,6 +1769,14 @@ pub(crate) fn compare_recorded(
             expected.bodies.len()
         ));
     }
+    if expected
+        .bodies
+        .iter()
+        .chain(&replayed.bodies)
+        .any(|body| body.unmeasured)
+    {
+        problems.push("SolidCraft could not measure every body".to_owned());
+    }
     if !problems.is_empty() {
         return Outcome::Unverified(problems.join("; "));
     }
@@ -5191,6 +5199,70 @@ mod tests {
         .unwrap()
         .bodies
         .remove(0)
+    }
+
+    /// Answers a measurement with the recorded bodies or the replay, by its label.
+    #[derive(Debug)]
+    struct Recorded {
+        original: Value,
+        history: Value,
+    }
+
+    impl SolidCraftEvaluator for Recorded {
+        fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            Ok(if label == "original" {
+                self.original.clone()
+            } else {
+                self.history.clone()
+            })
+        }
+
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("not used by the recorded comparison".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_recorded_comparison_rules_out_only_what_it_measured() {
+        let half = |z: f64| {
+            serde_json::json!({"name": "Half", "volume_mm3": 500.0, "area_mm2": 400.0,
+                "bbox": {"min": [0.0, 0.0, z], "max": [10.0, 10.0, z + 5.0]}})
+        };
+        let lost = serde_json::json!({"name": "Lost", "error": "nonpositive mass or volume"});
+        let sheet = serde_json::json!({"name": "Sheet", "volume_mm3": null, "area_mm2": 100.0,
+            "bbox": {"min": [0.0, 0.0, 5.0], "max": [10.0, 10.0, 5.0]}});
+        let mut failed = serde_json::json!({"bodies": [half(5.0)]});
+        failed["evaluation_failed"] = serde_json::json!("synthetic failure");
+        let bodies = |rows: Vec<Value>| serde_json::json!({ "bodies": rows });
+        let compare = |original: Value, history: Value| {
+            let host = Recorded { original, history };
+            compare_recorded(&host, Duration::from_secs(1), b"", b"", 1)
+        };
+        let recorded = || bodies(vec![half(0.0)]);
+        assert_eq!(compare(recorded(), recorded()), Outcome::Matches);
+        // The other piece, and both pieces, are measured and differ.
+        for history in [vec![half(5.0)], vec![half(0.0), half(5.0)]] {
+            let found = compare(recorded(), bodies(history));
+            assert!(matches!(found, Outcome::Differs(_)), "{found:?}");
+        }
+        // Nothing measured rules a reading out, even when the counts already differ.
+        for history in [
+            bodies(vec![lost.clone()]),
+            bodies(vec![half(5.0), lost.clone()]),
+            bodies(vec![half(5.0), sheet]),
+            failed,
+        ] {
+            let found = compare(recorded(), history);
+            assert!(matches!(found, Outcome::Unverified(_)), "{found:?}");
+        }
+        for original in [
+            bodies(vec![lost]),
+            bodies(vec![]),
+            bodies(vec![half(0.0), half(5.0)]),
+        ] {
+            let found = compare(original, recorded());
+            assert!(matches!(found, Outcome::Unverified(_)), "{found:?}");
+        }
     }
 
     #[test]
