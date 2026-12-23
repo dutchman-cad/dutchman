@@ -15646,7 +15646,6 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
     for (z, change, reason) in [
         (-10.0, "wrong_side", "not along the selected extrude side"),
         (10.0, "symmetric", "ends both reach an object"),
-        (10.0, "negative_end", "not along the selected extrude side"),
     ] {
         let model = plane_ended_extrude(z, false, |definition| {
             let side = definition["extent"]["side"].clone();
@@ -15684,6 +15683,20 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
             history_line(&report)
         );
     }
+    // Both ends on one side of the sketch: the plane fixes where the slab ends.
+    let model = plane_ended_extrude(10.0, false, |definition| {
+        let side = definition["extent"]["side"].clone();
+        definition["extent"] = json!({"kind": "two_sided",
+            "first": {"termination": {"kind": "blind", "length": 2.0}}, "second": side});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let extent = &document["features"][1]["extent"];
+    assert_eq!(extent["direction"], "positive", "{}", history_line(&report));
+    assert_eq!(extent["start_offset"], "2 mm", "{extent}");
+    assert_eq!(extent["distance"], "8 mm", "{extent}");
 }
 
 /// An earlier cube followed by another extrusion using its top face as an end or start.
