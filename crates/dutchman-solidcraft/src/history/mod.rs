@@ -95,6 +95,9 @@ pub(crate) struct History {
     pub(crate) stored_states:
         BTreeMap<usize, dutchman_core::design_history::states::measures::StoredStep>,
     pub(crate) params: Vec<Value>,
+    /// The source identity of each parameter the parts of an assembly share, by written name
+    /// ([`params::shared`]).
+    pub(crate) shared: BTreeMap<String, String>,
     pub(crate) features: Vec<Value>,
     /// The looks of the bodies the history makes, by body name.
     pub(crate) looks: BTreeMap<String, Value>,
@@ -811,6 +814,23 @@ pub(crate) fn imported_restated(
     })
 }
 
+/// The parameter names the parts of an assembly have taken so far.
+#[derive(Default)]
+pub(crate) struct TakenNames {
+    names: BTreeSet<String>,
+    /// The parameters several parts can use, by source identity.
+    shared: BTreeMap<String, SharedParameter>,
+}
+
+/// A parameter an earlier part wrote.
+struct SharedParameter {
+    /// The name it was written with.
+    name: String,
+    /// Its expression, with source identities for names (a part can name a parameter in its own
+    /// way), and its unit.
+    states: (Option<String>, Option<Value>),
+}
+
 /// What one source feature becomes.
 enum Mapped {
     /// SolidCraft needs no feature for it (a principal datum plane).
@@ -895,26 +915,46 @@ impl History {
     /// Moves the history into component `component` of a design whose features so far end
     /// before id `offset + 1`: every id and sketch reference shifts by `offset`, and each
     /// parameter whose name is in `taken` is renamed (prefixed with `prefix`) everywhere it is
-    /// used. The names it ends up with are added to `taken`.
+    /// used. The names it ends up with are added to `taken`. A parameter an earlier part of the
+    /// same document wrote already (`shared`) is used from there, not written again.
     pub(crate) fn relocate(
         &mut self,
         offset: u64,
         component: u64,
         prefix: &str,
-        taken: &mut std::collections::BTreeSet<String>,
+        taken: &mut TakenNames,
     ) {
         self.sketch_sources = std::mem::take(&mut self.sketch_sources)
             .into_iter()
             .filter_map(|(id, source)| Some((id.checked_add(offset)?, source)))
             .collect();
         let mut renamed = BTreeMap::new();
+        let mut written_before = BTreeSet::new();
         for param in &self.params {
             let Some(name) = param.get("name").and_then(Value::as_str) else {
                 continue;
             };
+            let identity = self.shared.get(name);
+            let states = (
+                param
+                    .get("expr")
+                    .and_then(Value::as_str)
+                    .map(|expr| params::rename_in(expr, &self.shared)),
+                param.get("unit").cloned(),
+            );
+            if let Some(earlier) = identity
+                .and_then(|identity| taken.shared.get(identity))
+                .filter(|earlier| earlier.states == states)
+            {
+                written_before.insert(name.to_owned());
+                if earlier.name != name {
+                    renamed.insert(name.to_owned(), earlier.name.clone());
+                }
+                continue;
+            }
             let mut new = name.to_owned();
             let mut n = 1;
-            while taken.contains(&new) {
+            while taken.names.contains(&new) {
                 new = if n == 1 {
                     format!("{prefix}_{name}")
                 } else {
@@ -922,11 +962,26 @@ impl History {
                 };
                 n += 1;
             }
-            taken.insert(new.clone());
+            taken.names.insert(new.clone());
+            if let Some(identity) = identity {
+                taken
+                    .shared
+                    .entry(identity.clone())
+                    .or_insert_with(|| SharedParameter {
+                        name: new.clone(),
+                        states,
+                    });
+            }
             if new != name {
                 renamed.insert(name.to_owned(), new);
             }
         }
+        self.params.retain(|param| {
+            !param
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| written_before.contains(name))
+        });
         for param in &mut self.params {
             if let Some(fields) = param.as_object_mut() {
                 if let Some(name) = fields.get("name").and_then(Value::as_str) {
@@ -1553,12 +1608,15 @@ impl<'a> Context<'a> {
     /// The SolidCraft name of the parameter the projected feature binds (its source property
     /// `bound_parameter`, the parameters' source names joined by `, `) that holds `magnitude`
     /// (mm or radians) as its own value. The name is inside `abs()` when the source signs it.
-    /// `None` when no bound parameter, or several, hold that value.
+    /// A parameter `feature` owns comes before another of the same name and value, such as the
+    /// user parameter it is set to. `None` when no bound parameter, or several, hold that value.
     fn bound_parameter(&self, feature: &Value, magnitude: f64) -> Option<String> {
         let names = feature
             .pointer("/source_properties/bound_parameter")?
             .as_str()?;
-        let mut found = None;
+        let owner = feature.get("id").and_then(Value::as_str);
+        let mut owned = Vec::new();
+        let mut others = Vec::new();
         let parameters = crate::source_params::of(self.source?);
         for name in names.split(", ") {
             for row in &parameters {
@@ -1579,12 +1637,18 @@ impl<'a> Context<'a> {
                 } else {
                     name.clone()
                 };
-                if found.replace(expression).is_some() {
-                    return None;
+                if owner.is_some() && row.owner.as_ref().map(|id| id.as_str()) == owner {
+                    owned.push(expression);
+                } else {
+                    others.push(expression);
                 }
             }
         }
-        found
+        let found = if owned.is_empty() { others } else { owned };
+        match found.as_slice() {
+            [expression] => Some(expression.clone()),
+            _ => None,
+        }
     }
 
     fn id(&mut self) -> u64 {
@@ -2168,6 +2232,7 @@ fn map_into(
     let base_source = captured_base_source(model, wire);
     let (params, param_names) = params::map(model, report);
     references.params = params.clone();
+    references.shared = params::shared(model, &param_names);
     let mut ctx =
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
     // Base imports use their explicit tool output; face-selection proofs continue
@@ -2869,6 +2934,7 @@ fn map_into(
     }
     history.stop = blocked.or_else(|| cut.then(|| CUT_STOP.to_owned()));
     history.params = params;
+    history.shared.clone_from(&references.shared);
     params::unsigned_dimensions(&mut history, &ctx);
     let mut appearance_report = Report::default();
     history.face_looks = faces::looks(&mut ctx, &mut appearance_report);
@@ -2970,6 +3036,7 @@ pub(crate) fn sketches_where(
         }
     }
     kept.params = params.clone();
+    kept.shared = params::shared(model, param_names);
     params::unsigned_dimensions(&mut kept, &ctx);
     let used = kept
         .features
@@ -5529,7 +5596,10 @@ mod tests {
             ],
             ..History::default()
         };
-        let mut taken = ["rise".to_owned()].into_iter().collect();
+        let mut taken = TakenNames {
+            names: ["rise".to_owned()].into_iter().collect(),
+            ..TakenNames::default()
+        };
         history.relocate(10, 2, "Part", &mut taken);
         assert_eq!(history.params[0]["name"], "Part_rise");
         assert_eq!(
@@ -5537,6 +5607,58 @@ mod tests {
             "Part_rise"
         );
         assert_eq!(history.features[0]["id"], 11);
+    }
+
+    #[test]
+    fn parts_of_one_document_share_its_user_parameters() {
+        let part = |identity: &str| History {
+            params: vec![
+                json!({"name":"Width", "expr":"40 mm", "unit":"mm"}),
+                json!({"name":"Length", "expr":"Width / 4", "unit":"mm"}),
+            ],
+            shared: [("Width".to_owned(), identity.to_owned())]
+                .into_iter()
+                .collect(),
+            features: vec![
+                json!({"id":1, "type":"extrude", "extent":{"type":"distance", "distance":"Length"}}),
+                json!({"id":2, "type":"extrude", "extent":{"type":"distance", "distance":"Width"}}),
+            ],
+            ..History::default()
+        };
+        let names = |history: &History| -> Vec<(String, String)> {
+            history
+                .params
+                .iter()
+                .map(|p| {
+                    (
+                        p["name"].as_str().unwrap().to_owned(),
+                        p["expr"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let row = |name: &str, expr: &str| (name.to_owned(), expr.to_owned());
+        let mut taken = TakenNames::default();
+        let mut first = part("plate.FCStd\nWidth");
+        first.relocate(0, 1, "First", &mut taken);
+        assert_eq!(
+            names(&first),
+            [row("Width", "40 mm"), row("Length", "Width / 4")]
+        );
+        // The second part uses the first one's Width, and has a Length of its own.
+        let mut second = part("plate.FCStd\nWidth");
+        second.relocate(10, 2, "Second", &mut taken);
+        assert_eq!(names(&second), [row("Second_Length", "Width / 4")]);
+        assert_eq!(second.features[0]["extent"]["distance"], "Second_Length");
+        assert_eq!(second.features[1]["extent"]["distance"], "Width");
+        // A part of another document has its own Width, and its next part finds it by that name.
+        for (prefix, expected) in [("Third", 2), ("Fourth", 1)] {
+            let mut other = part("other.FCStd\nWidth");
+            other.relocate(20, 3, prefix, &mut taken);
+            assert_eq!(other.params.len(), expected);
+            assert_eq!(other.features[1]["extent"]["distance"], "Third_Width");
+            assert_eq!(other.params.last().unwrap()["expr"], "Third_Width / 4");
+        }
     }
 
     #[test]

@@ -46,6 +46,9 @@ pub(crate) enum ParameterValue {
 /// The property of a length or angle that states neither a unit nor a value.
 pub(crate) const UNIT_MISSING: &str = "unit_missing";
 
+/// The property that holds the source's comment.
+pub(crate) const COMMENT: &str = "comment";
+
 /// One design parameter.
 #[derive(Clone, Debug)]
 pub(crate) struct DesignParameter {
@@ -156,6 +159,10 @@ fn design(model: &Model) -> Vec<DesignParameter> {
             let retain_without_sketches =
                 parameter.owner.is_none() && parameter.retain_without_sketches;
             let unit_missing = parameter.unit_missing;
+            // Only FreeCAD's comments are written so far.
+            let comment = parameter
+                .comment
+                .filter(|_| parameter.id.starts_with("fcstd:"));
             DesignParameter {
                 id: Id(parameter.id),
                 owner: parameter.owner.map(Id),
@@ -173,6 +180,9 @@ fn design(model: &Model) -> Vec<DesignParameter> {
                     }
                     if retain_without_sketches {
                         properties.insert("retain_without_sketches".to_owned(), "true".to_owned());
+                    }
+                    if let Some(comment) = comment {
+                        properties.insert(COMMENT.to_owned(), comment);
                     }
                     if unit_missing {
                         properties.insert(UNIT_MISSING.to_owned(), "true".to_owned());

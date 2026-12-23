@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::source_params::{DesignParameter, ParameterValue, UNIT_MISSING};
+use crate::source_params::{DesignParameter, ParameterValue, COMMENT, UNIT_MISSING};
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
@@ -36,6 +36,15 @@ pub(crate) fn map(
     report: &mut Report,
 ) -> (Vec<Value>, BTreeMap<String, String>) {
     let parameters = crate::source_params::of(model);
+    if parameters.is_empty() && freecad_variables(model) {
+        report.push(
+            Severity::Dropped,
+            "variable sets",
+            "were left out, so sizes keep their saved values; a FreeCAD document with several \
+             bodies outside an App::Part is not supported yet. Put each body in its own \
+             App::Part in FreeCAD, then convert again",
+        );
+    }
     let owners: BTreeMap<&str, &str> = parameters
         .iter()
         .filter_map(|p| Some((p.owner.as_ref()?.as_str(), p.owner_name.as_deref()?)))
@@ -99,6 +108,11 @@ pub(crate) fn map(
         .map(|parameter| {
             if parameter.properties.contains_key(UNIT_MISSING) {
                 return Err("it states neither a unit nor a value".to_owned());
+            }
+            if matches!(parameter.value, Some(ParameterValue::Boolean(_)))
+                && !cells.contains_key(parameter.id.as_str())
+            {
+                return Err("a SolidCraft parameter cannot hold a yes or no value".to_owned());
             }
             bindings.bind(parameter)
         })
@@ -187,13 +201,55 @@ pub(crate) fn map(
             continue;
         }
         written.insert(parameter.id.as_str().to_owned(), name.clone());
-        out.push(json!({"name": name, "expr": expr,
+        let mut row = json!({"name": name, "expr": expr,
             "unit": unit,
             "model": parameter.owner.is_some() && !cells.contains_key(parameter.id.as_str())
                 || inventor_model_parameter(parameter),
-        }));
+        });
+        if let (Some(comment), Some(fields)) =
+            (parameter.properties.get(COMMENT), row.as_object_mut())
+        {
+            fields.insert("comment".to_owned(), json!(comment));
+        }
+        out.push(row);
     }
     (out, written)
+}
+
+/// How the identities of a FreeCAD document start.
+const FREECAD: &str = "fcstd:";
+
+/// Whether `model` is from a FreeCAD document that states variables: the properties of a variable
+/// set, or added to an object. cadmpeg gives every other FreeCAD parameter an owner.
+fn freecad_variables(model: &dutchman_core::Model) -> bool {
+    model
+        .ir
+        .design
+        .parameters
+        .iter()
+        .any(|parameter| parameter.owner.is_none() && parameter.id.as_str().starts_with(FREECAD))
+}
+
+/// The parameters the parts of an assembly made from `model`'s document share, as the source
+/// identity of each written name (`written` is what [`map`] wrote). A FreeCAD document with
+/// variables states them once for all its bodies, so changing one has to change every body;
+/// any other source keeps a copy for each part. An identity includes the file's name: two
+/// linked files can each have a set with the same name.
+pub(crate) fn shared(
+    model: &dutchman_core::Model,
+    written: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let Some(file) = model.source_file.as_deref() else {
+        return BTreeMap::new();
+    };
+    if !freecad_variables(model) {
+        return BTreeMap::new();
+    }
+    written
+        .iter()
+        .filter(|(id, _)| id.starts_with(FREECAD))
+        .map(|(id, name)| (name.clone(), format!("{file}\n{id}")))
+        .collect()
 }
 
 /// Collect whole names rather than substrings (for example, `width2` is not `width`).

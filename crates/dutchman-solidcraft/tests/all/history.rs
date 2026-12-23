@@ -9,6 +9,8 @@
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod freecad_variables;
+
 use crate::common;
 
 use std::io::{Cursor, Read};
