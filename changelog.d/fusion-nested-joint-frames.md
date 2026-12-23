@@ -4,7 +4,5 @@
   inside a component where that part is. Before, such a joint could make it turn down right positions.
 - A joint to a part inside a component that is placed more than once is converted for the later copies
   too.
-- A joint to a linked part inside a component, when the linked file is missing, holds the component where
-  the part is.
-- A joint to a part inside a component that the design doesn't place is left out with a note, not put on
-  the component around it.
+- When a joint names a part that isn't written, such as one whose linked file is missing, and Dutchman
+  finds where the design has it, the joint holds the component around it there, and the report says so.

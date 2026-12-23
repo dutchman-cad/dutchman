@@ -69,7 +69,7 @@ pub struct Assembly {
     pub left_out: Vec<LeftOut>,
     /// The placements (paths, as [`Joint::a`]) held where they are in what holds them: a
     /// design's own root component, which Fusion holds to its document, or to the occurrence
-    /// that inserts the design.
+    /// that inserts the design, and a component Fusion grounds to the one it is in.
     pub held: Vec<Vec<usize>>,
     /// Why each joint the file records was left out or changed, for the writer to report: a
     /// writer that builds that joint some other way leaves its note out.
@@ -1503,7 +1503,8 @@ fn local_components_in_document(
         None
     };
     // A design's root component is held by what holds the design: the document, or the
-    // occurrence that inserts it. cadmpeg names its occurrence `root-…`.
+    // occurrence that inserts it. cadmpeg names its occurrence `root-…`. A Fusion component
+    // grounded to the one it is in is held there too.
     let mut held: Vec<Vec<usize>> = occurrences
         .iter()
         .filter(|row| is_root_component(row))
@@ -1511,6 +1512,19 @@ fn local_components_in_document(
         .filter_map(|id| tree.paths.get(id))
         .map(|located| located.path.clone())
         .collect();
+    held.extend(
+        model
+            .ir
+            .design
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.occurrences.iter())
+            .filter(|(id, state)| {
+                state.grounded == Some(true) && crate::joints::grounded_to_parent(id.as_str())
+            })
+            .filter_map(|(id, _)| tree.paths.get(id.as_str()))
+            .map(|located| located.path.clone()),
+    );
     held.sort();
     held.dedup();
     // Occurrences the file places at the pose it shows them in: their joints are checked
@@ -1694,6 +1708,10 @@ fn with_joint_aliases<'a>(
 /// Why a joint that names a component the design does not place is left out.
 const NOT_PLACED: &str = "it joins a component the design does not place";
 
+/// What a joint holds when its part isn't written but the design says where the part is.
+const HOLDS_AROUND: &str = "it is written, but it holds the whole component around its part, \
+     because the part isn't written";
+
 /// Where the design has its occurrences, with those that aren't written, such as a linked
 /// design whose file is missing.
 #[derive(Default)]
@@ -1773,6 +1791,7 @@ fn joint_container_frames(
     for joint in &mut normalized {
         let mut unresolved = false;
         let mut unplaced = false;
+        let mut around = false;
         if let Some(connectors) = joint
             .pointer_mut("/operands/value/connectors")
             .and_then(Value::as_array_mut)
@@ -1820,7 +1839,10 @@ fn joint_container_frames(
                         .pointer("/container/occurrence")
                         .and_then(Value::as_str);
                     match holder.map_or(Inside::Nowhere, |holder| stated.inside(holder, &keys)) {
-                        Inside::At(leaf) => leaf,
+                        Inside::At(leaf) => {
+                            around = true;
+                            leaf
+                        }
                         Inside::Nowhere if !aliased => {
                             unplaced = true;
                             continue;
@@ -1846,6 +1868,12 @@ fn joint_container_frames(
         } else if unresolved {
             "a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements"
         } else {
+            if let Some(fields) = joint.as_object_mut().filter(|_| around) {
+                let notes = fields.entry("written_notes").or_insert_with(|| json!([]));
+                if let Some(notes) = notes.as_array_mut() {
+                    notes.push(Value::from(HOLDS_AROUND));
+                }
+            }
             continue;
         };
         if let Some(fields) = joint.as_object_mut() {
@@ -5223,10 +5251,10 @@ mod tests {
             json!({"operand": {"container": {"kind": "occurrence", "occurrence": holder,
                 "occurrence_path": path}}, "frame": at([3.0, 0.0, 0.0], 0.0)})
         };
-        let rows = vec![
-            json!({"operands": {"kind": "pair", "value": {"connectors": [
-            connector("assembly#two", json!(["assembly#child"]))]}}}),
-        ];
+        let rows = vec![json!({"operands": {"kind": "pair", "value": {
+            "kind": {"kind": "revolute"}, "connectors": [
+                connector("assembly#two", json!(["assembly#child"])),
+                connector("assembly#one", json!([]))]}}})];
         for written in [true, false] {
             let mut paths = BTreeMap::from([
                 ("assembly#one", located(&[0])),
@@ -5245,6 +5273,20 @@ mod tests {
             assert_eq!(connector["frame"], json!(at([13.0, 0.0, 0.0], 0.0)));
             let (side, ..) = side_path(&connector["operand"], &paths, &worlds, &none).unwrap();
             assert_eq!(side.own, if written { vec![1, 0] } else { vec![1] });
+            // The joint then moves the whole holder, so the report names it.
+            let (kept, notes) = super::joints(&[&framed[0]], &paths, &worlds, &none);
+            assert_eq!(kept.len(), 1, "{notes:?}");
+            assert_eq!(kept[0].a, if written { vec![1, 0] } else { vec![1] });
+            let notes: Vec<_> = notes.iter().map(|note| note.text.as_str()).collect();
+            let expected = format!("joint 1: {HOLDS_AROUND}");
+            assert_eq!(
+                notes,
+                if written {
+                    vec![]
+                } else {
+                    vec![expected.as_str()]
+                }
+            );
         }
     }
 
@@ -10721,15 +10763,11 @@ mod tests {
         );
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
         assert!(notes.is_empty(), "{notes:?}");
-        assert_eq!(assembly.joints.len(), 1);
-        let ground = &assembly.joints[0];
-        assert!(ground.a.is_empty());
-        assert_eq!(ground.b, [0, 1]);
-        assert_eq!(ground.motion, Motion::Rigid);
+        // Held in the component it is in, which can still move: not joined to the design.
+        assert!(assembly.joints.is_empty(), "{:?}", assembly.joints);
+        assert_eq!(assembly.held, [vec![0, 1]]);
         let world = at([130.0, 0.0, 0.0], 0.0);
-        assert_eq!(world_at(&assembly, &ground.b), Some(world));
-        assert_eq!(ground.frame_a, world);
-        assert_eq!(ground.frame_b, FACING);
+        assert_eq!(world_at(&assembly, &[0, 1]), Some(world));
     }
 
     #[test]
