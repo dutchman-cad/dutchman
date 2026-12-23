@@ -1115,6 +1115,8 @@
   "modules.fact_license": "License: {value}",
   "modules.fact_download": "Download: {size} MB",
   "modules.fact_replaces": "This replaces the version you have ({version}).",
+  "modules.changed_repository": "The repository of this module changed since you installed it. It was {old}. Now it is {new}. Update only if you trust the new one.",
+  "modules.changed_author": "The author of this module changed since you installed it. It was {old}. Now it is {new}. Update only if you trust the new one.",
   "modules.before": "Before you install:",
   "modules.warning_official": "This is a full program. It can do anything you can do on this computer.",
   "modules.warning_other": "This is a full program made by someone else. It can do anything you can do on this computer. We do not maintain it, and we have not done a security review of it.",

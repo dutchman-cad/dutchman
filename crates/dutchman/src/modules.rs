@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::module_list::{self, InstallArgs, ListArgs, RemoveArgs};
+use crate::module_list::{self, InstallArgs, ListArgs, RemoveArgs, UpdateArgs};
 use crate::module_shape;
 use dutchman_core::design_history::handover;
 use dutchman_core::module_check::{self, Checked, Verdict};
@@ -86,6 +86,8 @@ enum Action {
     List(ListArgs),
     /// Download a community module, check it, and install it.
     Install(InstallArgs),
+    /// Update the modules you installed to the newest version on the list.
+    Update(UpdateArgs),
     /// Remove a module that `dutchman module install` installed.
     Remove(RemoveArgs),
 }
@@ -116,6 +118,7 @@ pub fn run(command: &Command) -> Result<String, Failure> {
     match &command.action {
         Action::List(args) => module_list::run_list(args).map_err(Failure::from),
         Action::Install(args) => module_list::run_install(args).map_err(Failure::from),
+        Action::Update(args) => module_list::run_update(args),
         Action::Remove(args) => module_list::run_remove(args).map_err(Failure::from),
         Action::Check {
             program,

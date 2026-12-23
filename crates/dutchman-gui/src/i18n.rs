@@ -1333,6 +1333,8 @@ texts! {
     ModulesFactLicense => "modules.fact_license" [value],
     ModulesFactDownload => "modules.fact_download" [size],
     ModulesFactReplaces => "modules.fact_replaces" [version],
+    ModulesChangedRepository => "modules.changed_repository" [old, new],
+    ModulesChangedAuthor => "modules.changed_author" [old, new],
     ModulesBefore => "modules.before",
     ModulesWarningOfficial => "modules.warning_official",
     ModulesWarningOther => "modules.warning_other",

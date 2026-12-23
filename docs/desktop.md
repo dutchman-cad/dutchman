@@ -716,6 +716,10 @@ security review. Nothing is downloaded until you agree. The question starts with
 button that opened it (or to its row when that button is gone). **Remove** asks once too. The
 download size is shown in MB.
 
+When the repository or the author of the module is not what it was when you installed it, the
+question for **Update** says so in a warning, with the old and the new one. The command line,
+`dutchman module update`, asks about that apart as well.
+
 Getting the list, installing, and removing run in the background, one at a time; the window keeps
 working and a second click does nothing until the first piece of work is done. Closing Settings
 or the app in the middle leaves no half-installed module: a program is checked, and then put in

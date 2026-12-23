@@ -11,7 +11,9 @@
 
 mod cli;
 
-pub use cli::{run_install, run_list, run_remove, InstallArgs, ListArgs, RemoveArgs};
+pub use cli::{
+    run_install, run_list, run_remove, run_update, InstallArgs, ListArgs, RemoveArgs, UpdateArgs,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
@@ -805,6 +807,8 @@ pub struct Record {
     /// The SHA-256 of the installed program.
     pub sha256: String,
     pub repository: String,
+    /// Who the list said made it. `None` for a record made before this was kept.
+    pub author: Option<String>,
     /// When, as `YYYY-MM-DDTHH:MM:SSZ`.
     pub time: String,
     /// The extensions the list said it reads. `None` for a record made before this was kept,
@@ -849,6 +853,7 @@ pub fn read_records(folder: &Path) -> Vec<Record> {
                         version: text(item, "version")?,
                         sha256: text(item, "sha256")?,
                         repository: text(item, "repository")?,
+                        author: text(item, "author"),
                         time: text(item, "time")?,
                         reads: item
                             .as_object()
@@ -872,6 +877,7 @@ fn write_records(folder: &Path, records: &[Record]) -> Result<(), String> {
                 "version": record.version,
                 "sha256": record.sha256,
                 "repository": record.repository,
+                "author": record.author,
                 "time": record.time,
                 "reads": record.reads,
                 "writes": record.writes,
@@ -966,6 +972,16 @@ pub struct Plan {
     pub replaces: Option<String>,
     /// It replaces a program we did not install (only with `force`).
     pub replaces_other: bool,
+    /// Who stands behind the module now, when that is not who did when we installed it.
+    pub changed: Option<Changed>,
+}
+
+/// What differs between the module we installed and the one the list offers now. Each field is
+/// the old value, when it differs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub repository: Option<String>,
+    pub author: Option<String>,
 }
 
 /// The answer to "can I install this?"
@@ -1023,6 +1039,7 @@ pub fn prepare(
     let target = folder.join(program_file(name));
     let mut replaces = None;
     let mut replaces_other = false;
+    let mut changed = None;
     match std::fs::symlink_metadata(&target) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(format!(
@@ -1050,6 +1067,16 @@ pub fn prepare(
                             listed: entry.version.to_string(),
                         });
                     }
+                    // An author we did not record is not known to have changed.
+                    let repository =
+                        (record.repository != entry.repository).then(|| record.repository.clone());
+                    let author = record
+                        .author
+                        .clone()
+                        .filter(|author| *author != entry.author);
+                    if repository.is_some() || author.is_some() {
+                        changed = Some(Changed { repository, author });
+                    }
                     replaces = Some(record.version);
                 }
                 None if force => replaces_other = true,
@@ -1070,7 +1097,105 @@ pub fn prepare(
         target,
         replaces,
         replaces_other,
+        changed,
     })))
+}
+
+/// What `dutchman module update` will try, from the list and what is installed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdatePlan {
+    /// Modules we installed, unchanged since, with a newer version listed.
+    pub ready: Vec<Plan>,
+    /// Installed modules the list has withdrawn, and why. Never updated.
+    pub withdrawn: Vec<Warning>,
+    /// A module that cannot be updated, and why.
+    pub problems: Vec<Warning>,
+}
+
+/// Which modules to update: the `names`, or, when there are none, every installed module that
+/// has a newer version listed. Reads the modules folder; changes nothing. A program we did not
+/// install, or that changed since, is left alone.
+pub fn plan_update(
+    list: &List,
+    names: &[String],
+    folder: &Path,
+    platform: Option<&str>,
+) -> UpdatePlan {
+    let found = found_in(folder);
+    let asked = !names.is_empty();
+    let wanted: Vec<String> = if asked {
+        let mut seen = BTreeSet::new();
+        names
+            .iter()
+            .filter(|name| seen.insert((*name).clone()))
+            .cloned()
+            .collect()
+    } else {
+        found.iter().map(|one| one.name.clone()).collect()
+    };
+    let mut plan = UpdatePlan::default();
+    for name in wanted {
+        let shown = clean(&name);
+        let problem = |plan: &mut UpdatePlan, reason: String| {
+            plan.problems.push(Warning {
+                name: shown.clone(),
+                reason,
+            });
+        };
+        if name == "electronics" {
+            if asked {
+                problem(
+                    &mut plan,
+                    "The Electronics module has its own updater: use Check for update in Settings."
+                        .into(),
+                );
+            }
+            continue;
+        }
+        let Some(seen) = found.iter().find(|one| one.name == name) else {
+            if asked {
+                problem(&mut plan, format!("{shown} is not installed."));
+            }
+            continue;
+        };
+        let Some(entry) = list.entries.iter().find(|entry| entry.name == name) else {
+            if asked {
+                problem(&mut plan, format!("{shown} is not on the list."));
+            }
+            continue;
+        };
+        if let Some(reason) = &entry.withdrawn {
+            plan.withdrawn.push(Warning {
+                name: name.clone(),
+                reason: reason.clone(),
+            });
+            continue;
+        }
+        let Some(have) = &seen.version else {
+            if asked {
+                let why = seen
+                    .problem
+                    .as_deref()
+                    .unwrap_or("its version is not known");
+                problem(
+                    &mut plan,
+                    format!(
+                        "We left {shown} alone: {why}. To replace it anyway, run `dutchman module install {shown} --force`."
+                    ),
+                );
+            }
+            continue;
+        };
+        let newer = *have < entry.version;
+        match prepare(list, &name, folder, platform, false) {
+            Ok(Prepared::Ready(ready)) => plan.ready.push(*ready),
+            Ok(Prepared::Current { .. }) => {}
+            // Only a module with something newer listed is worth a word when nothing was named.
+            Err(why) if asked || newer => problem(&mut plan, why),
+            Err(_) => {}
+        }
+    }
+    plan
 }
 
 /// What an install did.
@@ -1235,6 +1360,7 @@ pub fn install(world: &dyn World, plan: &Plan, folder: &Path) -> Result<Installe
         version: plan.entry.version.to_string(),
         sha256: program_hash,
         repository: plan.entry.repository.clone(),
+        author: Some(plan.entry.author.clone()),
         time: iso_time(world.now()),
         reads: Some(plan.entry.reads.clone()),
         writes: Some(plan.entry.writes.clone()),

@@ -110,11 +110,12 @@ The conversion then goes on like any other: Results card, report, `--json`.
 
 Other people make modules too. The **list of community modules** is one public file on GitHub,
 `https://raw.githubusercontent.com/dutchman-cad/modules/main/index.json`, with one entry per
-module. There is no website. Three commands read it:
+module. There is no website. Four commands read it:
 
 ```sh
 dutchman module list [--json]
 dutchman module install NAME [--yes] [--force]
+dutchman module update [NAME...] [--yes] [--json]
 dutchman module remove NAME [--force]
 ```
 
@@ -155,8 +156,23 @@ interface this Dutchman does not. Installing a name again updates it; the same o
 version says so and changes nothing. A program of the same name that we did not install (or that
 changed since we installed it) is not replaced without `--force`. What we installed is recorded
 in `modules-installed.json` in your modules folder (`dutchman.modules-installed/1`: name,
-version, SHA-256 of the program, repository, time, and the extensions it reads and writes, as
-the list gave them; a record made before these were kept has none, and they are then not known).
+version, SHA-256 of the program, repository, author, time, and the extensions it reads and
+writes, as the list gave them; a record made before these were kept has none, and they are then
+not known).
+
+`update` does what `install` does for each installed module that has a newer version listed (or
+only for the names you give), with the same checks, the same warning, and the same rule that a
+program we did not install, or that changed since, is never replaced. It shows one table of what
+would change, asks once, and then goes one by one: a module that fails keeps its old version and
+does not stop the others, and the exit status says whether any failed. A module the list withdrew
+is never updated; it is named with its reason and the command to remove it. It needs the current
+list, so without a connection it changes nothing, and without a terminal it needs `--yes`.
+
+**A change of repository or author needs its own yes.** A module that moves to another repository
+or another author is not the project you chose to trust. When the list names a different
+repository, or a different author than the one recorded at install time, `update` shows both and
+asks about that module apart; `--yes` never answers it, and without a terminal the module is left
+as it is. The desktop app shows the same warning in its question before **Update**.
 
 `remove` removes only a program we recorded and whose SHA-256 still matches; otherwise it says
 why and needs `--force`. It never removes the Electronics module (it has its own updater), never

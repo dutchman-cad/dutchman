@@ -2720,12 +2720,32 @@ The list itself is `dutchman.module-list/1`, described by
 [dutchman.module-list-1.schema.json](schemas/dutchman.module-list-1.schema.json). What
 `dutchman module install` installed is recorded in `modules-installed.json` in the per-user
 modules folder as `dutchman.modules-installed/1`: `modules[]` with `name`, `version`, `sha256` (of
-the installed program), `repository`, `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), and `reads` and
+the installed program), `repository`, `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), and `author` (who the
+list named when it was installed; missing in a record made before it was kept), and `reads` and
 `writes` (the extensions the list gave for the module when it was installed). A `null` or missing
 `reads` or `writes` means the record was made before they were kept, so they are not known; an
 empty list means the module reads or writes none. Dutchman keeps
 the last good list in its cache folder as `module-list.json` (`dutchman.module-list-cache/1`) for
 use without a connection.
+
+## Updating community modules: `dutchman.module-update/1`
+
+`dutchman module update --json` prints one document on stdout (the table and questions go to
+stderr). It is also printed when the command fails, with exit status 1.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-update/1`. |
+| `ok` | True when no module failed and nothing stopped the command. |
+| `message` | The last line the text form prints: what was done, or why the command stopped. |
+| `updated[]` | Modules that were updated: `name`, `from` (the version before), `to`, and `recorded` (false when the program is in place but our record of it could not be saved, so removing it later needs `--force`). |
+| `failed[]` | Modules that were not updated and should have been: `name`, `reason`. A module whose repository or author changed and that could not be asked about (no terminal) is here. |
+| `declined[]` | Names of modules you said no to. |
+| `withdrawn[]` | Installed modules the list withdrew, never updated: `name`, `reason`, `remove` (the command that removes it). |
+
+When the command stops before it starts (no connection, downloads turned off, or no terminal and
+no `--yes`), `ok` is false, `message` says why, and the four lists are empty. Nothing to update is
+`ok: true` with empty lists.
 
 ## Preflight
 

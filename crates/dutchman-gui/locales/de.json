@@ -4463,6 +4463,14 @@
     "source": "This replaces the version you have ({version}).",
     "text": "Das ersetzt die Version, die du hast ({version})."
   },
+  "modules.changed_repository": {
+    "source": "The repository of this module changed since you installed it. It was {old}. Now it is {new}. Update only if you trust the new one.",
+    "text": "Das Repository dieses Moduls hat sich seit der Installation geändert. Vorher: {old}. Jetzt: {new}. Aktualisiere nur, wenn du dem neuen vertraust."
+  },
+  "modules.changed_author": {
+    "source": "The author of this module changed since you installed it. It was {old}. Now it is {new}. Update only if you trust the new one.",
+    "text": "Der Autor dieses Moduls hat sich seit der Installation geändert. Vorher: {old}. Jetzt: {new}. Aktualisiere nur, wenn du dem neuen vertraust."
+  },
   "modules.before": {
     "source": "Before you install:",
     "text": "Bevor du installierst:"

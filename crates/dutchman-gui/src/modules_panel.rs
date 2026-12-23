@@ -1405,6 +1405,22 @@ fn confirm_contents(
             if let Some(old) = &plan.replaces {
                 fact(ui, Text::ModulesFactReplaces, "version", old);
             }
+            if let Some(changed) = &plan.changed {
+                let warn = |ui: &mut egui::Ui, text: Text, old: &str, new: &str| {
+                    ui.add_space(4.0);
+                    let color = ui.visuals().warn_fg_color;
+                    ui.colored_label(
+                        color,
+                        i18n::format(locale, text, &[("old", old), ("new", new)]),
+                    );
+                };
+                if let Some(old) = &changed.repository {
+                    warn(ui, Text::ModulesChangedRepository, old, &entry.repository);
+                }
+                if let Some(old) = &changed.author {
+                    warn(ui, Text::ModulesChangedAuthor, old, &entry.author);
+                }
+            }
             ui.add_space(6.0);
             ui.strong(t(Text::ModulesBefore));
             ui.label(t(match entry.standing {
@@ -1655,6 +1671,7 @@ impl Panel {
                         target: PathBuf::from(format!("modules/dutchman-{name}")),
                         replaces: replaces.map(str::to_owned),
                         replaces_other: false,
+                        changed: None,
                     }))
                 })
         };
@@ -2392,6 +2409,47 @@ mod tests {
         assert_eq!(text, "Updated example-viewer from 1.0.0 to 1.1.0.");
         assert!(!bad);
         assert!(!row(&panel, "example-viewer").update);
+    }
+
+    #[test]
+    fn an_update_from_another_repository_carries_the_warning() {
+        let rig = rig();
+        let old = module("example-viewer", "1.0.0");
+        rig.list(&[(&old, "Example Viewer")]);
+        let mut panel = rig.opened(true);
+        install_by_hand(&mut panel, "example-viewer");
+        let new = module("example-viewer", "1.1.0");
+        let url = format!(
+            "https://github.com/someone-else/example-viewer/releases/download/v1.1.0/dutchman-example-viewer-1.1.0-{LINUX}"
+        );
+        let mut entry = entry_of(&new, "Example Viewer");
+        entry["repository"] = json!("https://github.com/someone-else/example-viewer");
+        entry["files"][LINUX]["url"] = json!(url);
+        rig.world.serve(module_list::LIST_URL, index(vec![entry]));
+        rig.world.serve(&url, new.program.clone());
+        panel.check_again(&ctx());
+        settle(&mut panel);
+        let ctx = ctx();
+        panel.press(Act::Update, "example-viewer", &ctx);
+        settle(&mut panel);
+        let Some(Confirm::Install(plan)) = &panel.confirm else {
+            panic!("not asked");
+        };
+        let changed = plan.changed.as_ref().expect("the change is carried");
+        assert_eq!(
+            changed.repository.as_deref(),
+            Some("https://github.com/example-studio/example-viewer")
+        );
+        assert_eq!(changed.author, None);
+        // Both languages have the words.
+        for locale in [Locale::En, Locale::De] {
+            let text = i18n::format(
+                locale,
+                Text::ModulesChangedRepository,
+                &[("old", "OLD"), ("new", "NEW")],
+            );
+            assert!(text.contains("OLD") && text.contains("NEW"), "{text}");
+        }
     }
 
     #[test]
