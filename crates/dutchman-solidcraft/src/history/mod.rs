@@ -2730,6 +2730,7 @@ fn map_into(
     if let Some(model) = document.get_mut("model") {
         blocks::expand(model);
     }
+    crossing::state_nested_loops(&mut document);
     for name in crossing::restore_rectangles(&mut document) {
         report.push(
             Severity::Info,

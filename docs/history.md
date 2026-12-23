@@ -714,6 +714,10 @@ well as that whole loop on its own, the whole loop is not a region of the sketch
 inside divide it), so it is written as the ring around them plus the disc of each: the same
 material, in regions SolidCraft knows.
 
+Some readers state the curves of a sketch and no profile loops. Where those curves are closed
+rings of lines, arcs and circles and one ring lies inside another, Dutchman states the rings, so
+the rules above apply.
+
 A whole-sketch selection needs a curve that can bound a profile. When a sketch holds only
 points and helper curves, the history stops and says so. An outline is not closed with a side
 the source does not state.
