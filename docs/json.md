@@ -344,6 +344,10 @@ producer binding; timeline rows remain, but part identities and colors are unbou
 rolled-back features are written as active features.
 `design-history/datum-members-unread` (Degraded, subject the plane's name) says part of a
 reference plane's definition was not read, and the plane was placed at its stored position.
+
+`design-history/sketch-block-expanded` (Info, subject the sketch's name) says the blocks the
+sketch places were written as ordinary sketch entities, without a reusable block. The block's
+definition is a history row of kind `sketch_block_definition`, which draws nothing.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
 not state which entities of that sketch are construction geometry and they were read as
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema
