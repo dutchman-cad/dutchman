@@ -227,13 +227,13 @@ pub(crate) fn answered(linked: &BTreeSet<String>, code: &str, message: &str) -> 
 pub(crate) fn keep(slice: &mut Design, source: &Design) {
     let freecad = |parameter: &DesignParameter| parameter.id.as_str().starts_with(PARAMETER);
     let stated = |parameter: &DesignParameter| parameter.owner.is_none() && freecad(parameter);
-    let linked = |parameter: &DesignParameter| !parameter.dependencies.is_empty();
-    if slice.features.is_empty()
-        || !(!source.spreadsheets.is_empty() && source.parameters.iter().any(freecad)
-            || source
-                .parameters
-                .iter()
-                .any(|parameter| stated(parameter) || freecad(parameter) && linked(parameter)))
+    if slice.features.is_empty() || !source.parameters.iter().any(freecad) {
+        return;
+    }
+    // Without variables or sheets, only links between sizes need the constraints.
+    if source.spreadsheets.is_empty()
+        && !source.parameters.iter().any(stated)
+        && source.parameters.iter().all(|p| read_by(p).is_empty())
     {
         return;
     }
@@ -249,12 +249,7 @@ pub(crate) fn keep(slice: &mut Design, source: &Design) {
         return;
     }
     // Nothing else says they are left out.
-    let read: BTreeSet<&str> = source
-        .parameters
-        .iter()
-        .flat_map(|parameter| &parameter.dependencies)
-        .map(|id| id.as_str())
-        .collect();
+    let read: BTreeSet<String> = source.parameters.iter().flat_map(read_by).collect();
     let sheets: BTreeSet<&str> = source
         .features
         .iter()
@@ -281,6 +276,18 @@ pub(crate) fn keep(slice: &mut Design, source: &Design) {
             })
             .cloned(),
     );
+}
+
+/// The FreeCAD parameters the definition of `parameter` names.
+fn read_by(parameter: &DesignParameter) -> Vec<String> {
+    let definition = serde_json::to_value(&parameter.definition).unwrap_or_default();
+    let mut named = Vec::new();
+    crate::assembly::strings(&definition, &mut named);
+    named
+        .into_iter()
+        .filter(|id| id.starts_with(PARAMETER))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn spreadsheet(feature: &Feature) -> bool {

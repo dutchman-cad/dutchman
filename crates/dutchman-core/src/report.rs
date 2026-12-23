@@ -997,10 +997,11 @@ impl Report {
     /// and `kept` once [`Report::parameters_written`] says they were written.
     pub(crate) fn push_expressions(&mut self, subject: &str, every: &str, kept: Option<&str>) {
         self.push_coded(Severity::Dropped, subject, EXPRESSION_BINDING, every);
-        let kept = kept.map(crate::counted_text);
-        if kept.as_deref() != Some(every) {
-            self.expression_forms
-                .push((crate::counted_text(every), kept));
+        // As `push_coded` stored it.
+        let every = crate::counted_text(every);
+        let kept = kept.map(|kept| crate::counted_text(kept));
+        if kept.as_ref() != Some(&every) {
+            self.expression_forms.push((every, kept));
         }
     }
 

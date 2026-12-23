@@ -1721,17 +1721,16 @@ mod map_tests {
 
     #[test]
     fn a_freecad_name_of_a_whole_number_is_not_rounded_again() {
-        let count = |key: u32, name: &str, expression: &str| {
-            let mut row = design_parameter(key, Some(name), expression, Amount::None, Some(2));
+        let count = |key: u32, name: &str, expression: &str, owner: u32| {
+            let mut row = design_parameter(key, Some(name), expression, Amount::None, Some(owner));
             row["kind"] = json!({"kind": "integer"});
             row["value"] = json!({"kind": "integer", "value": 3});
             row.as_object_mut().unwrap().remove("unit");
             row
         };
         let (rows, _) = mapped(vec![
-            cell(1, "w", "3", Amount::Real(3.0)),
-            count(2, "First", "3"),
-            count(3, "Second", "Pad.First"),
+            count(1, "First", "3", 1),
+            count(2, "Second", "Sheet.First", 2),
         ]);
         assert!(rows.contains(&row("Second", "First")), "{rows:?}");
     }
