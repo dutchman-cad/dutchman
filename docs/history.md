@@ -1174,6 +1174,12 @@ history body for that feature, or its final body when no later feature changes i
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts, and extrudes with no stored result still stop there.
 
+A part copy whose body the file stores comes over as that solid. Its link to the other file is
+severed, and the report says so on the step.
+
+A Solid Edge contour flange that states miters at the ends of its walls stops the history.
+SolidCraft would get walls with uncut ends.
+
 A Solid Edge part copy whose own body the part does not store can start from the body in the
 linked file instead, with the placement or mirror the copy states. A copy whose placement is not
 stated stops the history, and so does a linked file with several design bodies; its construction
