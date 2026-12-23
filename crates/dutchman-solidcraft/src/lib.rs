@@ -2020,7 +2020,7 @@ impl SolidCraftWriter {
                         history.rest_from = rest;
                     }
                     if let Ok(history) = &mapping.result {
-                        *compared = Compared::of(history, walked.as_ref(), measured);
+                        *compared = Compared::of(history, walked.as_ref(), whole);
                         if let Some(rows) = finished {
                             compared.confirmed = rows;
                             compared.finished = true;

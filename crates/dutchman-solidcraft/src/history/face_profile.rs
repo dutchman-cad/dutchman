@@ -2276,7 +2276,7 @@ fn area(face: &Boundary, origin: V3, x: V3, y: V3) -> Result<f64, String> {
 /// hole, else each face's outer loop with its holes, so a loop inside another is a hole in the
 /// extrude and not a disc it fills, as the faces the source extruded have them. Faces that share
 /// an edge draw it twice, so no loop of theirs can be told from its double: they stay every
-/// profile too.
+/// profile too, but only where they leave no hole between them.
 fn selection(
     faces: &[Boundary],
     origin: V3,
@@ -2318,16 +2318,49 @@ fn selection(
         }
         before = before.saturating_add(face.edges.len());
     }
-    if holed && !share_an_edge(faces) {
-        super::profile::whole_faces(profiles, mapped)
-    } else {
-        Ok(json!({"type": "all"}))
+    if !holed {
+        return Ok(json!({"type": "all"}));
     }
+    if !share_an_edge(faces) {
+        return super::profile::whole_faces(profiles, mapped);
+    }
+    if leave_a_hole(faces, origin, x, y)? {
+        return Err(
+            "its profile is several faces that share an edge and leave a hole, which is not \
+             supported yet"
+                .to_owned(),
+        );
+    }
+    Ok(json!({"type": "all"}))
 }
 
-/// Whether two of `faces` have an edge in the same place.
-fn share_an_edge(faces: &[Boundary]) -> bool {
-    let same = |a: &Edge, b: &Edge| match (a, b) {
+/// Whether `faces` together leave a hole: the edges only one of them has bound what they cover
+/// together, and a loop of those inside another is a hole no face fills.
+fn leave_a_hole(faces: &[Boundary], origin: V3, x: V3, y: V3) -> Result<bool, String> {
+    let edges = faces
+        .iter()
+        .enumerate()
+        .flat_map(|(i, face)| {
+            face.edges.iter().filter(move |edge| {
+                !faces.iter().enumerate().any(|(j, other)| {
+                    j != i && other.edges.iter().any(|theirs| same_edge(edge, theirs))
+                })
+            })
+        })
+        .cloned()
+        .collect();
+    let outline = Boundary {
+        source_id: None,
+        edges,
+        area: 0.0,
+    };
+    let rings = rings(&outline, origin, x, y)?;
+    Ok(depths(&rings)?.iter().any(|depth| *depth > 0))
+}
+
+/// Whether two edges are in the same place.
+fn same_edge(a: &Edge, b: &Edge) -> bool {
+    match (a, b) {
         (Edge::Line { start, end }, Edge::Line { start: c, end: d }) => {
             (close(*start, *c) && close(*end, *d)) || (close(*start, *d) && close(*end, *c))
         }
@@ -2355,13 +2388,17 @@ fn share_an_edge(faces: &[Boundary]) -> bool {
             },
         ) => close(*center, *c) && (radius - r).abs() <= NEAR,
         _ => false,
-    };
+    }
+}
+
+/// Whether two of `faces` have an edge in the same place.
+fn share_an_edge(faces: &[Boundary]) -> bool {
     faces.iter().enumerate().any(|(i, face)| {
         faces
             .iter()
             .skip(i.saturating_add(1))
             .flat_map(|other| &other.edges)
-            .any(|b| face.edges.iter().any(|a| same(a, b)))
+            .any(|b| face.edges.iter().any(|a| same_edge(a, b)))
     })
 }
 
@@ -4720,6 +4757,52 @@ mod tests {
         });
         proof.faces[0].area = std::f64::consts::PI * 84.0;
         proof
+    }
+
+    /// Two square faces side by side, the first with a round hole: taken as every profile, the
+    /// hole would be filled, and nothing tells the loops of the shared side apart.
+    #[test]
+    fn faces_that_share_an_edge_never_fill_a_hole_between_them() {
+        let square = |left: f64| {
+            let at = |x: f64, y: f64| [left + x, y, 0.0];
+            let corners = [at(0.0, 0.0), at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)];
+            (0..4)
+                .map(|k| Edge::Line {
+                    start: corners[k],
+                    end: corners[(k + 1) % 4],
+                })
+                .collect::<Vec<_>>()
+        };
+        let hole = Edge::Circle {
+            start: [7.0, 5.0, 0.0],
+            mid: [3.0, 5.0, 0.0],
+            center: [5.0, 5.0, 0.0],
+            radius: 2.0,
+            axis: [0.0, 0.0, 1.0],
+        };
+        let face = |edges: Vec<Edge>| Boundary {
+            source_id: None,
+            edges,
+            area: 0.0,
+        };
+        let picked = |faces: Vec<Boundary>| {
+            let mut proof = testing_disc(0.0, 2);
+            proof.faces = faces;
+            let (_, mapped) = proof.sketch(false).unwrap();
+            selection(&proof.faces, proof.origin, proof.x, proof.y, &mapped)
+        };
+        let drilled = || {
+            let mut edges = square(0.0);
+            edges.push(hole.clone());
+            face(edges)
+        };
+        let whole = Ok(json!({"type": "all"}));
+        assert_eq!(picked(vec![face(square(0.0)), face(square(10.0))]), whole);
+        let left = picked(vec![drilled(), face(square(10.0))]).unwrap_err();
+        assert!(left.contains("leave a hole"), "{left}");
+        // The disc in the hole is a face of the selection too, so nothing stays open.
+        let filled = vec![drilled(), face(square(10.0)), face(vec![hole.clone()])];
+        assert_eq!(picked(filled), whole);
     }
 
     #[test]

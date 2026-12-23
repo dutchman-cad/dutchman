@@ -434,10 +434,19 @@ fn an_extrude_takes_the_whole_face_with_its_holes() {
     let curves = sketch["sketch"]["curves"].as_array().unwrap();
     let count = |kind: &str| curves.iter().filter(|curve| curve["type"] == kind).count();
     assert_eq!((count("line"), count("circle")), (4, 1), "{curves:?}");
+    // Taken whole, the sketch would fill the hole.
+    let circle = curves.iter().find(|curve| curve["type"] == "circle");
+    let [profile] = step["profiles"]["profiles"].as_array().unwrap().as_slice() else {
+        panic!("{step}");
+    };
+    assert_eq!(step["profiles"]["type"], "whole_boundaries", "{step}");
+    assert_eq!(profile["outer"].as_array().unwrap().len(), 4, "{step}");
+    assert_eq!(profile["holes"], json!([[circle.unwrap()["id"]]]), "{step}");
     // The profile runs along the outward side, whichever way the stated normal points.
     let bottom = plane_row([0.0; 3], [0.0, 0.0, 1.0]);
     for (face, z) in [(top(), 1.0), (bottom, -1.0)] {
         let features = written("extrude", &extruded(face), &cube()).unwrap();
+        assert_eq!(features[2]["profiles"], json!({"type": "all"}));
         let plane = &features[1]["plane"]["plane"];
         let (x, y) = (point(&plane["x_dir"]), point(&plane["y_dir"]));
         assert!((cross(x, y)[2] - z).abs() < 1e-9, "{plane}");
