@@ -1399,6 +1399,7 @@ pub fn read(
             dir: folder.path(),
             bytes: limits.output_bytes,
         }),
+        cancel: None,
     };
     let run = run_with(
         program,
