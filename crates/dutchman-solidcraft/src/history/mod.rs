@@ -82,6 +82,9 @@ pub(crate) struct History {
     pub(crate) rest_from: Option<String>,
     /// The source row that emitted each feature, including auxiliary features.
     pub(crate) sources: BTreeMap<u64, usize>,
+    /// The source rows that join a compound whose objects are not shown to be apart, with their
+    /// names, in timeline order.
+    pub(crate) unproven_joins: Vec<(usize, String)>,
     /// Native sketch identities for emitted sketches, including independent references.
     pub(crate) sketch_sources: BTreeMap<u64, String>,
     /// The centers of the bodies the source stores in the state right after a feature, by the
@@ -2363,6 +2366,15 @@ fn map_into(
             continue;
         }
         history.total += 1;
+        if feature
+            .pointer(&format!(
+                "/source_properties/{}",
+                dutchman_core::design_history::UNPROVEN_JOIN
+            ))
+            .is_some()
+        {
+            history.unproven_joins.push((out.len(), describe(feature)));
+        }
         // Weld annotations consume no body state. Report unsupported beads independently
         // of the body-building prefix, even when cadmpeg orders them before that prefix.
         if operation_kind(feature) == Some("native") {
@@ -3812,6 +3824,30 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
         mapping.result = Err(reason);
     }
     discard_reference_sketches(mapping);
+}
+
+/// Why a history stops at a compound it would otherwise write as a join.
+const UNPROVEN_JOIN_STOP: &str =
+    "its objects are not shown to be apart, and no check compared the joined body with the source";
+
+/// Keeps the history before the first join of a compound whose objects are not shown to be
+/// apart, for a history that no check compared with the source. Returns whether it cut one.
+pub(crate) fn stop_before_unproven_join(mapping: &mut Mapping) -> bool {
+    let Ok(history) = &mapping.result else {
+        return false;
+    };
+    let written = history.unproven_joins.iter().find(|(row, _)| {
+        history
+            .features
+            .iter()
+            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+            .any(|id| history.sources.get(&id) == Some(row))
+    });
+    let Some((row, name)) = written.cloned() else {
+        return false;
+    };
+    shorten(mapping, row, format!("{name}: {UNPROVEN_JOIN_STOP}"));
+    true
 }
 
 /// Refuses a CADIR wire version the mapping does not know.

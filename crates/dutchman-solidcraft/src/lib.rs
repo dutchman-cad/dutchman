@@ -627,6 +627,12 @@ impl SolidCraftWriter {
             )
         };
         self.plan_blends(&mut mapping);
+        // Inspecting compares nothing with the source.
+        if self.evaluator.is_none() && verify::find_cli(&self.replay).is_err()
+            || matches!(self.replay, Verification::Off)
+        {
+            history::stop_before_unproven_join(&mut mapping);
+        }
         output_links::not_written(&mut mapping.features);
         let undecoded = no_decoded_history(&mapping.features);
         match mapping.result {
@@ -3256,7 +3262,7 @@ impl SolidCraftWriter {
                 }
             }
             self.measure_states(&mut mapping, checked.as_ref(), &stored, model);
-            let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
+            let mut partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
                 Some(self.partial(
                     model,
                     &mut mapping,
@@ -3270,6 +3276,13 @@ impl SolidCraftWriter {
             } else {
                 None
             };
+
+            // A join of objects that may overlap stands only when a check compared it.
+            if !matches!(checked, Some(verify::Outcome::Matches))
+                && history::stop_before_unproven_join(&mut mapping)
+            {
+                partial_check = None;
+            }
 
             report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
@@ -3575,6 +3588,8 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         |_, _| history::infer::Fit::Unknown,
         |_, _, _, _| Ok(history::infer::Fit::Unknown),
     );
+    // Nor is any join compared with the source here.
+    history::stop_before_unproven_join(&mut mapping);
     for feature in &mut mapping.features {
         feature.output = Default::default();
     }

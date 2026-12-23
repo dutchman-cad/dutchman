@@ -806,6 +806,7 @@ mod history_tests {
 
     fn history() -> History {
         History {
+            unproven_joins: Vec::new(),
             sketch_sources: Default::default(),
             default_bodies: Default::default(),
             stored_bodies: Default::default(),
