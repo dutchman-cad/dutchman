@@ -2112,17 +2112,112 @@ fn only_creo_flanges_take_a_direction_and_other_part_widths_stay_refused() {
     assert_eq!(full["value"]["width"], json!({"kind":"full_edge"}));
 }
 
+fn length(value: impl Into<Value>) -> Value {
+    json!({"kind":"length","value":{"kind":"literal","value":value.into()}})
+}
+
 #[test]
-fn a_creo_corner_gap_or_relief_is_refused_with_its_reason() {
-    let length = |value: f64| json!({"kind":"length","value":{"kind":"literal","value":value}});
-    for options in [
-        json!({"creo:corner_gap":length(0.5)}),
-        json!({"creo:corner_gap":length(0.5),"creo:corner_relief_diameter":length(4.0)}),
-        json!({"creo:corner_gap":length(0.5),"creo:corner_relief_width":length(4.0)}),
-        json!({"creo:corner_relief_width":length(4.0)}),
+fn a_creo_corner_keeps_its_gap_and_its_round_or_square_relief() {
+    for (key, relief) in [
+        (
+            "creo:corner_relief_diameter",
+            json!({"kind":"round","diameter":4.0}),
+        ),
+        (
+            "creo:corner_relief_width",
+            json!({"kind":"square","width":4.0}),
+        ),
     ] {
-        let why = run_as(CREO, &part_width(Value::Null, options)).unwrap_err();
-        assert!(why.contains("a gap or a relief at the corner"), "{why}");
-        assert!(why.contains("not supported yet"), "{why}");
+        let mut options = json!({"creo:corner_gap":length(0.5)});
+        options[key] = length(4.0);
+        for width in [Value::Null, json!({"kind":"full"})] {
+            let row = run_as(CREO, &part_width(width, options.clone())).unwrap();
+            assert_eq!(
+                row["value"]["corner"],
+                json!({"gap":0.5,"relief":relief.clone()})
+            );
+            // Which edges they are stays unread, and nothing of the corner does.
+            assert_eq!(row["value"]["edges"], json!({"kind":"unread"}));
+            assert!(row["value"].get("unread_sheet_options").is_none());
+        }
+        options["creo:other"] = json!(true);
+        let row = run_as(CREO, &part_width(Value::Null, options)).unwrap();
+        assert_eq!(row["value"]["unread_sheet_options"], true);
+    }
+}
+
+#[test]
+fn a_creo_corner_gap_of_zero_is_no_corner() {
+    let plain = run_as(CREO, &part_width(Value::Null, json!({}))).unwrap();
+    assert!(plain["value"].get("read_sheet_options").is_none());
+    let zero = json!({"creo:corner_gap":length(0.0)});
+    let row = run_as(CREO, &part_width(Value::Null, zero)).unwrap();
+    assert!(row["value"].get("corner").is_none());
+    assert!(row["value"].get("unread_sheet_options").is_none());
+    for key in ["edges", "height", "angle", "bend_radius", "height_datum"] {
+        assert_eq!(row["value"][key], plain["value"][key], "{key}");
+    }
+}
+
+#[test]
+fn a_creo_corner_that_is_not_fully_read_is_refused_with_its_reason() {
+    let gap = || length(0.5);
+    let set_backs = {
+        let mut options = along(1.0, 0.0, 0.0);
+        options["creo:corner_gap"] = gap();
+        options["creo:corner_relief_width"] = length(4.0);
+        options
+    };
+    for (width, options, reason) in [
+        (
+            Value::Null,
+            json!({"creo:corner_gap":gap()}),
+            "does not show which relief",
+        ),
+        (
+            Value::Null,
+            json!({"creo:corner_gap":gap(),"creo:corner_relief_diameter":length(4.0),
+                "creo:corner_relief_width":length(4.0)}),
+            "both a round and a square",
+        ),
+        (
+            Value::Null,
+            json!({"creo:corner_gap":gap(),"creo:corner_relief_diameter":length(0.0)}),
+            "has no size",
+        ),
+        (
+            Value::Null,
+            json!({"creo:corner_relief_width":length(4.0)}),
+            "no gap there was read",
+        ),
+        (
+            Value::Null,
+            json!({"creo:corner_gap":length(0.0),"creo:corner_relief_width":length(4.0)}),
+            "no gap there was read",
+        ),
+        (
+            Value::Null,
+            json!({"creo:corner_gap":length(-0.5)}),
+            "a length of zero or more",
+        ),
+        (
+            Value::Null,
+            json!({"creo:corner_gap":length("inf"),"creo:corner_relief_width":length(4.0)}),
+            "a length of zero or more",
+        ),
+        (
+            Value::Null,
+            json!({"creo:corner_gap":{"kind":"text","value":"x"}}),
+            "a length of zero or more",
+        ),
+        (
+            from_ends(json!(10.0), json!(30.0)),
+            set_backs,
+            "also stops short",
+        ),
+    ] {
+        let why = run_as(CREO, &part_width(width, options.clone())).unwrap_err();
+        assert!(why.contains(reason), "{options}: {why}");
+        assert!(why.contains("not supported yet"), "{options}: {why}");
     }
 }

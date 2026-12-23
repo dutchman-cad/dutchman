@@ -897,10 +897,23 @@ whole edge. A distance that was not read or is negative, distances that leave no
 direction keep the geometry and report the reason. SolidCraft's start is the end met first walking
 along the edge with the sheet on the left, seen from the side the sheet grows to.
 
-A Creo flange along two edges with a gap or a relief at the corner between them is not supported
-yet. SolidCraft's guides describe the gap of a corner as half of it cut back from each flange,
-square from the corner's diagonal, and the relief as a size across. They do not say between which
-points of the two walls the gap is measured, or where the relief is centered.
+A Creo flange along two neighboring edges, with a gap and a relief at the corner between them, is
+tried when the gap is positive and the relief is known: round with its diameter, or square with its
+width (SolidCraft 0.60 and newer; older targets keep the geometry). The file does not say which two
+edges they are, so Dutchman builds the flange on every two neighboring edges of each face of the
+base sheet, never on one edge, with the gap and the relief in a sheet rule of that part's own. It
+keeps the flange only when exactly one pair matches the original shape, with the surfaces compared
+as well as the size and volume; the report then says `history/flange-corner-inferred`. Two pairs
+that both match, no pair that matches, or a comparison that could not be made keep the geometry and
+report the reason. So do a corner whose relief the file does not show, a relief without a gap, a
+corner on a flange that also stops short of the ends of an edge, and a corner on edges the file
+does state. A gap of zero without a relief is no corner.
+
+SolidCraft 0.70 measures the gap between the inner corners of the two walls' ends and cuts those
+ends square to their edges. It centers the relief where the middle lines of the two bends cross in
+the flat pattern, which is half a bend allowance further out than where the inner bend lines cross.
+Creo centers it on that inner crossing, so a Creo corner with a relief usually does not match, and
+the part then keeps its geometry.
 
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,

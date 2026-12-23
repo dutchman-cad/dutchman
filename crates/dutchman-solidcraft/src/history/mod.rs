@@ -2198,6 +2198,7 @@ impl<'a> Context<'a> {
             relief_depth: None,
             gap,
             tear_corner: false,
+            corner: None,
             name: name.clone(),
         });
         name
@@ -6819,7 +6820,9 @@ fn map_feature(
             sheet::contour_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
         }
         Some("sheet_metal_edge_flange") => {
-            sheet::edge_flange(feature, definition, ctx, preceding, report).map(Mapped::Feature)
+            let flange = sheet::edge_flange(feature, definition, ctx, preceding, report)?;
+            sheet::apply_corner(definition, ctx, preceding)?;
+            Ok(Mapped::Feature(flange))
         }
         Some("sheet_fold") => {
             sheet::fold(feature, definition, ctx, preceding).map(Mapped::Feature)

@@ -1203,21 +1203,69 @@ fn set_back_direction(sheet: &Value) -> Result<Value, String> {
         })
 }
 
-/// Whether a Creo flange has a corner of its own: a gap or a relief between its walls on two
-/// neighboring edges.
-fn has_corner(sheet: &Value) -> bool {
-    [
-        "creo:corner_gap",
-        "creo:corner_relief_diameter",
-        "creo:corner_relief_width",
-    ]
-    .iter()
-    .any(|key| {
-        sheet
+/// The gap between the walls of a Creo flange on two neighboring edges.
+const CORNER_GAP: &str = "creo:corner_gap";
+/// The diameter of the round relief at such a flange's corner.
+const CORNER_RELIEF_DIAMETER: &str = "creo:corner_relief_diameter";
+/// The width of the square relief at such a flange's corner.
+const CORNER_RELIEF_WIDTH: &str = "creo:corner_relief_width";
+
+/// The corner between the walls of a Creo flange on two neighboring edges: its gap and its
+/// relief. `None` when the flange states none, or a gap of zero and no relief. The reader does
+/// not say which two edges they are.
+fn corner(sheet: &Value, binder: &Binder<'_>) -> Result<Option<Value>, String> {
+    let length = |key: &str| -> Result<Option<f64>, &'static str> {
+        let Some(option) = sheet
             .get("native_options")
             .and_then(|options| options.get(key))
-            .is_some_and(|option| !option.is_null())
-    })
+            .filter(|option| !option.is_null())
+        else {
+            return Ok(None);
+        };
+        Some(option)
+            .filter(|option| kind(option) == Some("length"))
+            .and_then(|option| binder.number(payload(option)).ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(Some)
+            .ok_or(
+                "a size of the corner between its flange's two edges was not read as a length of \
+                 zero or more; this is not supported yet",
+            )
+    };
+    let gap = length(CORNER_GAP)?;
+    let diameter = length(CORNER_RELIEF_DIAMETER)?;
+    let width = length(CORNER_RELIEF_WIDTH)?;
+    let Some(gap) = gap.filter(|gap| *gap > 0.0) else {
+        if diameter.is_some() || width.is_some() {
+            return Err(
+                "its flange has a relief at the corner between its two edges, but no gap there \
+                 was read; this is not supported yet"
+                    .into(),
+            );
+        }
+        return Ok(None);
+    };
+    let relief =
+        match (diameter, width) {
+            (Some(diameter), None) if diameter > 0.0 => json!({"kind":"round","diameter":diameter}),
+            (None, Some(width)) if width > 0.0 => json!({"kind":"square","width":width}),
+            (None, None) => return Err(
+                "its flange runs along two edges with a gap at the corner between them, but the \
+                 file does not show which relief that corner has; this is not supported yet"
+                    .into(),
+            ),
+            (Some(_), Some(_)) => return Err(
+                "its flange states both a round and a square relief for one corner; this is not \
+                 supported yet"
+                    .into(),
+            ),
+            _ => return Err(
+                "the relief at the corner between its flange's two edges has no size; this is not \
+                 supported yet"
+                    .into(),
+            ),
+        };
+    Ok(Some(json!({"gap":gap,"relief":relief})))
 }
 
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
@@ -1272,17 +1320,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         ],
         &[],
     )?;
-    // SolidCraft's guides give its corner gap as half of it cut from each flange, square from the
-    // corner's diagonal, and its corner relief as a size across. They don't say between which
-    // points of the walls the gap is measured, nor where the relief is centered.
-    if has_corner(sheet) {
-        return Err(
-            "its flange runs along two edges with a gap or a relief at the corner between them; \
-             this is not supported yet, because SolidCraft may measure that gap and place that \
-             relief differently"
-                .into(),
-        );
-    }
+    let corner = corner(sheet, binder)?;
     let selection = data.get("edges").ok_or("its flange edges are missing")?;
     // An edge pick not read at all is left to the mapper, which keeps an edge only when
     // the rebuilt body matches the original. A partial or native selection is refused.
@@ -1313,7 +1351,16 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             .is_some_and(|options| options.get(SET_BACK_DIRECTION).is_some());
     const UNREAD_DISTANCES: &str =
         "its flange stops short of the ends of its edge, but the distances were not read";
+    // What the corner says was read, a gap of zero too, so it is no unread option.
+    let mut read = vec![CORNER_GAP, CORNER_RELIEF_DIAMETER, CORNER_RELIEF_WIDTH];
     if let Some(width) = data.get("width") {
+        if corner.is_some() && kind(width) != Some("full") {
+            return Err(
+                "its flange has a corner between two edges and also stops short of the ends of \
+                 an edge; this is not supported yet"
+                    .into(),
+            );
+        }
         let width = match kind(width) {
             Some("full") if directed => return Err(UNREAD_DISTANCES.into()),
             Some("full") => json!({"kind":"full_edge"}),
@@ -1324,7 +1371,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
                 if let (true, Some(fields)) = (creo, ends.as_object_mut()) {
                     fields.insert("direction".into(), set_back_direction(sheet)?);
                     // The direction was read, so it is no unread option.
-                    row.insert(READ_OPTIONS.into(), json!([SET_BACK_DIRECTION]));
+                    read.push(SET_BACK_DIRECTION);
                 }
                 ends
             }
@@ -1337,6 +1384,17 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         // cadmpeg types only an Onshape flange its source states is not partial, and states no
         // width for it.
         row.insert("width".into(), json!({"kind":"full_edge"}));
+    }
+    if let Some(corner) = corner {
+        row.insert("corner".into(), corner);
+    }
+    read.retain(|key| {
+        sheet
+            .get("native_options")
+            .is_some_and(|options| options.get(key).is_some())
+    });
+    if !read.is_empty() {
+        row.insert(READ_OPTIONS.into(), json!(read));
     }
     if let Some(datum) = text(data, "height_datum") {
         row.insert(

@@ -553,7 +553,9 @@ fn with_definition(feature: &Value, definition: Value) -> Option<Value> {
 
 /// A flange whose edge was not read: it is tried along every edge of the base sheet, and
 /// kept only where one replay matches the source's final solid. That takes a flange no later
-/// step changes, and every candidate measured.
+/// step changes, and every candidate measured. One with a corner is tried on every two
+/// neighboring edges, and is kept only when the surfaces were compared too and no other matches:
+/// SolidCraft may center the corner's relief elsewhere, which changes the volume very little.
 fn flange_edge(
     feature: &Value,
     ctx: &mut Context,
@@ -563,9 +565,14 @@ fn flange_edge(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Result<Mapped, String> {
-    use super::sheet::UNREAD_EDGE;
     let definition = super::operation(feature);
     let absent = |key: &str| definition.get(key).is_none_or(Value::is_null);
+    let corner = !absent("corner");
+    let unread = if corner {
+        super::sheet::UNREAD_CORNER
+    } else {
+        super::sheet::UNREAD_EDGE
+    };
     // Only the edge, the bend position and the width can be found by trying them.
     let missing: Vec<&str> = [
         ("height", "flange height"),
@@ -578,22 +585,23 @@ fn flange_edge(
     .map(|(_, name)| name)
     .collect();
     if !missing.is_empty() {
-        return Err(format!(
-            "{UNREAD_EDGE}; also not read: {}",
-            missing.join(", ")
-        ));
+        return Err(format!("{unread}; also not read: {}", missing.join(", ")));
     }
     if !final_state {
         return Err(format!(
-            "{UNREAD_EDGE}, and a later step changes the body, so the original shape can't show it"
+            "{unread}, and a later step changes the body, so the original shape can't show it"
         ));
     }
-    let mut inferred = vec!["edge"];
+    let mut inferred = vec![if corner { "two edges" } else { "edge" }];
     if absent("bend_position") {
         inferred.push("bend position");
     }
     if absent("width") {
-        inferred.push("width (the whole edge)");
+        inferred.push(if corner {
+            "width (both whole edges, up to their corner)"
+        } else {
+            "width (the whole edge)"
+        });
     }
     let definitions = super::sheet::edge_candidates(definition, ctx, &history.features)?;
     let total = definitions.len();
@@ -615,7 +623,7 @@ fn flange_edge(
     }
     if !check.start_search(MEASURE_BUDGET) {
         return Err(format!(
-            "{UNREAD_EDGE}; it can be found only by comparing with the original in SolidCraft, \
+            "{unread}; it can be found only by comparing with the original in SolidCraft, \
              while converting with that check on"
         ));
     }
@@ -623,7 +631,15 @@ fn flange_edge(
     // The refusal of the candidate that passed the most checks, and how far it got.
     let mut closest: Option<(u8, String)> = None;
     for trial in trials {
-        let difference = match check.search_fit(&trial.prefix) {
+        let fit = match check.search_fit(&trial.prefix) {
+            Fit::Matches(measure)
+                if corner && measure.deviation.is_none() && !check.assumes_match() =>
+            {
+                Fit::Unknown
+            }
+            fit => fit,
+        };
+        let difference = match fit {
             Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 found.push((trial, measure));
                 if check.assumes_match() {
@@ -639,7 +655,7 @@ fn flange_edge(
             // One unmeasured candidate already leaves no match shown to be the only one.
             Fit::Unknown => {
                 return Err(format!(
-                    "{UNREAD_EDGE}, and a candidate edge could not be compared with the \
+                    "{unread}, and a candidate edge could not be compared with the \
                      original in SolidCraft"
                 ))
             }
@@ -651,7 +667,8 @@ fn flange_edge(
         }
     }
     let matches = found.len();
-    if matches > 1 {
+    // Two pairs that both fit a corner are never told apart by their face counts.
+    if matches > 1 && !corner {
         found.retain(|(_, measure)| {
             measure
                 .deviation
@@ -661,14 +678,20 @@ fn flange_edge(
     }
     if found.len() > 1 || (matches > 1 && found.is_empty()) {
         return Err(format!(
-            "{UNREAD_EDGE}, and {matches} of {total} candidate flanges match the original equally"
+            "{unread}, and {matches} of {total} candidate flanges match the original equally"
         ));
     }
     let Some((trial, measure)) = found.pop() else {
         let mut none =
-            format!("{UNREAD_EDGE}, and none of {total} candidate flanges matches the original");
+            format!("{unread}, and none of {total} candidate flanges matches the original");
+        if corner {
+            none.push_str(
+                " (SolidCraft may measure the gap between the two walls, or place the relief at \
+                 their corner, differently)",
+            );
+        }
         // Each candidate is one flange along one whole edge, so none can stand for these.
-        if absent("width") && super::sheet::from_creo(ctx) {
+        if !corner && absent("width") && super::sheet::from_creo(ctx) {
             none.push_str(
                 " (its file may also give it several edges, part of an edge, or a corner gap \
                  or relief, and none of those was read)",
@@ -686,7 +709,11 @@ fn flange_edge(
     report.push_coded(
         Severity::Degraded,
         describe(feature),
-        "history/flange-edge-inferred",
+        if corner {
+            "history/flange-corner-inferred"
+        } else {
+            "history/flange-edge-inferred"
+        },
         format!(
             "Dutchman found the flange's {} by comparing every candidate with the original shape",
             inferred.join(", ")
@@ -2206,6 +2233,203 @@ mod flange_edge_tests {
             let why = run(&mut host, true, changes.clone()).unwrap_err();
             assert!(why.contains(reason), "{changes}: {why}");
             assert!(host.0.is_empty());
+        }
+    }
+
+    fn corner(relief: Value) -> Value {
+        json!({"bend_position": "inside", "corner": {"gap": 0.5, "relief": relief}})
+    }
+
+    fn round() -> Value {
+        corner(json!({"kind": "round", "diameter": 8.0}))
+    }
+
+    /// Compares the surface too, and matches the candidates on the listed pairs of edges.
+    struct Pairs {
+        matching: Vec<Value>,
+        compared: bool,
+        seen: Vec<History>,
+    }
+
+    impl Pairs {
+        fn new(matching: Vec<Value>) -> Self {
+            Self {
+                matching,
+                compared: true,
+                seen: Vec::new(),
+            }
+        }
+    }
+
+    impl Host for Pairs {
+        fn fit(
+            &mut self,
+            prefix: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            compare: bool,
+        ) -> Fit {
+            assert!(compare);
+            self.seen.push(prefix.clone());
+            let max = if self
+                .matching
+                .contains(&prefix.features.last().unwrap()["edges"])
+            {
+                0.001
+            } else {
+                1.0
+            };
+            match measured_match(max, 10) {
+                Fit::Matches(measure) if !self.compared => Fit::Matches(Measure {
+                    deviation: None,
+                    ..measure
+                }),
+                fit => fit,
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_is_tried_on_each_two_neighboring_edges_of_one_face() {
+        let mut host = Pairs::new(Vec::new());
+        let why = run(&mut host, true, round()).unwrap_err();
+        assert!(why.starts_with("its two edges were not read"), "{why}");
+        assert!(
+            why.contains(
+                "none of 8 candidate flanges matches the original (SolidCraft may measure"
+            ),
+            "{why}"
+        );
+        assert!(why.contains("surface differs by 1.000000 mm"), "{why}");
+        let tried: Vec<_> = host
+            .seen
+            .iter()
+            .map(|prefix| prefix.features.last().unwrap()["edges"].clone())
+            .collect();
+        let sides = |z: f64| {
+            [
+                [5.0, 0.0, z],
+                [10.0, 10.0, z],
+                [5.0, 20.0, z],
+                [0.0, 10.0, z],
+            ]
+        };
+        let mut pairs = Vec::new();
+        for [a, b, c, d] in [sides(0.0), sides(2.0)] {
+            for pair in [[a, b], [b, c], [c, d], [d, a]] {
+                pairs.push(json!(pair));
+            }
+        }
+        assert_eq!(tried, pairs);
+    }
+
+    #[test]
+    fn the_one_matching_corner_keeps_its_gap_and_relief_in_a_rule_of_its_own() {
+        let pair = json!([[10.0, 10.0, 2.0], [5.0, 20.0, 2.0]]);
+        for (relief, shape, size) in [
+            (json!({"kind": "round", "diameter": 8.0}), "round", "8 mm"),
+            (
+                json!({"kind": "square", "width": 6.0}),
+                "rectangular",
+                "6 mm",
+            ),
+        ] {
+            let mut host = Pairs::new(vec![pair.clone()]);
+            let (flange, inferred) = run(&mut host, true, corner(relief)).unwrap();
+            assert_eq!(flange["edges"], pair);
+            assert!(flange.get("start_setback").is_none());
+            let inferred = inferred.unwrap();
+            assert_eq!((inferred.candidates, inferred.matches), (8, 1));
+            for prefix in &host.seen {
+                let [rule] = prefix.sheet_rules.as_slice() else {
+                    panic!("one sheet has one rule")
+                };
+                assert_eq!(rule["gap"], "0.5 mm");
+                assert_eq!(rule["corner_relief_shape"], shape);
+                assert_eq!(rule["corner_relief"], size);
+                assert_eq!(rule["thickness"], "2 mm");
+                // Another part's plain sheet of this thickness must not share the rule.
+                assert_ne!(rule["name"], "Sheet 2 mm");
+                assert_eq!(prefix.features[1]["rule"], rule["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unread_bend_position_is_tried_on_each_corner() {
+        let mut host = Pairs::new(Vec::new());
+        let mut changes = round();
+        changes["bend_position"] = Value::Null;
+        let why = run(&mut host, true, changes).unwrap_err();
+        assert!(why.contains("none of 24 candidate flanges"), "{why}");
+        assert_eq!(host.seen.len(), 24);
+    }
+
+    #[test]
+    fn two_corners_that_both_fit_are_refused_whatever_their_face_counts() {
+        let pairs = vec![
+            json!([[5.0, 0.0, 2.0], [10.0, 10.0, 2.0]]),
+            json!([[10.0, 10.0, 2.0], [5.0, 20.0, 2.0]]),
+        ];
+        let why = run(&mut Pairs::new(pairs), true, round()).unwrap_err();
+        assert!(why.contains("2 of 8 candidate flanges match"), "{why}");
+        let mut host = Scripted(
+            vec![measured_match(0.001, 12), measured_match(0.001, 10)],
+            0,
+        );
+        let why = run(&mut host, true, round()).unwrap_err();
+        assert!(why.contains("2 of 8 candidate flanges match"), "{why}");
+    }
+
+    #[test]
+    fn a_corner_is_never_kept_without_the_comparison() {
+        let pair = json!([[10.0, 10.0, 2.0], [5.0, 20.0, 2.0]]);
+        // Equal box, volume and area alone don't show where the relief is.
+        let mut host = Pairs::new(vec![pair]);
+        host.compared = false;
+        let why = run(&mut host, true, round()).unwrap_err();
+        assert!(why.contains("could not be compared"), "{why}");
+        let why = run(&mut super::Unmeasured, true, round()).unwrap_err();
+        assert!(why.contains("only by comparing"), "{why}");
+        let why = run(&mut Pairs::new(Vec::new()), false, round()).unwrap_err();
+        assert!(why.contains("a later step"), "{why}");
+    }
+
+    #[test]
+    fn a_corner_that_is_not_complete_is_refused_before_anything_is_compared() {
+        for (relief, reason) in [
+            (Value::Null, "which relief"),
+            (json!({"kind": "other"}), "which relief"),
+            (json!({"kind": "round", "width": 8.0}), "size of the relief"),
+            (
+                json!({"kind": "square", "width": 0.0}),
+                "size of the relief",
+            ),
+        ] {
+            let mut host = Pairs::new(Vec::new());
+            let why = run(&mut host, true, corner(relief)).unwrap_err();
+            assert!(why.contains(reason), "{why}");
+            assert!(host.seen.is_empty());
+        }
+        let mut changes = round();
+        changes["width"] = set_back(1.0, 2.0, [1.0, 0.0, 0.0])["width"].clone();
+        let mut host = Pairs::new(Vec::new());
+        let why = run(&mut host, true, changes).unwrap_err();
+        assert!(why.contains("also stops short"), "{why}");
+        assert!(host.seen.is_empty());
+    }
+
+    #[test]
+    fn a_flange_without_a_corner_keeps_the_plain_rule_and_one_edge() {
+        let mut host = Pairs::new(vec![json!([[5.0, 20.0, 2.0]])]);
+        let changes = json!({"bend_position": "inside", "corner": null});
+        let (flange, inferred) = run(&mut host, true, changes).unwrap();
+        assert_eq!(flange["edges"], json!([[5.0, 20.0, 2.0]]));
+        assert_eq!(inferred.unwrap().candidates, 8);
+        for prefix in &host.seen {
+            assert_eq!(prefix.features[1]["rule"], "Sheet 2 mm");
+            assert_eq!(prefix.sheet_rules[0]["gap"], "Thickness");
+            assert_eq!(prefix.sheet_rules[0]["corner_relief_shape"], "notch");
         }
     }
 }

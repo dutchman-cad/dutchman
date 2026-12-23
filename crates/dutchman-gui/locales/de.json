@@ -463,6 +463,10 @@
     "source": "The file doesn't say how much of its edge a flange covers, so Dutchman measured it on the saved body; check it if the shape looks wrong.",
     "text": "Die Datei gibt nicht an, welchen Teil ihrer Kante eine Lasche einnimmt, daher hat Dutchman es am gespeicherten Körper gemessen; prüfe es, falls die Form falsch aussieht."
   },
+  "result.note_37": {
+    "source": "Dutchman worked out which two edges a flange with a corner is on, and its bend position or width where those weren't read, and the result matched the source; check it if the shape looks wrong.",
+    "text": "Dutchman hat ermittelt, an welchen zwei Kanten eine Lasche mit Ecke sitzt, sowie Biegeposition oder Breite, falls diese nicht gelesen wurden. Das Ergebnis stimmt mit der Quelle überein; prüfe es, falls die Form falsch aussieht."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"
