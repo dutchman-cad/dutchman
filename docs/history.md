@@ -1772,7 +1772,11 @@ file stores no result there, the meeting point must lie outside the measured bod
 before the cut. Otherwise the original geometry stays, with a reason.
 
 An open profile join uses no helper rectangle. It closes on the material that earlier rebuilt
-extrudes, cuts, and base contour flanges left. Extrudes and cuts have closed profiles of lines,
+extrudes, cuts, flat base sheets, and base contour flanges left. A flat base sheet counts when
+it states the side of its sketch that it lies on. The copies that a pattern or mirror made of
+these steps count too: a linear pattern that is not symmetric, a full-turn circular pattern, and
+a mirror, with no skipped position and at most 64 places. Sheets and copies need SolidCraft 0.69
+or newer. Extrudes and cuts have closed profiles of lines,
 arcs, and circles, and have no draft and no thin wall. An extrude has a straight fixed depth,
 and a cut has a fixed depth or runs through everything. A contour flange's section is its chain
 of lines, with the stated thickness on the stated side and a bend at each corner, over the width
