@@ -1415,11 +1415,117 @@ fn split_producer_target_requires_one_earlier_stored_body() {
         vec![body]
     );
     plan.positions.insert(producer.into(), 2);
-    assert!(producer_bodies(&selection, "split", &plan).is_none());
+    assert!(producer_bodies(&selection, "split", &plan).is_err());
     plan.positions.insert(producer.into(), 0);
     plan.result_topologies[0]["members"] =
         json!([{"kind":"body","id":"a"},{"kind":"body","id":"b"}]);
-    assert!(producer_bodies(&selection, "split", &plan).is_none());
+    assert!(producer_bodies(&selection, "split", &plan).is_err());
+}
+
+#[test]
+fn an_inventor_split_takes_a_feature_named_body_with_its_source_record() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let (producer, plane) = ("test:design:feature#block", "test:design:feature#1");
+    let body = "test:model:body#1";
+    for (position, id) in [producer, plane, "split"].into_iter().enumerate() {
+        plan.positions.insert(id.into(), position);
+    }
+    let datum = json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{}}}});
+    plan.features.insert(plane.into(), &datum);
+    let result = |bodies: &[&str]| -> Value {
+        let members: Vec<Value> = bodies
+            .iter()
+            .map(|id| json!({"kind":"body","id":id}))
+            .collect();
+        json!({"output_of":producer,"members":members})
+    };
+    let held = |bodies: &[&str]| vec![json!({"id":"input","input_of":"split","bodies":bodies})];
+    let record = "synthetic:feature-property#7";
+    let pick = json!({"target":{"kind":"feature_result","value":producer},
+        "native":{"codec":"inventor","value":{"kind":"text","value":record}}});
+    let split = |kept: Value, flag: bool, pick: &Value, list: bool| {
+        let mut op = inventor_split(kept, flag);
+        let targets = &mut op["value"]["mode"]["targets"];
+        targets["picks"]["value"] = json!([pick]);
+        if list {
+            targets["native"] = json!([record]);
+        }
+        op
+    };
+    let all = || json!({"kind":"all","value":{"form":"bodies"}});
+    let side = json!({"kind":"side","value":{"side":{"kind":"literal","value":true}}});
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+
+    // A split that keeps both pieces lists its bodies once more; one that keeps a side does not.
+    plan.result_topologies = vec![result(&[body])];
+    plan.input_topologies = held(&[body]);
+    let (row, _) = project(
+        &split(all(), false, &pick, true),
+        "split",
+        &plan,
+        &sketches,
+        &binder,
+    )
+    .unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind":"historical","value":{"state":"input","bodies":[body]}})
+    );
+    let (row, _) = project(
+        &split(side, false, &pick, false),
+        "split",
+        &plan,
+        &sketches,
+        &binder,
+    )
+    .unwrap();
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind":"bodies","value":[body]})
+    );
+
+    // Without the proof the split stays refused, and the reason names what is missing.
+    let refused = |plan: &Plan, pick: &Value| {
+        project(
+            &split(all(), false, pick, true),
+            "split",
+            plan,
+            &sketches,
+            &binder,
+        )
+        .unwrap_err()
+    };
+    plan.input_topologies = held(&["test:model:body#2"]);
+    let why = refused(&plan, &pick);
+    assert!(why.contains("not in the stored state"), "{why}");
+    plan.input_topologies = held(&[body]);
+    plan.result_topologies = vec![result(&[body, "test:model:body#2"])];
+    let why = refused(&plan, &pick);
+    assert!(why.contains("made 2 bodies"), "{why}");
+    plan.result_topologies = vec![result(&[])];
+    let why = refused(&plan, &pick);
+    assert!(why.contains("made no new body"), "{why}");
+    plan.result_topologies = Vec::new();
+    let why = refused(&plan, &pick);
+    assert!(why.contains("without a stored result"), "{why}");
+    plan.result_topologies = vec![result(&[body]), result(&[body])];
+    let why = refused(&plan, &pick);
+    assert!(why.contains("several stored results"), "{why}");
+    plan.result_topologies = vec![result(&[body])];
+    let mut other = pick.clone();
+    other["resolved"] = json!([{"kind":"body","value":"test:model:body#2"}]);
+    let why = refused(&plan, &other);
+    assert!(why.contains("differs from the one"), "{why}");
+    let mut placed = pick.clone();
+    placed["context"] = json!({"kind":"synthetic"});
+    let why = refused(&plan, &placed);
+    assert!(why.contains("\"context\""), "{why}");
+    plan.positions.insert(producer.into(), 5);
+    let why = refused(&plan, &pick);
+    assert!(why.contains("does not come earlier"), "{why}");
 }
 
 #[test]

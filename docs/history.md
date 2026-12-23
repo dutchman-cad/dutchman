@@ -1736,6 +1736,11 @@ All keeps both pieces; a literal side flag keeps the normal side when false and
 its opposite when true (CADIR's oriented-side convention). The known Inventor
 Boolean must complement a stated side; either Boolean is accepted for all pieces.
 Contradicting controls, unread tools, and unproven body targets stop history.
+A target named by an earlier feature, with or without Inventor's own record beside
+it, is the one body of that feature's stored result, and the state stored right
+before the split must still hold it. Otherwise the reason says what is missing.
+Pieces are told apart by the side of the plane their stored geometry lies on; when
+that is not clear, a later step that names a piece stops the history.
 Replay and geometry verification still decide whether the rebuilt history stays.
 A stated all-pieces form must request separate bodies; grouped regions and face
 forms remain not supported yet.
