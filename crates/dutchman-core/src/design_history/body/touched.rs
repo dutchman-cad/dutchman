@@ -32,9 +32,30 @@ pub(in super::super) fn reads_touched_bodies(operation: &Value) -> bool {
 }
 
 /// Whether the shapes around `operation` are needed: a cut whose target and tool picks have one
-/// body id between them, where only the shapes show which of the two bodies the id is.
+/// body id between them, or none that can be read, where only the shapes show which of the bodies
+/// the one that is left was.
 pub(in super::super) fn measures_shapes(operation: &Value) -> bool {
-    is_cut(operation) && one_id_for_two_picks(operation).is_some()
+    is_cut(operation) && one_id_for_two_picks(operation).is_some() || is_unread_cut(operation)
+}
+
+/// Whether `operation` is a cut that uses its tools up, with a target pick and a tool pick only
+/// the source can read. The one body left can then carry the id of either. A tool that stays, or
+/// tools that all name the bodies that went, leave the target no other body to be.
+fn is_unread_cut(operation: &Value) -> bool {
+    let unread = |path: &str| {
+        operation
+            .pointer(path)
+            .and_then(Value::as_array)
+            .is_some_and(|picks| picks.iter().any(is_unread))
+    };
+    kind(operation) == Some("combine")
+        && is_cut(operation)
+        && operation
+            .pointer("/value/tools_after")
+            .and_then(Value::as_str)
+            == Some("consumed")
+        && unread("/value/target/picks/value")
+        && unread("/value/tools/picks/value")
 }
 
 fn is_cut(operation: &Value) -> bool {
@@ -215,7 +236,13 @@ pub(super) fn proven(
         }
         Some(
             touched
-                .and_then(|touched| combine(operation, touched, feature, plan))
+                .and_then(|touched| {
+                    let (body, tools) = combine(operation, touched, feature, plan)?;
+                    if is_unread_cut(operation) {
+                        proves_cut(touched, &body, &tools)?;
+                    }
+                    Ok((body, tools))
+                })
                 .map(|(body, tools)| if target { vec![body] } else { tools }),
         )
     } else {

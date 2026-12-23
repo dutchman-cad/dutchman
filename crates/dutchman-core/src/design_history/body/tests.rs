@@ -2398,6 +2398,46 @@ fn a_cut_told_apart_takes_its_target_only_where_the_shapes_show_it() {
 }
 
 #[test]
+fn a_cut_with_unread_picks_takes_its_target_only_where_the_shapes_show_it() {
+    let (target, tools) = (
+        named_picks(&[unread_pick(7)]),
+        named_picks(&[unread_pick(8)]),
+    );
+    let mut cut = combine_of(unread_pick(7), &[unread_pick(8)], "consumed");
+    // A join makes the same shape whichever of the two is its target.
+    assert!(!measures_shapes(&cut));
+    cut["value"]["op"]["kind"] = json!("cut");
+    assert!(measures_shapes(&cut));
+    let run = |operation: &Value, a, b, result| {
+        let mut plan = touched_plan(operation.clone(), &["a", "b"], &["a"], &["b"]);
+        if let Some(Ok(touched)) = plan.touched_bodies.get_mut("consumer") {
+            touched.before = [("a".to_owned(), a), ("b".to_owned(), b)].into();
+            touched.after = [("a".to_owned(), result)].into();
+        }
+        Ok::<_, String>((
+            input_bodies(&target, "consumer", &plan)?,
+            input_body_list(&tools, "consumer", &plan)?,
+        ))
+    };
+    let (block, pin, notched) = (solid(10.0, 1000.0), solid(2.0, 8.0), solid(10.0, 992.0));
+    let found = run(&cut, block, pin, notched).unwrap();
+    assert_eq!(json!([found.0, found.1]), json!([["a"], ["b"]]));
+    // The body that is left carries the tool's id: the result was cut out of `b`.
+    let why = run(&cut, pin, block, notched).unwrap_err();
+    assert!(why.contains("inside its target"), "{why}");
+    let plan = touched_plan(cut.clone(), &["a", "b"], &["a"], &["b"]);
+    assert!(input_bodies(&target, "consumer", &plan).is_err());
+    assert!(input_body_list(&tools, "consumer", &plan).is_err());
+    // A tool that names the body that went, or one that stays, needs no shapes.
+    let named = combine_of(unread_pick(7), &[followed_pick(8, "b")], "consumed");
+    let kept = combine_of(unread_pick(7), &[unread_pick(8)], "kept");
+    for mut other in [named, kept] {
+        other["value"]["op"]["kind"] = json!("cut");
+        assert!(!measures_shapes(&other));
+    }
+}
+
+#[test]
 fn one_pick_as_target_and_tool_stays_one_body() {
     let own = combine_of(followed_pick(7, "a"), &[followed_pick(7, "a")], "consumed");
     assert!(!reads_touched_bodies(&own));
