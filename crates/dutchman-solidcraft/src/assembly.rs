@@ -1916,6 +1916,8 @@ impl Builder<'_> {
                 .map(|body| (component, body.clone())),
         );
         self.next_id = history.next_id;
+        // No replay compares an assembly part's names, so its numbers stay.
+        history::drop_names(&mut history.features);
         self.features.append(&mut history.features);
         if let Some(bodies) = history
             .replayed_bodies

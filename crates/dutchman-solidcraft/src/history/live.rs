@@ -3,10 +3,163 @@
 //!
 //! The binding is the stored operation's own dimension. A value the design states as a number
 //! stays a number, whatever parameter happens to hold the same one.
+//!
+//! Mapping always writes the number and only offers the name beside it, so every replay that
+//! builds or checks the history runs on numbers. [`settle`] then writes a name where
+//! SolidCraft rebuilds the same bodies with it. Without that comparison the number stays.
 
-use serde_json::Value;
+use std::f64::consts::TAU;
 
-use super::Context;
+use serde_json::{json, Map, Value};
+
+use super::{Context, History};
+use crate::verify::Placed;
+
+/// The mapped feature's private field holding the names offered for its numbers, by field.
+/// No written design carries it.
+pub(crate) const NAMES: &str = "_parameter_names";
+
+/// Names tried one at a time, after the replay with all of them differs. The rest keep
+/// their numbers.
+const TRIALS: usize = 32;
+
+/// The switch by source format: whose bound feature values may be written as the parameter's
+/// name. Every other format keeps its numbers until its files are counted.
+pub(super) fn writes_parameter_names(format: &str) -> bool {
+    format == "creo"
+}
+
+/// Whether the source of the history under way is one whose values may take names.
+pub(super) fn follows_parameters(ctx: &Context) -> bool {
+    ctx.source
+        .and_then(|model| model.ir.source.as_ref())
+        .is_some_and(|source| writes_parameter_names(source.format()))
+}
+
+/// Offers `name` for the field `key` of a mapped feature, which holds its number.
+pub(super) fn offer(fields: &mut Map<String, Value>, key: &str, name: String) {
+    if let Some(names) = fields
+        .entry(NAMES)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+    {
+        names.insert(key.to_owned(), Value::String(name));
+    }
+}
+
+/// Removes the offers from features that are written or handed out as they are.
+pub(crate) fn drop_names(features: &mut [Value]) {
+    for fields in features.iter_mut().filter_map(Value::as_object_mut) {
+        fields.remove(NAMES);
+    }
+}
+
+/// An offered name: the feature, its field, the name, and the number the field holds.
+struct Offer {
+    at: usize,
+    key: String,
+    name: Value,
+    number: Value,
+}
+
+impl Offer {
+    fn write(&self, history: &mut History, value: &Value) {
+        if let Some(fields) = history
+            .features
+            .get_mut(self.at)
+            .and_then(Value::as_object_mut)
+        {
+            fields.insert(self.key.clone(), value.clone());
+        }
+    }
+}
+
+fn offers(history: &History) -> Vec<Offer> {
+    // A suppressed feature, or one past the rollback bar, is not rebuilt, so nothing there
+    // can be compared.
+    let built = history.marker.unwrap_or(history.features.len());
+    let mut offers = Vec::new();
+    for (at, feature) in history.features.iter().enumerate().take(built) {
+        if feature.get("suppressed").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        for (key, name) in feature
+            .get(NAMES)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(number) = feature.get(key) {
+                offers.push(Offer {
+                    at,
+                    key: key.clone(),
+                    name: name.clone(),
+                    number: number.clone(),
+                });
+            }
+        }
+    }
+    offers
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-6 * a.abs().max(1.0)
+}
+
+/// Whether two replays give the same bodies: center, box, volume and face count of each.
+/// Nothing compares where a measure is missing or there is no body.
+fn same_bodies(number: &[Placed], named: &[Placed]) -> bool {
+    let point = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| match (a, b) {
+        (Some(a), Some(b)) => a.into_iter().zip(b).all(|(a, b)| close(a, b)),
+        _ => false,
+    };
+    !number.is_empty()
+        && number.len() == named.len()
+        && number.iter().zip(named).all(|(a, b)| {
+            point(a.center, b.center)
+                && point(a.lengths, b.lengths)
+                && matches!((a.volume, b.volume), (Some(a), Some(b)) if close(a, b))
+                && a.faces == b.faces
+        })
+}
+
+/// Writes each offered name that rebuilds as its number does. `rebuild` gives the bodies of
+/// SolidCraft's replay of a history, or `None` when it cannot replay it without an error.
+/// Returns how many offered values keep their number.
+pub(crate) fn settle(
+    history: &mut History,
+    mut rebuild: impl FnMut(&History) -> Option<Vec<Placed>>,
+) -> usize {
+    let offers = offers(history);
+    if offers.is_empty() {
+        return 0;
+    }
+    let Some(number) = rebuild(history) else {
+        return offers.len();
+    };
+    for offer in &offers {
+        offer.write(history, &offer.name);
+    }
+    if rebuild(history).is_some_and(|named| same_bodies(&number, &named)) {
+        return 0;
+    }
+    for offer in &offers {
+        offer.write(history, &offer.number);
+    }
+    if offers.len() == 1 {
+        return 1;
+    }
+    let mut kept = offers.len();
+    for offer in offers.iter().take(TRIALS) {
+        offer.write(history, &offer.name);
+        if rebuild(history).is_some_and(|named| same_bodies(&number, &named)) {
+            kept = kept.saturating_sub(1);
+        } else {
+            offer.write(history, &offer.number);
+        }
+    }
+    kept
+}
 
 /// A feature value that can follow a parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,14 +293,20 @@ fn takes(row: &Value, slot: Slot) -> bool {
 /// The expression for `feature`'s `slot`, whose number is `magnitude` (mm or radians), where
 /// the design binds that number to a parameter the history writes: the parameter's written
 /// name, inside `abs()` when the parameter is signed, since the feature states its direction
-/// separately. `None` keeps the number: no binding, a parameter left out or holding another
-/// value, or a second dimension of the feature with this number and another source.
+/// separately. `None` keeps the number: a source [`writes_parameter_names`] leaves out, a full
+/// turn (a later edit of it would take a side nothing has proven), no binding, a parameter left
+/// out or holding another value, or a second dimension of the feature with this number and
+/// another source.
 pub(super) fn expression(
     ctx: &Context,
     feature: &Value,
     slot: Slot,
     magnitude: f64,
 ) -> Option<String> {
+    let full_turn = slot == Slot::RevolveAngle && TAU - magnitude <= super::revolve::FULL_TURN;
+    if full_turn || !follows_parameters(ctx) {
+        return None;
+    }
     let id = feature.get("id")?.as_str()?;
     let mut records = ctx
         .design
@@ -188,12 +347,14 @@ pub(super) fn expression(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
+    use std::f64::consts::TAU;
 
     use serde_json::{json, Value};
 
-    use super::{expression, Slot};
+    use super::{expression, settle, Slot, NAMES};
     use crate::history::{Context, History};
+    use crate::verify::Placed;
 
     const SLOTS: [Slot; 4] = [
         Slot::FilletRadius,
@@ -246,7 +407,9 @@ mod tests {
         let design = json!({"features": [{"id": "f", "definition": {"operation": operation}}],
             "parameters": parameters});
         let wire = json!({});
+        let creo = crate::testing::from_format("creo");
         let mut ctx = Context::new(&wire);
+        ctx.source = Some(&creo);
         ctx.design = &design;
         ctx.params = written
             .iter()
@@ -330,20 +493,74 @@ mod tests {
     }
 
     #[test]
-    fn feature_sizes_follow_a_renaming() {
-        let mut history = History {
-            params: vec![json!({"name": "d5", "expr": "2 mm"})],
-            features: ["radius", "distance", "thickness"]
-                .into_iter()
-                .zip(1..)
-                .map(|(key, id)| json!({"id": id, key: "d5"}))
-                .collect(),
+    fn a_full_turn_keeps_the_number() {
+        let slot = Slot::RevolveAngle;
+        let held = vec![parameter("p", slot, TAU)];
+        let stated = operation(slot, &bound("p"));
+        assert_eq!(written(slot, &stated, held, &[("p", "turn")], TAU), None);
+    }
+
+    /// Two fillets whose radii are offered the names `a` and `b`.
+    fn offered() -> History {
+        History {
+            features: [(1, "a"), (2, "b")]
+                .map(|(id, name)| json!({"id": id, "radius": "2 mm", NAMES: {"radius": name}}))
+                .to_vec(),
             ..History::default()
-        };
-        let mut taken = BTreeSet::from(["d5".to_owned()]);
-        history.relocate(10, 1, "part", &mut taken);
-        assert_eq!(history.features[0]["radius"], "part_d5");
-        assert_eq!(history.features[1]["distance"], "part_d5");
-        assert_eq!(history.features[2]["thickness"], "part_d5");
+        }
+    }
+
+    /// A replay whose volume is the radii's sum, where `a` is `value` mm and `b` is 2 mm,
+    /// and which refuses the history when `a` has no value.
+    fn replay(history: &History, value: Option<f64>) -> Option<Vec<Placed>> {
+        let mut volume = 0.0;
+        for feature in &history.features {
+            volume += match feature["radius"].as_str()? {
+                "a" => value?,
+                _ => 2.0,
+            };
+        }
+        Some(vec![Placed {
+            lengths: Some([1.0; 3]),
+            center: Some([0.0; 3]),
+            size: None,
+            volume: Some(volume),
+            faces: Some(6),
+        }])
+    }
+
+    fn radii(history: &History) -> Vec<&str> {
+        history
+            .features
+            .iter()
+            .filter_map(|feature| feature["radius"].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_name_is_written_where_it_rebuilds_as_its_number_does() {
+        let mut history = offered();
+        assert_eq!(settle(&mut history, |h| replay(h, Some(2.0))), 0);
+        assert_eq!(radii(&history), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_refused_or_differing_name_keeps_its_number_alone() {
+        for value in [None, Some(3.0)] {
+            let mut history = offered();
+            assert_eq!(settle(&mut history, |h| replay(h, value)), 1);
+            assert_eq!(radii(&history), ["2 mm", "b"]);
+        }
+    }
+
+    #[test]
+    fn nothing_that_is_not_compared_takes_a_name() {
+        let mut history = offered();
+        assert_eq!(settle(&mut history, |_| None), 2);
+        assert_eq!(radii(&history), ["2 mm", "2 mm"]);
+
+        history.marker = Some(1);
+        assert_eq!(settle(&mut history, |h| replay(h, Some(2.0))), 0);
+        assert_eq!(radii(&history), ["a", "2 mm"]);
     }
 }

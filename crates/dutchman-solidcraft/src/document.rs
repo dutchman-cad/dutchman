@@ -1325,6 +1325,7 @@ fn strip_outside_marks(features: &mut [Value]) {
     for fields in features.iter_mut().filter_map(Value::as_object_mut) {
         fields.remove(crate::history::OUTSIDE_BOUNDS);
         fields.remove(crate::history::OUTSIDE_TARGETS);
+        fields.remove(crate::history::NAMES);
     }
 }
 

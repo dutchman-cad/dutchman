@@ -994,6 +994,47 @@ impl SolidCraftWriter {
         }
     }
 
+    /// Writes the parameter names the mapping offers, each only where SolidCraft's replay
+    /// with it gives the bodies the replay with its number gives. Without a replay every
+    /// number stays.
+    fn settle_names(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &mut Report,
+    ) {
+        let kept = history::settle(history, |trial| {
+            if self.memory_refusal().is_some() {
+                return None;
+            }
+            let cli = self.selected_evaluator(&self.verification).ok()?;
+            let design = self
+                .history_design(model, trial, step, Live::History, false)
+                .ok()?;
+            let _checking = progress.map(|p| {
+                p.step(
+                    dutchman_core::StepKind::CheckingHistory,
+                    Some(&model.name),
+                    Some(self.timeout),
+                    Some(work::TRANSPORT_STOP),
+                )
+            });
+            verify::replay(cli.as_ref(), self.timeout, &design).1
+        });
+        if kept > 0 {
+            report.push(
+                Severity::Info,
+                HISTORY,
+                format!(
+                    "{kept} feature value(s) kept as numbers: not confirmed to rebuild the same \
+                     with the parameter's name"
+                ),
+            );
+        }
+    }
+
     /// Proves an estimated outside-cut region without a recorded result: the bodies before the
     /// cut, measured on SolidCraft's replay, lie inside the region, so nothing is left outside it.
     fn outside_contained(
@@ -2921,6 +2962,11 @@ impl SolidCraftWriter {
                 None
             };
 
+            // Last, on the history as it will be written: everything above ran on numbers.
+            if let Ok(history) = &mut mapping.result {
+                self.settle_names(model, history, &step, progress, report);
+            }
+
             report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
             let flat = |reason: String| Outcome {
@@ -3229,9 +3275,12 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         feature.output = Default::default();
     }
     MappedHistory {
-        features: mapping.result.and_then(|history| match history.stop {
+        features: mapping.result.and_then(|mut history| match history.stop {
             Some(why) => Err(why),
-            None => Ok(history.features),
+            None => {
+                history::drop_names(&mut history.features);
+                Ok(history.features)
+            }
         }),
         sketches: mapping.references.features,
         outcomes: mapping.features,

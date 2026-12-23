@@ -28,6 +28,7 @@ mod helpers;
 mod hole;
 pub(crate) mod infer;
 mod live;
+pub(crate) use live::{drop_names, settle, NAMES};
 mod loft;
 mod modify;
 mod move_body;
@@ -1048,14 +1049,11 @@ impl History {
                 }
             }
             fields.insert("component".to_owned(), Value::from(component));
-            // Feature sizes and angles that name a parameter follow its renaming.
+            // Feature distances and angles that name a parameter follow its renaming.
             for (parent, key) in [
                 ("extent", "distance"),
                 ("extent", "distance2"),
                 ("", "angle"),
-                ("", "radius"),
-                ("", "distance"),
-                ("", "thickness"),
             ] {
                 let slot = if parent.is_empty() {
                     fields.get_mut(key)
@@ -3512,6 +3510,14 @@ pub(crate) fn prove_blends(
                         if let Some(angle) = fields.get("angle").and_then(Value::as_str) {
                             let flipped = revolve::negated(angle);
                             fields.insert("angle".to_owned(), json!(flipped));
+                        }
+                        let offered = fields
+                            .get(live::NAMES)
+                            .and_then(|names| names.get("angle"))
+                            .and_then(Value::as_str)
+                            .map(revolve::negated);
+                        if let Some(offered) = offered {
+                            live::offer(fields, "angle", offered);
                         }
                     }
                     if index.saturating_add(1) < blends.len() {
@@ -6782,6 +6788,7 @@ mod tests {
             .collect();
         let source = json!({"sketches": [{"id": "a", "profiles": [ring]}],
             "sketch_entities": entities});
+        let creo = crate::testing::from_format("creo");
         let mut ctx = with_sketches(&source, &[("a", 1)]);
         let block = json!({"id": "block", "name": "Block"});
         let definition = json!({"profile": {"kind": "sketch", "value": "a"},
@@ -6807,6 +6814,7 @@ mod tests {
         assert_eq!(row["thickness"], "1 mm");
 
         // The same shell, its thickness bound to a parameter the history writes.
+        ctx.source = Some(&creo);
         ctx.design = &design;
         ctx.params = BTreeMap::from([("p".to_owned(), "wall".to_owned())]);
         let row = shell::map(
@@ -6815,7 +6823,8 @@ mod tests {
             &mut ctx,
         )
         .unwrap();
-        assert_eq!(row["thickness"], "wall");
+        assert_eq!(row["thickness"], "1 mm");
+        assert_eq!(row[live::NAMES]["thickness"], "wall");
     }
 
     #[test]
