@@ -295,6 +295,14 @@ pub(super) fn map(
     let mut mapping_failure = None;
     let mut tried = 0usize;
     let mut difference = None;
+    // Before a later step the stored bodies are not held against extra ones, so a whole
+    // sketch that takes more than the pick would pass beside the one body it should give.
+    let too_wide = (inferred_profile && !final_state)
+        .then(|| {
+            let bodies = stored.as_ref().map_or(0, Vec::len);
+            whole_takes_more(feature, ctx, bodies)
+        })
+        .flatten();
     // Only final-source comparison can establish every participant in a scope.
     let trials: Vec<_> = scope
         .iter()
@@ -309,6 +317,15 @@ pub(super) fn map(
                 .filter(|_| inferred_profile || spatial)
                 .map(|candidate| (candidate, None)),
         )
+        .filter(|(candidate, _)| {
+            too_wide.as_ref().is_none_or(|path| {
+                candidate
+                    .pointer(path)
+                    .and_then(|slot| slot.get("kind"))
+                    .and_then(Value::as_str)
+                    != Some("sketch")
+            })
+        })
         .collect();
     // A center alone fits any region around the same point, so every reading is tried and a
     // second match keeps the step stopped.
@@ -473,6 +490,42 @@ pub(super) fn map(
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
+}
+
+/// Where the profile pick of `feature` stands, when taking its whole sketch would take more
+/// separate outlines than the pick names regions, and more than the `bodies` the source stores
+/// after the step. A pick that names curves of the sketch is read by those, not counted.
+fn whole_takes_more(feature: &Value, ctx: &Context, bodies: usize) -> Option<String> {
+    let refs = unresolved(feature, ctx)?;
+    let [(path, selection)] = refs.as_slice() else {
+        return None;
+    };
+    let sketch = selection.pointer("/value/sketch")?.as_str()?;
+    let picks = selection.pointer("/value/selections")?.as_array()?;
+    let mapped = ctx.sketches.get(sketch)?;
+    if !(1..=2).contains(&picks.len())
+        || picks
+            .iter()
+            .any(|id| id.as_str().is_some_and(|id| mapped.curve(id).is_some()))
+    {
+        return None;
+    }
+    let row = ctx.row("sketches", sketch)?;
+    let entities = profile::sketch_entities(ctx, sketch);
+    let recovered = row
+        .get("profiles")
+        .and_then(Value::as_array)
+        .filter(|profiles| profiles.is_empty())
+        .and_then(|_| line_rings::recover(&entities));
+    let loops = super::crossing::loop_regions(recovered.as_ref().unwrap_or(row), &entities)?;
+    // Each region lists its own loop first, then the loops directly inside it.
+    let inside: std::collections::BTreeSet<usize> = loops
+        .iter()
+        .flat_map(|region| region.iter().skip(1))
+        .copied()
+        .collect();
+    let outlines = loops.len().saturating_sub(inside.len());
+    (outlines > picks.len() && outlines > bodies).then(|| path.clone())
 }
 
 /// Both readings must be measured: an unavailable second reading cannot prove uniqueness.

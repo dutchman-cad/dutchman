@@ -44693,8 +44693,9 @@ fn an_inferred_partial_profile_requires_a_unique_center_match() {
                 "{profiles}"
             );
         } else {
+            // The design states no body centers, so nothing is stored to compare with.
             let why = extrude.reason.as_deref().unwrap();
-            assert!(why.contains("2 candidates remain"), "{why}");
+            assert!(why.contains("could not be confirmed"), "{why}");
         }
     }
 }
