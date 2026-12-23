@@ -258,6 +258,11 @@ edges named by their two generated faces: a 45-degree one needs faces that meet 
 unequal one needs a straight edge and takes the face for its first distance from the source's final
 body. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
 
+## Full turns
+
+A revolve end stated as through all is a full turn, however the source states the angle
+otherwise. CADIR states a full turn from the profile plane this way.
+
 ## Imported solids
 
 A design feature that stores geometry records where the geometry came from. An imported or
