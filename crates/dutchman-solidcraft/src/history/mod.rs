@@ -3605,6 +3605,7 @@ fn map_into(
         });
         let mut imported_body = false;
         let mapped = mapped.or_else(|reason| {
+            let reason = base::name_unread_letters(reason, feature, &ctx);
             // Measured inference above has already had its chance. Only a source input
             // proven absent, or an end on a curved face SolidCraft can't take here, can
             // replace a refused recipe with its retained result.
@@ -3623,7 +3624,10 @@ fn map_into(
             history.features.truncate(before);
             let missing = base::missing_what(feature, &ctx);
             let imported = base::fallback(feature, &mut ctx).map_err(|why| {
-                if absent {
+                if reason == base::UNREAD_LETTERS {
+                    // The sketch is there; only the letters are missing.
+                    format!("{reason}; {why}")
+                } else if absent {
                     format!("{reason}; {missing}, and {why}")
                 } else {
                     reason.clone()

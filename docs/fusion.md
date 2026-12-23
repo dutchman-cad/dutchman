@@ -933,6 +933,11 @@ curves are fixed and have no dimensions, since the file no longer has them. It l
 the extrude; the file doesn't say at which end the deleted sketch was. The report has
 `design-history/outline-from-shape` for each such extrude.
 
+A text whose record could not be read completely has no letters in the converted sketch either. A
+step that picks it is not converted, and its reason says that the profile takes the letters of a
+sketch text that could not be read completely. Exploding the text into curves in Fusion before
+exporting may keep that step.
+
 ## Sketches without a timeline row
 
 Fusion keeps some sketches with no Sketch step in the timeline; cadmpeg then lists the sketch

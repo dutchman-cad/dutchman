@@ -1140,6 +1140,18 @@ impl<'a> Sketches<'a> {
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
         }
+        // They have no row, so the writer needs their ids to say what a step that picks one takes.
+        let unread: Vec<&str> = self
+            .entities
+            .get(sketch)
+            .into_iter()
+            .flatten()
+            .filter(|entity| letters::is_unread_text(entity))
+            .filter_map(|entity| text(entity, "id"))
+            .collect();
+        if let Some(object) = row.as_object_mut().filter(|_| !unread.is_empty()) {
+            object.insert("unread_texts".to_owned(), json!(unread));
+        }
         // The profile table holds every loop of the drawn letters, and nothing else is drawn.
         let letters = self.letter_loops(sketch).map(|loops| json!(loops));
         if letters.is_some() && letters.as_ref() == row.get("profiles") {

@@ -42,6 +42,12 @@ pub(super) fn is_text(entity: &Value) -> bool {
     form(entity).and_then(kind) == Some("text") || native_form(entity) == Some("sldprt:text")
 }
 
+/// Whether an entity is a Fusion text the reader found but could not state whole. It is not
+/// [`is_text`]: it has no row, and a step that doesn't pick it is converted without it.
+pub(super) fn is_unread_text(entity: &Value) -> bool {
+    native_form(entity) == Some("f3d:text")
+}
+
 fn solved(entity: &Value) -> Option<&Value> {
     let definition = entity.get("definition")?;
     match kind(definition)? {
