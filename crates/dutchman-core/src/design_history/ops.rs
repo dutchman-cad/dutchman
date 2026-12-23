@@ -4828,8 +4828,9 @@ mod boolean_target_tests {
 
     #[test]
     fn explicit_targets_preserve_a_strict_input_body_subset() {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
         let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
             "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
             "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#producer"},"resolved":[{"kind":"body","value":"test:geometry:body#1"}]}]}}}});
@@ -4906,8 +4907,9 @@ mod boolean_target_tests {
 
     #[test]
     fn only_unproven_picks_by_producer_are_left_to_the_writer() {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
         plan.input_topologies
             .push(json!({"id":"input","input_of":"consumer",
             "bodies":["test:geometry:body#1","test:geometry:body#2"]}));
@@ -4940,8 +4942,9 @@ mod boolean_target_tests {
 
     #[test]
     fn a_producer_pick_the_stored_states_refute_is_not_left_to_the_writer() {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
         plan.positions = [("maker", 0), ("consumer", 1)]
             .map(|(id, at)| (id.to_owned(), at))
             .into();
