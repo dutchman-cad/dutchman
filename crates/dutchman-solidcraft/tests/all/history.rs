@@ -5766,6 +5766,11 @@ fn holed_plate(
         profile.push(json!({"entity": id, "reversed": false}));
     }
     m["sketches"][0]["profiles"] = json!([profile]);
+    // The hole's stored input state is replaced by one without faces. The state projected from
+    // the plain cube still has its square top, and a face of a stored input state waits for
+    // SolidCraft's replay. These tests are about the cap proof of a finished curved face.
+    m["feature_input_topologies"] = json!([{"id": "synthetic:plate-hole-input",
+        "input_of": "f3d:model:feature#4", "bodies": [], "faces": [], "edges": []}]);
     outline_face(&mut wire["geometry"], "top", 10.0, plate);
     outline_face(&mut wire["geometry"], "bottom", 0.0, plate);
     edit(&mut wire);
