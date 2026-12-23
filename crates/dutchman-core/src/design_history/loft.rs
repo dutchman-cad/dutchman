@@ -60,6 +60,7 @@ pub(super) fn project(
     if feature.starts_with("onshape:") {
         drop_default_conditions(&mut operation);
     }
+    let operation = super::ops::every_body_operation(&operation, feature, plan)?;
     let row = normalize(&operation, &selections, binder)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))

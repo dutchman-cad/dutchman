@@ -820,6 +820,26 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+/// `operation` for a reader whose row has no target list: a named list is left out only after
+/// it is proven to name every input body. A list of only some bodies is refused.
+pub(super) fn every_body_operation(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
+    let boolean = operation.pointer("/output/boolean").unwrap_or(&Value::Null);
+    match boolean.get("targets") {
+        Some(targets)
+            if kind(boolean) == Some("apply")
+                && targets.pointer("/picks/kind").and_then(Value::as_str) == Some("named") =>
+        {
+            all_input_bodies(targets, feature, plan)?;
+            Ok(super::boolean_scope::unscoped_operation(operation))
+        }
+        _ => Ok(operation.clone()),
+    }
+}
+
 /// Keep a strict subset tied to the feature's own input evaluation.
 fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<Value>, String> {
     let Some(targets) = output.pointer("/boolean/targets") else {
@@ -1469,11 +1489,11 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
     let Some(boolean) = output.get("boolean") else {
         return required_op(output);
     };
-    if kind(boolean) == Some("apply")
-        && boolean
-            .pointer("/targets/picks/kind")
-            .and_then(Value::as_str)
-            == Some("named")
+    if boolean
+        .pointer("/targets/picks/kind")
+        .and_then(Value::as_str)
+        == Some("named")
+        && kind(boolean) == Some("apply")
     {
         boolean_subset(output, feature, plan)?;
         let mut unscoped = output.clone();
@@ -5754,6 +5774,92 @@ mod sheet_output_tests {
 #[cfg(test)]
 mod boolean_target_tests {
     use super::*;
+
+    #[test]
+    fn revolve_loft_and_sweep_readers_read_named_targets_against_the_input_bodies() {
+        use super::super::tests::{feature_id, sketch_id, square_sketch, whole_sketch};
+        let mut section = whole_sketch(1);
+        section["kind"] = json!("profile");
+        let mut second = whole_sketch(2);
+        second["kind"] = json!("profile");
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"cut"},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"feature_result","value":feature_id(1)},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[1]}},
+                "resolved":[{"kind":"body","value":"test:geometry:body#1"}]}]}}}});
+        let operations = [
+            (
+                "revolve",
+                "/value/op",
+                json!({"profile":whole_sketch(1),"output":output,
+                    "axis":{"inputs":[],"after":[],"resolved_in":{},"resolved":{
+                        "origin":{"x":0.0,"y":0.0,"z":0.0},"direction":{"x":0.0,"y":1.0,"z":0.0}}}}),
+            ),
+            (
+                "loft",
+                "/value/op",
+                json!({"sections":[{"form":section},{"form":second}],"cross":[],"guides":[],
+                    "shape":{},"output":output,"native_options":{},"source_settings":{}}),
+            ),
+            (
+                "sweep",
+                "/value/shape/op",
+                json!({"section":section,"path":whole_sketch(2),"controls":{},"guides":[],
+                    "limits":{},"output":output,"native_options":{},"source_settings":{}}),
+            ),
+        ];
+        let (first, mut entities) = square_sketch(1, 1);
+        let (other, more) = square_sketch(2, 2);
+        entities.extend(more);
+        for (family, op, operation) in &operations {
+            let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                    {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)},
+                    {"kind":"feature","value":feature_id(3)}]}}],
+                "features":[
+                    {"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                    {"id":feature_id(2),"definition":{"operation":{"kind":"sketch","value":sketch_id(2)}}},
+                    {"id":feature_id(3),"definition":{"operation":{"kind":family,"value":operation}}}],
+                "sketches":[first,other],"sketch_entities":entities});
+            for (bodies, complete) in [
+                (json!(["test:geometry:body#1"]), true),
+                (
+                    json!(["test:geometry:body#1", "test:geometry:body#2"]),
+                    false,
+                ),
+            ] {
+                let mut plan = Plan::new(&design).unwrap();
+                plan.input_topologies =
+                    vec![json!({"id":"input","input_of":feature_id(3),"bodies":bodies})];
+                let sketches = Sketches::new(&design);
+                let none = Value::Null;
+                let binder = Binder::new(&none);
+                let feature = feature_id(3);
+                let result = match *family {
+                    "revolve" => revolve(operation, &feature, &plan, &sketches, &binder),
+                    "loft" => {
+                        super::super::loft::project(operation, &feature, &plan, &sketches, &binder)
+                    }
+                    _ => {
+                        super::super::sweep::project(operation, &feature, &plan, &sketches, &binder)
+                    }
+                };
+                // A loft row has no target list, so it takes every input body or none.
+                if !complete && *family == "loft" {
+                    let reason = result.unwrap_err();
+                    assert!(reason.contains("only some"), "{family}: {reason}");
+                } else {
+                    let (row, _) = result.unwrap_or_else(|reason| panic!("{family}: {reason}"));
+                    assert_eq!(row.pointer(op), Some(&json!("cut")), "{family}: {row}");
+                    assert_eq!(
+                        row.pointer("/value/targets").is_none(),
+                        complete,
+                        "{family}: {row}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn all_targets_apply_to_one_or_two_input_bodies() {
