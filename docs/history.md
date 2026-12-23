@@ -551,6 +551,13 @@ shared edge and the loop's own curves no longer bound one of its profiles. So is
 whose loops cross (a nut pocket drawn over a bolt hole, both holes of the region): its hole is
 their union, and the point lies outside both.
 
+Two selected straight-sided loops whose areas partly overlap (two rectangles taken whole, one
+over a corner of the other) cover their union. Every region the lines divide them into is
+selected once, and SolidCraft makes the regions that share edges one body. When those regions
+cannot be told apart, as for loops that also run along one line, the step is refused: its
+selected profile loops overlap each other, and the area they cover together cannot be picked
+yet. Loops with arcs or circles are not tested for this.
+
 A feature that takes a whole sketch, or a list of its profile loops, treats loops inside loops
 as holes (even-odd nesting), as Fusion does: two concentric circles are a ring, not a disc. The
 selection is written as whole boundaries (outer loop and its holes). Loops that touch or cross
