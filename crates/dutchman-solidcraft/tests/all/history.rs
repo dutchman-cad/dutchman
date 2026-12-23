@@ -25359,6 +25359,188 @@ fn solidcraft_cuts_a_full_turn_from_the_listed_body() {
     assert!((found[0] - expected).abs() < 1e-3, "{found:?}");
 }
 
+/// A rectangle, as its low and high corners in the plane of its sketch.
+type Rectangle = [[f64; 2]; 2];
+
+/// Walls beside the example cube that one step cuts off again, from the plane 5 mm up to the
+/// next face on both sides. Each wall is a rectangle with its low height and its thickness, and
+/// each rectangle of `cuts` is a sketch of that step; without any, the walls stay. `mirrored`
+/// repeats the step across the middle of the cube.
+fn walls_cut_to_the_next_face(
+    walls: &[(Rectangle, f64, f64)],
+    cuts: &[Rectangle],
+    mirrored: bool,
+) -> Model {
+    let all = |op: &str| json!({"kind": "apply", "op": {"kind": op}, "targets": {"kind": "all"}});
+    let mut features = vec![design_step(1, 10.0, json!({"kind": "new_body"}))];
+    let mut sketches = vec![(1, 1)];
+    let mut places = vec![(1, [[0.0, 0.0], [10.0, 10.0]], 0.0)];
+    for (n, (wall, low, thickness)) in (2_u32..).zip(walls) {
+        features.push(design_step(n, *thickness, all("join")));
+        sketches.push((n, n));
+        places.push((n, *wall, *low));
+    }
+    let step = u32::try_from(features.len()).unwrap() + 1;
+    let mut picks = Vec::new();
+    for (n, rectangle) in (step..).zip(cuts) {
+        picks.push(json!({"target": {"kind": "sketch", "value": format!("se:design:sketch#{n}")}}));
+        sketches.push((n, step));
+        places.push((n, *rectangle, 5.0));
+    }
+    if !cuts.is_empty() {
+        let next = json!({"kind": "next"});
+        let mut cut = design_extrude(step, design_span(next.clone(), next), all("cut"));
+        cut["value"]["profile"]["picks"]["value"] = json!(picks);
+        features.push(design_feature(step, "Slots", cut));
+    }
+    if mirrored {
+        let copy = step + 1;
+        features.push(design_mirror(
+            copy,
+            &[step],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ));
+    }
+    let model = design_cube(features, &sketches, None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for (n, [low, high], height) in places {
+        let id = json!(format!("se:design:sketch#{n}"));
+        for sketch in wire["design"]["sketches"].as_array_mut().unwrap() {
+            if sketch["id"] == id {
+                sketch["plane"]["resolved"]["origin"]["z"] = json!(height);
+            }
+        }
+        for line in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+            if line["sketch"] != id {
+                continue;
+            }
+            for end in ["start", "end"] {
+                let point = &mut line["definition"]["value"]["value"][end];
+                for (axis, at) in [("u", 0), ("v", 1)] {
+                    let far = point[axis].as_f64().unwrap() > 5.0;
+                    point[axis] = json!(if far { high[at] } else { low[at] });
+                }
+            }
+        }
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+/// Two walls on the right side of the cube, below and above the plane 5 mm up, for each half of
+/// that side. `near` and `far` are the gaps from the plane to the walls of the second half.
+fn walls_on_the_right(near: f64, far: f64) -> Vec<(Rectangle, f64, f64)> {
+    let first = [[10.0, 0.0], [12.0, 4.0]];
+    let second = [[10.0, 6.0], [12.0, 10.0]];
+    vec![
+        // 2 x 4 x 1 mm each, 2 mm from the plane.
+        (first, 2.0, 1.0),
+        (first, 7.0, 1.0),
+        // 2 x 4 x 1 mm below and 2 x 4 x 0.5 mm above.
+        (second, 5.0 - near - 1.0, 1.0),
+        (second, 5.0 + far, 0.5),
+    ]
+}
+
+/// The sketches that cut off [`walls_on_the_right`]: each reaches 1 mm past its walls, and not
+/// into the cube.
+const RIGHT_CUTS: [Rectangle; 2] = [[[10.0, -1.0], [13.0, 5.0]], [[10.0, 5.5], [13.0, 11.0]]];
+
+#[test]
+fn cuts_to_the_next_face_over_two_sketches_need_a_comparison() {
+    let _integration_test = crate::parallel_test();
+    let model = walls_cut_to_the_next_face(&walls_on_the_right(2.0, 2.0), &RIGHT_CUTS, false);
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("could not be compared with the source"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_cuts_to_the_next_face_on_both_sides_over_two_sketches() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.60.0".parse().unwrap()
+    {
+        return;
+    }
+    let writer = replaying(&cli).verification(Verification::With(cli.clone()));
+    let across = |&([low, high], at, thick): &(Rectangle, f64, f64)| {
+        let left = [[10.0 - high[0], low[1]], [10.0 - low[0], high[1]]];
+        (left, at, thick)
+    };
+    // The walls of the second sketch are as far from the plane as those of the first, or not.
+    for (near, far) in [(2.0, 2.0), (1.0, 3.5)] {
+        for mirrored in [false, true] {
+            let mut walls = walls_on_the_right(near, far);
+            // 8 + 8 + 8 + 4 mm3 of walls on each side that has them.
+            let mut expected = 1028.0;
+            if mirrored {
+                let left: Vec<_> = walls.iter().map(across).collect();
+                walls.extend(left);
+                expected = 1056.0;
+            }
+            let uncut = walls_cut_to_the_next_face(&walls, &[], false);
+            let uncut: f64 = volumes(&cli, &written(&uncut).0).iter().sum();
+            assert!((uncut - expected).abs() < 1e-6, "{uncut}");
+
+            let model = walls_cut_to_the_next_face(&walls, &RIGHT_CUTS, mirrored);
+            let (bytes, report) = written_with(&model, &writer);
+            assert_eq!(
+                report.outcome().unwrap().check,
+                Check::Verified,
+                "{near} {far} {mirrored}: {}",
+                history_line(&report)
+            );
+            let found = volumes(&cli, &bytes);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!((found[0] - 1000.0).abs() < 1e-6, "{found:?}");
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("history/next-end-as-all")));
+        }
+    }
+}
+
+#[test]
+fn cuts_to_the_next_face_that_miss_or_share_a_wall_are_refused() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.60.0".parse().unwrap()
+    {
+        return;
+    }
+    let writer = replaying(&cli).verification(Verification::With(cli));
+    let walls = walls_on_the_right(2.0, 2.0);
+    // The finished cube matches in both cases, so only the check of the step can refuse it.
+    let miss = [RIGHT_CUTS[0], RIGHT_CUTS[1], [[14.0, 0.0], [16.0, 4.0]]];
+    let shared = [[[10.0, -1.0], [13.0, 8.0]], [[10.0, 3.0], [13.0, 11.0]]];
+    // SolidCraft can also refuse a cut that meets nothing itself.
+    let misses = ["meets no material", "cannot be cut on its own"];
+    for (cuts, reasons) in [(&miss[..], &misses[..]), (&shared, &["open the wall"])] {
+        let model = walls_cut_to_the_next_face(&walls, cuts, false);
+        let (_, report) = convert(&model, &writer);
+        assert_ne!(report.outcome().unwrap().check, Check::Verified);
+        let line = history_line(&report);
+        assert!(
+            line.contains("its ends at the next face over several sketches")
+                && reasons.iter().any(|reason| line.contains(reason)),
+            "{line}"
+        );
+    }
+}
+
 /// A design-silent line across the square of sketch 1 splits its profile region in two when
 /// it is read as geometry.
 fn dividing_line() -> Model {

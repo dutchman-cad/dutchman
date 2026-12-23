@@ -1124,9 +1124,17 @@ repeats all of its sweeps, except when the feature makes a new body: that is not
 yet.
 
 The sketches must lie in one plane with the same normal, and an extrude needs a blind,
-symmetric, or through-all end. The history stops there, with the reason, for:
+symmetric, or through-all end. A cut can also end at the next face on one side or on both. Each
+sketch and each side can then meet a face at a depth of its own. Dutchman writes these cuts as
+through all, as in [Cuts to the next face](#cuts-to-the-next-face), and proves them as one step:
+it compares the result once, after the last cut. Before that, it replays each cut alone. The
+step stops the history when a cut meets no material, when two cuts remove the same material
+(one could then open the wall where the other ends), or when it writes more than 32 cuts.
 
-- an intersection, a thin or sheet result, a taper, or an end at the next face or at an object;
+The history also stops there, with the reason, for:
+
+- an intersection, a thin or sheet result, a taper, a join to the next face, or an end at an
+  object;
 - whole sketches picked together with regions or curves;
 - a cut of everything outside a profile, because one cut for each sketch would also remove the
   inside of the others;

@@ -910,6 +910,9 @@ impl SolidCraftWriter {
                 use history::infer::{Fit, Measure};
                 let outside = check == history::ResultCheck::Outside;
                 let next_cut = check == history::ResultCheck::NextCut;
+                if check == history::ResultCheck::NextGroup {
+                    return self.next_group(model, history, id, step);
+                }
                 if next_cut && final_state {
                     return self.finished_fit(model, history, step, progress);
                 }
@@ -1172,6 +1175,83 @@ impl SolidCraftWriter {
             Ok(verify::Outcome::Unverified(why)) => Err(why),
             Err(_) => Err("the final solid could not be prepared for comparison".to_owned()),
         }
+    }
+
+    /// Whether each cut of the step over several sketches whose last cut is `id` meets a wall
+    /// that no other cut of the step removes. Each cut is replayed alone on the bodies before
+    /// the step, and its volume is compared with the one all the cuts leave.
+    fn next_group(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let missing = "the cuts of its sketches are not in the history";
+        let cuts = history.next_groups.get(&id).ok_or(missing)?;
+        if cuts.len() > history::MAX_GROUP {
+            return Ok(Fit::Exhausted(format!(
+                "a step with more than {} cuts to the next face over several sketches is not supported yet",
+                history::MAX_GROUP
+            )));
+        }
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        fn row_id(row: &Value) -> Option<u64> {
+            row.get("id").and_then(Value::as_u64)
+        }
+        let mut prefix = through_last(history, &[id]).unwrap_or_else(|| history.clone());
+        let rows = std::mem::take(&mut prefix.features);
+        // The volume of all bodies when only the cuts in `kept` run, or the step that fails.
+        let mut volume = |kept: &[u64]| -> Result<Result<f64, String>, String> {
+            prefix.features = rows
+                .iter()
+                .filter(|row| {
+                    row_id(row).is_none_or(|row| !cuts.contains(&row) || kept.contains(&row))
+                })
+                .cloned()
+                .collect();
+            let design = self
+                .history_design(model, &prefix, step, Live::History, false)
+                .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+            let (outcome, bodies) = verify::replay(evaluator.as_ref(), self.timeout, &design);
+            match outcome {
+                verify::Outcome::Matches => bodies
+                    .and_then(|bodies| bodies.iter().map(|body| body.volume).sum::<Option<f64>>())
+                    .map(Ok)
+                    .ok_or_else(|| "a body has no measured volume at this step".to_owned()),
+                verify::Outcome::Differs(why) => Ok(Err(why)),
+                verify::Outcome::Unverified(why) => Err(why),
+            }
+        };
+        let whole = volume(&[])??;
+        let mut alone = Vec::with_capacity(cuts.len());
+        for cut in cuts {
+            let name = rows
+                .iter()
+                .find(|row| row_id(row) == Some(*cut))
+                .and_then(|row| row.get("name"))
+                .and_then(Value::as_str)
+                .ok_or(missing)?;
+            match volume(&[*cut])? {
+                Ok(left) => alone.push((name.to_owned(), left)),
+                Err(why) => {
+                    return Ok(Fit::Differs(format!(
+                        "\"{name}\" cannot be cut on its own, so nothing shows the face where it ends: {why}"
+                    )))
+                }
+            }
+        }
+        let after = volume(cuts)??;
+        Ok(match history::group_differs(whole, &alone, after)? {
+            Some(why) => Fit::Differs(why),
+            None => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            }),
+        })
     }
 
     /// Proves an estimated outside-cut region without a recorded result: the bodies before the
