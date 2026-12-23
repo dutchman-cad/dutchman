@@ -1033,6 +1033,14 @@ fn a_circular_section_is_drawn_square_to_the_start_of_its_path() {
             [0.0, 0.0, 0.0],
             2,
         ),
+        (
+            sweep_history(|d| {
+                d["shape"] = round_section(3.0);
+                d["twist"] = json!(1.0);
+            }),
+            [0.0, 0.0, 0.0],
+            2,
+        ),
         (round_polyline(&BENT), BENT[0], 0),
     ] {
         let (document, report) = convert(
@@ -1049,6 +1057,8 @@ fn a_circular_section_is_drawn_square_to_the_start_of_its_path() {
         let section = &features[section];
         assert_eq!(section["name"], "Block section");
         assert_ne!(section["id"], features[sweep]["path_sketch"]);
+        // A twist changes nothing about a round section, so it is left out.
+        assert!(features[sweep].get("twist").is_none());
         let curves = section["sketch"]["curves"].as_array().unwrap();
         assert_eq!(curves.len(), 1);
         assert_eq!(curves[0]["type"], "circle");
@@ -1126,10 +1136,14 @@ fn solidcraft_sweeps_a_circular_section_along_its_path() {
     // corners keep that volume.
     let area = std::f64::consts::PI * 9.0;
     let arc = 30.0 + 20.0 * std::f64::consts::FRAC_PI_2;
+    // Along a straight path it is a cylinder. SolidCraft 0.18.2 measures volumes from a mesh, a
+    // little under the exact one, so the same cylinder is extruded and measured alike.
+    let cylinder = volumes(&cli, &written(&nested_native_profile(&[3.0])).0);
+    assert_eq!(cylinder.len(), 1);
     let mut cases = vec![
         (
             sweep_history(|d| d["shape"] = round_section(3.0)),
-            10.0 * area,
+            cylinder[0],
         ),
         // A twist turns a round section onto itself.
         (
@@ -1137,12 +1151,16 @@ fn solidcraft_sweeps_a_circular_section_along_its_path() {
                 d["shape"] = round_section(3.0);
                 d["twist"] = json!(1.0);
             }),
-            10.0 * area,
+            cylinder[0],
         ),
     ];
     let version =
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
     if version >= "0.26.1".parse().unwrap() {
+        cases.push((
+            sweep_history(|d| d["shape"] = round_section(3.0)),
+            10.0 * area,
+        ));
         cases.push((
             spatial_sweep_history(|_, definition| {
                 definition["path"]["value"]["curves"] = json!([spatial_id(1), spatial_id(2)]);

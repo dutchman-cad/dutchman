@@ -157,7 +157,9 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         extra.insert("scale".to_owned(), json!(scale.to_string()));
     }
-    if let Some(twist) = number(definition.get("twist")).filter(|twist| *twist != 0.0) {
+    // A twist turns a circular section onto itself, and SolidCraft would fit splines to the tube.
+    let twist = number(definition.get("twist")).filter(|twist| *twist != 0.0 && !generated);
+    if let Some(twist) = twist {
         if twist.abs() > 4.0 * std::f64::consts::TAU {
             return Err("sweep twists beyond four turns are not mapped yet".to_owned());
         }
