@@ -226,8 +226,8 @@ Import with the custom feature's name, its `history` row has status `frozen`, an
 extrudes, and other steps stay editable on it.
 
 - The stored body must be complete: every face with its whole boundary, every surface and curve
-  one that can be read, and the faces closing to one solid. Planes, cylinders, lines, and circles
-  can be read today; a body with other shapes is not supported yet.
+  one that can be read, and the faces closing to one solid. Planes, cylinders, cones, tori, lines,
+  and circles can be read today; a body with other shapes is not supported yet.
 - The state must hold one body, or exactly one new body beside unchanged ones.
 - A custom feature that comes last has no state after it in the bundle. The final STEP shape is
   never used in its place.
