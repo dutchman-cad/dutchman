@@ -561,3 +561,339 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     .unwrap_err()
     .contains("thickness conflicts"));
 }
+
+/// A design whose sketch is an open L of two lines, listed with the second line first.
+fn open_design() -> Value {
+    let mut d = design();
+    let line = |id: u32, a: [f64; 2], b: [f64; 2]| {
+        json!({"id":format!("test:design:sketch-entity#{id}"),"sketch":sketch_id(1),
+            "construction":false,"definition":{"kind":"free","value":{"kind":"line",
+                "value":{"start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}})
+    };
+    d["sketch_entities"] = json!([
+        line(12, [20.0, 0.0], [20.0, 15.0]),
+        line(11, [0.0, 0.0], [20.0, 0.0]),
+    ]);
+    d
+}
+
+fn contour(extent: Value) -> Value {
+    sheet(
+        "contour_flange",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+            "extent":extent,
+            "thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":2.0},"side":{"kind":"left"}}},
+            "bend":{"radius":{"kind":"literal","value":3.0},"radius_side":"inside"},"vertex_bends":[]}),
+    )
+}
+
+fn run_in(d: &Value, value: &Value) -> Result<(Value, Vec<String>), String> {
+    project(
+        value,
+        &feature_id(2),
+        &Plan::new(d).unwrap(),
+        &Sketches::new(d),
+        &Binder::new(&Value::Null),
+    )
+}
+
+#[test]
+fn a_whole_sketch_contour_lists_its_curves_along_the_chain() {
+    let value = contour(json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"amount","value":{"kind":"literal","value":12.0}}}));
+    let (row, dependencies) = run_in(&open_design(), &value).unwrap();
+    let construction = &row["value"]["construction"];
+    assert_eq!(
+        construction["profile"]["value"]["entities"],
+        json!([
+            "test:design:sketch-entity#11",
+            "test:design:sketch-entity#12"
+        ])
+    );
+    assert_eq!(construction["side"], "left");
+    assert_eq!(dependencies, vec![feature_id(1)]);
+    assert!(row["value"].get("assumptions").is_none());
+    // The square is closed, so it is no contour profile.
+    assert!(run_in(&design(), &value)
+        .unwrap_err()
+        .contains("closed profile"));
+}
+
+/// A native option that holds a real number.
+fn real(value: f64) -> Value {
+    json!({"kind":"real","value":{"kind":"literal","value":value}})
+}
+
+#[test]
+fn a_contour_neutral_factor_becomes_the_rule_factor_and_a_bad_one_is_reported() {
+    let mut value = contour(json!({"kind":"symmetric","measure":"total",
+        "amount":{"kind":"literal","value":12.0}}));
+    value["native_options"] = json!({"test:neutral_factor":real(0.3)});
+    let row = run_in(&open_design(), &value).unwrap().0;
+    assert_eq!(row["value"]["construction"]["extent"]["kind"], "symmetric");
+    assert_eq!(row["value"]["construction"]["neutral_factor"], 0.3);
+    assert!(row["value"].get("assumptions").is_none());
+    assert!(row["value"].get("unread_sheet_options").is_none());
+
+    value["native_options"] = json!({"test:neutral_factor":real(1.5)});
+    let row = run_in(&open_design(), &value).unwrap().0;
+    assert_eq!(row["value"]["assumptions"], json!([FACTOR_DROPPED]));
+    assert_eq!(row["value"]["unread_sheet_options"], true);
+}
+
+#[test]
+fn a_contour_width_that_differs_to_each_side_is_reported() {
+    let amount = |length: f64| json!({"kind":"amount","value":{"kind":"literal","value":length}});
+    let value = contour(json!({"kind":"between","start":amount(3.0),"end":amount(8.0)}));
+    let row = run_in(&open_design(), &value).unwrap().0;
+    assert_eq!(row["value"]["assumptions"], json!([TWO_SIDED_WIDTH]));
+}
+
+/// A contour flange whose thickness side is only a native code, in a document with one rule.
+fn coded_contour(code: f64) -> (Value, Value) {
+    let mut d = open_design();
+    table_rule(&mut d);
+    let mut value = contour(json!({"kind":"symmetric","measure":"total",
+        "amount":{"kind":"literal","value":12.0}}));
+    value["kind"]["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("thickness");
+    value["native_options"] = json!({"solidedge:thickness_side":real(code),
+        "solidedge:neutral_factor":real(0.33)});
+    (d, value)
+}
+
+#[test]
+fn a_contour_without_a_thickness_takes_the_one_rule_and_its_side_code() {
+    for (code, side, reading) in [(1.0, "right", RIGHT_OF_LINES), (2.0, "left", LEFT_OF_LINES)] {
+        let (d, value) = coded_contour(code);
+        let row = run_in(&d, &value).unwrap().0;
+        let construction = &row["value"]["construction"];
+        assert_eq!(construction["thickness"], 2.0);
+        assert_eq!(construction["side"], side);
+        assert_eq!(construction["neutral_factor"], 0.33);
+        assert_eq!(construction["inside_radius"], 3.0);
+        assert_eq!(
+            row["value"]["assumptions"],
+            json!([RULE_THICKNESS, reading])
+        );
+        assert_eq!(
+            row["value"][READ_OPTIONS],
+            json!(["solidedge:thickness_side", "solidedge:neutral_factor"])
+        );
+    }
+}
+
+#[test]
+fn a_contour_side_code_is_read_along_the_drawn_lines() {
+    // Both lines drawn the other way: the chain turns around with them.
+    let (mut d, value) = coded_contour(2.0);
+    for entity in d["sketch_entities"].as_array_mut().unwrap() {
+        let line = &mut entity["definition"]["value"]["value"];
+        let start = line["start"].take();
+        line["start"] = line["end"].take();
+        line["end"] = start;
+    }
+    let row = run_in(&d, &value).unwrap().0;
+    assert_eq!(
+        row["value"]["construction"]["profile"]["value"]["entities"],
+        json!([
+            "test:design:sketch-entity#12",
+            "test:design:sketch-entity#11"
+        ])
+    );
+}
+
+#[test]
+fn a_contour_whose_thickness_or_side_is_not_known_is_refused() {
+    let refused = |d: &Value, value: &Value, reason: &str| {
+        let why = run_in(d, value).unwrap_err();
+        assert!(why.contains(reason), "{reason}: {why}");
+    };
+    let (d, value) = coded_contour(3.0);
+    refused(&d, &value, "side code is not supported yet");
+    let (mut d, mut value) = coded_contour(1.0);
+    value["native_options"] = json!({});
+    refused(&d, &value, "thickness is missing");
+    let (_, value) = coded_contour(1.0);
+    let second = d["sheet_metal_rules"][0].clone();
+    d["sheet_metal_rules"].as_array_mut().unwrap().push(second);
+    refused(&d, &value, "thickness is missing");
+    d["sheet_metal_rules"] = json!([]);
+    refused(&d, &value, "thickness is missing");
+    let (mut d, value) = coded_contour(1.0);
+    d["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"definition":"other","roots":["other-root"]}));
+    d["containers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"ordered","value":{"id":"other-root","kind":"timeline","members":[]}}));
+    refused(&d, &value, "several parts");
+}
+
+/// A contour flange along the whole of one stored edge.
+fn attached_contour() -> Value {
+    let mut value = contour(Value::Null);
+    let edges = stored_edge_flange()["kind"]["value"]["edges"].clone();
+    let fields = value["kind"]["value"].as_object_mut().unwrap();
+    fields.remove("extent");
+    fields.insert("edges".into(), edges);
+    fields.insert("width".into(), json!({"kind":"full"}));
+    fields.insert("rule".into(), json!("test:design:sheet-metal-rule#1"));
+    // Not the radius of the rule: the feature's own one counts.
+    fields["bend"] = json!({"radius":{"kind":"literal","value":4.0},"radius_side":"inside",
+        "relief":{"width":{"kind":"literal","value":1.0}}});
+    value["native_options"] = json!({"solidedge:neutral_factor":real(0.33)});
+    value
+}
+
+#[test]
+fn a_contour_attached_to_an_edge_keeps_its_edge_and_its_own_bend() {
+    let mut d = open_design();
+    table_rule(&mut d);
+    let row = run_in(&d, &attached_contour()).unwrap().0;
+    assert_eq!(row["kind"], "sheet_metal_contour_flange");
+    let construction = &row["value"]["construction"];
+    assert_eq!(construction["edges"]["kind"], "stored_edges");
+    assert_eq!(construction["edges"]["value"][0]["end"]["x"], 10.0);
+    assert_eq!(construction["inside_radius"], 4.0);
+    assert!(construction.get("extent").is_none());
+    assert_eq!(
+        row["value"]["assumptions"],
+        json!([RELIEF_DROPPED, ATTACHED_FACTOR_DROPPED])
+    );
+}
+
+#[test]
+fn an_attached_contour_with_an_unknown_width_side_or_thickness_is_refused() {
+    let mut d = open_design();
+    table_rule(&mut d);
+    for (field, change, reason) in [
+        ("width", Value::Null, "how far it runs"),
+        (
+            "width",
+            json!({"kind":"centered"}),
+            "only part of its edges",
+        ),
+        ("thickness", Value::Null, "thickness is missing"),
+        (
+            "thickness",
+            json!({"kind":"one_side","value":{"value":{"kind":"literal","value":2.0}}}),
+            "thickness side",
+        ),
+        (
+            "thickness",
+            json!({"kind":"one_side","value":{"value":{"kind":"literal","value":5.0},
+                "side":{"kind":"right"}}}),
+            "thickness conflicts",
+        ),
+        (
+            "extent",
+            json!({"kind":"symmetric","measure":"total","amount":{"kind":"literal","value":12.0}}),
+            "both attached edges and an extent",
+        ),
+    ] {
+        let mut value = attached_contour();
+        value["kind"]["value"][field] = change;
+        let why = run_in(&d, &value).unwrap_err();
+        assert!(why.contains(reason), "{field}: {why}");
+    }
+}
+
+/// A rule as a document variable table states it: no side for the radius, and a relief.
+fn table_rule(d: &mut Value) {
+    d["sheet_metal_rules"] = json!([{
+        "id":"test:design:sheet-metal-rule#1", "scope":"part",
+        "thickness":{"kind":"literal","value":2.0},
+        "bend":{"radius":{"kind":"literal","value":3.0},
+            "relief":{"width":{"kind":"literal","value":1.0},"depth":{"kind":"literal","value":1.0}}},
+        "allowance":{"kind":"k_factor","value":{"kind":"literal","value":0.4}},
+        "native_options":{},"source_settings":{}
+    }]);
+}
+
+#[test]
+fn a_wall_keeps_its_thickness_when_the_rule_states_a_relief_and_no_radius_side() {
+    let mut d = design();
+    table_rule(&mut d);
+    let value = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "thickness":{"kind":"literal","value":2.0},"side":"along",
+        "rule":"test:design:sheet-metal-rule#1"}),
+    );
+    let row = run_in(&d, &value).unwrap().0;
+    assert_eq!(row["value"]["thickness"], 2.0);
+    assert_eq!(row["value"]["bend_radius"], 3.0);
+    assert_eq!(row["value"]["neutral_factor"], 0.4);
+    assert_eq!(
+        row["value"]["assumptions"],
+        json!([RADIUS_ASSUMED, RULE_RELIEF_DROPPED])
+    );
+    d["sheet_metal_rules"][0]["bend"]["radius_side"] = json!("outside");
+    assert!(run_in(&d, &value).unwrap_err().contains("radius side"));
+}
+
+fn stored_edge_flange() -> Value {
+    let point = |x: f64| json!({"x":x,"y":0.0,"z":2.0});
+    sheet(
+        "flange",
+        json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "witness":{"direction":{"x":1.0,"y":0.0,"z":0.0},
+                "endpoints":[point(0.0),point(10.0)],"curves":[]}}]}},
+        "height":{"kind":"distance","value":{"kind":"literal","value":15.0}},
+        "angle":{"kind":"literal","value":1.0},"width":{"kind":"full"},
+        "bend":{"radius_side":"inside",
+            "relief":{"width":{"kind":"literal","value":1.0}}},
+        "height_datum":"inner_sharp","position":"material_inside",
+        "rule":"test:design:sheet-metal-rule#1"}),
+    )
+}
+
+#[test]
+fn a_flange_keeps_the_stored_ends_of_its_edge_without_an_input_state() {
+    let mut d = design();
+    table_rule(&mut d);
+    let row = run_in(&d, &stored_edge_flange()).unwrap().0;
+    assert_eq!(row["value"]["edges"]["kind"], "stored_edges");
+    assert_eq!(row["value"]["edges"]["value"][0]["end"]["x"], 10.0);
+    assert_eq!(row["value"]["bend_radius"], 3.0);
+    assert_eq!(row["value"]["height_datum"], "inner_faces");
+    assert_eq!(
+        row["value"]["assumptions"],
+        json!([RELIEF_DROPPED, RADIUS_ASSUMED, RULE_RELIEF_DROPPED])
+    );
+}
+
+#[test]
+fn a_flange_whose_stored_edge_or_relief_is_not_complete_is_refused() {
+    let mut d = design();
+    table_rule(&mut d);
+    let witness = "/kind/value/edges/picks/value/0/witness";
+    for (path, change, reason) in [
+        (
+            format!("{witness}/endpoints"),
+            Value::Null,
+            "without both end points",
+        ),
+        (
+            format!("{witness}/curves"),
+            json!([{"kind":"circle","value":{}}]),
+            "without both end points",
+        ),
+        (
+            "/kind/value/width".to_owned(),
+            json!({"kind":"centered"}),
+            "only part of its edge",
+        ),
+    ] {
+        let mut value = stored_edge_flange();
+        *value.pointer_mut(&path).unwrap() = change;
+        let why = run_in(&d, &value).unwrap_err();
+        assert!(why.contains(reason), "{path}: {why}");
+    }
+}

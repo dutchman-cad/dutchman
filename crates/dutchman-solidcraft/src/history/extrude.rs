@@ -907,6 +907,8 @@ fn sole_unnamed_seed(preceding: &[Value]) -> bool {
                 Some("join" | "cut" | "intersect") if seeded => {}
                 _ => return false,
             },
+            // A contour flange always makes a body of its own.
+            Some("sheet_contour") if !seeded => seeded = true,
             Some("hole" | "fillet" | "chamfer") if seeded => {}
             Some("pattern" | "mirror") if seeded => {
                 // Body patterns and patterns of a new-body feature add bodies.
@@ -1602,6 +1604,10 @@ mod tests {
             json!({"type":"revolve", "operation":"new_body"}),
             join.clone()
         ]));
+        let sheet = json!({"type":"sheet_contour", "name":"Sheet"});
+        assert!(sole_unnamed_seed(&[sheet.clone(), cut.clone()]));
+        assert!(!sole_unnamed_seed(&[sheet.clone(), sheet.clone()]));
+        assert!(!sole_unnamed_seed(&[seed.clone(), sheet]));
         assert!(!sole_unnamed_seed(&[join, seed.clone()]));
         assert!(!sole_unnamed_seed(&[seed.clone(), seed.clone()]));
         for kind in [

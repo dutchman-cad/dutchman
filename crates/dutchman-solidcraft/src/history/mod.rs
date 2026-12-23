@@ -4887,6 +4887,10 @@ fn map_feature(
         .get("unread_sheet_options")
         .and_then(Value::as_bool)
         == Some(true)
+        || operation(feature)
+            .get("assumptions")
+            .and_then(Value::as_array)
+            .is_some_and(|assumed| !assumed.is_empty())
     {
         ctx.topological_replay_required = true;
     }
@@ -5098,7 +5102,7 @@ fn map_feature(
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
         }
         Some("sheet_metal_contour_flange") => {
-            sheet::contour_flange(feature, definition, ctx).map(Mapped::Feature)
+            sheet::contour_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
         }
         Some("sheet_metal_edge_flange") => {
             sheet::edge_flange(feature, definition, ctx, preceding).map(Mapped::Feature)

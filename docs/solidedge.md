@@ -184,7 +184,21 @@ read and requires the rebuilt geometry to match the original before showing it.
 Opaque source settings on these constructions and their referenced rules use the
 same check, with an Info note that counts unread keys without exposing values.
 Typed thickness, bend radius, neutral factor, relief, and side operands still must
-be supported and unambiguous. Constructions without this check retain their named refusals;
+be supported and unambiguous. These gaps are read the most likely way instead, each with an Info
+note and the same check:
+
+- A rule's bend radius without a side is the inside radius.
+- A bend relief is left out where the bend runs over a whole edge.
+- A contour flange without a thickness takes it from the document's one sheet-metal rule. Its
+  thickness side code 1 is the right side of the profile and 2 the left side, seen along the drawn
+  direction of the profile's lines.
+- A contour flange attached to edges unfolds by the rule of its sheet, not by a neutral factor of
+  its own. Any other contour flange keeps its neutral factor.
+
+A contour flange can name a whole open sketch, can run to both sides of it, and can be attached to
+whole edges of the base tab. A flange can name its edge by the two stored end points. Hems, partial-width flanges, closed
+corners, and unfold/refold steps are not supported yet.
+Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
 
 An extrusion that ends at a vertex becomes a fixed length, measured from the
