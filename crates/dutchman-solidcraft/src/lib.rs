@@ -2208,6 +2208,39 @@ impl history::infer::Host for Measuring<'_, '_> {
         )
     }
 
+    fn checkpoint(
+        &mut self,
+        records: cadmpeg_ir::document::Topology,
+    ) -> Option<history::infer::Checkpoint> {
+        let model = history::base::records_model(self.model, records, &self.model.name);
+        let step = step::restate(&model, &mut Report::default()).ok()?;
+        Some(history::infer::Checkpoint { model, step })
+    }
+
+    fn checkpoint_fit(
+        &mut self,
+        checkpoint: &history::infer::Checkpoint,
+        prefix: &history::History,
+        budget: Duration,
+    ) -> history::infer::Fit {
+        use history::infer::Fit;
+        match self.writer.bounded_profile_check(
+            &checkpoint.model,
+            prefix,
+            &checkpoint.step,
+            None,
+            true,
+            budget,
+            self.progress,
+        ) {
+            Fit::Matches(measure) => Fit::Matches(history::infer::Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                ..measure
+            }),
+            other => other,
+        }
+    }
+
     fn regions(
         &mut self,
         prefix: &history::History,

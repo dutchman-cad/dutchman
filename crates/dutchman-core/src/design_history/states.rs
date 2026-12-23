@@ -998,6 +998,89 @@ impl<'a> StateIndex<'a> {
         )
     }
 
+    /// The one body the state right after `feature` holds, when the feature made or changed it:
+    /// the complete result of that step, before any later feature. `None` when the state is not
+    /// stored, is stored twice, is not current, holds no body or several, or equals the state
+    /// before the feature. A body with the faces of a final body is refused too: a source can
+    /// bind its final geometry to an earlier state, which says nothing about this step's shape.
+    pub fn sole_result(&self, feature: &str) -> Option<StateBody> {
+        if self.outputs.bodyless.contains(feature) {
+            return None;
+        }
+        let place = self.outputs.places.get(feature)?;
+        let (kind, id) = position_key(&place.after);
+        let mut stored = self
+            .evaluations
+            .states
+            .get(&(place.scope.definition.as_str(), kind, id))?
+            .iter()
+            .filter(|evaluation| evaluation.configuration == place.scope.active_configuration);
+        let evaluation = stored.next()?;
+        if stored.next().is_some() || !self.current(evaluation) {
+            return None;
+        }
+        let state = self.resolve(evaluation)?;
+        let [body] = state.state.records().bodies.as_slice() else {
+            return None;
+        };
+        let id = body.id.as_str();
+        let held = state.faces(id);
+        if held.is_empty()
+            || self
+                .ir
+                .geometry
+                .bodies
+                .iter()
+                .any(|body| faces(&self.ir.geometry, body.id.as_str()) == held)
+        {
+            return None;
+        }
+        if bodies(self, place.scope, &place.before)
+            .is_some_and(|(_, _, before)| before.state.records() == state.state.records())
+        {
+            return None;
+        }
+        // Another body captured from this step's own tool leaves its result ambiguous.
+        if self.made_by_tool(feature).iter().any(|made| made.id != id) {
+            return None;
+        }
+        Some(StateBody {
+            id: id.to_owned(),
+            name: body.name.clone(),
+            evaluation: evaluation.id.as_str().to_owned(),
+            state_of: self
+                .ir
+                .geometry
+                .bodies
+                .iter()
+                .any(|body| body.id.as_str() == id)
+                .then(|| id.to_owned()),
+        })
+    }
+
+    /// Whether `evaluation` and every state it builds on are current.
+    fn current(&self, evaluation: &Evaluation) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut at = evaluation;
+        loop {
+            if at.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+                || !seen.insert(at.id.as_str())
+            {
+                return false;
+            }
+            match at.content.as_ref().map(|content| &content.base) {
+                Some(StateBase::Evaluation(parent)) => {
+                    let Some(parent) = self.evaluations.ids.get(parent.as_str()).copied() else {
+                        return false;
+                    };
+                    at = parent;
+                }
+                Some(_) => return true,
+                None => return false,
+            }
+        }
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;

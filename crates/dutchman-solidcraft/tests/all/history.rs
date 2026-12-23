@@ -5049,9 +5049,7 @@ impl Plate {
             let center = json!({"u": 5.0, "v": 5.0});
             return vec![json!({"kind": "circle", "center": center, "radius": 5.0})];
         }
-        let line = |a: [f64; 2], b: [f64; 2]| {
-            json!({"kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}})
-        };
+        let line = |a: [f64; 2], b: [f64; 2]| json!({"kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}});
         let corner = |c: [f64; 2], quarter: f64| {
             json!({"kind": "arc", "center": {"u": c[0], "v": c[1]}, "radius": 2.0,
                 "start_angle": quarter * FRAC_PI_2, "end_angle": (quarter + 1.0) * FRAC_PI_2})
@@ -27978,6 +27976,9 @@ struct MeasuringEvaluator {
     missing_measurement: Option<(&'static str, &'static str)>,
     missing_only_second: bool,
     concentric: bool,
+    shared_center: bool,
+    /// Measures the original by the STEP it holds instead of taking it for the first square.
+    reads_source: bool,
     wrong_measurement: Option<(&'static str, f64)>,
 }
 
@@ -28003,6 +28004,30 @@ impl MeasuringEvaluator {
         })
     }
 
+    /// Where the 10 mm cube in the design's STEP starts along X.
+    fn source_x(design: &[u8]) -> f64 {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let blob = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|feature| feature["step_blob"].as_str())
+            .unwrap();
+        let mut step = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name(blob).unwrap(), &mut step).unwrap();
+        let end = step
+            .split("CARTESIAN_POINT")
+            .skip(1)
+            .filter_map(|point| {
+                let x = point.split('(').nth(2)?.split([',', ')']).next()?;
+                x.trim().parse::<f64>().ok()
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        end - 10.0
+    }
+
     fn body(min_x: f64) -> Value {
         json!({"volume_mm3": 1000.0, "area_mm2": 600.0, "faces": 6,
             "bbox": {"min": [min_x, 0, 0], "max": [min_x + 10.0, 10, 10]}})
@@ -28018,10 +28043,17 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
     ) -> Result<Value, String> {
         self.calls.lock().unwrap().push(label.to_owned());
         let bodies = match Self::swept(design) {
+            None if self.reads_source => vec![Self::body(Self::source_x(design))],
             None => vec![Self::body(0.0)],
             Some(Some(true)) => vec![Self::body(0.0)],
             Some(Some(false)) if self.tie => vec![Self::body(0.0)],
             Some(Some(false)) => vec![Self::body(20.0)],
+            Some(None) if self.shared_center => {
+                let mut body = Self::body(0.0);
+                body["volume_mm3"] = json!(2000.0);
+                body["faces"] = json!(12);
+                vec![body]
+            }
             Some(None) => vec![Self::body(0.0), Self::body(20.0)],
         };
         let mut result = json!({"bodies": bodies, "timeline": [], "total": {"faces": 6}});
@@ -38006,4 +38038,229 @@ fn split_unread_options_refuse_a_target_without_side_removal() {
     );
     assert!(!has_unread_split_note(&report));
     assert!(history_line(&report).contains("split native_options is not supported yet"));
+}
+
+/// Adds a step after the extrude that Dutchman cannot convert.
+fn add_later_edit(model: &mut Model) {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "synthetic:later-edit", "ordinal": 2, "name": "Later edit",
+            "suppressed": false, "definition": {"kind": "operation", "value": {
+                "kind": "native", "value": {"kind": "Synthetic edit", "parameters": {}}
+            }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
+        }));
+    model.ir = common::legacy::from_value(wire).unwrap();
+}
+
+/// Moves the final geometry 20 mm along X, onto the second square.
+fn move_final_body(model: &mut Model) {
+    fn shift(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    let placed = matches!(
+                        key.as_str(),
+                        "position" | "origin" | "start" | "end" | "center"
+                    );
+                    match child.get("x").and_then(Value::as_f64) {
+                        Some(x) if placed => child["x"] = json!(x + 20.0),
+                        _ => shift(child),
+                    }
+                }
+            }
+            Value::Array(values) => values.iter_mut().for_each(shift),
+            _ => {}
+        }
+    }
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for arena in ["points", "curves", "surfaces"] {
+        shift(&mut wire["geometry"][arena]);
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+}
+
+/// The state right after the extrude: the first square's cube under ids of its own.
+fn extrude_checkpoint(model: &Model) -> Value {
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+    let records: Value = serde_json::from_str(
+        &serde_json::to_string(&cube)
+            .unwrap()
+            .replace("synthetic:cube:", "synthetic:checkpoint:"),
+    )
+    .unwrap();
+    let mut delta =
+        serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+    delta["records"] = records;
+    json!({
+        "id": "synthetic:evaluation#extrude",
+        "scope": wire["design"]["scopes"][0]["definition"],
+        "of": {"kind": "state", "value": {"kind": "after", "value": {
+            "kind": "feature", "value": wire["design"]["features"][1]["id"]}}},
+        "status": "current",
+        "content": {"base": {"kind": "empty"}, "delta": delta}
+    })
+}
+
+fn swept_profiles(document: &Value) -> String {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "extrude")
+        .unwrap()["profiles"]
+        .to_string()
+}
+
+// Two equal squares, and a later step that keeps the final body from proving either. Only the
+// state stored right after the extrude may choose between them.
+#[test]
+fn measured_regions_use_the_state_right_after_their_own_step() {
+    let _integration_test = crate::parallel_test();
+    for (case, accepted, reason) in [
+        ("complete", true, ""),
+        ("wrong final", true, ""),
+        ("missing", false, "could not be confirmed"),
+        ("missing, wrong final", false, "could not be confirmed"),
+        ("wrong step", false, "could not be confirmed"),
+        ("ambiguous", false, "could not be confirmed"),
+        ("tie", false, "2 of 2 candidate regions match"),
+        ("unmeasured", false, "2 of 2 candidates remain"),
+    ] {
+        let mut model = two_square_selection();
+        if case.contains("wrong final") {
+            move_final_body(&mut model);
+        }
+        add_later_edit(&mut model);
+        let mut state = extrude_checkpoint(&model);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["design"]["evaluations"] = match case {
+            "missing" | "missing, wrong final" => json!([]),
+            "wrong step" => {
+                state["of"]["value"]["value"]["value"] =
+                    wire["design"]["features"][2]["id"].clone();
+                json!([state])
+            }
+            "ambiguous" => {
+                let mut second = state.clone();
+                second["id"] = json!("synthetic:evaluation#second");
+                json!([state, second])
+            }
+            _ => json!([state]),
+        };
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(MeasuringEvaluator {
+                reads_source: true,
+                tie: case == "tie",
+                missing_measurement: (case == "unmeasured").then_some(("history", "area_mm2")),
+                missing_only_second: true,
+                ..MeasuringEvaluator::default()
+            })),
+        );
+        let extrude = &report.outcome().unwrap().features[1];
+        if accepted {
+            let inferred = extrude
+                .inferred
+                .unwrap_or_else(|| panic!("{case}: {report:?}"));
+            assert_eq!(
+                inferred.against,
+                dutchman_core::InferredAgainst::StoredBodies
+            );
+            assert_eq!((inferred.candidates, inferred.matches), (2, 1));
+            let profiles = swept_profiles(&document);
+            assert!(
+                profiles.contains("\"l1\"") && !profiles.contains("\"l5\""),
+                "{case}: {profiles}"
+            );
+        } else {
+            assert!(extrude.inferred.is_none(), "{case}: {report:?}");
+            let why = extrude.reason.as_deref().unwrap();
+            assert!(why.contains(reason), "{case}: {why}");
+        }
+    }
+}
+
+// The control for "wrong final" above: the moved final body does match the second square, so
+// comparing with it would keep the wrong region.
+#[test]
+fn the_moved_final_body_matches_the_other_region_when_no_step_follows() {
+    let _integration_test = crate::parallel_test();
+    let mut model = two_square_selection();
+    move_final_body(&mut model);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().evaluator(std::sync::Arc::new(MeasuringEvaluator {
+            reads_source: true,
+            ..MeasuringEvaluator::default()
+        })),
+    );
+    assert!(
+        report.outcome().unwrap().features[1].inferred.is_some(),
+        "{report:?}"
+    );
+    let profiles = swept_profiles(&document);
+    assert!(
+        profiles.contains("\"l5\"") && !profiles.contains("\"l1\""),
+        "{profiles}"
+    );
+}
+
+#[test]
+fn an_inferred_partial_profile_requires_a_unique_center_match() {
+    let _integration_test = crate::parallel_test();
+    for shape in [false, true] {
+        let mut model = two_square_selection();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]
+            ["selections"] = json!((1..=4)
+            .map(|id| format!("f3d:model:sketch-entity#{id}"))
+            .collect::<Vec<_>>());
+        wire["model"]["features"][1]["source_properties"] =
+            json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
+        model.ir = common::legacy::from_value(wire).unwrap();
+        add_later_edit(&mut model);
+        if shape {
+            let records = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+            let body = records.bodies[0].id.as_str();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["model"]["features"][1]["source_properties"] = json!({
+                "body_centers": format!("{body}:5,5,5"), "body_centers_exact": body
+            });
+            model.ir = common::legacy::from_value(wire).unwrap();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["design"]["evaluations"] = json!([{
+                "id": "synthetic:output",
+                "scope": wire["design"]["scopes"][0]["definition"],
+                "of": {"kind": "state", "value": {"kind": "after", "value": {
+                    "kind": "feature", "value": wire["design"]["features"][1]["id"]}}},
+                "status": "current", "content": {"base": {"kind": "empty"},
+                    "delta": cadmpeg_ir::design::evaluation::StateDelta { records, ..Default::default() }}
+            }]);
+            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        }
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(MeasuringEvaluator {
+                shared_center: true,
+                ..Default::default()
+            })),
+        );
+        let extrude = &report.outcome().unwrap().features[1];
+        assert_eq!(extrude.inferred.is_some(), shape, "{report:?}");
+        if shape {
+            let profiles = swept_profiles(&document);
+            assert!(
+                profiles.contains("\"l1\"") && !profiles.contains("\"l5\""),
+                "{profiles}"
+            );
+        } else {
+            let why = extrude.reason.as_deref().unwrap();
+            assert!(why.contains("2 candidates remain"), "{why}");
+        }
+    }
 }

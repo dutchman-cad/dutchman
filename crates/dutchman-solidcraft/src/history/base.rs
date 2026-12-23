@@ -561,11 +561,20 @@ fn nested_model(
         .states()
         .and_then(|states| states.topology(nest))
         .ok_or("its stored state does not resolve")?;
+    Ok(records_model(model, records, name))
+}
+
+/// A model holding only `records`, with `model`'s source and tolerances.
+pub(crate) fn records_model(
+    model: &Model,
+    records: cadmpeg_ir::document::Topology,
+    name: &str,
+) -> Model {
     let mut ir = cadmpeg_ir::CadIr::empty();
     ir.source.clone_from(&model.ir.source);
     ir.tolerances.clone_from(&model.ir.tolerances);
     ir.geometry = records;
-    Ok(Model {
+    Model {
         ir,
         fidelity: None,
         name: name.to_owned(),
@@ -576,7 +585,7 @@ fn nested_model(
         preview: None,
         merge_bodies: false,
         openscad: None,
-    })
+    }
 }
 
 /// The name a history body is imported under: its own, or `Body`, made unique among the bodies

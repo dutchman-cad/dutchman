@@ -1764,3 +1764,82 @@ fn unchanged_writer_refuses_duplicate_and_cross_scope_ancestry() {
         None
     );
 }
+
+#[test]
+fn a_sole_result_is_the_one_body_a_step_made_or_changed() {
+    // Synthetic cubes only. The first step makes a body and the second changes it in place.
+    let changed = |earlier: &Value| {
+        let mut after = earlier.clone();
+        let faces = after["faces"].as_array_mut().unwrap();
+        let mut added = faces[0].clone();
+        added["id"] = json!("synthetic:changed:face#1");
+        faces.push(added);
+        after
+    };
+    let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &changed(earlier))]);
+    let states = super::StateIndex::new(&ir);
+    for (feature, evaluation) in [
+        (1, "test:design:evaluation#1"),
+        (2, "test:design:evaluation#2"),
+    ] {
+        let body = states.sole_result(&feature_id(feature)).unwrap();
+        assert_eq!(body.id, "synthetic:earlier:body#0");
+        assert_eq!(body.evaluation, evaluation);
+    }
+}
+
+#[test]
+fn a_sole_result_is_refused_without_one_current_state_of_its_own_step() {
+    let absent = |ir: &CadIr, feature: u32| {
+        assert_eq!(
+            super::StateIndex::new(ir).sole_result(&feature_id(feature)),
+            None
+        );
+    };
+    // Only another step's state is stored.
+    absent(&history(|earlier, _| vec![state(1, 1, earlier)]), 2);
+    absent(&history(|earlier, _| vec![state(2, 2, earlier)]), 1);
+    // Two states claim the same position.
+    absent(
+        &history(|earlier, _| vec![state(1, 1, earlier), state(2, 1, earlier)]),
+        1,
+    );
+    // The step left the body as it was.
+    absent(
+        &history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, earlier)]),
+        2,
+    );
+    // The state is out of date, or holds no body.
+    absent(
+        &history(|earlier, _| {
+            let mut stale = state(1, 1, earlier);
+            stale["status"] = json!("stale");
+            vec![stale]
+        }),
+        1,
+    );
+    absent(&history(|_, nothing| vec![state(1, 1, nothing)]), 1);
+    // Two bodies stand after the step.
+    absent(
+        &history(|earlier, _| {
+            let second: Value = serde_json::from_str(
+                &earlier
+                    .to_string()
+                    .replace("synthetic:earlier:", "synthetic:second:"),
+            )
+            .unwrap();
+            let mut both = earlier.clone();
+            for (arena, rows) in second.as_object().unwrap() {
+                both[arena]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(rows.as_array().unwrap().clone());
+            }
+            vec![state(1, 1, &both)]
+        }),
+        1,
+    );
+    // The stored state is the final geometry under its own ids.
+    let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+    absent(&history(|_, _| vec![state(1, 1, &geometry)]), 1);
+}

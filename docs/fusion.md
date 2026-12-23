@@ -793,14 +793,20 @@ Each candidate is mapped normally and replayed in
 SolidCraft against the original final shape: body count, box, volume, and area within the check's
 tolerances, both face counts, and the largest distance between the two surfaces from
 `inspect.compare` with the source loaded beside the replay, within the box allowance of 0.01 mm
-or 2e-4 of the body's diagonal. New measured regions are tried only at the last body-building
-feature; stored body centers alone cannot prove an earlier region's shape. Exactly one match is kept, with
+or 2e-4 of the body's diagonal. When a later feature builds geometry, the same comparison uses
+the body the source stores right after this feature instead of the final shape. That needs
+exactly one body, made or changed by this feature, in exactly one current stored state. When the
+state is missing, stored twice, or belongs to another feature, the feature stays blocked; the
+final body is never used in its place, and a stored body center alone never proves a new
+region. Exactly one match is kept, with
 `history/profile-region-measured`. Of several, the one alone with the source solid's face count is
 kept; otherwise it is a tie and the feature stays blocked, as it does when none matches or any
-candidate cannot be measured. New final-shape inferences require a one-body part and a successful
+candidate cannot be measured; the reason then says how many candidates remain. New final-shape inferences require a one-body part and a successful
 surface comparison with both face counts. Every source and replayed body must also have
 finite volume, area, complete bounds, and derived placement; unavailable comparisons or missing
-measurements keep the refusal. The earlier two-reading comparison stays permissive. A final shape that later differs from the source cuts the timeline
+measurements keep the refusal. The earlier two-reading comparison stays permissive, except that
+when the source stores only a body's center after the feature, both readings are tried and two
+that share that center keep the feature blocked. A final shape that later differs from the source cuts the timeline
 before the first measured feature, so it never keeps fewer features than without measuring.
 
 The same applies to the last fillet or chamfer of a history when its input edges cannot be proven
