@@ -17,6 +17,8 @@ pub enum Format {
     CreoAssembly,
     NxPart,
     CreoView,
+    EdrawingsPart,
+    EdrawingsAssembly,
     AlibrePart,
     /// An Alibre Design assembly (.AD_ASM); the codec composes it and its component files.
     AlibreAssembly,
@@ -53,7 +55,7 @@ pub enum Format {
 
 impl Format {
     /// Every recognized format.
-    pub const ALL: [Format; 31] = [
+    pub const ALL: [Format; 33] = [
         Self::FusionArchive,
         Self::FusionMultiDocument,
         Self::InventorPart,
@@ -67,6 +69,8 @@ impl Format {
         Self::CreoAssembly,
         Self::NxPart,
         Self::CreoView,
+        Self::EdrawingsPart,
+        Self::EdrawingsAssembly,
         Self::AlibrePart,
         Self::AlibreAssembly,
         Self::Rhino,
@@ -132,6 +136,18 @@ impl Format {
             ),
             Self::NxPart => ("nx_part", "prt", "NX part (.prt)", "NX"),
             Self::CreoView => ("creo_view", "pvz", "Creo View (.pvz)", "Creo View"),
+            Self::EdrawingsPart => (
+                "edrawings_part",
+                "eprt",
+                "eDrawings part (.eprt)",
+                "eDrawings",
+            ),
+            Self::EdrawingsAssembly => (
+                "edrawings_assembly",
+                "easm",
+                "eDrawings assembly (.easm)",
+                "eDrawings",
+            ),
             Self::AlibrePart => (
                 "alibre_part",
                 "AD_PRT",
@@ -237,6 +253,8 @@ impl Format {
             Self::CreoAssembly => &["asm", "asm.N"],
             Self::NxPart | Self::UnclassifiedPart => &["prt"],
             Self::CreoView => &["pvz"],
+            Self::EdrawingsPart => &["eprt"],
+            Self::EdrawingsAssembly => &["easm"],
             Self::AlibrePart => &["AD_PRT", "AD_SMP"],
             Self::AlibreAssembly => &["AD_ASM"],
             Self::Rhino => &["3dm"],
@@ -287,6 +305,7 @@ impl Format {
             Self::CreoPart | Self::CreoAssembly => Some("creo"),
             Self::NxPart => Some("nx"),
             Self::CreoView => Some("pvz"),
+            Self::EdrawingsPart | Self::EdrawingsAssembly => Some("edrawings"),
             Self::AlibrePart | Self::AlibreAssembly => Some("alibre"),
             Self::Rhino => Some("rhino"),
             Self::Acis => Some("sat"),
@@ -452,7 +471,8 @@ impl Format {
         }
     }
 
-    /// Whether the geometry lives in separate part files.
+    /// Whether the geometry lives in separate part files. An eDrawings assembly does not:
+    /// it carries every part in its one file, so it converts like a single-file design.
     pub fn is_assembly(self) -> bool {
         matches!(
             self,
@@ -463,7 +483,8 @@ impl Format {
         )
     }
 
-    /// Format named by a registry codec.
+    /// Format named by a registry codec. A codec shared by several formats (Inventor, SolidWorks,
+    /// eDrawings) gives the first of them in `ALL`: the caller tells them apart by extension.
     pub fn from_codec_id(id: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
