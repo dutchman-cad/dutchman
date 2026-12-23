@@ -13598,7 +13598,7 @@ fn edge_flanges_refuse_final_body_edge_selections() {
     let _integration_test = crate::parallel_test();
     // The selected edge exists only on the final body, where it has become the bend.
     let model = sheet_operation(
-        json!({"kind": "sheet_metal_edge_flange", "value": {"height": {"kind": "distance", "value": 30.0}, "angle": std::f64::consts::FRAC_PI_2, "height_datum": "outer_faces", "bend_position": "outside", "width": {"kind": "full_edge"}, "bend_radius": 2.0}}),
+        json!({"kind": "sheet_metal_edge_flange", "value": {"height": {"kind": "distance", "value": 30.0}, "angle": std::f64::consts::FRAC_PI_2, "height_datum": "outer_faces", "bend_position": "inside", "width": {"kind": "full_edge"}, "bend_radius": 2.0}}),
     );
     let (document, report) = convert(
         &model,
@@ -13910,7 +13910,7 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
 fn an_edge_flange_height_from_the_inner_faces_is_written_from_the_outer_faces() {
     let _integration_test = crate::parallel_test();
     for (degrees, height) in [(90.0_f64, 31.0), (60.0, 30.0 + 30.0_f64.to_radians().tan())] {
-        let mut model = input_edge_flange(false, "outside", degrees.to_radians(), 2.0);
+        let mut model = input_edge_flange(false, "inside", degrees.to_radians(), 2.0);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][2]["definition"]["value"]["value"]["height_datum"] =
             json!("inner_faces");
