@@ -975,6 +975,41 @@ fn holes_use_locations_and_retain_entry_forms() {
 }
 
 #[test]
+fn a_versioned_hole_is_read_from_its_current_rows() {
+    for (version, expected) in [(true, 1.5), (false, 1.0)] {
+        let bytes = changed(&fixture("hole"), |path, value| {
+            if path.ends_with("features.json") {
+                let params = value["features"][3]["parameters"].as_array_mut().unwrap();
+                params.retain(|p| {
+                    !matches!(
+                        p["parameterId"].as_str(),
+                        Some("holeDiameter" | "isV2" | "holeDiameterV2" | "holeVersion")
+                    )
+                });
+                params.extend([
+                    json!({"parameterId":"isV2","value":version}),
+                    json!({"parameterId":"holeDiameter","expression":"2 mm"}),
+                    json!({"parameterId":"holeDiameterV2","expression":"3 mm"}),
+                ]);
+            }
+        });
+        let (model, report) = read(&bytes).unwrap();
+        let wire = timeline(&model);
+        assert_eq!(
+            kinds(&model).last().unwrap(),
+            "hole",
+            "{:?}",
+            report.losses()
+        );
+        let diameter = wire["model"]["features"][3]["definition"]["value"]["value"]["shape"]
+            ["diameter"]
+            .as_f64()
+            .unwrap();
+        assert!((diameter - 2.0 * expected).abs() < 1e-9, "{diameter}");
+    }
+}
+
+#[test]
 fn counterbored_countersunk_and_tapped_holes_keep_their_forms_threads_and_drill_points() {
     let (model, report) = read(&fixture("hole-forms")).unwrap();
     assert_eq!(

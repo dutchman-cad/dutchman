@@ -1533,10 +1533,9 @@ impl<'a> Context<'a> {
     }
 
     /// The SolidCraft expression for `value` (mm), a signed length that the source binds
-    /// to the parameter named `name`: the parameter's name, negated when the parameter
-    /// holds the opposite value. `None` when the history does not write that parameter, or
-    /// its value is neither.
-    fn signed_parameter(&self, name: &str, value: f64) -> Option<String> {
+    /// to the parameter named `name`, or to its opposite when `negated`. `None` when the
+    /// history does not write that parameter, or its value disagrees.
+    fn signed_parameter(&self, name: &str, value: f64, negated: bool) -> Option<String> {
         let tolerance = 1e-6 * value.abs().max(1.0);
         let mut found = None;
         for row in crate::source_params::of(self.source?) {
@@ -1550,12 +1549,14 @@ impl<'a> Context<'a> {
             let Some(written) = self.params.get(row.id.as_str()) else {
                 continue;
             };
-            let expression = if (held.get() - value).abs() <= tolerance {
-                written.clone()
-            } else if (held.get() + value).abs() <= tolerance {
+            let held = if negated { -held.get() } else { held.get() };
+            if (held - value).abs() > tolerance {
+                continue;
+            }
+            let expression = if negated {
                 format!("-{written}")
             } else {
-                continue;
+                written.clone()
             };
             if found.replace(expression).is_some() {
                 return None;
