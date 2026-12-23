@@ -642,6 +642,9 @@ chain is not mapped yet (more edges in a section would change the lofted surface
 Fusion Remove features leave out a stored body only when no later active feature produces
 that body again. This preserves solids re-created under the same body identity.
 
+A shell that opens faces on several bodies is written as one shell on each body, with the same
+thickness, when the feature's input state says which body holds each face.
+
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
 plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
 no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
@@ -1190,7 +1193,8 @@ selecting among several input bodies is not supported yet. The original geometry
 Older targets keep the previous point-only representation.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
+thickness and inward or outward direction, and one earlier named body, or for open faces on
+several bodies an input state that says which body holds each face. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling. A face that the source names only
 by its own identity is found by the plane or cylinder that the pick states, when exactly one

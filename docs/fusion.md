@@ -635,6 +635,9 @@ targets keep the original geometry with a named version reason.
 
 ### Split Body history
 
+A shell that opens faces on several bodies is written as one shell on each body, with the same
+thickness, when the feature's input state says which body holds each face.
+
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
 plane, of the Split's own component or
 [taken over from another](#planes-and-sketches-of-other-components). "Extend Splitting Tool" is
