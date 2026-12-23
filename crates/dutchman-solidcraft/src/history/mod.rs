@@ -27,6 +27,7 @@ mod edge_path;
 mod extrude;
 mod face_profile;
 pub(crate) mod faces;
+mod first_face;
 mod helix;
 mod helpers;
 mod hole;
@@ -66,7 +67,7 @@ mod thin_loft;
 mod thread;
 mod wire;
 
-pub(crate) use blend::blend_listed_edges;
+pub(crate) use blend::{blend_listed_edges, with_listed_blends};
 pub(crate) use extrude::{
     is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
     OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
@@ -219,6 +220,9 @@ pub(crate) struct History {
     /// What was reported about the frozen steps, as (source row, subject, detail), so it can be
     /// taken back when such a step is not written after all. Kept in [`Mapping::references`].
     pub(crate) frozen_losses: Vec<(usize, String, String)>,
+    /// The row of the last source feature that builds the geometry the source ends with, whose
+    /// result is therefore the source's final shape. `None` when no feature is known to be it.
+    pub(crate) last_builder: Option<usize>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -267,6 +271,7 @@ fn keeps_bodies(feature: &Value) -> bool {
             "sketch"
                 | "spatial_sketch"
                 | "tree_node"
+                | "sheet_metal_rule"
                 | "reference_image"
                 | "cosmetic_thread"
                 | "plane"
@@ -289,7 +294,12 @@ fn growth_of(feature: &Value) -> Growth {
     if kind.starts_with("datum")
         || matches!(
             kind.as_str(),
-            "sketch" | "spatial_sketch" | "tree_node" | "reference_image" | "cosmetic_thread"
+            "sketch"
+                | "spatial_sketch"
+                | "tree_node"
+                | "sheet_metal_rule"
+                | "reference_image"
+                | "cosmetic_thread"
         )
     {
         return Growth::Inert;
@@ -1290,10 +1300,14 @@ impl History {
             .filter_map(|(id, frame)| Some((id.checked_add(offset)?, frame)))
             .collect();
         let mut renamed = BTreeMap::new();
-        for param in &self.params {
-            let Some(name) = param.get("name").and_then(Value::as_str) else {
-                continue;
-            };
+        // Driven dimensions publish names of their own beside the parameters'.
+        let measured = pattern::measured_names(&self.features);
+        let names = self
+            .params
+            .iter()
+            .filter_map(|param| param.get("name").and_then(Value::as_str))
+            .chain(measured.iter().map(String::as_str));
+        for name in names {
             let mut new = name.to_owned();
             let mut n = 1;
             while taken.contains(&new) {
@@ -1358,6 +1372,13 @@ impl History {
             {
                 fields.insert("rule".to_owned(), Value::String(own.clone()));
             }
+            // A path pattern may take its spacing from a measured name.
+            if let Some(pattern) = fields.get_mut("pattern").and_then(Value::as_object_mut) {
+                if let Some(expr) = pattern.get("spacing").and_then(Value::as_str) {
+                    let expr = params::rename_in(expr, &renamed);
+                    pattern.insert("spacing".to_owned(), Value::String(expr));
+                }
+            }
             if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                 fields.insert("id".to_owned(), Value::from(id.saturating_add(offset)));
             }
@@ -1394,10 +1415,12 @@ impl History {
                     .and_then(Value::as_array_mut)
                 {
                     for constraint in constraints {
-                        let param = constraint.get("param").and_then(Value::as_str);
-                        if let Some(new) = param.and_then(|p| renamed.get(p)).cloned() {
-                            if let Some(fields) = constraint.as_object_mut() {
-                                fields.insert("param".to_owned(), Value::String(new));
+                        for key in ["param", "driven_param"] {
+                            let param = constraint.get(key).and_then(Value::as_str);
+                            if let Some(new) = param.and_then(|p| renamed.get(p)).cloned() {
+                                if let Some(fields) = constraint.as_object_mut() {
+                                    fields.insert(key.to_owned(), Value::String(new));
+                                }
                             }
                         }
                     }
@@ -1772,6 +1795,9 @@ pub(crate) struct Context<'a> {
     /// What the design states about each feature with an operand that was not read, by feature
     /// id. Reported, and asked what the feature does to a body; never a step's operands.
     stated: BTreeMap<String, dutchman_core::design_history::StatedFeature>,
+    /// Set by the feature being mapped: the source names only its sketch, and measuring found
+    /// which of the sketch's profiles it takes, so it doesn't wait for the whole replay.
+    profiles_measured: bool,
 }
 
 impl<'a> Context<'a> {
@@ -1908,6 +1934,7 @@ impl<'a> Context<'a> {
             inferred: None,
             stated: BTreeMap::new(),
             measured: None,
+            profiles_measured: false,
         }
     }
 
@@ -2343,6 +2370,33 @@ pub(crate) fn helper_notes(report: &Report) -> Report {
         );
     }
     kept
+}
+
+/// `why`, a step's refusal, checked against SolidCraft 0.69 when the target is older: the step is
+/// mapped once more for 0.69 on a copy of the state, and nothing of that mapping is written.
+fn older_reason(feature: &Value, ctx: &Context, preceding: &[Value], why: String) -> String {
+    if ctx.target_version >= crate::SolidCraftVersion::V0_69_0 {
+        return why;
+    }
+    let mut newer = ctx.clone();
+    newer.target_version = crate::SolidCraftVersion::V0_69_0;
+    newer.extra.clear();
+    let mut preceding = preceding.to_vec();
+    let mapped = map_feature(feature, &mut newer, &mut Report::default(), &mut preceding);
+    release_reason(why, mapped.map(|_| ()))
+}
+
+/// The reason an older target gives, from its own refusal `why` and what 0.69 makes of the step.
+/// 0.69 is named only where it maps the step; a refusal that promised it for a step 0.69 can't
+/// map either gives way to that release's reason.
+fn release_reason(why: String, newer: Result<(), String>) -> String {
+    match newer {
+        Ok(()) if !why.contains("SolidCraft 0.") => format!(
+            "{why}; Dutchman can write this step for SolidCraft 0.69 or newer, where it is checked against the original"
+        ),
+        Err(reason) if why.contains("SolidCraft 0.69") => reason,
+        _ => why,
+    }
 }
 
 /// Maps the model's history, or says why it cannot be replayed. Losses of a history that is
@@ -3009,7 +3063,10 @@ fn map_into(
             !(is_sketch(feature)
                 || construction_only(feature)
                 || kind.starts_with("datum")
-                || matches!(kind.as_str(), "tree_node" | "reference_image")
+                || matches!(
+                    kind.as_str(),
+                    "tree_node" | "sheet_metal_rule" | "reference_image"
+                )
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature)
                 || ctx.refused_reference(feature))
@@ -3037,6 +3094,7 @@ fn map_into(
         !is_sketch(feature) && !ctx.refused_reference(feature) && builds_geometry(feature)
     });
     let last_builder = last_builder.filter(|_| !cut);
+    history.last_builder = last_builder;
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
     // added after the timeline, below.
@@ -3238,7 +3296,7 @@ fn map_into(
         }
         let structural = matches!(
             operation_kind(feature),
-            Some("datum_principal_plane" | "tree_node" | "reference_image")
+            Some("datum_principal_plane" | "tree_node" | "sheet_metal_rule" | "reference_image")
         ) || is_assembly_feature(feature)
             || helpers::is_helper(feature);
         if blocked.is_some() && (!is_sketch(feature) || !keep_sketches) && !structural {
@@ -3327,7 +3385,10 @@ fn map_into(
                 last_builder == Some(position),
                 check,
             )
-            .unwrap_or_else(|| map_feature(feature, &mut ctx, report, &mut history.features));
+            .unwrap_or_else(|| {
+                map_feature(feature, &mut ctx, report, &mut history.features)
+                    .map_err(|why| older_reason(feature, &ctx, &history.features, why))
+            });
             match assumed {
                 // The step is kept only if its result is the source's, so a wrong pick
                 // can't pass.
@@ -3348,6 +3409,38 @@ fn map_into(
                 _ => mapped,
             }
         };
+        // The source's own end cap can show that a step doesn't take its whole sketch, before
+        // anything is replayed.
+        let mapped = mapped.or_else(|reason| {
+            if !ctx.profile_mismatch || !whole_of_several(feature, &ctx) {
+                return Err(reason);
+            }
+            ctx.builds = builds;
+            ctx.named_bodies.truncate(named_bodies);
+            ctx.unnamed_bodies = unnamed_bodies;
+            ctx.extra.clear();
+            ctx.blends.truncate(blends);
+            ctx.terminal_faces.truncate(terminal_faces);
+            history.features.truncate(before);
+            ctx.profile_mismatch = false;
+            ctx.profile_unverified = false;
+            ctx.curved_end = false;
+            ctx.inferred = None;
+            ctx.measured = None;
+            infer::whole_sketch::after_mismatch(
+                feature,
+                &mut ctx,
+                report,
+                &mut history,
+                &params,
+                last_builder == Some(position),
+                check,
+            )
+            .ok_or_else(|| {
+                ctx.profile_mismatch = true;
+                reason
+            })
+        });
         // A cut or intersection with no body before it: SolidCraft has nothing to cut and
         // refuses the feature when it replays. A hollow coil brings the body it cuts.
         let brings_body = ctx
@@ -3804,6 +3897,7 @@ fn map_into(
         }
         let measured = ctx.measured.take();
         let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
+        let profiles_measured = std::mem::take(&mut ctx.profiles_measured);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
         // the feature then splits) are not checkpoints.
@@ -3856,7 +3950,7 @@ fn map_into(
                         }
                     }
                 }
-                if !imported_body && whole_of_several(feature, &ctx) {
+                if !imported_body && !profiles_measured && whole_of_several(feature, &ctx) {
                     history.unconfirmed.insert(id);
                 }
                 if let Some(why) = only_body(feature) {
@@ -6503,6 +6597,7 @@ fn unchanged_geometry(feature: &Value) -> bool {
         "sketch"
             | "spatial_sketch"
             | "tree_node"
+            | "sheet_metal_rule"
             | "insert_component"
             | "component_transfer"
             | "assembly_joint"
@@ -6522,7 +6617,10 @@ fn builds_geometry(feature: &Value) -> bool {
         && !is_flat_pattern(feature)
         && !construction_only(feature)
         && !(kind.starts_with("datum")
-            || matches!(kind.as_str(), "tree_node" | "reference_image")
+            || matches!(
+                kind.as_str(),
+                "tree_node" | "sheet_metal_rule" | "reference_image"
+            )
             || is_assembly_feature(feature)
             || helpers::is_helper(feature))
 }
@@ -6921,6 +7019,7 @@ pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)
             | "datum_frame"
             | "datum_coordinate_system"
             | "tree_node"
+            | "sheet_metal_rule"
             | "reference_image"
             | "sketch_block_definition",
         ) => true,
@@ -7989,6 +8088,34 @@ mod tests {
     }
 
     #[test]
+    fn a_path_pattern_keeps_its_sketch_and_measured_spacing_in_an_assembly() {
+        let mut history = History {
+            features: vec![
+                json!({"id":3,"type":"sketch","sketch":{"constraints":[
+                    {"id":"k1","type":"length","l":0,"value":5.0,"driven":true,
+                     "driven_param":"Copies_reach"}]}}),
+                json!({"id":4,"type":"pattern","pattern":{"type":"path","path_sketch":3,
+                    "path":["l1"],"count":"2","spacing":"Copies_reach"}}),
+                json!({"id":5,"type":"pattern","pattern":{"type":"path","path_sketch":3,
+                    "path":["l1"],"count":"2","spacing":"20 mm"}}),
+            ],
+            ..History::default()
+        };
+        assert!(history.folded_sketches().is_empty());
+        let mut taken = ["Copies_reach".to_owned()].into_iter().collect();
+        history.relocate(10, 2, "Part", &mut taken);
+        let measured = &history.features[0]["sketch"]["constraints"][0]["driven_param"];
+        assert_eq!(measured, "Part_Copies_reach");
+        assert_eq!(history.features[1]["pattern"]["path_sketch"], 13);
+        assert_eq!(
+            history.features[1]["pattern"]["spacing"],
+            "Part_Copies_reach"
+        );
+        assert_eq!(history.features[2]["pattern"]["spacing"], "20 mm");
+        assert!(taken.contains("Part_Copies_reach"));
+    }
+
+    #[test]
     fn body_renaming_updates_modify_operands() {
         let mut history = History {
             features: vec![
@@ -8227,6 +8354,7 @@ mod tests {
             "datum_coordinate_system",
             "binder",
             "tree_node",
+            "sheet_metal_rule",
             "insert_component",
             "component_transfer",
             "assembly_joint",
@@ -10394,5 +10522,26 @@ mod end_face_chain_tests {
             reason.starts_with(BASE_FACE_UNPROVEN) && reason.ends_with(NO_RESULT_AFTER),
             "{reason}"
         );
+    }
+}
+
+#[cfg(test)]
+mod release_reason_tests {
+    use super::release_reason;
+
+    #[test]
+    fn only_a_step_069_maps_names_it() {
+        let plain = || "not supported yet".to_owned();
+        let promised = || "this target needs SolidCraft 0.69 or newer".to_owned();
+        let other = || Err("no body is stored after the step".to_owned());
+        assert!(release_reason(plain(), Ok(())).contains("SolidCraft 0.69 or newer"));
+        assert_eq!(release_reason(plain(), other()), plain());
+        assert_eq!(release_reason(promised(), Ok(())), promised());
+        assert_eq!(
+            release_reason(promised(), other()),
+            "no body is stored after the step"
+        );
+        let earlier = "requires SolidCraft 0.52 or newer".to_owned();
+        assert_eq!(release_reason(earlier.clone(), Ok(())), earlier);
     }
 }
