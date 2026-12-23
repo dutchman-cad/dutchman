@@ -838,12 +838,6 @@ pub(super) fn enclose(
     }
     let start = boundary(a, &corners)?.rem_euclid(4.0);
     let end = boundary(b, &corners)?.rem_euclid(4.0);
-    if before {
-        path.insert(0, line(a, from, entities.len()));
-    }
-    if after {
-        path.push(line(to, b, entities.len() + 1));
-    }
     let mut chain = Chain {
         curves: path,
         extended,
