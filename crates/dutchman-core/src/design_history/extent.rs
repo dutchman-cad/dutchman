@@ -1089,7 +1089,12 @@ pub(super) fn extrude_selected(
             Some(offset) if matches!(kind(offset), Some("translated" | "distance")) => {
                 binder.number(payload(offset))?
             }
-            Some(_) => return Err("its object offset is not supported yet".into()),
+            Some(other) => {
+                return Err(super::json::kind_reason(
+                    "its object offset is not supported yet",
+                    kind(other),
+                ))
+            }
         };
         if kind(&face) == Some(PINNED_PLANE) {
             if offset != 0.0 {
@@ -2384,7 +2389,10 @@ mod normal_object_offset_tests {
                 };
                 let result = extrude_selected(&span, &binder, |_| Ok(json!({"kind":"historical"})));
                 if matches!(offset_kind, "angle" | "unknown") {
-                    assert!(result.unwrap_err().contains("object offset"));
+                    assert_eq!(
+                        result.unwrap_err(),
+                        format!("its object offset is not supported yet (\"{offset_kind}\")")
+                    );
                 } else {
                     let (row, against) = result.unwrap();
                     assert_eq!(against, reversed);
@@ -2400,5 +2408,25 @@ mod normal_object_offset_tests {
                 }
             }
         }
+    }
+
+    fn limit(kind: &str, value: f64) -> Value {
+        json!({"kind":"to_geometry","value":{"target":{},
+            "offset":{"kind":kind,"value":{"kind":"literal","value":value}}}})
+    }
+
+    #[test]
+    fn two_object_ends_keep_their_own_offsets() {
+        let design = json!({});
+        let span = json!({"kind":"between","start":limit("distance", -1.25),
+            "end":limit("distance", 3.5)});
+        let (row, against) = extrude_selected(&span, &Binder::new(&design), |_| {
+            Ok(json!({"kind":"historical"}))
+        })
+        .unwrap();
+        assert!(!against);
+        assert_eq!(row["kind"], "two_sided");
+        assert_eq!(row["first"]["termination"]["offset"], 3.5);
+        assert_eq!(row["second"]["termination"]["offset"], -1.25);
     }
 }

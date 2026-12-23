@@ -17728,6 +17728,126 @@ fn solidcraft_rebuilds_a_slanted_face_end_with_the_expected_volume() {
     }
 }
 
+/// `model` with its "Face extent" extrude ending at an offset along the face's normal.
+fn offset_along_normal(mut model: Model, offset: f64) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let feature = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == "Face extent")
+        .unwrap();
+    let termination = &mut feature["definition"]["value"]["value"]["extent"]["side"]["termination"];
+    termination["offset"] = json!(offset);
+    termination["offset_kind"] = json!("distance");
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+/// The smallest body's volume, where SolidCraft is available to build it.
+fn assert_smallest_volume(model: &Model, target: &str, expected: f64) {
+    let Some(cli) = solidcraft() else { return };
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(target.parse().unwrap()));
+    let (bytes, _) = written_with(model, &writer);
+    let mut actual = volumes(&cli, &bytes);
+    actual.sort_by(f64::total_cmp);
+    assert_eq!(actual.len(), 2, "{actual:?}");
+    assert!((actual[0] - expected).abs() < 1e-4, "{actual:?}");
+}
+
+#[test]
+fn an_offset_along_the_normal_of_a_parallel_face_keeps_both_signs() {
+    let _integration_test = crate::parallel_test();
+    // The 10 by 10 profile starts at z = 12 and runs down to the top face at z = 10, so a
+    // positive offset ends below the face: volume = 100 * (12 - 10 + offset).
+    for (offset, written, volume) in [(0.5, "0.5 mm", 250.0), (-0.5, "-0.5 mm", 150.0)] {
+        let model = offset_along_normal(face_ended_extrude(false, 0.0, false), offset);
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let extent = &document["features"][2]["extent"];
+        assert_eq!(extent["to"][2], 10.0);
+        assert_eq!(extent["to_offset"], written);
+        assert_smallest_volume(&model, "0.52.0", volume);
+    }
+}
+
+#[test]
+fn an_offset_along_the_normal_of_a_slanted_face_is_written_as_stated() {
+    let _integration_test = crate::parallel_test();
+    // The profile is 4 by 4 (area 16) and its travel meets the horizontal face at a cosine of
+    // 0.8. Mean travel to the face: (14 - 0.6 * 2 - 10) / 0.8 = 3.5. Moving the face by d along
+    // its normal adds d / 0.8, so volume = 16 * (3.5 + d / 0.8).
+    for historical in [false, true] {
+        for (offset, written, volume) in [(0.4, "0.4 mm", 64.0), (-0.4, "-0.4 mm", 48.0)] {
+            let model = offset_along_normal(slanted_face_extent(false, historical), offset);
+            let writer = SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.52.0".parse().unwrap()));
+            let (document, report) = convert(&model, &writer);
+            assert!(
+                history_line(&report).starts_with("4 of 4 features rebuilt"),
+                "{}",
+                history_line(&report)
+            );
+            assert_eq!(document["features"][3]["extent"]["to_offset"], written);
+            assert_smallest_volume(&model, "0.52.0", volume);
+        }
+    }
+}
+
+#[test]
+fn the_second_side_of_an_extrude_keeps_its_own_offset() {
+    let _integration_test = crate::parallel_test();
+    let mut model = face_ended_extrude(false, 0.0, false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    definition["direction"] = json!({"kind": "profile_normal"});
+    definition["start"] = json!({"kind": "offset_profile_plane", "offset": 5.0});
+    definition["extent"] = json!({"kind": "two_sided",
+        "first": {"termination": {"kind": "blind", "length": 2.0}},
+        "second": {"termination": {"kind": "to_face", "offset": 1.5,
+            "offset_kind": "distance",
+            "face": {"kind": "faces", "value": ["synthetic:cube:face#bottom"]}}}});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let extent = &document["features"][2]["extent"];
+    assert_eq!(extent["direction"], "negative");
+    assert_eq!(extent["to"][2], 0.0);
+    assert_eq!(extent["to_offset"], "1.5 mm");
+    assert_eq!(extent["distance2"], "2 mm");
+    // From z = 5: up 2, and down 5 to the bottom face and 1.5 past it, over an area of 100.
+    assert_smallest_volume(&model, "0.52.0", 850.0);
+}
+
+#[test]
+fn an_offset_along_the_normals_of_a_curved_face_is_refused_by_name() {
+    let _integration_test = crate::parallel_test();
+    let model = offset_along_normal(curved_terminal_face(), 0.75);
+    let (_, report) = convert(&model, &trim_extent_writer());
+    assert!(
+        history_line(&report).contains("a normal offset of a curved extent face"),
+        "{}",
+        history_line(&report)
+    );
+}
+
 #[test]
 fn a_two_sided_extrude_can_end_at_a_face_along_the_positive_normal() {
     let _integration_test = crate::parallel_test();
@@ -41293,6 +41413,68 @@ fn object_offset_normal_planes_and_curved_refusals() {
             assert!(row["extent"].get("to_offset").is_none());
         }
     }
+}
+
+/// A face without a stored boundary can't be picked, but its plane still gives the length.
+#[test]
+fn a_normal_offset_without_a_face_boundary_follows_the_travel() {
+    let _integration_test = crate::parallel_test();
+    // Along the normal from z = 0 up to the plane at z = 12, and against it from z = 20.
+    for (down, to_face) in [(false, 12.0), (true, 8.0)] {
+        for looks in [1.0, -1.0] {
+            for offset in [2.0, -2.0] {
+                let surface = json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":12.0},
+                    "normal":{"x":0.0,"y":0.0,"z":looks},"u_axis":{"x":1.0,"y":0.0,"z":0.0}});
+                let model = historical_curved_end("join", surface);
+                let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+                let step = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+                if down {
+                    step["direction"] = json!({"kind": "reversed_profile_normal"});
+                    step["start"] = json!({"kind": "offset_profile_plane", "offset": 20.0});
+                } else {
+                    step["direction"] = json!({"kind": "profile_normal"});
+                    step["start"] = json!({"kind": "profile_plane"});
+                }
+                let termination = &mut step["extent"]["side"]["termination"];
+                termination["offset_kind"] = json!("distance");
+                termination["offset"] = json!(offset);
+                let (document, report) = convert(&cube_model(&wire), &trim_extent_writer());
+                let row = document["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|f| f["name"] == "Face extent")
+                    .unwrap_or_else(|| panic!("{}", history_line(&report)));
+                let extent = &row["extent"];
+                assert!(extent.get("to_offset").is_none(), "{row}");
+                assert_eq!(
+                    extent["direction"],
+                    if down { "negative" } else { "positive" }
+                );
+                assert_eq!(
+                    extent["distance"],
+                    format!("{} mm", to_face + offset),
+                    "{row}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_offset_that_leaves_no_length_is_refused() {
+    let _integration_test = crate::parallel_test();
+    // The profile starts 2 mm above the face, so 3 mm short of the face is behind the start.
+    let model = offset_along_normal(face_ended_extrude(false, 0.0, false), -3.0);
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("its end offset leaves no length"),
+        "{}",
+        history_line(&report)
+    );
 }
 
 /// Two coincident cubes, then `definition`, whose design names only the first as its target.

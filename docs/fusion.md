@@ -1628,7 +1628,10 @@ in the stored shape before the step. A pick of a body inside a component instanc
 that fits no body or several, and a body missing from that stored shape are not supported
 yet. Dutchman never chooses a body by its name, order or position.
 
-Normal offsets of object extent planes follow the selected face's oriented normal,
-independently of extrusion travel. Parallel input planes are supported, on SolidCraft 0.46
-and newer after earlier geometry; curved, unresolved and slanted plane normal offsets remain
-unsupported with a stated reason.
+An extrude that ends at an offset from a flat face keeps that offset. A positive offset ends
+farther along the extrude's own direction and a negative one ends short of the face, whichever
+way the face looks. A face whose boundary is known becomes a To Object end with its offset, at
+a slant only on SolidCraft 0.44 and newer. When only the plane of the face is known and it is
+parallel to the sketch, the end becomes a distance, on SolidCraft 0.46 and newer after earlier
+geometry. An offset from a curved face, and an offset that brings the end back to the start or
+behind it, stop the history with a named reason.
