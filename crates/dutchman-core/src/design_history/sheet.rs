@@ -465,17 +465,15 @@ fn rule(
         let bend = rule
             .get("bend")
             .ok_or("its sheet-metal rule bend is missing")?;
-        // An Onshape relief may state its shape, which `unread_bend_relief` reports; a stated
-        // width or depth there is a number that would be lost. The relief of another source
-        // is dropped as an assumption.
+        // A relief an Onshape sheet states would be lost, so it stops the step. The relief of
+        // another source is dropped as an assumption.
         let onshape = feature.starts_with("onshape:");
-        super::ops::refuse_stated(bend, &["radius", "radius_side", "relief"], &[])?;
-        if let Some(relief) = bend.get("relief").filter(|v| !v.is_null()) {
-            if onshape {
-                super::ops::refuse_stated(relief, &["shape"], &[])
-                    .map_err(|why| format!("its sheet-metal rule bend relief: {why}"))?;
-            }
-        }
+        let known: &[&str] = if onshape {
+            &["radius", "radius_side"]
+        } else {
+            &["radius", "radius_side", "relief"]
+        };
+        super::ops::refuse_stated(bend, known, &[])?;
         if bend.get("radius").is_some_and(super::ops::stated) {
             match bend.get("radius_side").filter(|v| !v.is_null()) {
                 None => assumed.push(RADIUS_ASSUMED),
@@ -720,7 +718,9 @@ fn operation(
             Ok(json!({"kind":"sheet_metal_bend","value":row}))
         }
         Some("unchanged_corner") => unchanged_corner(data, feature, plan),
-        Some("break_corner") => break_corner(data, feature, plan, binder),
+        Some("break_corner") if !feature.starts_with("onshape:") => {
+            break_corner(data, feature, plan, binder)
+        }
         Some("flange") => {
             Err("its edge flange needs complete historical input edge geometry".into())
         }
@@ -1281,6 +1281,10 @@ fn from_ends(
 }
 
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
+    // Onshape states no whole-edge width that is taken here, so no Onshape flange is rebuilt.
+    if feature.starts_with("onshape:") {
+        return Err("a flange spanning only part of its edge is not supported yet".into());
+    }
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
         if defers_options(sheet) && sheet.get(key).is_some_and(Value::is_object) {
