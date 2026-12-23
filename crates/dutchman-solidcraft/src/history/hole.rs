@@ -4169,7 +4169,7 @@ impl<'a> StoredBody<'a> {
         let mut beyond = self
             .faces
             .iter()
-            .filter(|other| other.get("id") != face.get("id") && uses(*other))
+            .filter(|other| other.get("id") != face.get("id") && uses(other))
             .peekable();
         beyond.peek().is_some() && beyond.all(flat)
     }

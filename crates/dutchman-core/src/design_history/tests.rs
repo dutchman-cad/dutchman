@@ -201,7 +201,7 @@ pub(crate) fn design_with_parameters(
 }
 
 /// State the synthetic cube as the final output of its single producing feature.
-fn with_final_cube(ir: CadIr) -> CadIr {
+pub(crate) fn with_final_cube(ir: CadIr) -> CadIr {
     let geometry = serde_json::to_value(&ir.geometry).unwrap();
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["evaluations"] = json!([{

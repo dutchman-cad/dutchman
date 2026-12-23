@@ -10247,7 +10247,7 @@ mod tests {
             .unwrap()
             .with_of(Meshed::definition(scan)),
         );
-        let mut model = Model { ir, ..model };
+        let mut model = Model { ir: ir.into(), ..model };
         model.assembly = local_assembly(&model).unwrap();
         let found: Vec<_> = empty_parts(&model)
             .into_iter()
