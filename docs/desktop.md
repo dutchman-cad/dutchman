@@ -229,7 +229,9 @@ Pressing Convert starts the conversion at once; there is no memory dialog. The e
 file row and box comes from the file's size and can be far off either way, so it never
 refuses or delays a conversion. Dutchman measures memory while it converts and stops with a
 clear message if the computer really runs out. When the estimate was above free memory, the
-result card's **memory** Info note says so. **Stop** starts no further file and ends the
+result card's **memory** Info note says so. On x86-64 Linux, memory a finished step no longer
+needs goes back to the computer while the conversion runs; other systems use their own memory
+management. **Stop** starts no further file and ends the
 isolated converter and its children promptly; it reads **Stopping…** until then, and that file shows
 **Not started**. Preset descriptions appear on hover or keyboard
 focus in the preset selector. The **Convert and check history even if memory is low** control

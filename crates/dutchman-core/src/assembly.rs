@@ -515,7 +515,7 @@ pub(crate) fn release_solidworks_display(model: &mut Model, report: &mut Report)
             crate::names::saw_stored(coordinates.name.as_str(), report);
         }
     }
-    model.ir.model.tessellations = Vec::new();
+    model.ir.release_meshes();
     for binding in &model.ir.model.appearance_bindings {
         if (binding.target.path.is_some() || binding.target.state.is_some())
             && matches!(
@@ -530,7 +530,7 @@ pub(crate) fn release_solidworks_display(model: &mut Model, report: &mut Report)
             );
         }
     }
-    model.ir.model.appearance_bindings.retain(|binding| {
+    model.ir.retain_appearance_bindings(|binding| {
         !matches!(
             binding.target.entity,
             cadmpeg_ir::appearance::AppearanceTarget::Tessellation(_)

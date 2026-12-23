@@ -3,7 +3,8 @@
 //! Projecting the design layer reads the whole history, which takes a large share of a big
 //! assembly's conversion. The rows and their messages are therefore kept beside the document
 //! they came from and handed to every later reader. They cannot go stale: the document is
-//! reachable for writing only through `DerefMut`, and that drops them first.
+//! reachable for writing only through `DerefMut`, and that drops them first. Only the display
+//! records, which the projection does not read, can be released without that.
 
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
@@ -111,7 +112,7 @@ struct Kept {
 /// A CADIR document and the history rows projected from it.
 ///
 /// It reads as the document it holds. Every mutable access drops the kept rows, so rows that
-/// are there always belong to the document as it is.
+/// are there always belong to the document as it is. Releasing display records keeps them.
 pub struct ModelIr {
     document: CadIr,
     kept: Mutex<Kept>,
@@ -173,6 +174,21 @@ impl ModelIr {
     /// Drops the kept rows, for a model that is set aside while others are read.
     pub(crate) fn release_history(&self) {
         self.kept().rows = Rows::None;
+    }
+
+    /// Drops the display meshes. The projection reads the design layer, which states a mesh by
+    /// its id only, so the kept rows stay.
+    pub(crate) fn release_meshes(&mut self) {
+        self.document.model.tessellations = Vec::new();
+    }
+
+    /// Keeps the appearance bindings that `keep` accepts. The projection reads none of them, so
+    /// the kept rows stay.
+    pub(crate) fn retain_appearance_bindings(
+        &mut self,
+        keep: impl FnMut(&cadmpeg_ir::appearance::AppearanceBinding) -> bool,
+    ) {
+        self.document.model.appearance_bindings.retain(keep);
     }
 
     /// Whether the design layer projects no history at all.
