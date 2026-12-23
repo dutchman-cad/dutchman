@@ -3314,3 +3314,127 @@ fn a_window_ends_at_the_next_state_that_resolves() {
         assert_eq!(window.bodies.is_empty(), !unknown, "{at}");
     }
 }
+
+/// Projects a Move of the cube, picked by the source's own record, after a base extrude and the
+/// steps `between`. `evaluations` gets the state's records with more faces than are sampled, so
+/// that only its bodies can be read. Returns the Move's operation and the report's messages.
+fn moved_after(
+    between: Vec<Value>,
+    pick: &Value,
+    to: &Value,
+    evaluations: impl FnOnce(&Value) -> Vec<Value>,
+) -> (Value, String) {
+    let mut features = vec![feature(1, "Base", extrude(1, Some(blind(5.0)), new_body()))];
+    features.extend(between);
+    let mover = u32::try_from(features.len()).unwrap() + 1;
+    features.push(feature(
+        mover,
+        "Shift",
+        json!({"kind":"transform_bodies","value":{
+            "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
+            "mode":{"kind":"move"},
+            "transformation":{"steps":[{"kind":"point_to_point","value":{
+                "from":construction(xyz([0.0; 3])),"to":to}}]},
+            "native_options":{},"source_settings":{}}}),
+    ));
+    let mut sketches = vec![square_sketch(1, 1)];
+    if mover > 2 {
+        sketches.push(square_sketch(2, 2));
+    }
+    let ir = design_only(features, sketches, None);
+    let mut records = serde_json::to_value(&ir.geometry).unwrap();
+    let faces = records["faces"].as_array_mut().unwrap();
+    let face = faces[0].clone();
+    for n in 0..=super::SAMPLED_EDGES {
+        let mut more = face.clone();
+        more["id"] = json!(format!("synthetic:many:face#{n}"));
+        faces.push(more);
+    }
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = Value::Array(evaluations(&records));
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    assert!(input_topology(&ir, &feature_id(mover)).is_none());
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let row = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == feature_id(mover))
+        .unwrap()["definition"]["value"]
+        .clone();
+    let messages = report
+        .losses()
+        .iter()
+        .map(|loss| loss.detail.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (row, messages)
+}
+
+/// A pick that names the cube by the source's own record and by the body it resolves to.
+fn native_cube() -> Value {
+    json!({"target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+        "resolved":[{"kind":"body","value":"synthetic:cube:body#0"}]})
+}
+
+#[test]
+fn a_move_of_a_whole_body_needs_only_the_bodies_of_its_input() {
+    let to = construction(xyz([3.0, 0.0, 0.0]));
+    // The state right before the Move, and one that only a sketch and a plane follow.
+    for (between, stored) in [
+        (vec![], 1),
+        (vec![sketch_feature(2), plane_feature(3)], 1),
+        (vec![sketch_feature(2), plane_feature(3)], 2),
+    ] {
+        let (row, messages) = moved_after(between, &native_cube(), &to, |records| {
+            vec![state(1, stored, records)]
+        });
+        assert_eq!(row["kind"], "move_body", "{row} {messages}");
+        assert_eq!(row["value"]["translation"], xyz([3.0, 0.0, 0.0]));
+        assert_eq!(
+            row["value"]["bodies"]["value"]["bodies"],
+            json!(["synthetic:cube:body#0"])
+        );
+    }
+}
+
+#[test]
+fn a_move_after_an_unstored_change_or_an_unsure_state_is_refused() {
+    let to = construction(xyz([3.0, 0.0, 0.0]));
+    let changed = || vec![feature(2, "Hole", extrude(2, Some(blind(2.0)), cut()))];
+    let (row, messages) = moved_after(changed(), &native_cube(), &to, |records| {
+        vec![state(1, 1, records)]
+    });
+    assert_ne!(row["kind"], "move_body", "{row}");
+    assert!(
+        messages.contains("its input topology is missing"),
+        "{messages}"
+    );
+    // Two states at one place, and a state that is out of date, prove nothing either.
+    for twice in [true, false] {
+        let (row, _) = moved_after(vec![sketch_feature(2)], &native_cube(), &to, |records| {
+            let mut first = state(1, 1, records);
+            if twice {
+                return vec![first, state(2, 1, records)];
+            }
+            first["status"] = json!("stale");
+            vec![first]
+        });
+        assert_ne!(row["kind"], "move_body", "{row}");
+    }
+}
+
+#[test]
+fn a_move_with_an_unresolved_end_point_names_it() {
+    let open = json!({"inputs":[],"after":[],"resolved_in":{}});
+    let (row, messages) = moved_after(vec![], &native_cube(), &open, |records| {
+        vec![state(1, 1, records)]
+    });
+    assert_ne!(row["kind"], "move_body", "{row}");
+    assert!(
+        messages.contains("the end point of its body transform is not resolved"),
+        "{messages}"
+    );
+}
