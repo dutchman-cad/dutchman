@@ -23368,7 +23368,7 @@ fn blends_refuse_changed_input_carrier() {
         let carrier = records["curves"].as_array_mut().unwrap().iter_mut()
             .find(|row| row["id"] == curve).unwrap();
         carrier["geometry"]["value"]["origin"]["x"] = json!(5.0);
-    }, "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: no rebuilt edge passes through it; the nearest rebuilt edge is 5.0 mm away, so the body SolidCraft rebuilds before it differs from the source there", false);
+    }, "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: no rebuilt edge passes through it; the nearest rebuilt edge is 5.0 mm away, so the body rebuilt through source feature 2 differs from the source there; check this feature and its predecessors", false);
 }
 
 #[cfg(unix)]
