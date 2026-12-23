@@ -374,7 +374,8 @@ number to set for unused allowances.
 
 - **Never crash.** A damaged or unexpected file must come back as an error, never a panic.
   The workspace lints deny `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
-  `unreachable!` and slice indexing outside tests, and forbid `unsafe`. Use `Result`, `?`,
+  `unreachable!` and slice indexing outside tests, and forbid `unsafe` (a few
+  crates deny it instead, for one named system or plugin interface each). Use `Result`, `?`,
   `get()` and checked arithmetic. Compile-time helpers follow the same rule; keep lint
   allowances scoped to `#[cfg(test)]` code. Every call into cadmpeg is guarded against panics.
 - **Treat file contents as hostile.** Cap sizes and loop counts that come from a file.

@@ -126,6 +126,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
             }
         },
     }
+    dutchman::shutdown::stop_modules_on_signal();
     let (sent, incoming) = channel();
     let guard = if let Some(dir) = dutchman::sync_state::config_dir() {
         match dutchman_gui::desktop_instance::launch(

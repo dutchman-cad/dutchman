@@ -54,6 +54,7 @@ pub struct Limits {
 
 /// Stops every process this one started, so a conversion can end without leaving them running.
 pub(crate) fn stop_own_children() {
+    dutchman_core::stop_modules();
     let own = std::process::id();
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     for (pid, _) in process_tree(own).into_iter().flatten() {
@@ -263,6 +264,7 @@ pub fn run_if_worker() -> Option<ExitCode> {
             return Some(ExitCode::from(2));
         }
     };
+    crate::shutdown::stop_modules_on_signal();
     stop_when_parent_ends();
     // Integration tests select one synthetic input; release builds have no abort hook.
     #[cfg(debug_assertions)]

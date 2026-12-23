@@ -180,3 +180,63 @@ fn assemblies_in_info_must_be_true_or_false() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn an_interrupt_stops_the_module_and_what_it_started() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("dutchman-scripted");
+    let file = dir.path().join("pids");
+    let path = file.display();
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nsleep 120 &\necho $$ $! > '{path}.new'\nmv '{path}.new' '{path}'\nwait\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = || {
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .args(["module", "check", program.to_str().unwrap()])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut dutchman = start();
+    while !file.exists() {
+        assert!(Instant::now() < deadline, "the module did not start");
+        // A program written a moment ago can be "busy" while another test starts a process.
+        if dutchman.try_wait().unwrap().is_some() {
+            dutchman = start();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Only Dutchman gets the signal, as from a terminal: the module is not in its group.
+    let sent = Command::new("kill")
+        .args(["-INT", &dutchman.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    dutchman.wait().unwrap();
+    let pids = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(pids.split_whitespace().count(), 2, "{pids}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    for pid in pids.split_whitespace() {
+        loop {
+            let listed = Command::new("ps")
+                .args(["-o", "stat=", "-p", pid])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&listed.stdout).trim().to_owned();
+            if state.is_empty() || state.starts_with('Z') {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{pid} runs on");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
