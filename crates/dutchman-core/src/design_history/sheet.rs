@@ -54,6 +54,73 @@ pub(super) fn project(
     Ok((row, dependencies))
 }
 
+// These codec options duplicate typed operands. Compare the complete representation,
+// including selection order, provenance and witnesses; resolving to the same geometry
+// is not evidence that a different recipe means the same thing.
+pub(super) fn checked_attachment_options(sheet: &Value) -> Result<Value, String> {
+    let mut checked = sheet.clone();
+    let operation = sheet.pointer("/kind/kind").and_then(Value::as_str);
+    if !matches!(operation, Some("attached_plate" | "attached_bend")) {
+        return Ok(checked);
+    }
+    let Some(options) = sheet.get("native_options").and_then(Value::as_object) else {
+        return Ok(checked);
+    };
+    for (name, option) in options {
+        let expected = match name.as_str() {
+            "inventor:attachment_edges" => sheet
+                .pointer("/kind/value/attachment")
+                .filter(|v| !v.is_null())
+                .map(|v| json!({"kind":"ordered_selection","value":v})),
+            "inventor:attachment" if operation == Some("attached_bend") => sheet
+                .pointer("/kind/value/attachment/native")
+                .and_then(Value::as_array)
+                .filter(|v| v.len() == 1)
+                .and_then(|v| v.first())
+                .and_then(Value::as_str)
+                .map(|v| json!({"kind":"text","value":{"kind":"literal","value":v}})),
+            "inventor:paired_plate" if operation == Some("attached_bend") => sheet
+                .pointer("/kind/value/plate")
+                .and_then(Value::as_str)
+                .map(|v| json!({"kind":"text","value":{"kind":"literal","value":v}})),
+            _ if operation == Some("attached_bend") => {
+                let path = match name.as_str() {
+                    "inventor:minimum_remnant" => "/kind/value/relief/minimum_remnant",
+                    "inventor:relief_depth" => "/kind/value/relief/depth",
+                    "inventor:relief_width" => "/kind/value/relief/width",
+                    "inventor:seam_gap" => "/kind/value/relief/seam_gap",
+                    "inventor:transition_radius" => "/kind/value/transition_radius",
+                    _ => "",
+                };
+                if path.is_empty() {
+                    None
+                } else {
+                    sheet
+                        .pointer(path)
+                        .filter(|v| !v.is_null())
+                        .map(|v| json!({"kind":"length","value":v}))
+                }
+            }
+            _ => None,
+        };
+        let expected = expected.ok_or_else(|| format!(
+            "sheet-metal native option {name} is not supported yet; it has no matching typed operand"
+        ))?;
+        if *option != expected {
+            return Err(format!(
+                "sheet-metal native option {name} is not supported yet; it differs from its typed operand"
+            ));
+        }
+    }
+    if let Some(options) = checked
+        .get_mut("native_options")
+        .and_then(Value::as_object_mut)
+    {
+        options.clear();
+    }
+    Ok(checked)
+}
+
 // A rule applies only within its own ordered scope. Multiple preceding applications
 // cannot be assigned to a body without an explicit rule reference.
 fn governing_sheet(
@@ -710,7 +777,14 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             .get("target")
             .ok_or("its flange edge target is missing")?;
         let edge = if let Some(resolved) = pick.get("resolved") {
-            super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+            // A native target's name and witness are checked against the input state below.
+            let native = kind(target) == Some("native");
+            let known: &[&str] = if native {
+                super::pick::WITH_RESOLVED
+            } else {
+                &["target", "resolved"]
+            };
+            super::ops::refuse_stated(pick, known, &[])?;
             let [identity] = resolved
                 .as_array()
                 .map(Vec::as_slice)
@@ -718,7 +792,9 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             else {
                 return Err("its flange needs one identity per input edge".into());
             };
-            if !super::body::topology_target(target, "edge") || kind(identity) != Some("edge") {
+            if !(native || super::body::topology_target(target, "edge"))
+                || kind(identity) != Some("edge")
+            {
                 return Err("its flange does not select whole named input edges".into());
             }
             payload(identity)
@@ -757,6 +833,14 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         .all(|e| members.iter().any(|m| m.as_str() == Some(e)))
     {
         return Err("its selected flange edge does not belong to its input body".into());
+    }
+    for (pick, edge) in picks.iter().zip(&edges) {
+        if pick.get("target").and_then(kind) == Some("native")
+            && super::native_picks::resolve(pick, state, Some("edge"))
+                != Some(json!({"kind":"edge","value":edge}))
+        {
+            return Err(super::native_picks::DISAGREEMENT.into());
+        }
     }
     if state
         .get("edge_geometry")

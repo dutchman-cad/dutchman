@@ -180,7 +180,9 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
         );
     }
     if kind == "sketch" {
-        let sketch = value.as_str().ok_or("its profile sketch is malformed")?;
+        let sketch = value
+            .as_str()
+            .ok_or("reading this profile sketch reference is not supported yet")?;
         if !sketch_entities(ctx, sketch).into_iter().any(profile_curve) {
             return Err(
                 "its profile sketch has no resolved non-construction curves; the source must state its profile geometry before this feature can be mapped"
@@ -2065,7 +2067,7 @@ pub(super) fn open_chains(
     let sketch = value
         .get("sketch")
         .and_then(Value::as_str)
-        .ok_or("its profile sketch is malformed")?;
+        .ok_or("reading this profile sketch reference is not supported yet")?;
     let mapped = ctx
         .sketches
         .get(sketch)

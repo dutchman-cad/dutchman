@@ -38,6 +38,7 @@ mod placements;
 mod preview;
 mod repeats;
 mod replay;
+pub mod saved;
 mod source_params;
 mod step;
 mod tolerances;
@@ -3498,6 +3499,7 @@ pub(crate) fn state_tolerances(report: &mut Report, outcome: &Outcome) {
 
 /// Mapped feature data shared with other output adapters. This is an internal workspace
 /// interface, not the SolidCraft document format or a stable public API.
+#[derive(Clone, Debug)]
 pub struct MappedHistory {
     /// Features in timeline order, or the first reason the history cannot be rebuilt.
     pub features: Result<Vec<Value>, String>,

@@ -544,7 +544,7 @@ pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, S
                 plane = plan
                     .input_topologies
                     .iter()
-                    .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(id))
+                    .filter(|state| super::implicit_input_of(state, id))
                     .flat_map(|state| {
                         state
                             .get("face_geometry")

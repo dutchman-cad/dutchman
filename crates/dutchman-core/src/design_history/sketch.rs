@@ -1,11 +1,14 @@
 //! Planar sketches: the placement frame and the free curves a sketch states.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
 #[path = "fragments.rs"]
 mod fragments;
+
+#[path = "native_regions.rs"]
+mod native_regions;
 
 #[path = "sketch_loci.rs"]
 mod loci;
@@ -19,6 +22,78 @@ use fragments::Loops;
 /// Two rings closer than this, in millimeters, may be joined into one when they are built.
 const RING_GAP: f64 = 1e-3;
 
+/// Decode one percent-encoding layer. Do not strip occurrence paths or native suffixes:
+/// those distinguish geometry that must never be joined merely by its display name.
+pub(super) fn normalized(id: &str) -> String {
+    let mut bytes = id.bytes();
+    let mut out = Vec::with_capacity(id.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let a = bytes.next();
+            let b = bytes.next();
+            let hex = |v: u8| (v as char).to_digit(16).and_then(|n| u8::try_from(n).ok());
+            if let (Some(hi), Some(lo)) = (a.and_then(hex), b.and_then(hex)) {
+                out.push(hi * 16 + lo);
+            } else {
+                out.push(byte);
+                out.extend(a);
+                out.extend(b);
+            }
+        } else {
+            out.push(byte);
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| id.to_owned())
+}
+
+/// Identities indexed by exact, decoded and unqualified spelling. A spelling that two
+/// identities share names neither of them.
+#[derive(Default)]
+struct Ids<'a> {
+    exact: BTreeSet<&'a str>,
+    decoded: BTreeMap<String, Option<&'a str>>,
+    local: BTreeMap<String, Option<&'a str>>,
+}
+
+impl<'a> Ids<'a> {
+    fn new(ids: impl Iterator<Item = &'a str>) -> Self {
+        let mut out = Self::default();
+        for id in ids {
+            if !out.exact.insert(id) {
+                continue;
+            }
+            let decoded = normalized(id);
+            let local = super::parameters::unqualified(&decoded).into_owned();
+            out.decoded
+                .entry(decoded)
+                .and_modify(|found| *found = None)
+                .or_insert(Some(id));
+            out.local
+                .entry(local)
+                .and_modify(|found| *found = None)
+                .or_insert(Some(id));
+        }
+        out
+    }
+
+    /// With `one_member`, two identities that state different members never match.
+    fn find(&self, id: &str, one_member: bool) -> Option<&'a str> {
+        if let Some(exact) = self.exact.get(id) {
+            return Some(*exact);
+        }
+        let wanted = normalized(id);
+        if let Some(found) = self.decoded.get(&wanted) {
+            return *found;
+        }
+        let local = super::parameters::unqualified(&wanted);
+        let found = (*self.local.get(local.as_ref())?)?;
+        let decoded = normalized(found);
+        let other_member = local.as_ref() != wanted
+            && super::parameters::unqualified(&decoded).as_ref() != decoded;
+        (!one_member || !other_member).then_some(found)
+    }
+}
+
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
     design: &'a Value,
@@ -26,7 +101,10 @@ pub(super) struct Sketches<'a> {
     sketches: BTreeMap<&'a str, &'a Value>,
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
     entities: BTreeMap<&'a str, Vec<&'a Value>>,
-    entity_by_id: BTreeMap<&'a str, &'a Value>,
+    /// `None` for an identity two entities state.
+    entity_by_id: BTreeMap<&'a str, Option<&'a Value>>,
+    sketch_ids: Ids<'a>,
+    entity_ids: Ids<'a>,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -44,17 +122,22 @@ impl<'a> Sketches<'a> {
     /// The sketches of `design`. `linked` holds, by its place in the design's feature list, each
     /// datum feature to read a plane from in place of the design's own row.
     pub(super) fn with_linked_planes(design: &'a Value, linked: &BTreeMap<usize, Value>) -> Self {
-        let sketches = rows(design, "sketches")
+        let sketches: BTreeMap<&str, &Value> = rows(design, "sketches")
             .filter_map(|sketch| Some((text(sketch, "id")?, sketch)))
             .collect();
+        let sketch_ids = Ids::new(sketches.keys().copied());
         let mut entities: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
-        let mut entity_by_id = BTreeMap::new();
+        let mut entity_by_id: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
         for entity in rows(design, "sketch_entities") {
             if let Some(id) = text(entity, "id") {
-                entity_by_id.insert(id, entity);
+                entity_by_id
+                    .entry(id)
+                    .and_modify(|found| *found = None)
+                    .or_insert(Some(entity));
             }
             if let Some(sketch) = text(entity, "sketch") {
-                entities.entry(sketch).or_default().push(entity);
+                let canonical = sketch_ids.find(sketch, true).unwrap_or(sketch);
+                entities.entry(canonical).or_default().push(entity);
             }
         }
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
@@ -75,7 +158,8 @@ impl<'a> Sketches<'a> {
                             text(payload(target), "sketch"),
                             payload(target).get("region"),
                         ) {
-                            let list = regions.entry(sketch).or_default();
+                            let canonical = sketch_ids.find(sketch, true).unwrap_or(sketch);
+                            let list = regions.entry(canonical).or_default();
                             if !list.contains(&region) {
                                 list.push(region);
                             }
@@ -105,7 +189,9 @@ impl<'a> Sketches<'a> {
             sketches,
             entities,
             regions,
+            entity_ids: Ids::new(entity_by_id.keys().copied()),
             entity_by_id,
+            sketch_ids,
         }
     }
 
@@ -141,6 +227,11 @@ impl<'a> Sketches<'a> {
         vector(self.placement(sketch).pointer("/frame/normal")?)
     }
 
+    /// Resolve a member-qualified sketch only when its local identity is unique.
+    pub(super) fn resolve(&self, id: &str) -> Option<&'a str> {
+        self.sketch_ids.find(id, true)
+    }
+
     pub(super) fn origin(&self, id: &str) -> Option<[f64; 3]> {
         let sketch = self.sketches.get(id)?;
         vector(self.placement(sketch).pointer("/frame/origin")?)
@@ -149,23 +240,15 @@ impl<'a> Sketches<'a> {
     /// The sketch a sketch entity belongs to.
     pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
         let row = self.entity(entity)?;
-        text(row, "sketch")
+        let sketch = text(row, "sketch")?;
+        // An entity can name a sketch the design states no row for; keep its own spelling.
+        Some(self.resolve(sketch).unwrap_or(sketch))
     }
 
     /// Exact identities win; a member qualifier may be omitted only for a unique match.
     fn entity(&self, id: &str) -> Option<&'a Value> {
-        let all = || self.entities.values().flatten().copied();
-        let mut exact = all().filter(|row| text(row, "id") == Some(id));
-        if let Some(row) = exact.next() {
-            return exact.next().is_none().then_some(row);
-        }
-        let wanted = super::parameters::unqualified(id);
-        let mut near = all().filter(|row| {
-            text(row, "id")
-                .is_some_and(|candidate| super::parameters::unqualified(candidate) == wanted)
-        });
-        let row = near.next()?;
-        near.next().is_none().then_some(row)
+        let key = self.entity_ids.find(id, false)?;
+        self.entity_by_id.get(key).copied().flatten()
     }
 
     /// Points bound no region, regardless of their position or endpoint roles.
@@ -185,7 +268,9 @@ impl<'a> Sketches<'a> {
         let is_point = |edge: &Value| {
             text(edge, "entity")
                 .and_then(|id| self.entity(id))
-                .filter(|entity| text(entity, "sketch") == Some(sketch))
+                .filter(|entity| {
+                    text(entity, "sketch").map(|s| self.resolve(s).unwrap_or(s)) == Some(sketch)
+                })
                 .and_then(|entity| entity.get("definition"))
                 .is_some_and(|definition| match kind(definition) {
                     Some("free") => kind(payload(definition)) == Some("point"),
@@ -208,6 +293,7 @@ impl<'a> Sketches<'a> {
     fn loop_region(&self, target: &Value) -> Result<Value, String> {
         let value = payload(target);
         let sketch = text(value, "sketch").ok_or("a loop region has no sketch")?;
+        let sketch = self.resolve(sketch).unwrap_or(sketch);
         let source = self
             .sketches
             .get(sketch)
@@ -316,9 +402,104 @@ impl<'a> Sketches<'a> {
         Ok(selected)
     }
 
+    /// A resolved region stays as stated when the sketch's profile list holds every ring.
+    /// Otherwise each ring states the full range of its curves, so that no entry is added
+    /// to the list, which whole-sketch consumers take in full.
+    pub(super) fn bounded_region(&self, sketch: &str, region: &Value) -> Result<Value, String> {
+        let mut region = region.clone();
+        self.clean_region(sketch, &mut region)?;
+        let outer = region.get("outer").cloned().unwrap_or(Value::Null);
+        let holes: Vec<Value> = rows(&region, "holes").cloned().collect();
+        let rings =
+            || std::iter::once((&outer, false)).chain(holes.iter().map(|ring| (ring, true)));
+        let cut = rings()
+            .flat_map(|(ring, _)| ring.as_array().into_iter().flatten())
+            .any(|edge| edge.get("interval").is_some() || edge.get("fragment").is_some());
+        let listed = self.boundaries(sketch);
+        if cut
+            || rings().all(|(ring, hole)| self.profile_index(sketch, &listed, ring, hole).is_some())
+        {
+            return Ok(region);
+        }
+        let bounded = rings()
+            .map(|(ring, hole)| self.full_range_ring(sketch, ring, hole))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut bounded = bounded.into_iter();
+        let object = region.as_object_mut().ok_or("the region is not stated")?;
+        object.insert("outer".into(), bounded.next().unwrap_or(Value::Null));
+        object.insert("holes".into(), json!(bounded.collect::<Vec<_>>()));
+        Ok(region)
+    }
+
+    fn full_range_ring(&self, sketch: &str, boundary: &Value, hole: bool) -> Result<Value, String> {
+        let edges = boundary
+            .as_array()
+            .filter(|edges| !edges.is_empty() && edges.len() <= 4096)
+            .ok_or("the selected boundary is not stated")?;
+        let geometries = self.boundary_geometries(sketch, boundary)?;
+        for edge in edges {
+            let stated = text(edge, "entity")
+                .and_then(|id| self.entity(id))
+                .and_then(|entity| text(entity, "sketch"));
+            if stated.map(|s| self.resolve(s).unwrap_or(s)) != Some(sketch) {
+                return Err(
+                    "its resolved boundary names a curve of another sketch; this is not supported yet"
+                        .into(),
+                );
+            }
+        }
+        let mut ring = fragments::ring(boundary, &geometries)?;
+        if ring.as_array().map(Vec::len) != Some(edges.len()) {
+            return Err("its resolved boundary repeats a curve, which is not supported yet".into());
+        }
+        // A single closed hole has no endpoint to give its direction.
+        let closed = |g: &Value| {
+            kind(g) == Some("circle") || (kind(g) == Some("ellipse") && g.get("bounds").is_none())
+        };
+        if hole && edges.len() == 1 && geometries.values().all(closed) {
+            for edge in ring.as_array_mut().into_iter().flatten() {
+                if let Some(fields) = edge.as_object_mut() {
+                    fields.insert("reversed".into(), json!(true));
+                }
+            }
+        }
+        Ok(ring)
+    }
+
+    fn profile_index(
+        &self,
+        sketch: &str,
+        boundaries: &[Value],
+        ring: &Value,
+        hole: bool,
+    ) -> Option<usize> {
+        let value = self.whole_boundary(sketch, ring, hole)?;
+        boundaries.iter().position(|candidate| {
+            *candidate == value
+                || self
+                    .whole_boundary(sketch, candidate, hole)
+                    .or_else(|| {
+                        (!hole)
+                            .then(|| self.retraced_outline(sketch, candidate))
+                            .flatten()
+                    })
+                    .is_some_and(|candidate| candidate == value)
+        })
+    }
+
     /// The regions a boundary of whole curves states. Whether a feature takes more than one is
     /// decided where its selection is resolved.
     fn prove_curve_boundary(&self, sketch: &str, boundary: &Value) -> Result<Loops, String> {
+        let geometries = self.boundary_geometries(sketch, boundary)?;
+        fragments::meets_only_at_ends(&geometries)?;
+        fragments::whole_loops(boundary, &geometries, false)
+    }
+
+    fn boundary_geometries(
+        &self,
+        sketch: &str,
+        boundary: &Value,
+    ) -> Result<BTreeMap<String, Value>, String> {
         let mut geometries = BTreeMap::new();
         for edge in boundary.as_array().into_iter().flatten() {
             let id = text(edge, "entity").ok_or("a boundary entity is not stated")?;
@@ -334,8 +515,7 @@ impl<'a> Sketches<'a> {
                     .ok_or("a boundary curve has no geometry")?,
             );
         }
-        fragments::meets_only_at_ends(&geometries)?;
-        fragments::whole_loops(boundary, &geometries, false)
+        Ok(geometries)
     }
 
     /// Remove only native helpers whose identity and roles prove they bound no area.
@@ -534,10 +714,21 @@ impl<'a> Sketches<'a> {
             let length = direction.iter().map(|c| c * c).sum::<f64>().sqrt();
             length > 0.0
                 && points.iter().all(|point| {
-                    let offset: [f64; 3] = std::array::from_fn(|i| point[i] - origin[i]);
-                    let along = (0..3).map(|i| offset[i] * direction[i]).sum::<f64>() / length;
-                    let away = (0..3)
-                        .map(|i| (offset[i] - along * direction[i] / length).powi(2))
+                    let offset = [
+                        point[0] - origin[0],
+                        point[1] - origin[1],
+                        point[2] - origin[2],
+                    ];
+                    let along = offset
+                        .iter()
+                        .zip(&direction)
+                        .map(|(o, d)| o * d)
+                        .sum::<f64>()
+                        / length;
+                    let away = offset
+                        .iter()
+                        .zip(&direction)
+                        .map(|(o, d)| (o - along * d / length).powi(2))
                         .sum::<f64>()
                         .sqrt();
                     away <= 1e-6
@@ -571,7 +762,13 @@ impl<'a> Sketches<'a> {
             }
             _ => return None,
         };
-        let model = |(x, y): (f64, f64)| std::array::from_fn(|i| origin[i] + x * u[i] + y * v[i]);
+        let model = |(x, y): (f64, f64)| {
+            [
+                origin[0] + x * u[0] + y * v[0],
+                origin[1] + x * u[1] + y * v[1],
+                origin[2] + x * u[2] + y * v[2],
+            ]
+        };
         Some([model(a), model(b)])
     }
 
@@ -679,10 +876,13 @@ impl<'a> Sketches<'a> {
 
     /// The `model.sketches` row and `model.sketch_entities` rows of a sketch.
     pub(super) fn build(&self, sketch: &str) -> Result<Built, String> {
+        let sketch = self
+            .resolve(sketch)
+            .ok_or("reading this sketch reference is not supported yet")?;
         let record = self
             .sketches
             .get(sketch)
-            .ok_or_else(|| format!("the sketch {sketch} is not stated"))?;
+            .ok_or_else(|| "reading an unstated sketch is not supported yet".to_owned())?;
         let mut rows = Vec::new();
         let mut unstated = false;
         for entity in self.entities.get(sketch).into_iter().flatten() {
@@ -896,7 +1096,7 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
             // Text and block instances put more than a curve on the sketch.
             if matches!(kind(form), Some("text" | "block_instance")) {
                 return Err(format!(
-                    "the entity {id} is defined by a {}, which is not projected yet",
+                    "a sketch entity is defined by a {}, which is not supported yet",
                     kind(form).unwrap_or("form")
                 ));
             }
@@ -907,13 +1107,15 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
             // The solved curve is already in the sketch's coordinates.
             curve(body.get("solved").unwrap_or(&Value::Null))
         }
-        _ => return Err(format!("the entity {id} has no definition")),
+        _ => {
+            return Err("reading a sketch entity without a definition is not supported yet".into())
+        }
     };
     let mut row = json!({
         "id": id,
         "sketch": sketch,
         "endpoint_refs": [],
-        "geometry": geometry.map_err(|reason| format!("the entity {id}: {reason}"))?,
+        "geometry": geometry.map_err(|reason| format!("reading a sketch entity is not supported yet: {reason}"))?,
     });
     // The model row cannot leave construction unstated; a design that does not state it
     // states an ordinary entity.
@@ -1307,8 +1509,9 @@ impl Sketches<'_> {
             .collect();
         let mut curves = BTreeMap::new();
         for id in requested {
-            let entity = self.entity_by_id.get(id)?;
-            if text(entity, "sketch")? != sketch {
+            let entity = self.entity_by_id.get(id).copied().flatten()?;
+            let stated = text(entity, "sketch")?;
+            if self.resolve(stated).unwrap_or(stated) != sketch {
                 return None;
             }
             let row = entity_row(entity, sketch).ok()??;
@@ -2088,6 +2291,115 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
 
 #[cfg(test)]
 mod curve_tests {
+    #[test]
+    fn encoded_sketch_and_entity_references_keep_native_suffix_identity() {
+        let design = json!({"sketches":[{"id":"f3d:model:sketch#f3d%3ASynthetic/path@7"}],
+            "sketch_entities":[{"id":"f3d:model:sketch-entity#f3d%3ASynthetic/path@8",
+                "sketch":"f3d:model:sketch#f3d:Synthetic/path@7"}]});
+        let sketches = Sketches::new(&design);
+        assert_eq!(
+            sketches.resolve("f3d:model:sketch#f3d:Synthetic/path@7"),
+            Some("f3d:model:sketch#f3d%3ASynthetic/path@7")
+        );
+        assert_eq!(
+            sketches.sketch_of("f3d:model:sketch-entity#f3d:Synthetic/path@8"),
+            Some("f3d:model:sketch#f3d%3ASynthetic/path@7")
+        );
+        assert!(sketches
+            .resolve("f3d:model:sketch#f3d:Synthetic/path@9")
+            .is_none());
+        assert_eq!(normalized("x%253Ay"), "x%3Ay");
+        assert_eq!(normalized("x%Q0%"), "x%Q0%");
+    }
+
+    #[test]
+    fn normalized_collisions_are_ambiguous_but_exact_ids_win() {
+        let design = json!({"sketches":[{"id":"x:sketch#A%3aB"}, {"id":"x:sketch#A:B"}]});
+        let sketches = Sketches::new(&design);
+        assert!(sketches.resolve("x:sketch#A%3AB").is_none());
+        assert_eq!(sketches.resolve("x:sketch#A:B"), Some("x:sketch#A:B"));
+    }
+
+    #[test]
+    fn a_reference_to_one_member_never_reads_another_members_sketch() {
+        let design = json!({"sketches":[{"id":"f3d:a.f3d@model:sketch#1"}],
+            "sketch_entities":[{"id":"e","sketch":"f3d:b.f3d@model:sketch#1"}]});
+        let sketches = Sketches::new(&design);
+        assert_eq!(sketches.resolve("f3d:b.f3d@model:sketch#1"), None);
+        assert!(!sketches.entities.contains_key("f3d:a.f3d@model:sketch#1"));
+        assert_eq!(
+            sketches.resolve("f3d:model:sketch#1"),
+            Some("f3d:a.f3d@model:sketch#1")
+        );
+    }
+
+    #[test]
+    fn two_entities_of_one_identity_name_neither() {
+        let design = json!({"sketches":[{"id":"a"},{"id":"b"}],
+            "sketch_entities":[{"id":"e","sketch":"a"},{"id":"e","sketch":"b"}]});
+        assert_eq!(Sketches::new(&design).sketch_of("e"), None);
+    }
+
+    #[test]
+    fn an_encoded_loop_region_reads_its_sketch() {
+        let design = json!({"sketches":[{"id":"x:sketch#A:B","loops":[{"kind":"boundary",
+            "value":[{"entity":"c"}]}]}]});
+        let target = json!({"kind":"sketch_loop_region",
+            "value":{"sketch":"x:sketch#A%3AB","outer":0,"holes":[]}});
+        assert!(Sketches::new(&design).loop_region(&target).is_ok());
+    }
+
+    #[test]
+    fn a_point_under_an_encoded_sketch_identity_bounds_no_region() {
+        let design = json!({"sketches":[{"id":"x:sketch#A:B"}],
+            "sketch_entities":[{"id":"p","sketch":"x:sketch#A%3AB","definition":{"kind":"free",
+                "value":{"kind":"point","value":{"u":0.0,"v":0.0}}}}]});
+        let kept = Sketches::new(&design)
+            .curve_boundary("x:sketch#A:B", &json!([{"entity":"p"}]))
+            .unwrap();
+        assert_eq!(kept, json!([]));
+    }
+
+    #[test]
+    fn a_bounded_hole_is_reversed_and_stays_in_its_sketch() {
+        let circle = |id: &str, sketch: &str, radius: f64| {
+            json!({"id":id,"sketch":sketch,"definition":{"kind":"free","value":{"kind":"circle",
+                "value":{"center":{"u":0.0,"v":0.0},"radius":radius}}}})
+        };
+        let design = json!({"sketches":[{"id":"s"},{"id":"t"}],
+            "sketch_entities":[circle("hole", "s", 1.0), circle("far", "t", 1.0)]});
+        let sketches = Sketches::new(&design);
+        let ring = sketches
+            .full_range_ring("s", &json!([{"entity":"hole"}]), true)
+            .unwrap();
+        assert_eq!(ring[0]["reversed"], true);
+        assert!(sketches
+            .full_range_ring("s", &json!([{"entity":"far"}]), false)
+            .unwrap_err()
+            .contains("another sketch"));
+    }
+
+    #[test]
+    fn sketch_lookup_requires_a_unique_member_identity() {
+        let mut design = json!({"sketches":[{"id":"f3d:model:sketch#1"}]});
+        assert_eq!(
+            Sketches::new(&design).resolve("f3d:member.f3d@model:sketch#1"),
+            Some("f3d:model:sketch#1")
+        );
+        design["sketches"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"f3d:other.f3d@model:sketch#1"}));
+        assert_eq!(
+            Sketches::new(&design).resolve("f3d:member.f3d@model:sketch#1"),
+            None
+        );
+        assert_eq!(
+            Sketches::new(&design).resolve("f3d:model:sketch#1"),
+            Some("f3d:model:sketch#1")
+        );
+    }
+
     use super::*;
     #[test]
     fn dimensions_keep_expression_bindings_without_numeric_caches() {
@@ -2441,6 +2753,57 @@ mod selection_tests {
         assert!(sketches
             .resolve_region("s", &json!({"outer":[{"entity":"missing"}],"holes":[]}))
             .is_err());
+    }
+
+    #[test]
+    fn a_duplicated_outer_stretch_keeps_both_holes() {
+        let row = |id: &str, kind: &str, value: Value| {
+            json!({"id":id,"sketch":"s","construction":false,
+                "definition":{"kind":"free","value":{"kind":kind,"value":value}}})
+        };
+        let line = |id: &str, a: (f64, f64), b: (f64, f64)| {
+            row(
+                id,
+                "line",
+                json!({"start":{"u":a.0,"v":a.1},"end":{"u":b.0,"v":b.1}}),
+            )
+        };
+        let circle =
+            |id: &str, u: f64| row(id, "circle", json!({"center":{"u":u,"v":5.},"radius":1.}));
+        let design = json!({"sketch_entities":[
+            line("bottom", (0., 0.), (10., 0.)),
+            line("extra", (4., 0.), (14., 0.)),
+            line("right", (10., 0.), (10., 10.)),
+            line("top", (10., 10.), (0., 10.)),
+            line("left", (0., 10.), (0., 0.)),
+            circle("hole_a", 3.),
+            circle("hole_b", 7.),
+        ]});
+        let piece =
+            |id: &str, k: u64, n: u64| json!({"entity":id,"fragment":{"index":k,"count":n}});
+        let region = json!({
+            "outer":[
+                piece("bottom", 0, 2), piece("bottom", 1, 2), piece("extra", 0, 2),
+                piece("right", 0, 1), piece("top", 0, 1), piece("left", 0, 1)],
+            "holes":[[{"entity":"hole_a"}],[{"entity":"hole_b"}]]});
+        let resolved = Sketches::new(&design).resolve_region("s", &region).unwrap();
+        assert_eq!(
+            resolved["outer"],
+            json!([
+                {"entity":"bottom","interval":[0.,0.4]},
+                {"entity":"bottom","interval":[0.4,1.],"reversed":false},
+                {"entity":"right","interval":[0.,1.],"reversed":false},
+                {"entity":"top","interval":[0.,1.],"reversed":false},
+                {"entity":"left","interval":[0.,1.],"reversed":false}
+            ])
+        );
+        assert_eq!(
+            resolved["holes"],
+            json!([
+                [{"entity":"hole_a","interval":[0.,std::f64::consts::TAU]}],
+                [{"entity":"hole_b","interval":[0.,std::f64::consts::TAU]}]
+            ])
+        );
     }
 
     #[test]

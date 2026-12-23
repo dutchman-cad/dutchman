@@ -357,6 +357,7 @@ pub(crate) struct Proof {
     input_faces: Vec<Proof>,
     pub(crate) inferred_target: bool,
     pub(crate) inferred_body: bool,
+    pub(crate) inferred_point_side: bool,
     /// The entry of a stepped hole that starts on a datum: only confirmed, never written.
     pub(crate) datum_entry: bool,
     /// Faces known only by their planes, to find on the replayed input ([`carried`]).
@@ -429,6 +430,7 @@ pub(super) fn map(
         input_faces: Vec::new(),
         inferred_target: false,
         inferred_body: false,
+        inferred_point_side: false,
         datum_entry: false,
         carried: None,
     };
@@ -663,6 +665,7 @@ pub(super) fn transform_proof(
                 input_faces: Vec::new(),
                 inferred_target: false,
                 inferred_body: false,
+                inferred_point_side: false,
                 datum_entry: false,
                 carried: None,
             },
@@ -1154,6 +1157,7 @@ fn entry_face(
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            inferred_point_side: false,
             datum_entry: false,
             carried: None,
         },
@@ -1804,6 +1808,7 @@ pub(super) fn cylinder_end(
         input_faces: Vec::new(),
         inferred_target: false,
         inferred_body: false,
+        inferred_point_side: false,
         datum_entry: false,
         carried: None,
     });
@@ -3023,6 +3028,7 @@ mod tests {
                     input_faces: Vec::new(),
                     inferred_target: false,
                     inferred_body: false,
+                    inferred_point_side: false,
                     datum_entry: false,
                     carried: None,
                 },
@@ -3534,6 +3540,7 @@ mod tests {
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            inferred_point_side: false,
             datum_entry: false,
             carried: None,
         };
@@ -3811,6 +3818,7 @@ mod tests {
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            inferred_point_side: false,
             datum_entry: false,
             carried: None,
         }
@@ -3971,6 +3979,7 @@ mod tests {
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            inferred_point_side: false,
             datum_entry: false,
             carried: None,
         };
@@ -4254,6 +4263,7 @@ pub(super) fn inferred_hole_target(placements: &[Value]) -> Result<super::blend:
         input_faces: Vec::new(),
         inferred_target: true,
         inferred_body: false,
+        inferred_point_side: false,
         datum_entry: false,
         carried: None,
     };
@@ -4302,7 +4312,8 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
                     .filter(|_| face.cylinder.is_none())
                     .and_then(unit)
                 {
-                    if dot(normal, direction) > -1.0 + 1e-9
+                    if dot(normal, direction).abs() < 1.0 - 1e-9
+                        || (!proof.inferred_point_side && dot(normal, direction) > 0.0)
                         || !proof
                             .placements
                             .iter()
@@ -4311,7 +4322,14 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
                         continue;
                     }
                     let boundary = inferred_boundary(face, edges)?;
-                    let rings = planar_rings(&boundary, proof.origin, normal, proof.x, proof.y)?;
+                    // A hole written with `flip` leaves the material and removes
+                    // nothing, so its entry face faces along its direction. The
+                    // frame follows the face; the stated direction is kept.
+                    let mut frame = proof.clone();
+                    frame.x = unit(sub(frame.x, scale(normal, dot(frame.x, normal))))
+                        .ok_or("its inferred hole entry has no planar frame")?;
+                    frame.y = cross(normal, frame.x);
+                    let rings = planar_rings(&boundary, frame.origin, normal, frame.x, frame.y)?;
                     let sagitta = boundary
                         .edges
                         .iter()
@@ -4331,7 +4349,7 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
                     let entry = EntryFace {
                         point: face.point,
                         normal,
-                        proof: proof.clone(),
+                        proof: frame,
                         rings,
                         sagitta,
                     };
@@ -4392,7 +4410,7 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
             &planar
         };
         match found.as_slice() {
-            [body] => return Ok(body.clone()),
+            [target] => return Ok(target.clone()),
             [] => {}
             _ => return Err(MANY.into()),
         }
@@ -4442,8 +4460,51 @@ mod inferred_hole_tests {
             .iter()
             .map(|p| json!({"position":{"x":p[0],"y":p[1],"z":p[2]},"direction":{"x":0.0,"y":0.0,"z":-1.0}}))
             .collect();
-        inferred_hole_target(&placements).unwrap().face.unwrap()
+        let pending = inferred_hole_target(&placements).unwrap();
+        assert!(pending.needs_circle_carriers());
+        pending.face.unwrap()
     }
+    #[test]
+    fn unstated_hole_target_keeps_measured_circular_planar_boundaries() {
+        let p = proof(&[[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
+        let circle = crate::verify::ReplayedCircle {
+            center: [0.0, 0.0, 0.0],
+            axis: [0.0, 0.0, 1.0],
+            radius: 5.0,
+            length: TAU * 5.0,
+            whole: true,
+        };
+        let edge = ReplayedEdge {
+            start: [5.0, 0.0, 0.0],
+            end: [5.0, 0.0, 0.0],
+            mid: [-5.0, 0.0, 0.0],
+            length: TAU * 5.0,
+            name: "entry|wall".into(),
+            index: None,
+            circle: Some(circle),
+        };
+        let mut r = Replay {
+            bodies: vec![("round".into(), vec![edge])],
+            faces: vec![vec![ReplayedFace {
+                name: "entry".into(),
+                area: std::f64::consts::PI * 25.0,
+                normal: Some([0.0, 0.0, 1.0]),
+                cylinder: None,
+                point: [0.0, 0.0, 0.0],
+            }]],
+        };
+        assert_eq!(infer_hole_target(&p, &r).unwrap(), "round");
+        r.faces[0][0].normal = Some([0.0, 0.0, -1.0]);
+        let mut flipped = p.clone();
+        flipped.inferred_point_side = true;
+        assert_eq!(infer_hole_target(&flipped, &r).unwrap(), "round");
+        r.faces[0][0].normal = Some([0.0, 0.0, 1.0]);
+        r.bodies[0].1[0].circle = None;
+        assert!(infer_hole_target(&p, &r)
+            .unwrap_err()
+            .contains("boundary that is not supported yet"));
+    }
+
     #[test]
     fn cylindrical_hole_targets_need_unique_rims_and_a_proven_material_side() {
         let circles: Vec<_> = [0.0, 10.0]
@@ -4556,11 +4617,21 @@ mod inferred_hole_tests {
         assert!(infer_hole_target(&proof(&[[2.0, 2.0, 1.0]]), &replay())
             .unwrap_err()
             .contains("no rebuilt face"));
-        let mut outward = replay();
-        outward.faces[0][0].normal = Some([0.0, 0.0, -1.0]);
-        assert!(infer_hole_target(&p, &outward)
+        let mut reversed_plane_axis = replay();
+        reversed_plane_axis.faces[0][0].normal = Some([0.0, 0.0, -1.0]);
+        assert!(infer_hole_target(&p, &reversed_plane_axis)
             .unwrap_err()
             .contains("no rebuilt face"));
+        let mut flipped = p.clone();
+        flipped.inferred_point_side = true;
+        let target = infer_hole_target(&flipped, &reversed_plane_axis).unwrap();
+        assert_eq!(target, "block");
+        // Opposite surface orientations cannot disambiguate coincident entries.
+        reversed_plane_axis.bodies.push(r.bodies[0].clone());
+        reversed_plane_axis.faces.push(r.faces[0].clone());
+        assert!(infer_hole_target(&flipped, &reversed_plane_axis)
+            .unwrap_err()
+            .contains("several rebuilt faces"));
     }
 }
 

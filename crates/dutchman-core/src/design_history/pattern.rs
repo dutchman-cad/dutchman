@@ -144,7 +144,7 @@ fn seeds(
                 .iter()
                 .filter(|_| input_pick)
                 .find(|state| {
-                    state.get("input_of").and_then(Value::as_str) == Some(feature)
+                    super::implicit_input_of(state, feature)
                         && bodies.iter().all(|id| {
                             state
                                 .get("bodies")

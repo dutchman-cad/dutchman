@@ -46,12 +46,14 @@ mod hole;
 mod imported;
 mod json;
 mod loft;
+mod native_picks;
 mod ops;
 mod parameters;
 mod pattern;
 mod pick;
 mod plane;
 mod primitive;
+mod profile_reference;
 #[cfg(feature = "onshape")]
 mod reference;
 pub mod retention;
@@ -68,6 +70,7 @@ pub(crate) mod timeline;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::CadIr;
@@ -569,6 +572,23 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    // The first lookup of the input index: every state is collected by now.
+    plan.collect_hole_proofs(&outputs_index);
+    // Read from the states themselves: a state too large to sample has no topology row,
+    // and still holds its bodies.
+    plan.stored_inputs = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| {
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation/value/output"))
+                .is_some_and(ops::unread_join_output)
+        })
+        .filter(|id| outputs_index.input_may_hold_bodies(id))
+        .cloned()
+        .collect();
     plan.collect_pinned_faces(&outputs_index);
     outputs_index.release_samples();
     // Features with neither a stored state of their scope nor one found elsewhere.
@@ -828,14 +848,25 @@ struct Plan<'a> {
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    /// Unread joins whose stored input state holds a body, cannot be read or is ambiguous.
+    stored_inputs: BTreeSet<String>,
+    /// Features with an earlier possible body producer in their component.
+    after_possible_body: BTreeSet<String>,
+    /// Positions in `input_topologies` by the feature that reads the state, built at the first
+    /// lookup, after every state is collected.
+    input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
     input_topology_limit_exceeded: bool,
     input_topologies_by_feature: BTreeMap<String, Vec<usize>>,
     /// The face carriers of states extrude picks are pinned to, by consumer and by the earlier
     /// feature whose end state is pinned. An absent entry is a pin that is not an earlier one.
     pinned_faces: BTreeMap<(String, String), states::PinnedFaces>,
     proven_joins: BTreeMap<String, String>,
+    /// The one body each hole with unread targets changes among several, or why none is proven.
+    hole_targets: BTreeMap<String, Result<String, String>>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
+    /// What each of those features can have made when its own result does not tell.
+    target_windows: BTreeMap<String, states::BodyWindow>,
     datum_inputs: BTreeSet<String>,
     unevaluated: BTreeSet<String>,
     /// The number of solid bodies the finished design or part holds.
@@ -852,6 +883,8 @@ struct Plan<'a> {
     sketch_features: BTreeMap<String, String>,
     /// The sketches each timeline feature owns and no timeline feature carries, by owner id.
     owned: BTreeMap<String, Vec<String>>,
+    /// Complete reference sketches absent from history, emitted at their first consumer.
+    borrowed: BTreeSet<String>,
     /// Timeline position of each feature, for input-state selection checks.
     positions: BTreeMap<String, usize>,
     /// The product definition that owns each timeline feature: the component the design states,
@@ -862,6 +895,37 @@ struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
+    fn collect_hole_proofs(&mut self, index: &states::StateIndex<'_>) {
+        let unread = serde_json::json!({
+            "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
+        });
+        self.hole_targets = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features.get(*id).is_some_and(|feature| {
+                    feature
+                        .pointer("/definition/operation/kind")
+                        .and_then(Value::as_str)
+                        == Some("hole")
+                        && feature.pointer("/definition/operation/value/targets") == Some(&unread)
+                })
+            })
+            .filter(|id| {
+                // A pinned selection's state is not the hole's own input.
+                self.input_states(id).any(|state| {
+                    state.get("selection_at").is_none()
+                        && state
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(|bodies| bodies.len() > 1)
+                })
+            })
+            .map(|id| (id.clone(), index.unique_hole_target(id)))
+            .collect();
+    }
+
     fn collect_join_proofs(&mut self, index: &states::StateIndex<'_>) {
         self.proven_joins = self
             .order
@@ -893,6 +957,7 @@ impl<'a> Plan<'a> {
             .flatten()
             .filter_map(body::named_feature)
             .collect();
+        self.target_windows = index.body_windows(&named);
         self.target_producers = named
             .into_iter()
             .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
@@ -952,9 +1017,15 @@ impl<'a> Plan<'a> {
             }
         }
         let in_timeline: BTreeSet<&str> = order.members.iter().map(String::as_str).collect();
+        let sketch_index = sketch::Sketches::new(design);
         let mut sketch_features = BTreeMap::new();
         for id in &order.members {
-            if let Some(sketch) = features.get(id).copied().and_then(sketch_of) {
+            if let Some(sketch) = features
+                .get(id)
+                .copied()
+                .and_then(sketch_of)
+                .and_then(|id| sketch_index.resolve(id))
+            {
                 sketch_features.insert(sketch.to_owned(), id.clone());
             }
         }
@@ -1009,22 +1080,111 @@ impl<'a> Plan<'a> {
                 .or_default()
                 .push(sketch.to_owned());
         }
+        // A resolved design sketch need not have a timeline feature (for example a
+        // linked reference). Carry its stated content once, immediately before the
+        // first consumer. Existing timeline carriers retain their input-state checks.
+        let mut borrowed = BTreeSet::new();
+        let mut incomplete = BTreeSet::new();
+        for consumer in &order.members {
+            let Some(operation) = features
+                .get(consumer)
+                .and_then(|f| f.pointer("/definition/operation/value"))
+            else {
+                continue;
+            };
+            let selections = operation
+                .get("profile")
+                .into_iter()
+                .chain(json::rows(operation, "sections").filter_map(|section| section.get("form")));
+            for selection in selections {
+                let normalized = profile_reference::resolve(selection).ok().flatten();
+                let selection = match &normalized {
+                    Some(profile_reference::Resolved::Sketch(selection)) => selection,
+                    None => selection,
+                };
+                if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+                    || selection.get("native").is_some()
+                {
+                    continue;
+                }
+                let picks = json::rows(selection.get("picks").unwrap_or(&Value::Null), "value");
+                for (index, pick) in picks.enumerate() {
+                    let target = pick.get("target").unwrap_or(&Value::Null);
+                    let sketch = match kind(target) {
+                        Some("sketch") => payload(target)
+                            .as_str()
+                            .and_then(|s| sketch_index.resolve(s)),
+                        Some("sketch_region") => {
+                            text(payload(target), "sketch").and_then(|s| sketch_index.resolve(s))
+                        }
+                        Some("sketch_entity") => payload(target)
+                            .as_str()
+                            .and_then(|s| sketch_index.sketch_of(s)),
+                        // A first pick that states only its sketch.
+                        Some("native") if index == 0 && pick.get("resolved").is_none() => target
+                            .pointer("/value/within")
+                            .filter(|within| kind(within) == Some("sketch"))
+                            .and_then(|within| payload(within).as_str())
+                            .and_then(|s| sketch_index.resolve(s)),
+                        _ => None,
+                    };
+                    let Some(sketch) = sketch else { continue };
+                    if sketch_features.contains_key(sketch) || incomplete.contains(sketch) {
+                        continue;
+                    }
+                    let complete = sketch_index.build(sketch).is_ok_and(|(row, entities, _)| {
+                        row.pointer("/placement/kind").and_then(Value::as_str) == Some("resolved")
+                            && !entities.is_empty()
+                            && sketch::unsolved_entities(&sketch_index, sketch).is_empty()
+                    });
+                    if !complete {
+                        incomplete.insert(sketch);
+                        continue;
+                    }
+                    sketch_features.insert(sketch.to_owned(), synthetic(consumer, sketch));
+                    owned
+                        .entry(consumer.clone())
+                        .or_default()
+                        .push(sketch.to_owned());
+                    borrowed.insert(sketch.to_owned());
+                }
+            }
+        }
         let positions = order
             .members
             .iter()
             .enumerate()
             .map(|(position, id)| (id.clone(), position))
             .collect();
+        let mut after_possible_body = BTreeSet::new();
+        let mut producing = BTreeSet::new();
+        for id in &order.members {
+            let owner = owners.get(id).cloned();
+            if producing.contains(&owner) {
+                after_possible_body.insert(id.clone());
+            }
+            let operation = features
+                .get(id)
+                .and_then(|feature| feature.pointer("/definition/operation"));
+            if !matches!(operation.and_then(kind), Some("sketch" | "datum")) {
+                producing.insert(owner);
+            }
+        }
         Ok(Self {
             imported: BTreeMap::new(),
             design,
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            stored_inputs: BTreeSet::new(),
+            after_possible_body,
+            input_index: OnceCell::new(),
             input_topology_limit_exceeded: false,
             input_topologies_by_feature: BTreeMap::new(),
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
+            hole_targets: BTreeMap::new(),
             target_producers: BTreeMap::new(),
+            target_windows: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated: BTreeSet::new(),
             final_solids: 0,
@@ -1037,8 +1197,27 @@ impl<'a> Plan<'a> {
             features,
             sketch_features,
             owned,
+            borrowed,
             owners,
         })
+    }
+
+    /// Every stored input state of the feature. More than one is ambiguous, so all are kept.
+    fn input_states<'s>(&'s self, id: &str) -> impl Iterator<Item = &'s Value> {
+        self.input_index
+            .get_or_init(|| {
+                let mut index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+                for (row, state) in self.input_topologies.iter().enumerate() {
+                    if let Some(consumer) = text(state, "input_of") {
+                        index.entry(consumer.to_owned()).or_default().push(row);
+                    }
+                }
+                index
+            })
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| self.input_topologies.get(*row))
     }
 
     /// The datum features whose linked plane is proven, by their place in the design's feature
@@ -1236,7 +1415,7 @@ impl<'a> Plan<'a> {
                 .unwrap_or_default();
             let label = sketches.name(sketch).unwrap_or(&name).to_owned();
             report_without_geometry(sketches, sketch, &label, report);
-            let plane_refusal = json::rows(&self.design, "sketches")
+            let plane_refusal = json::rows(self.design, "sketches")
                 .find(|row| text(row, "id") == Some(sketch))
                 .and_then(|row| row.get("plane"))
                 .and_then(|plane| unresolved_body_free_reference(plane, &self.features));
@@ -1252,11 +1431,26 @@ impl<'a> Plan<'a> {
                 Header {
                     id: row_id,
                     name: label,
-                    suppressed: Some(owner_state),
-                    rolled_back,
+                    suppressed: Some(!self.borrowed.contains(sketch) && owner_state),
+                    rolled_back: !self.borrowed.contains(sketch) && rolled_back,
                     native_ref: None,
                     bound: Vec::new(),
-                    owner: self.owners.get(id).cloned().flatten(),
+                    owner: json::rows(self.design, "sketches")
+                        .filter(|_| self.borrowed.contains(sketch))
+                        .find(|row| text(row, "id") == Some(sketch))
+                        .and_then(|row| {
+                            text(row, "component").map(str::to_owned).or_else(|| {
+                                text(row, "owner").and_then(|owner| {
+                                    self.owners.get(owner).cloned().flatten().or_else(|| {
+                                        self.features
+                                            .get(owner)
+                                            .and_then(|feature| text(feature, "component"))
+                                            .map(str::to_owned)
+                                    })
+                                })
+                            })
+                        })
+                        .or_else(|| self.owners.get(id).cloned().flatten()),
                 },
                 built,
                 report,
@@ -1273,7 +1467,7 @@ impl<'a> Plan<'a> {
             let unresolved = |value: &Value| unresolved_body_free_reference(value, &self.features);
             unresolved(operation).or_else(|| {
                 let sketch = sketch_of(feature)?;
-                let plane = json::rows(&self.design, "sketches")
+                let plane = json::rows(self.design, "sketches")
                     .find(|row| text(row, "id") == Some(sketch))?
                     .get("plane")?;
                 unresolved(plane)
@@ -1425,7 +1619,7 @@ impl<'a> Plan<'a> {
             out.features.push(row);
             return;
         }
-        if let Some(sketch) = sketch_of(feature) {
+        if let Some(sketch) = sketch_of(feature).map(|s| sketches.resolve(s).unwrap_or(s)) {
             let built = match refusal {
                 Some(reason) => Err(reason),
                 None => {
@@ -1506,6 +1700,18 @@ impl<'a> Plan<'a> {
             );
         }
         if built.is_ok() {
+            if normalized
+                .pointer("/value/helix/shape/value/taper/value/kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "parameter" | "negated"))
+            {
+                report.push_coded(
+                    Severity::Degraded,
+                    &header.name,
+                    "design-history/helix-taper-resolved",
+                    "the zero helix taper is kept as its resolved angle; later changes to its parameter do not carry over",
+                );
+            }
             header.bound = bound;
             if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {
                 report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
@@ -1614,12 +1820,18 @@ fn sort_scopes(
     }
     // The scope that builds each sketch: the one whose timeline holds the sketch's feature, or
     // its owner.
+    let sketches = sketch::Sketches::new(design);
     let mut builder: BTreeMap<&str, usize> = BTreeMap::new();
     let mut scope_of: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, scope) in order.scopes.iter().enumerate() {
         for id in &scope.members {
             scope_of.insert(id, index);
-            if let Some(sketch) = features.get(id).copied().and_then(sketch_of) {
+            if let Some(sketch) = features
+                .get(id)
+                .copied()
+                .and_then(sketch_of)
+                .and_then(|id| sketches.resolve(id))
+            {
                 builder.insert(sketch, index);
             }
         }
@@ -1631,7 +1843,10 @@ fn sort_scopes(
             }
         }
     }
-    let mut needs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); order.scopes.len()];
+    // `named` holds the needs that a sketch id states as written, `needs` also those found
+    // through another spelling or a sketch entity.
+    let mut named: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); order.scopes.len()];
+    let mut needs = named.clone();
     for (index, scope) in order.scopes.iter().enumerate() {
         for id in &scope.members {
             let Some(feature) = features.get(id) else {
@@ -1639,26 +1854,27 @@ fn sort_scopes(
             };
             let mut refs = Vec::new();
             crate::assembly::strings(feature.get("definition").unwrap_or(&Value::Null), &mut refs);
+            if let Some(need) = named.get_mut(index) {
+                need.extend(
+                    refs.iter()
+                        .filter_map(|id| builder.get(*id).copied())
+                        .filter(|there| *there != index),
+                );
+            }
             if let Some(need) = needs.get_mut(index) {
                 need.extend(
                     refs.into_iter()
+                        .filter_map(|id| sketches.resolve(id).or_else(|| sketches.sketch_of(id)))
                         .filter_map(|id| builder.get(id).copied())
                         .filter(|there| *there != index),
                 );
             }
         }
     }
-    let mut done: BTreeSet<usize> = BTreeSet::new();
-    let mut sorted = Vec::new();
-    while sorted.len() < order.scopes.len() {
-        let next = (0..order.scopes.len())
-            .find(|index| {
-                !done.contains(index) && needs.get(*index).is_some_and(|need| need.is_subset(&done))
-            })
-            .ok_or("the components' histories use each other's sketches, so they have no order")?;
-        done.insert(next);
-        sorted.push(next);
-    }
+    // A wider reading must not decline a history that the stated sketch ids can order.
+    let sorted = dependency_order(&needs)
+        .or_else(|| dependency_order(&named))
+        .ok_or("the components' histories use each other's sketches, so they have no order")?;
     let mut scopes: Vec<Option<timeline::ScopeOrder>> = std::mem::take(&mut order.scopes)
         .into_iter()
         .map(Some)
@@ -1673,6 +1889,21 @@ fn sort_scopes(
         .flat_map(|scope| scope.members.iter().cloned())
         .collect();
     Ok(())
+}
+
+/// The scopes in an order where each follows the ones it needs, else as given. `None` when
+/// they need each other.
+fn dependency_order(needs: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
+    let mut done: BTreeSet<usize> = BTreeSet::new();
+    let mut sorted = Vec::new();
+    while sorted.len() < needs.len() {
+        let next = (0..needs.len()).find(|index| {
+            !done.contains(index) && needs.get(*index).is_some_and(|need| need.is_subset(&done))
+        })?;
+        done.insert(next);
+        sorted.push(next);
+    }
+    Some(sorted)
 }
 
 /// Says which entities of a sketch the design defines without a curve: they carry no
@@ -2394,6 +2625,29 @@ fn pinned_selections<'v>(value: &'v Value, depth: usize, pins: &mut Vec<&'v Valu
 pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Value, String> {
     states::blend_input(ir, feature)
         .ok_or_else(|| "the blend input evaluation is not available yet".to_owned())
+}
+
+/// Preserve a typed operation when only its stored input topology is absent.
+/// The source selection is provenance, never a substitute topology identity.
+fn unresolved_topology(
+    result: Result<serde_json::Value, String>,
+    source: Option<&serde_json::Value>,
+    operand: &str,
+) -> Result<serde_json::Value, String> {
+    match result {
+        Err(reason)
+            if matches!(
+                reason.as_str(),
+                "its input topology is missing"
+                    | "its resolved historical input topology is missing"
+            ) =>
+        {
+            Ok(serde_json::json!({"kind":"unresolved", "value":{
+                "operand":operand, "reason":reason, "source":source
+            }}))
+        }
+        other => other,
+    }
 }
 
 /// Resolved carriers already state the geometry their provenance refers to. An omitted

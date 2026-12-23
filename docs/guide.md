@@ -769,7 +769,7 @@ what can be read; **Converts** describes what the output can keep.
 | Inventor part | `.ipt` | Reads geometry | L3 | Geometry; feature history when every feature maps |
 | Inventor assembly | `.iam` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
 | SolidWorks part | `.sldprt` | Reads geometry | L4 | Geometry; feature history editable up to the first feature that doesn't map yet |
-| SolidWorks assembly | `.sldasm` | Reads geometry | L4 | Placed parts and sub-assemblies, read from their files in the project |
+| SolidWorks assembly | `.sldasm` | Reads geometry | L4 | Placed parts and sub-assemblies, read from their files in the project; mates that together fix a rigid, revolute, or slider joint |
 | FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
 | CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
@@ -2181,6 +2181,18 @@ If a CATPart file looks incomplete, open it in CATIA and save it again, then ret
 conversion. Dutchman gives this advice when cadmpeg reports an unreadable CATPart
 container; unsupported capabilities still retain cadmpeg's explanation.
 
+When one saved copy of an edge fails cadmpeg's model checks and the other copies prove it
+wrong, we drop that copy and check the whole model again. A curve on a face, or a face's own
+3D curve for the edge, is dropped only when the edge's 3D curve meets both vertices, lies on
+every face of the edge, and agrees with every copy that stays, all along the edge. The 3D
+curve is dropped only when the curves on both faces meet the vertices and agree along the
+edge. An edge that runs against its curve is reversed only when that makes its ends meet.
+The repaired model is used only when it passes every check, each repaired body is still one
+closed solid, and a volume the file states for it or its part matches. A
+degraded `edge.check-failed` loss names the edge, the check, the distance, and the dropped
+copy. Seam edges, edges whose copies all disagree, and every other kind of failure are
+handled as before. No tolerance changes, and a file that passes the checks converts as before.
+
 When cadmpeg's model checks identify failing bodies, we leave out those bodies
 and convert the rest only if the retained design passes the checks again. Each omitted
 body is named in a loss with the failed check. Failures without a body attribution, or
@@ -2250,6 +2262,19 @@ permissions for other files. If access is unavailable, the message names the pat
 and suggests `flatpak override --user --filesystem='<dir>' <id>`; run it yourself
 only for folders you want to share, then retry. Dutchman does not change overrides.
 
+### Saved cylindrical hole supports
+
+A hole referring to a saved cylindrical face can be rebuilt when the solid
+operation just before it proves the entire entry wall: a full cylinder primitive,
+or a blind, undrafted new-body solid extrusion of one filled circle. Reference
+geometry and suppressed features in between do not count. The face must share the
+cylinder's axis and radius, and the hole must enter within the height that
+operation made. Directed placements retain their entry point and drilling
+direction. Unsigned axes retain the radial-entry rule, including refusal when the
+origin cannot choose an entry side. Other intervening operations, reversed faces,
+annular profiles, thin walls, sheets, draft, and unmatched cylinders are not
+supported yet by this saved-face proof.
+
 ## Activity log
 
 Use `dutchman convert part.step out.sc --activity-log activity.log` to choose where
@@ -2282,3 +2307,15 @@ A selected history boundary may contain several separate outlines, each with its
 When exact curve tests prove their nesting, features that accept several regions use them
 together. Islands inside holes become separate regions. Touching, crossing, and unproved
 boundaries still stop with a reason; features that accept one region still refuse several.
+
+## Profile sketch references
+
+Profile sketch references prefer exact identities, then a unique match after decoding one
+percent-encoding layer or removing a member qualifier. Two different member qualifiers never
+match each other. A complete reference sketch outside the timeline is carried once, before the
+first feature that names it as its profile or loft section. Sweep sections, helix sections and
+sheet-metal profiles do not carry one yet. Forward timeline references remain unsupported.
+Unsupported profile targets name their target kind without exposing identities.
+
+Fusion feature dimension lookup retains member identity when matching encoded stream
+keys. Missing or ambiguous bindings stop with a named reason.

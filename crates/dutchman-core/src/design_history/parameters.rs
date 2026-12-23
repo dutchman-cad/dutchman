@@ -643,8 +643,101 @@ pub(super) fn unqualified(id: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Match a source spelling without discarding its scope or owner qualifier.
+/// Identities always take precedence over display names.
+fn named_reference(design: &Value, row: &Value, reference: &str) -> bool {
+    let Some(name) = text(row, "name") else {
+        return false;
+    };
+    if reference == name {
+        return true;
+    }
+    let Some(qualifier) = reference
+        .strip_suffix(name)
+        .and_then(|s| s.strip_suffix(':'))
+    else {
+        return false;
+    };
+    let scope = text(row, "scope");
+    if scope == Some(qualifier) {
+        return true;
+    }
+    let Some(owner) = row.get("owner") else {
+        return false;
+    };
+    let arena = match kind(owner) {
+        Some("feature") => "features",
+        Some("container") => "containers",
+        _ => return false,
+    };
+    super::json::rows(design, arena).any(|owner_row| {
+        let owner_row = if arena == "containers" {
+            payload(owner_row)
+        } else {
+            owner_row
+        };
+        text(owner_row, "id") == payload(owner).as_str()
+            && (text(owner_row, "id") == Some(qualifier)
+                || text(owner_row, "name") == Some(qualifier))
+    })
+}
+
+/// Compare cadmpeg's length-prefixed Fusion stream keys, retaining the member.
+/// A merged member can qualify the namespace or the native stream used to derive it.
+fn fusion_parameter_key(id: &str) -> Option<(String, String, u32)> {
+    let (namespace, tail) = id.strip_prefix("f3d:")?.split_once(":parameter#")?;
+    let member = namespace.strip_suffix("@model");
+    if namespace != "model" && member.is_none() {
+        return None;
+    }
+    let (length, tail) = tail.split_once(':')?;
+    let length = length.parse::<usize>().ok()?;
+    let stream = tail.get(..length)?;
+    let record = tail.get(length..)?.parse::<u32>().ok()?;
+    fusion_stream_key(member, stream, record)
+}
+
+fn fusion_stream_key(
+    member: Option<&str>,
+    stream: &str,
+    record: u32,
+) -> Option<(String, String, u32)> {
+    // Decode the stream only, after consuming its encoded byte length. Never decode
+    // the whole identity: delimiters inside a stream must remain stream content.
+    if stream.len() > MAX_TEXT {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(stream.len());
+    let mut input = stream.bytes();
+    while let Some(byte) = input.next() {
+        if byte == b'%' {
+            let high = char::from(input.next()?).to_digit(16)?;
+            let low = char::from(input.next()?).to_digit(16)?;
+            bytes.push(u8::try_from(high * 16 + low).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    let stream = String::from_utf8(bytes).ok()?;
+    // A parameter table can name the native stream directly, while a dimension
+    // names its f3d-qualified stream. The outer namespace still owns the member.
+    let local = stream.strip_prefix("f3d:").unwrap_or(&stream);
+    let (embedded, local) = match local.split_once('@') {
+        Some((member, local)) => (Some(member), local),
+        None => (None, local),
+    };
+    if member.zip(embedded).is_some_and(|(a, b)| a != b) {
+        return None;
+    }
+    Some((
+        member.or(embedded).unwrap_or("").to_owned(),
+        local.to_owned(),
+        record,
+    ))
+}
+
 /// The parameter row `id` names, in whichever scope of the design holds it: the row of that
-/// exact id, else the one row that differs from it only by a member-document qualifier.
+/// exact id, then its canonical stream identity, legacy identity, or qualified source name.
 fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
     let all = || super::json::rows(design, "parameters");
     let mut exact = all().filter(|row| text(row, "id") == Some(id));
@@ -654,8 +747,31 @@ fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
             Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
         };
     }
+    let key = fusion_parameter_key(id);
+    let canonical = |row: &Value| {
+        key.as_ref()
+            .is_some_and(|key| text(row, "id").and_then(fusion_parameter_key).as_ref() == Some(key))
+    };
+    let has_canonical = all().any(canonical);
     let wanted = unqualified(id);
-    let mut near = all().filter(|row| text(row, "id").is_some_and(|c| unqualified(c) == wanted));
+    let qualified = |id: &str| matches!(unqualified(id), std::borrow::Cow::Owned(_));
+    let legacy = |row: &Value| {
+        // A document read alone leaves the member unstated. Two stream
+        // identities that state different members never match.
+        text(row, "id").is_some_and(|c| {
+            unqualified(c) == wanted && (key.is_none() || !(qualified(id) && qualified(c)))
+        })
+    };
+    let has_legacy = all().any(legacy);
+    let mut near = all().filter(|row| {
+        if has_canonical {
+            canonical(row)
+        } else if has_legacy {
+            legacy(row)
+        } else {
+            named_reference(design, row, id)
+        }
+    });
     let row = near
         .next()
         .ok_or_else(|| format!("dimension parameter {id} is missing"))?;

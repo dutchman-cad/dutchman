@@ -213,6 +213,288 @@ fn resolved_region_keeps_earlier_sketch_and_suppression_guards() {
 }
 
 #[test]
+fn cylindrical_taper_and_all_laws_keep_hand() {
+    for law in ["pitch_height", "pitch_turns", "height_turns"] {
+        let mut doc = document(law, "left");
+        let shape = &mut doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]
+            ["shape"]["value"];
+        if law != "pitch_height" {
+            shape["law"]["value"]["turns"] = json!({"kind":"literal","value":4.0});
+            shape["law"]["value"]
+                .as_object_mut()
+                .unwrap()
+                .remove(if law == "pitch_turns" {
+                    "height"
+                } else {
+                    "pitch"
+                });
+        }
+        shape["taper"] = json!({"kind":"angle","value":{"kind":"literal","value":0.0}});
+        let row = operand(&doc).unwrap();
+        assert_eq!(row["construction"]["cone_angle"], 0.0);
+        assert_eq!(row["construction"]["left_handed"], true);
+        assert_eq!(row["construction"]["pitch"], 5.0);
+    }
+}
+
+#[test]
+fn taper_parameter_is_reported_as_bound() {
+    let mut doc = document("pitch_height", "right");
+    doc["design"]["parameters"] = json!([{
+        "id":"test:design:parameter#angle", "name":"cone",
+        "kind":{"kind":"quantity","value":{"length":0,"mass":0,"angle":1,"time":0}},
+        "value":{"kind":"number","value":0.0}
+    }]);
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"]["value"]
+        ["taper"] =
+        json!({"kind":"angle","value":{"kind":"parameter","value":"test:design:parameter#angle"}});
+    let design = &doc["design"];
+    let binder = Binder::new(design);
+    let sketches = BTreeMap::from([("test:model:sketch#s", &design["sketches"][0])]);
+    let earlier = BTreeMap::from([("sketch-owner", &design["features"][0])]);
+    normalize(
+        &design["features"][1]["definition"]["operation"]["value"],
+        &sketches,
+        &earlier,
+        &binder,
+        None,
+    )
+    .unwrap();
+    assert_eq!(binder.take(), ["cone"]);
+}
+
+#[test]
+fn taper_is_refused_and_spiral_has_radial_travel() {
+    for (taper, reason) in [
+        (
+            json!({"kind":"angle","value":{"kind":"literal","value":0.2}}),
+            "non-zero",
+        ),
+        (json!({"kind":"angle","value":{"kind":"unread"}}), "unread"),
+        (
+            json!({"kind":"growth","value":{"kind":"literal","value":0.0}}),
+            "kind growth",
+        ),
+    ] {
+        let mut doc = document("pitch_height", "right");
+        doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"]
+            ["value"]["taper"] = taper;
+        assert!(operand(&doc).unwrap_err().contains(reason));
+    }
+    let mut doc = document("pitch_height", "right");
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"] = json!({"kind":"spiral","value":{"law":{"kind":"pitch_turns","value":{
+            "pitch":{"kind":"literal","value":5.0},"turns":{"kind":"literal","value":4.0}}}}});
+    assert_eq!(
+        operand(&doc).unwrap()["construction"]["travel"]["kind"],
+        "radial"
+    );
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"]["value"]
+        ["law"]["value"]["pitch"]["value"] = json!(-5.0);
+    assert_eq!(
+        operand(&doc).unwrap_err(),
+        "a spiral that shrinks toward its axis is not supported yet"
+    );
+}
+
+#[test]
+fn flat_end_requires_off_and_zero() {
+    let mut doc = document("pitch_height", "right");
+    let path = "/design/features/1/definition/operation/value/native_options";
+    *doc.pointer_mut(path).unwrap() =
+        json!({"inventor:flat_end":{"kind":"bool","value":{"kind":"literal","value":false}}});
+    assert!(operand(&doc).is_ok());
+    doc.pointer_mut(path).unwrap()["inventor:flat_end"]["value"]["value"] = json!(true);
+    assert!(operand(&doc).unwrap_err().contains("flat_end"));
+    for key in [
+        "inventor:start_flat_angle",
+        "inventor:end_flat_angle",
+        "inventor:start_transition_angle",
+        "inventor:end_transition_angle",
+    ] {
+        *doc.pointer_mut(path).unwrap() =
+            json!({key:{"kind":"angle","value":{"kind":"literal","value":0.0}}});
+        assert!(operand(&doc).is_ok());
+        doc.pointer_mut(path).unwrap()[key]["value"]["value"] = json!(0.1);
+        assert!(operand(&doc).unwrap_err().contains(key));
+    }
+}
+
+#[test]
+fn first_solid_join_needs_no_earlier_body_and_a_readable_prefix() {
+    let doc = document("pitch_height", "right");
+    let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"join"},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+    let mut plan = Plan::new(&doc["design"]).unwrap();
+    // Without a stored input state, the timeline alone proves that no body comes before.
+    plan.input_topologies.clear();
+    assert_eq!(
+        super::super::ops::scoped_op(&output, "coil", &plan).unwrap(),
+        "new_body"
+    );
+    // The same timeline with a possible body producer before the coil.
+    let after = |operation: &str| {
+        let mut doc = doc.clone();
+        doc["design"]["features"][0]["definition"]["operation"] =
+            json!({"kind":operation,"value":{}});
+        let design: &Value = Box::leak(Box::new(doc["design"].take()));
+        Plan::new(design).unwrap()
+    };
+    for operation in ["extrude", "unread", "import"] {
+        assert!(super::super::ops::scoped_op(&output, "coil", &after(operation)).is_err());
+    }
+    set_input_bodies(&mut plan, json!([]));
+    assert_eq!(
+        super::super::ops::scoped_op(&output, "coil", &plan).unwrap(),
+        "new_body"
+    );
+    set_input_bodies(&mut plan, json!(["body"]));
+    assert_eq!(
+        super::super::ops::scoped_op(&output, "coil", &plan).unwrap(),
+        "join"
+    );
+    set_input_bodies(&mut plan, json!(["body", "other"]));
+    assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
+    set_input_bodies(&mut plan, json!([]));
+    for operation in ["extrude", "unread", "import"] {
+        let mut plan = after(operation);
+        set_input_bodies(&mut plan, json!([]));
+        assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
+    }
+    for op in ["cut", "intersect"] {
+        let mut output = output.clone();
+        output["boolean"]["op"]["kind"] = json!(op);
+        assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
+    }
+}
+
+fn set_input_bodies(plan: &mut Plan, bodies: Value) {
+    plan.input_topologies = vec![json!({"input_of":"coil","bodies":bodies})];
+    plan.input_index.take();
+}
+
+fn unread_target(op: &str) -> Value {
+    json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":op},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}})
+}
+
+/// A coil with unread targets after a sketch that carries its section.
+fn targeted_document(op: &str) -> Value {
+    let mut doc = document("pitch_height", "right");
+    doc["design"]["features"][0]["definition"]["operation"]["value"] = json!("test:model:sketch#s");
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["output"] = unread_target(op);
+    doc
+}
+
+fn projected(doc: &Value, plan: &Plan) -> Result<(Value, Vec<String>), String> {
+    project(
+        &doc["design"]["features"][1]["definition"]["operation"]["value"],
+        "coil",
+        plan,
+        &Sketches::new(&doc["design"]),
+        &Binder::new(&doc["design"]),
+    )
+}
+
+#[test]
+fn an_option_of_another_namespace_stays_unread() {
+    for (key, option) in [
+        (
+            "synthetic:flat_end",
+            json!({"kind":"bool","value":{"kind":"literal","value":true}}),
+        ),
+        (
+            "synthetic:render_start_angle",
+            json!({"kind":"bool","value":{"kind":"literal","value":false}}),
+        ),
+        (
+            "synthetic:end_flat_angle",
+            json!({"kind":"angle","value":{"kind":"literal","value":0.1}}),
+        ),
+    ] {
+        let mut doc = document("pitch_height", "right");
+        let plain = operand(&doc).unwrap();
+        doc["design"]["features"][1]["definition"]["operation"]["value"]["native_options"] =
+            json!({key: option});
+        assert_eq!(operand(&doc).unwrap(), plain, "{key}");
+    }
+}
+
+#[test]
+fn a_projected_first_join_makes_a_new_body() {
+    let doc = targeted_document("join");
+    let plan = Plan::new(&doc["design"]).unwrap();
+    let (row, dependencies) = projected(&doc, &plan).unwrap();
+    assert_eq!(row["kind"], "helical_sweep");
+    assert_eq!(row["value"]["op"], "new_body");
+    assert_eq!(dependencies, ["sketch-owner"]);
+}
+
+#[test]
+fn a_projected_cut_or_intersect_of_one_stored_body_is_refused() {
+    for op in ["cut", "intersect"] {
+        let doc = targeted_document(op);
+        let mut plan = Plan::new(&doc["design"]).unwrap();
+        set_input_bodies(&mut plan, json!(["body"]));
+        assert_eq!(
+            projected(&doc, &plan).unwrap_err(),
+            "its helix target bodies are not supported yet for cut or intersect"
+        );
+    }
+}
+
+#[test]
+fn coil_input_states_are_indexed_once_and_duplicates_stay_ambiguous() {
+    let doc = targeted_document("join");
+    let output = unread_target("join");
+    let state = json!({"input_of":"coil","bodies":["body"]});
+    let mut plan = Plan::new(&doc["design"]).unwrap();
+    plan.input_topologies = vec![state.clone(), state.clone()];
+    assert_eq!(plan.input_states("coil").count(), 2);
+    assert!(super::super::ops::scoped_op(&output, "coil", &plan).is_err());
+    set_input_bodies(&mut plan, json!(["body"]));
+    assert_eq!(plan.input_states("coil").count(), 1);
+    // A later row is not in the index, so the lookup did not scan the states again.
+    plan.input_topologies.push(state);
+    assert_eq!(
+        super::super::ops::scoped_op(&output, "coil", &plan).unwrap(),
+        "join"
+    );
+}
+
+#[test]
+fn a_resolved_taper_parameter_is_reported_on_the_feature() {
+    let mut doc = targeted_document("join");
+    doc["design"]["parameters"] = json!([{
+        "id":"test:design:parameter#angle", "name":"cone",
+        "kind":{"kind":"quantity","value":{"length":0,"mass":0,"angle":1,"time":0}},
+        "value":{"kind":"number","value":0.0}
+    }]);
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"]["value"]
+        ["taper"] =
+        json!({"kind":"angle","value":{"kind":"parameter","value":"test:design:parameter#angle"}});
+    let plan = Plan::new(&doc["design"]).unwrap();
+    let mut out = super::super::Rows::default();
+    let mut report = crate::Report::default();
+    plan.feature(
+        "coil",
+        &Sketches::new(&doc["design"]),
+        &Binder::new(&doc["design"]),
+        &mut out,
+        &mut report,
+    );
+    assert_eq!(out.unprojected, 0, "{report:?}");
+    assert_eq!(
+        out.features[0]["source_properties"]["bound_parameter"],
+        "cone"
+    );
+    assert!(report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("design-history/helix-taper-resolved")
+            && loss.severity == crate::Severity::Degraded
+            && loss.subject == "Helix"
+    }));
+}
+
+#[test]
 fn standalone_helix_names_missing_operands_and_never_becomes_a_solid() {
     let binder = Binder::new(&Value::Null);
     let mut curve_op = json!({"definition":{"kind":"helix","value":{}}});

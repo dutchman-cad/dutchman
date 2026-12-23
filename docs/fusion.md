@@ -723,6 +723,12 @@ carries no feature history". When the file does hold a timeline but cadmpeg coul
 example a sheet-metal settings record it could not read), the report says so instead: the feature
 timeline is in the file, but cadmpeg could not decode it, followed by what it could not read.
 
+One parameter whose expression fails cadmpeg's checks does not cost the design its history. The
+parameter keeps its stored value without the expression, and the Degraded loss
+`history/parameter-expression-kept-as-value` names it. If a component's history cannot be separated
+from the design, its geometry is written alone, and the Degraded loss
+`history/component-slice-refused` names the component and the reason.
+
 ## Trimmed and unresolved profile regions
 
 Profile fragments with stated ends use those ends to trim their analytic carrier,
@@ -1463,6 +1469,22 @@ Infinite reference lines and retained construction curves remain available as di
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
 
+Native profile picks can use explicit sketch regions or boundary curves in an earlier sketch.
+Opaque native tokens are never interpreted as geometry. A pick explicitly bound to a sketch
+can also use a complete convex line boundary or disjoint circles: without a point there must
+be exactly one region; a point must lie strictly inside one region and in the sketch plane.
+A pick that states only the sketch's own plane counts as one without a point.
+A surface does not use this rule, because such a pick does not say which curves it takes.
+The pick must be read in the feature's input state.
+Ambiguous boundaries, overlapping circles, and unsupported selection contexts retain the
+original geometry. Witnessed explicit resolutions still require a supported proof.
+
+Feature dimension bindings resolve scope- and owner-qualified names and member-qualified
+stream identities, including encoded prefixes. Exact identities take precedence. A stream
+identity that states no member matches one that does, but two different members never match.
+Missing or ambiguous references retain a named refusal. Sketch dimension constraints match
+exact parameter identities only.
+
 A join, cut, or intersect can name one target body that can't be identified, or that no stored
 state from before the step confirms. This goes for extrudes and revolves. Dutchman then takes
 the only body the part has at that point, when every earlier step was read and the finished part
@@ -1523,8 +1545,8 @@ profile keep the original geometry with a named reason.
 
 Repeated picks that resolve to the same body form one body operand. Different
 resolved bodies remain separate operands; picks with several possible identities
-remain unsupported. An exact stored input position takes precedence when several
-container boundaries share a timeline traversal position.
+remain unsupported. An input position stored by the consumer's own component takes
+precedence when several container boundaries share a timeline traversal position.
 
 Fragment split-count refusals identify the sketch by name and the curve by its
 one-based position in the decoded entity list, without archive paths or internal

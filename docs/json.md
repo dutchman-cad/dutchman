@@ -842,8 +842,8 @@ When a written coil or flat entry-recess tip uses the newer mapping, the history
 includes the actual target, such as `target SolidCraft 0.25 patch 1`. No new report fields are added. Counterbore and countersink holes use an explicit flat tip
 for targets 0.22.1 or newer, retaining the source's flat bottom.
 
-Conical and spiral helices report
-`conical and spiral helical sweeps are not supported yet: SolidCraft's sketch-profile coil
+Conical helices report
+`conical helical sweeps are not supported yet: SolidCraft's sketch-profile coil
 has no radial growth or cone angle` in `history.features[].reason`. Dimensions without
 feature parameter bindings produce a `Degraded` loss saying their resolved values were
 kept. These use existing schema fields.
@@ -3101,9 +3101,12 @@ the kind diagnostic. These reasons use existing history and loss fields; report
 schemas are unchanged.
 
 When a through-all hole's target is unread but one rebuilt entry face contains
-all resolved positions with the required inward direction, an `info` loss entry
+all resolved positions with the required drilling direction, an `info` loss entry
 says "its target face is not stated in the file; Dutchman used the one face at the hole positions".
-No match or several matches remain feature refusals.
+A single hole written to point out of the material (SolidCraft 0.54 or newer)
+accepts a face that faces along the stated direction and keeps that direction.
+It is compared with the source result only when it is the last feature that
+changes a body. No match or several matches remain feature refusals.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
 
@@ -3210,6 +3213,18 @@ feature verification rows are listed; any omitted rows count as not checked and 
 report names the work limit. Completed checkpoint batches remain checked if a later
 batch or the final opening check reaches a limit. No verification result rewrites this
 finished archive.
+
+The loss code `edge.check-failed` has stage `project` and severity `degraded`. It is
+emitted once per repaired edge, only after the repaired model passes cadmpeg's full check.
+Its subject names the edge, such as `edge 12`, or gives its whole CADIR identity when two
+edges have the same number. Its detail says which copy of the edge was wrong, by how much it
+missed the edge's ends, what was dropped, what is used instead, and which check failed, such as
+`its curve on face 7 missed the edge's ends by 0.8 mm and was dropped; the edge's 3D curve is
+used (check geometry_consistency.pcurve-mapped-through-face-surface-misses)`. When only the
+edge's direction was wrong, the direction is reversed and no curve is dropped. Two wrong copies
+of one edge are listed together, separated by `; `. The JSON report lists every repaired edge;
+the default text output names the first 20 and gives the count of the rest. No report fields
+are added.
 
 The loss code `body.check-failed` has stage `project` and severity `dropped`.
 Its subject names the omitted body and its owning part when recorded (their CADIR identities if unnamed); its detail says

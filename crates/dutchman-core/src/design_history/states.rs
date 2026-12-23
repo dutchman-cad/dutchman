@@ -13,7 +13,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
-use cadmpeg_core::decode::ResourceLimits;
+use cadmpeg_core::decode::{DecodeArena, DecodeContext, ResourceLimits};
 use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::edit::state_view::{EvaluationResolver, ResolvedState};
 use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, StateDelta};
@@ -23,6 +23,7 @@ use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::schema::EntitySchema;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -254,6 +255,14 @@ impl<'a> OutputIndex<'a> {
     }
 }
 
+/// The bodies a feature can have made when no stored state isolates it: those in the first
+/// stored state from its end on that the last stored state before it does not hold.
+pub(super) struct BodyWindow {
+    pub(super) bodies: Vec<String>,
+    /// The feature at whose end, or after whose end, that first state stands.
+    pub(super) stored_after: String,
+}
+
 /// Borrowed evaluation lookups. Keep source order within buckets, including duplicate ids:
 /// the former scans selected the first matching record.
 struct Evaluations<'a> {
@@ -465,6 +474,8 @@ pub struct StateIndex<'a> {
     /// The same evaluations by the scope that states them.
     scope_evaluations: BTreeMap<&'a str, BTreeMap<usize, Option<&'a Evaluation>>>,
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
+    /// The same by the scope that states them: another scope's state is another shape.
+    scoped_positions: BTreeMap<(&'a str, Position), Option<&'a Evaluation>>,
     /// Built when a feature's outputs are first compared with the final geometry.
     final_faces: OnceCell<FinalFaces<'a>>,
     #[cfg(test)]
@@ -510,6 +521,7 @@ impl<'a> StateIndex<'a> {
         let mut scope_evaluations: BTreeMap<&str, BTreeMap<usize, Option<&Evaluation>>> =
             BTreeMap::new();
         let mut pinned_evaluations = BTreeMap::new();
+        let mut scoped_positions = BTreeMap::new();
         let active_scopes: BTreeSet<_> = ir
             .design
             .scopes
@@ -530,6 +542,10 @@ impl<'a> StateIndex<'a> {
             };
             pinned_evaluations
                 .entry(position.clone())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(evaluation));
+            scoped_positions
+                .entry((evaluation.scope.as_str(), position.clone()))
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(evaluation));
             // Two evaluations at the same global boundary do not establish a unique input.
@@ -556,6 +572,7 @@ impl<'a> StateIndex<'a> {
             input_evaluations,
             scope_evaluations,
             pinned_evaluations,
+            scoped_positions,
             final_faces: OnceCell::new(),
             #[cfg(test)]
             final_faces_built: std::cell::Cell::new(0),
@@ -921,6 +938,52 @@ impl<'a> StateIndex<'a> {
         target
     }
 
+    /// A single modified body, using the feature's timeline endpoints rather than
+    /// the storage base (which may point forward in the timeline).
+    pub(super) fn unique_hole_target(&self, feature: &str) -> Result<String, String> {
+        let missing = "its input or output state is missing";
+        let place = self.outputs.places.get(feature).ok_or(missing)?;
+        let input = self.sole_current_state(place.scope, &place.before, "input")?;
+        let output = self.sole_current_state(place.scope, &place.after, "output")?;
+        let old = body_records(input.state.records()).ok_or(missing)?;
+        let new = body_records(output.state.records()).ok_or(missing)?;
+        if !old.keys().eq(new.keys()) {
+            return Err("a body appeared or vanished across the hole".into());
+        }
+        let mut changed = old
+            .iter()
+            .filter(|(id, records)| new.get(*id) != Some(*records));
+        let (target, _) = changed.next().ok_or("no body changed across the hole")?;
+        if changed.next().is_some() {
+            return Err("several bodies changed across the hole; multiple hole targets are not supported yet".into());
+        }
+        Ok(target.clone())
+    }
+
+    /// The only stored state of `scope` at `position`, when it is current.
+    fn sole_current_state(
+        &self,
+        scope: &DesignScope,
+        position: &Position,
+        side: &str,
+    ) -> Result<Rc<StoredState>, String> {
+        let missing = || "its input or output state is missing".to_owned();
+        let mut stored = self
+            .evaluations
+            .states_at(scope, position)
+            .filter(|evaluation| evaluation.content.is_some());
+        let evaluation = stored.next().ok_or_else(missing)?;
+        if stored.next().is_some() {
+            return Err(format!(
+                "its {side} state is ambiguous: several states are stored there"
+            ));
+        }
+        if evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current {
+            return Err(format!("its {side} state is not current"));
+        }
+        self.resolve(evaluation).ok_or_else(missing)
+    }
+
     /// Exact equality of two uniquely stored, current states, including topology,
     /// names, ownership, membership, and placements. Missing content is no proof.
     pub(super) fn unchanged(&self, feature: &str) -> bool {
@@ -978,6 +1041,68 @@ impl<'a> StateIndex<'a> {
                 .filter(|id| !before.contains_key(id))
                 .collect(),
         )
+    }
+
+    /// The [`BodyWindow`] of each feature of `named` that a stored state follows, in one pass
+    /// over the timelines.
+    pub(super) fn body_windows(&self, named: &BTreeSet<&str>) -> BTreeMap<String, BodyWindow> {
+        let mut order: Vec<_> = self
+            .outputs
+            .places
+            .iter()
+            .filter_map(|(id, place)| {
+                Some((
+                    self.outputs.positions.get(&place.after)?,
+                    id.as_str(),
+                    place,
+                ))
+            })
+            .collect();
+        order.sort_unstable_by_key(|(rank, ..)| **rank);
+        let held = |scope: &DesignScope, position: &Position| -> Option<BTreeSet<String>> {
+            Some(bodies(self, scope, position)?.1.into_keys().collect())
+        };
+        let mut windows = BTreeMap::new();
+        let mut scope = None;
+        let mut last = None;
+        let mut pending: Vec<(&str, BTreeSet<String>)> = Vec::new();
+        let mut previous = "";
+        for (_, id, place) in order {
+            if scope != Some(&place.scope.definition) {
+                scope = Some(&place.scope.definition);
+                last = None;
+                pending.clear();
+            }
+            for (position, closer) in [(&place.before, previous), (&place.after, id)] {
+                if position == &place.after && named.contains(id) {
+                    let before = last
+                        .and_then(|at| held(place.scope, at))
+                        .unwrap_or_default();
+                    pending.push((id, before));
+                }
+                if self.evaluations.at(place.scope, position).is_none() {
+                    continue;
+                }
+                last = Some(position);
+                if pending.is_empty() {
+                    continue;
+                }
+                let Some(after) = held(place.scope, position) else {
+                    continue;
+                };
+                for (producer, before) in pending.drain(..) {
+                    windows.insert(
+                        producer.to_owned(),
+                        BodyWindow {
+                            bodies: after.difference(&before).cloned().collect(),
+                            stored_after: closer.to_owned(),
+                        },
+                    );
+                }
+            }
+            previous = id;
+        }
+        windows
     }
 
     /// Complete new-body inventory at an import, including unchanged final bodies.
@@ -1137,6 +1262,22 @@ impl<'a> StateIndex<'a> {
             _ => return true,
         };
         evaluation.is_some_and(|evaluation| self.resolve(evaluation).is_some())
+    }
+
+    /// Whether the stored input state of `feature` leaves a body possible: it holds one, does
+    /// not resolve or is not unique. The sampling bounds of [`Self::input_topology`] play no part.
+    pub(super) fn input_may_hold_bodies(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let Some(rank) = self.outputs.positions.get(&place.before) else {
+            return false;
+        };
+        nearest_input(self, place, *rank).is_some_and(|evaluation| {
+            evaluation
+                .and_then(|evaluation| self.resolve(evaluation))
+                .is_none_or(|state| !state.state.records().bodies.is_empty())
+        })
     }
 
     /// The exact stored input evaluation projected to selection topology.
@@ -1354,6 +1495,93 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
     Some((evaluation.id.as_str().to_owned(), named, state))
 }
 
+/// Compare complete reachable topology, including edits that retain face identities.
+/// Parent links supply the downward ownership edges; typed identity references supply
+/// geometry and boundary dependencies. Shared carriers are included in both bodies.
+fn body_records(topology: &Topology) -> Option<BTreeMap<String, BTreeMap<String, Value>>> {
+    let wire = serde_json::to_value(topology).ok()?;
+    let rows: BTreeMap<&str, &Value> = wire
+        .as_object()?
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for row in rows.values() {
+        for key in ["body", "region", "shell", "face", "loop"] {
+            if let Some(parent) = row.get(key).and_then(Value::as_str) {
+                children
+                    .entry(parent)
+                    .or_default()
+                    .push(row.get("id")?.as_str()?);
+            }
+        }
+    }
+    let arena = DecodeArena::new();
+    let policy = crate::decode::policy();
+    let ctx = DecodeContext::for_loaded_input(&arena, &policy, 0).ok()?;
+    let mut links = BTreeMap::new();
+    reference_links(&ctx, &topology.bodies, &mut links)?;
+    reference_links(&ctx, &topology.regions, &mut links)?;
+    reference_links(&ctx, &topology.shells, &mut links)?;
+    reference_links(&ctx, &topology.faces, &mut links)?;
+    reference_links(&ctx, &topology.loops, &mut links)?;
+    reference_links(&ctx, &topology.coedges, &mut links)?;
+    reference_links(&ctx, &topology.edges, &mut links)?;
+    reference_links(&ctx, &topology.vertices, &mut links)?;
+    reference_links(&ctx, &topology.points, &mut links)?;
+    reference_links(&ctx, &topology.surfaces, &mut links)?;
+    reference_links(&ctx, &topology.curves, &mut links)?;
+    reference_links(&ctx, &topology.subds, &mut links)?;
+    reference_links(&ctx, &topology.pcurves, &mut links)?;
+    reference_links(&ctx, &topology.procedural_surfaces, &mut links)?;
+    reference_links(&ctx, &topology.procedural_curves, &mut links)?;
+    let mut result = BTreeMap::new();
+    for body in &topology.bodies {
+        let mut queue = vec![body.id.as_str()];
+        let mut records = BTreeMap::new();
+        while let Some(id) = queue.pop() {
+            if records.contains_key(id) {
+                continue;
+            }
+            let row = rows.get(id)?;
+            records.insert(id.to_owned(), (*row).clone());
+            queue.extend(children.get(id).into_iter().flatten().copied());
+            // A reference to a record outside the topology arenas has no row to compare.
+            queue.extend(
+                links
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .filter(|target| rows.contains_key(target)),
+            );
+        }
+        result.insert(body.id.as_str().to_owned(), records);
+    }
+    Some(result)
+}
+
+/// The identities each record's typed reference fields name. Names and other text are
+/// not references, even when they spell an identity.
+fn reference_links<'a, T: EntitySchema>(
+    ctx: &DecodeContext<'_>,
+    records: &'a [T],
+    links: &mut BTreeMap<&'a str, Vec<String>>,
+) -> Option<()> {
+    for record in records {
+        let targets = links.entry(record.identity()).or_default();
+        record
+            .visit_references(ctx, &mut |target| {
+                targets.push(target.to_owned());
+                Ok(())
+            })
+            .ok()?;
+    }
+    Some(())
+}
+
 /// The ids of the faces of `body` in `topology`.
 fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
     let regions: BTreeSet<&str> = topology
@@ -1563,6 +1791,26 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     StateIndex::new(ir).input_topology(feature)
 }
 
+/// The nearest stored state at or before `rank` that is the input of a feature at `place`:
+/// `Some(None)` when several states stand at that boundary.
+fn nearest_input<'a>(
+    index: &StateIndex<'a>,
+    place: &Place<'_>,
+    rank: usize,
+) -> Option<Option<&'a Evaluation>> {
+    // A scope that states its own evaluations has its input among them: the nearest
+    // earlier one of another component is that component's shape. Streams that state
+    // none are connected only by the global order.
+    let states = index
+        .scope_evaluations
+        .get(place.scope.definition.as_str())
+        .unwrap_or(&index.input_evaluations);
+    states
+        .range(..=rank)
+        .next_back()
+        .map(|(_, evaluation)| *evaluation)
+}
+
 fn input_evaluation<'a>(
     index: &StateIndex<'a>,
     feature: &str,
@@ -1575,22 +1823,31 @@ fn input_evaluation<'a>(
             return None;
         }
         (*index.pinned_evaluations.get(position)?)?
-    } else if let Some(evaluation) = index.pinned_evaluations.get(&place.before) {
+    } else if let Some(evaluation) = exact_evaluation(index, place) {
         // Adjacent container boundaries can share a traversal rank. The exact
         // position before this consumer is stronger evidence than that rank.
-        (*evaluation)?
+        evaluation?
     } else {
-        // A scope that states its own evaluations has its input among them: the nearest
-        // earlier one of another component is that component's shape. Streams that state
-        // none are connected only by the global order.
-        let states = index
-            .scope_evaluations
-            .get(place.scope.definition.as_str())
-            .unwrap_or(&index.input_evaluations);
-        let (_, evaluation) = states.range(..=*rank).next_back()?;
-        (*evaluation)?
+        nearest_input(index, place, *rank)??
     };
     Some(evaluation)
+}
+
+/// What the consumer's own scope states at the position just before it; any scope's when
+/// its scope states no evaluations. `None` when nothing is stated there.
+fn exact_evaluation<'a>(
+    index: &StateIndex<'a>,
+    place: &Place<'a>,
+) -> Option<Option<&'a Evaluation>> {
+    let scope = place.scope.definition.as_str();
+    if index.scope_evaluations.contains_key(scope) {
+        index
+            .scoped_positions
+            .get(&(scope, place.before.clone()))
+            .copied()
+    } else {
+        index.pinned_evaluations.get(&place.before).copied()
+    }
 }
 
 /// Full topology from the same input evaluation used by blend selection projection.

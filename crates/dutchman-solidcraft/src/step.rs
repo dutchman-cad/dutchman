@@ -519,6 +519,28 @@ fn loses_void_relationship(code: &str) -> bool {
     )
 }
 
+/// Whether `text`, as [`restate`] wrote it and recorded `losses`, opens a solid as a surface
+/// or leaves out faces of the model.
+pub(crate) fn opened_or_left_out(text: &str, losses: &Report) -> bool {
+    const LOST: [&str; 10] = [
+        "step/topology.region-solid-reduced-to-sheet",
+        "step/topology.region-no-writable-outer-shell",
+        "step/topology.region-omitted-void-shell",
+        "step/topology.shell-omitted-outer-face",
+        "step/topology.shell-omitted-unclassified-face",
+        "step/topology.face-omitted-outer-loop",
+        "step/topology.face-omitted-unclassified-loop",
+        "step/topology.face-no-writable-bounds",
+        "step/geometry.unknown-surface-face-omitted",
+        "geometry/faces-not-read",
+    ];
+    losses.losses().iter().any(|loss| {
+        loss.code
+            .as_deref()
+            .is_some_and(|code| LOST.contains(&code))
+    }) || open_closed_shells(text).0 > 0
+}
+
 fn no_geometry() -> Error {
     Error::NoGeometry("the model has no solids or surfaces SolidCraft can import".to_owned())
 }

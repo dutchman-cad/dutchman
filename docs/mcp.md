@@ -709,7 +709,8 @@ the default, currently 0.60). The rolling 14-day window
 is currently 0.58–0.69; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
-and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
+sweeps report the missing SolidCraft cone-angle/radial-growth option. Flat spirals map to
+equation-curve sweeps on SolidCraft 0.60 or newer.
 
 Hole history keeps chamfered entries and tapped holes (the bore and an ISO metric thread
 label); thread details it can't keep are `Degraded` losses. Unsupported hole forms,

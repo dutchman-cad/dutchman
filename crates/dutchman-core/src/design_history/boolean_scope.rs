@@ -41,7 +41,7 @@ pub(super) fn named(output: &Value, feature: &str, plan: &Plan) -> Result<Option
     let state = plan
         .input_topologies
         .iter()
-        .find(|state| text(state, "input_of") == Some(feature))
+        .find(|state| super::implicit_input_of(state, feature))
         .ok_or("its input topology is missing")?;
     let held = state
         .get("bodies")

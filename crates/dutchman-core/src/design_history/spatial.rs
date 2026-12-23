@@ -69,6 +69,31 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let solved: BTreeSet<&str> = rows
+        .iter()
+        .filter(|row| {
+            row.get("geometry")
+                .and_then(kind)
+                .is_some_and(|k| k != "native")
+        })
+        .filter_map(|row| text(row, "id"))
+        .collect();
+    for constraint in &constraints {
+        if constraint
+            .pointer("/definition/kind")
+            .and_then(Value::as_str)
+            == Some("fixed")
+            // A constraint kept by its name only states no entity.
+            && constraint.pointer("/definition/entity").is_some()
+        {
+            let target = constraint
+                .pointer("/definition/entity")
+                .and_then(Value::as_str);
+            if !target.is_some_and(|id| solved.contains(id)) {
+                return Err("spatial fixed constraint has no stored solved geometry".into());
+            }
+        }
+    }
     let notes: Vec<_> = entities.iter().filter(|e| unused(e)).filter(|e| e.get("construction").and_then(Value::as_bool).is_none()).filter_map(|e| text(e, "id")).filter(|id| !left_out.contains(id)).map(|id| format!("spatial entity {id} has no stated construction state; carried as construction because no feature picks it")).collect();
     let mut row = json!({"id":id,"profiles":[],"construction_notes":notes});
     if entities
@@ -291,6 +316,8 @@ fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Resul
         return Err("spatial constraint contact operands are not supported yet".into());
     }
     let definition = match family {
+        // The writer reports this unsupported relation while retaining the solved curve.
+        "fixed" => json!({"kind":"fixed","entity":operand("of")?}),
         "length" => {
             let [entity] = body
                 .get("of")

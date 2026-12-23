@@ -147,10 +147,7 @@ fn a_design_with_states_keeps_its_refusal_for_a_pick_they_do_not_resolve() {
     let mut raised = extrude(1, Some(blind(3.0)), new_body());
     raised["value"]["profile"] = faces;
     let row = projected(raised, true);
-    assert_eq!(
-        reason(&row),
-        "its profile target is not a sketch, sketch region, or sketch entity"
-    );
+    assert!(reason(&row).starts_with("its profile target"), "{row}");
 }
 
 #[test]

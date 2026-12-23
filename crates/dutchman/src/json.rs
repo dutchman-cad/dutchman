@@ -187,6 +187,15 @@ pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> 
     if !(unchecked && report.get("ok").and_then(Value::as_bool) == Some(true)) {
         return None;
     }
+    // A rebuild script from a design with no finished shape: its reason already says that
+    // nothing was compared, and no STEP file beside the input would change that.
+    let not_compared = report
+        .pointer("/verification/reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| reason.contains(dutchman_freecad::NOT_COMPARED));
+    if not_compared {
+        return None;
+    }
     let message = match (checking_on(report), command_line) {
         (Some(false), true) => UNVERIFIED_MEANING_CLI,
         (Some(false), false) => UNVERIFIED_MEANING_APP,
@@ -301,6 +310,10 @@ pub fn developer_detail(loss: &Value) -> bool {
         return false;
     }
     let code = loss.get("code").and_then(Value::as_str).unwrap_or("");
+    // A repaired edge is named by its number, and the person is told of it.
+    if code == "edge.check-failed" {
+        return false;
+    }
     let message = loss
         .get("message")
         .and_then(Value::as_str)
@@ -392,6 +405,9 @@ pub fn loss_line(loss: &Value, verbose: bool) -> (String, bool) {
     )
 }
 
+/// How many repaired edges the default text view names before it gives the count of the rest.
+const MAX_REPAIRED_EDGE_LINES: usize = 20;
+
 /// Compact visible losses for stderr while retaining every entry in JSON and logs.
 /// Appearance binding IDs identify individual faces, not different kinds of loss.
 pub fn loss_lines(losses: &[Value], verbose: bool) -> Vec<(String, bool)> {
@@ -432,6 +448,22 @@ pub fn loss_lines(losses: &[Value], verbose: bool) -> Vec<(String, bool)> {
             rows.push((loss, normalized, 1));
         }
     }
+    // Every repaired edge has its own row; past the first ones, their number says enough here.
+    let repaired =
+        |loss: &Value| loss.get("code").and_then(Value::as_str) == Some("edge.check-failed");
+    let mut repaired_edges = 0_usize;
+    rows.retain(|(loss, _, _)| {
+        repaired_edges += usize::from(repaired(loss));
+        !repaired(loss) || repaired_edges <= MAX_REPAIRED_EDGE_LINES
+    });
+    let more = repaired_edges.saturating_sub(MAX_REPAIRED_EDGE_LINES);
+    let more = (more > 0).then(|| {
+        let edges = if more == 1 { "edge was" } else { "edges were" };
+        (
+            format!("Degraded: {more} more {edges} repaired the same way; --json lists them all"),
+            true,
+        )
+    });
     rows.into_iter()
         .map(|(loss, message, count)| {
             if count == 1 {
@@ -453,6 +485,7 @@ pub fn loss_lines(losses: &[Value], verbose: bool) -> Vec<(String, bool)> {
                 (line, true)
             }
         })
+        .chain(more)
         .collect()
 }
 
@@ -3431,6 +3464,39 @@ mod compact_loss_tests {
     }
 
     #[test]
+    fn repaired_edges_past_twenty_are_counted_in_one_line() {
+        let edges = |count: usize| -> Vec<Value> {
+            (0..count)
+                .map(|edge| {
+                    json!({
+                        "level": "Degraded", "code": "edge.check-failed",
+                        "subject": format!("edge {edge}"),
+                        "message": "its curve on face 7 missed the edge's ends by 0.8 mm and was dropped; the edge's 3D curve is used (check geometry_consistency.pcurve-mapped-through-face-surface-misses)"
+                    })
+                })
+                .collect()
+        };
+        let lines = loss_lines(&edges(20), false);
+        assert_eq!(lines.len(), 20);
+        assert!(lines[7]
+            .0
+            .starts_with("Degraded: edge 7: its curve on face 7 missed the edge's ends by 0.8 mm"));
+        let mut losses = edges(23);
+        losses.push(json!({"level": "Info", "subject": "history", "message": "Another note."}));
+        let lines = loss_lines(&losses, false);
+        assert_eq!(lines.len(), 22);
+        assert_eq!(lines[20].0, "Info: history: Another note.");
+        assert_eq!(
+            lines[21].0,
+            "Degraded: 3 more edges were repaired the same way; --json lists them all"
+        );
+        assert!(loss_lines(&edges(21), false)[20]
+            .0
+            .starts_with("Degraded: 1 more edge was repaired"));
+        assert_eq!(loss_lines(&losses, true).len(), 24);
+    }
+
+    #[test]
     fn face_losses_group_by_reason_and_keep_full_verbose_details() {
         let losses = ["face#1", "face#2", "face#3"].map(|id| json!({
             "level": "Dropped", "subject": "part.f3d: appearance",
@@ -3705,6 +3771,10 @@ mod plain_note_tests {
         assert!(app.contains("STEP export of the same design"));
         let cli = unverified_history(&off, true).unwrap();
         assert!(cli.contains("--no-verify") && cli.contains("STEP export"));
+        // With nothing to compare with, the reason says so and there is no advice to add.
+        let alone = json!({"ok": true, "mode": "history", "verify": true, "verification":
+            {"status": "unverified", "reason": dutchman_freecad::NOT_COMPARED}});
+        assert!(unverified_history(&alone, true).is_none());
         // No status at all is unchecked too.
         let bare = json!({"ok": true, "mode": "history", "verify": false});
         assert!(unverified_history(&bare, false).is_some());

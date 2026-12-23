@@ -229,15 +229,18 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     ctx.topological_replay_required |= topological;
     let id = ctx.id();
     ctx.builds = true;
-    let mut out = json!({
-        "id": id,
-        "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Sweep{id}")),
-        "type": if surface { "surface_sweep" } else { "sweep" },
-        "suppressed": false,
-        "sketch": sketch,
-        "profiles": profiles,
-        "operation": operation,
-    });
+    let mut out = plain(
+        id,
+        &name(feature)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Sweep{id}")),
+        sketch,
+        profiles,
+        operation,
+    );
+    if surface {
+        out["type"] = json!("surface_sweep");
+    }
     if let Some(fields) = out.as_object_mut() {
         if let Some((inputs, points)) = edges {
             // Body-edge paths leave the sketch-path fields empty in the saved feature.
@@ -615,6 +618,12 @@ fn whole(extent: Option<&Value>, what: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Common saved form for a whole-profile sweep.
+pub(super) fn plain(id: u64, name: &str, sketch: u64, profiles: Value, operation: &str) -> Value {
+    json!({"id":id,"name":name,"type":"sweep","suppressed":false,
+        "sketch":sketch,"profiles":profiles,"operation":operation})
 }
 
 #[cfg(test)]

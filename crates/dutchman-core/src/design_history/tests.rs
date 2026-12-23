@@ -672,6 +672,65 @@ fn operation_kind(ir: &CadIr) -> String {
     operation(&rows(ir)[1])["kind"].as_str().unwrap().to_owned()
 }
 
+/// A blind extrude of one region picked as four fragments with no hole, with the
+/// operands `change` sets.
+fn one_region_extrude(change: impl FnOnce(&mut Value)) -> Value {
+    let (sketch, entities) = square_sketch(1, 1);
+    let outer: Vec<Value> = entities
+        .iter()
+        .map(|entity| json!({"entity":entity["id"],"fragment":{"index":0,"count":1}}))
+        .collect();
+    let mut op = extrude(1, Some(blind(5.0)), new_body());
+    op["value"]["profile"] = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region",
+            "value":{"sketch":sketch_id(1),"region":{"outer":outer,"holes":[]}}}}]}});
+    change(&mut op["value"]);
+    let mut ir = design_only(
+        vec![feature(1, "Block", op)],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{:?}", report.losses());
+    let projected = rows(&ir);
+    let row = projected
+        .iter()
+        .find(|row| operation(row)["kind"] == "extrude")
+        .unwrap();
+    operation(row)["value"].clone()
+}
+
+#[test]
+fn an_end_on_a_native_named_work_plane_projects() {
+    let value = one_region_extrude(|op| {
+        op["span"] = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_plane","value":{
+                "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+                    "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                        "picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},
+                            "native":{"codec":"inventor",
+                                "value":{"kind":"text","value":"synthetic datum"}}}]}}}}],
+                "after":[],
+                "mode":{"codec":"inventor","method":{"kind":"text","value":"work_plane"},
+                    "native_options":{},"source_settings":{}},
+                "resolved":{"origin":{"x":0.0,"y":0.0,"z":12.0},
+                    "normal":{"x":0.0,"y":0.0,"z":1.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0}},
+                "resolved_in":{}}}});
+    });
+    let termination = &value["extent"]["side"]["termination"];
+    assert_eq!(termination["kind"], "to_plane", "{value}");
+    assert_eq!(termination["plane"]["origin"]["z"], 12.0);
+}
+
+#[test]
+fn a_taper_of_one_region_without_holes_needs_no_hole_policy() {
+    let value = one_region_extrude(|op| {
+        op["draft"] = json!({"end":lit(json!(0.0872664626)),"neutral":"origin"});
+    });
+    assert_eq!(value["extent"]["side"]["draft"], -0.0872664626, "{value}");
+}
+
 #[test]
 fn alternate_loops_keep_the_existing_nesting_projection() {
     let ir = block(Some(blind(5.0)));
@@ -2934,6 +2993,16 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
         let mut report = Report::default();
         let (rows, written) = super::project(&ir, &mut report).unwrap();
         assert_eq!(written.features, 1);
+        if reason == "its resolved historical input topology is missing" {
+            assert_eq!(written.unprojected, 0);
+            let operation = &rows["features"][0]["definition"]["value"];
+            assert_eq!(operation["kind"], "fillet");
+            let edges = &operation["value"]["groups"][0]["edges"];
+            assert_eq!(edges["kind"], "unresolved");
+            assert_eq!(edges["value"]["reason"], reason);
+            assert_eq!(edges["value"]["operand"], "edges");
+            continue;
+        }
         assert_eq!(written.unprojected, 1);
         let operation = &rows["features"][0]["definition"]["value"];
         // A refused feature is a native row, the only kind whose reason the mappers repeat.
@@ -3002,7 +3071,7 @@ fn blends_without_evaluations_keep_their_witness_carriers() {
             );
         } else {
             assert_eq!(
-                operation(row)["value"]["projection_reason"],
+                operation(row)["value"]["groups"][0]["edges"]["value"]["reason"],
                 "its resolved historical input topology is missing"
             );
         }
@@ -3103,8 +3172,18 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                 let mut report = Report::default();
                 let (rows, written) = super::project_design(&ir, &design, &mut report).unwrap();
                 assert_eq!(written.features, 1);
-                let reason =
-                    &rows["features"][0]["definition"]["value"]["value"]["projection_reason"];
+                let operation = &rows["features"][0]["definition"]["value"];
+                let reason = if expected == "its resolved historical input topology is missing" {
+                    assert_eq!(operation["kind"], family);
+                    assert_eq!(written.unprojected, 0);
+                    assert_eq!(
+                        operation["value"]["groups"][0]["edges"]["kind"],
+                        "unresolved"
+                    );
+                    &operation["value"]["groups"][0]["edges"]["value"]["reason"]
+                } else {
+                    &operation["value"]["projection_reason"]
+                };
                 assert_eq!(reason, expected, "{family} at {location}");
                 assert!(!report
                     .losses()
@@ -4399,6 +4478,550 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     assert!(super::resolve_blend_input(&ir, "missing").is_err());
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
+}
+
+#[test]
+fn first_body_output_reuses_the_timeline_proof_for_all_swept_readers() {
+    for earlier in [
+        json!({"kind":"sketch","value":sketch_id(1)}),
+        extrude(1, Some(blind(4.0)), new_body()),
+        native("test:unread"),
+        json!({"kind":"import","value":{}}),
+    ] {
+        let ir = design_only(
+            vec![
+                feature(1, "Earlier", native("test:placeholder")),
+                feature(2, "Consumer", native("test:consumer")),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let mut source = serde_json::to_value(ir).unwrap();
+        source["design"]["features"][0]["definition"]["operation"] = earlier.clone();
+        let mut plan = super::Plan::new(&source["design"]).unwrap();
+        let output = output(unread_join());
+        let works = earlier["kind"] == "sketch";
+        let normalized = super::ops::first_body_output(&output, &feature_id(2), &plan);
+        assert_eq!(normalized["boolean"]["kind"] == "new_body", works);
+        if !works {
+            assert_eq!(normalized, output);
+        }
+        plan.stored_inputs.insert(feature_id(2));
+        let normalized = super::ops::first_body_output(&output, &feature_id(2), &plan);
+        assert_eq!(normalized, output);
+    }
+}
+
+#[test]
+fn a_stored_input_state_that_is_not_proven_empty_keeps_the_join() {
+    let mut op = revolve(
+        1,
+        json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":lit(json!(1.0))}}),
+    );
+    op["value"]["output"] = output(unread_join());
+    let ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Revolve", op),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let cube = serde_json::to_string(&ir.geometry).unwrap();
+    let mut empty: Value = serde_json::from_str(&cube).unwrap();
+    for arena in empty.as_object_mut().unwrap().values_mut() {
+        *arena = json!([]);
+    }
+    // 334 cubes hold 2004 faces, past the bound on a sampled input state.
+    let mut large = empty.clone();
+    for n in 0..334 {
+        let copy: Value = serde_json::from_str(
+            &cube.replace("synthetic:cube:", &format!("synthetic:earlier{n}:")),
+        )
+        .unwrap();
+        for (arena, rows) in copy.as_object().unwrap() {
+            large[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().iter().cloned());
+        }
+    }
+    for case in ["empty", "large", "ambiguous", "unreadable"] {
+        let records = if case == "large" { &large } else { &empty };
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["evaluations"] = json!([{
+            "id":"test:design:evaluation#input", "scope":SCOPE, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":feature_id(1)}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,
+                "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        }]);
+        let mut ir = crate::ir_wire::from_value(wire).unwrap();
+        let evaluation = ir.design.evaluations[0].clone();
+        match case {
+            "ambiguous" => {
+                let mut second = evaluation;
+                second.id = serde_json::from_value(json!("test:design:evaluation#other")).unwrap();
+                ir.design.evaluations.push(second);
+            }
+            "unreadable" => {
+                // A state based on itself never resolves.
+                ir.design.evaluations[0].content.as_mut().unwrap().base =
+                    cadmpeg_ir::design::evaluation::StateBase::Evaluation(evaluation.id);
+            }
+            _ => {}
+        }
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let rows = rows(&ir);
+        let row = operation(rows.last().unwrap());
+        if case == "empty" {
+            assert_eq!(row["value"]["op"], "new_body");
+        } else {
+            assert_eq!(row["kind"], "native", "{case}");
+            assert!(
+                report
+                    .losses()
+                    .iter()
+                    .any(|loss| loss.code.as_deref() == Some(CODE_FEATURE)
+                        && loss.subject == "Revolve"),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn first_body_eligibility_is_kept_per_component_across_interleaved_features() {
+    let members = [
+        (1, "a", "sketch"),
+        (2, "b", "extrude"),
+        (3, "a", "revolve"),
+        (4, "b", "revolve"),
+        (5, "a", "revolve"),
+    ];
+    let design = json!({
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline",
+            "members":members.map(|(n, _, _)| json!({"kind":"feature","value":feature_id(n)}))}}],
+        "features":members.map(|(n, component, kind)| json!({"id":feature_id(n),
+            "component":component,"definition":{"operation":{"kind":kind,"value":{}}}})),
+    });
+    let plan = super::Plan::new(&design).unwrap();
+    assert_eq!(
+        plan.after_possible_body,
+        BTreeSet::from([feature_id(4), feature_id(5)])
+    );
+    for (n, first) in [(3, true), (4, false), (5, false)] {
+        let normalized =
+            super::ops::first_body_output(&output(unread_join()), &feature_id(n), &plan);
+        assert_eq!(normalized["boolean"]["kind"] == "new_body", first, "{n}");
+    }
+}
+
+#[test]
+fn a_first_join_revolve_becomes_a_new_body() {
+    let mut op = revolve(
+        1,
+        json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":lit(json!(1.0))}}),
+    );
+    op["value"]["output"] = output(unread_join());
+    let mut ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Revolve", op),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let written = project(&mut ir, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    assert_eq!(
+        operation(rows(&ir).last().unwrap())["value"]["op"],
+        "new_body"
+    );
+}
+
+#[test]
+fn a_complete_sketch_outside_history_is_carried_once_before_its_first_consumer() {
+    let (sketch, entities) = square_sketch(1, 1);
+    let ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(2.0)), new_body())),
+            feature(2, "Second", extrude(1, Some(blind(3.0)), new_body())),
+        ],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["sketches"][0]["owner"] = json!(feature_id(99));
+    let (projected, _) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+    let features = projected["features"].as_array().unwrap();
+    assert_eq!(features.len(), 3);
+    assert_eq!(operation(&features[0])["kind"], "sketch");
+    assert_eq!(operation(&features[1])["kind"], "extrude");
+    assert_eq!(operation(&features[2])["kind"], "extrude");
+    assert_eq!(features[1]["dependencies"][0], features[0]["id"]);
+}
+
+#[test]
+fn an_unresolved_outside_history_sketch_stays_refused_without_exposing_its_id() {
+    let (sketch, entities) = square_sketch(1, 1);
+    let ir = design_only(
+        vec![feature(
+            1,
+            "First",
+            extrude(1, Some(blind(2.0)), new_body()),
+        )],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["sketches"][0]["owner"] = json!(feature_id(99));
+    design["sketches"][0]["plane"] = json!({"kind":"unresolved"});
+    let mut report = Report::default();
+    let (projected, _) = super::project_design(&ir, &design, &mut report).unwrap();
+    assert_eq!(operation(&projected["features"][0])["kind"], "native");
+    assert!(report
+        .losses()
+        .iter()
+        .any(|l| l.detail.contains("not supported yet")));
+    assert!(report
+        .losses()
+        .iter()
+        .all(|l| !l.detail.contains(&sketch_id(1))));
+}
+
+#[test]
+fn encoded_profile_picks_project_to_the_canonical_sketch_identity() {
+    let (mut sketch, mut entities) = square_sketch(1, 1);
+    let canonical = "f3d:model:sketch#f3d%3ASynthetic/path@7";
+    sketch["id"] = json!(canonical);
+    for entity in &mut entities {
+        entity["sketch"] = json!(canonical);
+    }
+    let mut op = extrude(1, Some(blind(2.0)), new_body());
+    op["value"]["profile"]["picks"]["value"][0]["target"]["value"] =
+        json!("f3d:model:sketch#f3d:Synthetic/path@7");
+    let ir = design_only(
+        vec![feature(1, "First", op)],
+        vec![(sketch, entities)],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let (projected, _) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+    assert_eq!(operation(&projected["features"][1])["kind"], "extrude");
+    assert_eq!(projected["sketches"][0]["id"], canonical);
+}
+
+#[test]
+fn encoded_cross_component_profiles_order_the_builder_before_the_consumer() {
+    let ir = two_scopes(
+        vec![
+            feature(1, "Block", extrude(2, Some(blind(5.0)), new_body())),
+            feature(2, "Layout", extrude(2, Some(blind(1.0)), new_body())),
+        ],
+        vec![square_sketch(2, 2)],
+        &[2],
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    for feature in design["features"].as_array_mut().unwrap() {
+        feature["definition"]["operation"]["value"]["profile"]["picks"]["value"][0]["target"]
+            ["value"] = json!(sketch_id(2).replace(':', "%3A"));
+    }
+    let (projected, written) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    assert_eq!(projected["features"][0]["name"], "Sketch 2");
+    assert_eq!(projected["features"][1]["name"], "Layout");
+    assert_eq!(projected["features"][2]["name"], "Block");
+    assert_eq!(owner(&projected["features"][0]), Some(OTHER_SCOPE));
+    assert_eq!(owner(&projected["features"][2]), Some(SCOPE));
+}
+
+#[test]
+fn entity_references_both_ways_do_not_decline_components_with_no_stated_sketch_cycle() {
+    let ir = two_scopes(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Other", extrude(2, Some(blind(1.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        &[2],
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    for (position, other) in [(0, 2), (1, 1)] {
+        design["features"][position]["definition"]["operation"]["value"]["source_settings"] =
+            json!({"reference": format!("test:design:sketch-entity#{other}0")});
+    }
+    assert!(super::project_design(&ir, &design, &mut Report::default()).is_some());
+}
+
+fn native_region_selection(sketch: u32) -> Value {
+    let outer: Vec<Value> = (0..4)
+        .map(|k| {
+            json!({
+                "entity":format!("test:design:sketch-entity#{sketch}{k}"),"reversed":false
+            })
+        })
+        .collect();
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{"codec":"synthetic","value":{"kind":"bytes","value":[0,1]}}},
+        "resolved":[{"kind":"sketch_region","value":{"sketch":sketch_id(sketch),
+            "region":{"outer":outer,"holes":[]}}}]}]}})
+}
+
+#[test]
+fn a_native_region_profile_uses_its_explicit_earlier_sketch_boundary() {
+    let ir = design_only(
+        vec![
+            feature(1, "Layout", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Sweep", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["features"][1]["definition"]["operation"]["value"]["profile"] =
+        native_region_selection(1);
+    let (projected, written) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    let profile = &operation(&projected["features"][1])["value"]["profile"]["value"];
+    assert_eq!(profile["kind"], "sketch_regions");
+    assert_eq!(profile["value"]["sketch"], sketch_id(1));
+    assert_eq!(profile["value"]["regions"].as_array().unwrap().len(), 1);
+    let region = &profile["value"]["regions"][0];
+    assert_eq!(region["kind"], "trimmed");
+    assert_eq!(region["outer_boundary"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        projected["features"][1]["dependencies"],
+        json!([feature_id(1)])
+    );
+}
+
+#[test]
+fn ambiguous_native_regions_are_refused_without_a_whole_sketch_fallback() {
+    let ir = design_only(
+        vec![
+            feature(1, "Layout", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(
+                2,
+                "Other layout",
+                json!({"kind":"sketch","value":sketch_id(2)}),
+            ),
+            feature(3, "Sweep", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    let mut selection = native_region_selection(1);
+    let another = native_region_selection(2)["picks"]["value"][0]["resolved"][0].clone();
+    selection["picks"]["value"][0]["resolved"]
+        .as_array_mut()
+        .unwrap()
+        .push(another);
+    design["features"][2]["definition"]["operation"]["value"]["profile"] = selection;
+    let mut report = Report::default();
+    let (projected, _) = super::project_design(&ir, &design, &mut report).unwrap();
+    assert_eq!(operation(&projected["features"][2])["kind"], "native");
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("ambiguous")));
+    assert!(report
+        .losses()
+        .iter()
+        .all(|loss| !loss.detail.contains(&sketch_id(1))));
+}
+
+#[test]
+fn a_native_region_cannot_borrow_a_later_sketch_or_an_unresolved_name() {
+    let ir = design_only(
+        vec![
+            feature(1, "Sweep", extrude(2, Some(blind(2.0)), new_body())),
+            feature(2, "Layout", json!({"kind":"sketch","value":sketch_id(2)})),
+        ],
+        vec![square_sketch(2, 2)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["features"][0]["definition"]["operation"]["value"]["profile"] =
+        native_region_selection(2);
+    let mut report = Report::default();
+    super::project_design(&ir, &design, &mut report).unwrap();
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("not available before")));
+    design["features"][0]["definition"]["operation"]["value"]["profile"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    let mut report = Report::default();
+    super::project_design(&ir, &design, &mut report).unwrap();
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("not supported yet")));
+}
+
+#[test]
+fn a_native_region_can_carry_a_complete_reference_sketch() {
+    let ir = design_only(
+        vec![feature(
+            2,
+            "Sweep",
+            extrude(1, Some(blind(2.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["features"][0]["definition"]["operation"]["value"]["profile"] =
+        native_region_selection(1);
+    let (projected, written) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    assert_eq!(projected["features"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        projected["features"][1]["dependencies"],
+        json!([projected["features"][0]["id"]])
+    );
+}
+
+#[test]
+fn a_native_resolution_leaves_the_sketch_profile_list_to_its_other_consumers() {
+    let ir = design_only(
+        vec![
+            feature(1, "Layout", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Ring", extrude(1, Some(blind(2.0)), new_body())),
+            feature(3, "Pin", extrude(1, Some(blind(3.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    let circle = |id: &str, radius: f64| {
+        json!({"id":id,"sketch":sketch_id(1),"construction":false,"definition":{"kind":"free",
+            "value":{"kind":"circle","value":{"center":{"u":0.0,"v":0.0},"radius":radius}}}})
+    };
+    design["sketch_entities"] = json!([circle("outer", 5.0), circle("inner", 2.0)]);
+    let whole = super::project_design(&ir, &design, &mut Report::default())
+        .unwrap()
+        .0;
+    assert_eq!(
+        whole["sketches"][0]["profiles"].as_array().unwrap().len(),
+        2
+    );
+    design["features"][2]["definition"]["operation"]["value"]["profile"] = json!({
+        "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native"},"resolved":[{"kind":"sketch_region",
+                "value":{"sketch":sketch_id(1),
+                    "region":{"outer":[{"entity":"inner"}],"holes":[]}}}]}]}});
+    let (projected, written) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    assert_eq!(
+        projected["sketches"][0]["profiles"],
+        whole["sketches"][0]["profiles"]
+    );
+}
+
+#[test]
+fn a_sketch_feature_naming_no_stated_sketch_says_it_cannot_be_read() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Layout",
+            json!({"kind":"sketch","value":sketch_id(1)}),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["features"][0]["definition"]["operation"]["value"] = json!(sketch_id(9));
+    let mut report = Report::default();
+    super::project_design(&ir, &design, &mut report).unwrap();
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("reading this sketch reference")));
+}
+
+#[test]
+fn a_curve_reference_back_to_a_component_does_not_decline_both_histories() {
+    let mut picked = extrude(1, Some(blind(1.0)), new_body());
+    picked["value"]["profile"]["picks"]["value"] = json!([{"target":{
+        "kind":"sketch_entity","value":"test:design:sketch-entity#10"}}]);
+    let ir = two_scopes(
+        vec![
+            feature(1, "Block", extrude(2, Some(blind(5.0)), new_body())),
+            feature(2, "Layout", picked),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        &[2],
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    assert!(super::project_design(&ir, &design, &mut Report::default()).is_some());
+}
+
+#[test]
+fn an_owned_sketch_stays_with_the_history_of_its_owner() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(2.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["sketches"][0]["component"] = json!("test:design:product-definition#9");
+    let (projected, _) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+    assert_eq!(owner(&projected["features"][0]), None);
+}
+
+#[test]
+fn dimension_parameter_lookup_preserves_member_qualifiers() {
+    let mut root = length_parameter(1, "RootDepth", Some(3.0));
+    root["scope"] = json!(SCOPE);
+    let mut left = length_parameter(2, "Depth", Some(5.0));
+    left["scope"] = json!("Assembly/Left");
+    let mut right = length_parameter(3, "Depth", Some(9.0));
+    right["scope"] = json!("Assembly/Right");
+    let design = json!({"parameters": [root, left, right]});
+    let resolve = |name: &str| {
+        super::parameters::bound(&design, &json!({"kind": "parameter", "value": name}))
+    };
+    assert_eq!(resolve("RootDepth").unwrap().unwrap().value, 3.0);
+    assert_eq!(resolve("Assembly/Left:Depth").unwrap().unwrap().value, 5.0);
+    assert_eq!(resolve("Assembly/Right:Depth").unwrap().unwrap().value, 9.0);
+    assert_eq!(resolve("Assembly/Left:Depth").unwrap().unwrap().value, 5.0);
+    assert_eq!(
+        resolve("Depth").unwrap_err(),
+        "dimension parameter Depth is ambiguous"
+    );
+    assert_eq!(
+        resolve("Assembly/Absent:Depth").unwrap_err(),
+        "dimension parameter Assembly/Absent:Depth is missing"
+    );
+    // A stable identity wins even when display names collide.
+    assert_eq!(
+        super::parameters::bound(&design, &bound(2))
+            .unwrap()
+            .unwrap()
+            .value,
+        5.0
+    );
+    assert_eq!(
+        super::parameters::bound(
+            &design,
+            &json!({"kind": "negated", "value": "Assembly/Right:Depth"})
+        )
+        .unwrap()
+        .unwrap()
+        .value,
+        -9.0
+    );
 }
 
 #[test]

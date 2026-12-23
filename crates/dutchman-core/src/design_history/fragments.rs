@@ -134,6 +134,20 @@ impl Curve {
             _ => self == other,
         }
     }
+    // Carrier identity alone is insufficient: the caller also proves the
+    // endpoints and the interior of the selected path.
+    fn same_line_or_circle(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Line(..), Self::Line(..)) => self.shares_stretch(other),
+            (Self::Round(c, r, ..), Self::Round(d, s, ..)) => one_circle(c, r, d, s),
+            _ => false,
+        }
+    }
+    // Whether parameters on this carrier run the opposite way from `other`'s.
+    // Circles always run counterclockwise.
+    fn runs_against(self, other: Self) -> bool {
+        matches!((self, other), (Self::Line(p, q), Self::Line(r, s)) if dot(sub(q, p), sub(s, r)) < 0.)
+    }
     // Whether two lines on one line, or two arcs on one circle, run together
     // over some length. Meeting end to end is not sharing.
     fn shares_stretch(self, other: Self) -> bool {
@@ -947,7 +961,15 @@ fn uses_named(
         // Several picks can name the same bounded carrier and interval. Keep
         // one operand, but never collapse distinct spans merely by endpoints
         // (the two halves of a circle have the same endpoints).
-        let duplicate = uses.iter().any(|(row, start, end): &(Value, P, P)| {
+        let stated = edge
+            .get("reversed")
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or("a fragment use direction is not stated")
+            })
+            .transpose()?;
+        let duplicate = uses.iter().position(|(row, start, end): &(Value, P, P)| {
             let Some(other) = text(row, "entity").and_then(|id| curves.get(id)) else {
                 return false;
             };
@@ -955,17 +977,39 @@ fn uses_named(
                 .get("interval")
                 .and_then(Value::as_array)
                 .and_then(|v| Some((v.first()?.as_f64()? + v.get(1)?.as_f64()?) / 2.));
-            c.same_carrier(*other)
+            (c.same_carrier(*other) || c.same_line_or_circle(*other))
                 && ((near(*start, c.at(a)) && near(*end, c.at(b)))
                     || (near(*end, c.at(a)) && near(*start, c.at(b))))
                 && midpoint.is_some_and(|t| near(other.at(t), c.at((a + b) / 2.)))
         });
-        if duplicate {
+        if let Some(index) = duplicate {
+            // A pick on another carrier states its direction in that carrier's
+            // terms; the kept row holds it in its own.
+            if let (Some(value), Some((row, start, end))) = (stated, uses.get_mut(index)) {
+                let other = text(row, "entity").and_then(|id| curves.get(id));
+                if let Some(other) = other.filter(|other| !c.same_carrier(**other)) {
+                    let value = value != c.runs_against(*other);
+                    match row.get("reversed").and_then(Value::as_bool) {
+                        Some(kept) if kept != value => {
+                            return Err("two picks of one stretch state opposite directions".into());
+                        }
+                        Some(_) => {}
+                        None => {
+                            if let Some(fields) = row.as_object_mut() {
+                                fields.insert("reversed".into(), json!(value));
+                            }
+                            if value {
+                                std::mem::swap(start, end);
+                            }
+                        }
+                    }
+                }
+            }
             duplicates += 1;
             continue;
         }
-        // Two carriers offering one stretch of the boundary leave no proof of
-        // which of them bounds it.
+        // Only the complete same path above can be merged. Partial overlaps
+        // still lack proof of a single boundary.
         let span = c.span(a, b);
         if spans
             .iter()
@@ -978,18 +1022,10 @@ fn uses_named(
         }
         spans.push((c, span));
         let mut row = json!({"entity":id,"interval":[a,b]});
-        let reversed = match edge.get("reversed") {
-            Some(value) => {
-                let reversed = value
-                    .as_bool()
-                    .ok_or("a fragment use direction is not stated")?;
-                if let Some(fields) = row.as_object_mut() {
-                    fields.insert("reversed".into(), json!(reversed));
-                }
-                reversed
-            }
-            None => false,
-        };
+        if let (Some(value), Some(fields)) = (stated, row.as_object_mut()) {
+            fields.insert("reversed".into(), json!(value));
+        }
+        let reversed = stated == Some(true);
         let (start, end) = if reversed {
             (c.at(b), c.at(a))
         } else {
@@ -1430,7 +1466,9 @@ mod tests {
             assert_coincident(&boundary, &curves, "carriers");
         }
         let both = close(&[("bottom", 0, 2), ("bottom", 1, 2), ("extra", 0, 2)]);
-        assert_coincident(&both, &curves, "carriers");
+        assert_eq!(ring(&both, &curves).unwrap().as_array().unwrap().len(), 5);
+        let partial = json!([{"entity":"bottom"},{"entity":"extra"}]);
+        assert_coincident(&partial, &curves, "carriers");
     }
 
     #[test]
@@ -1462,7 +1500,9 @@ mod tests {
         let resolved = ring(&close(&pieces), &curves).unwrap();
         assert_eq!(resolved.as_array().unwrap().len(), 8);
         let both = close(&[("a", 0, 2), ("a", 1, 2), ("b", 0, 3)]);
-        assert_coincident(&both, &curves, "carriers");
+        assert!(ring(&both, &curves)
+            .unwrap_err()
+            .contains("not uniquely closed"));
     }
 
     #[test]
@@ -1519,7 +1559,9 @@ mod tests {
         );
         assert_coincident(&json!([edge("a", 0, 3)]), &curves, "circles");
         let both = json!([edge("a", 1, 2), edge("b", 0, 2)]);
-        assert_coincident(&both, &curves, "circles");
+        assert!(ring(&both, &curves)
+            .unwrap_err()
+            .contains("not uniquely closed"));
     }
 
     #[test]
@@ -1543,7 +1585,97 @@ mod tests {
         let resolved = ring(&json!([edge("a", 0, 1)]), &curves).unwrap();
         assert_eq!(resolved[0]["interval"], json!([0., TAU]));
         let both = json!([edge("a", 0, 1), edge("b", 0, 1)]);
-        assert_coincident(&both, &curves, "circles");
+        assert_eq!(ring(&both, &curves).unwrap().as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn shared_arc_keeps_one_edge_and_complementary_arcs_close() {
+        let curves = sketch(&[
+            ("a", arc(0., 180.)),
+            ("b", arc(90., 270.)),
+            ("chord", line((0., 10.), (-10., 0.))),
+        ]);
+        let boundary = json!([edge("a", 1, 2), edge("b", 0, 2), {"entity":"chord"}]);
+        assert_eq!(
+            ring(&boundary, &curves).unwrap().as_array().unwrap().len(),
+            2
+        );
+        let halves = sketch(&[("a", arc(0., 180.)), ("b", arc(180., 360.))]);
+        let resolved = ring(&json!([{"entity":"a"},{"entity":"b"}]), &halves).unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 2);
+        assert_eq!(resolved[0]["entity"], "a");
+        assert_eq!(resolved[1]["entity"], "b");
+        assert_eq!(resolved[1]["reversed"], false);
+        let half = 180_f64.to_radians();
+        assert_intervals(&resolved, &[(0., half), (half, TAU)]);
+    }
+
+    #[test]
+    fn a_shared_arc_keeps_the_stated_direction_and_refuses_a_contradiction() {
+        let curves = sketch(&[
+            ("a", arc(0., 180.)),
+            ("b", arc(90., 270.)),
+            ("chord", line((0., 10.), (-10., 0.))),
+        ]);
+        let mut boundary = json!([edge("a", 1, 2), edge("b", 0, 2), {"entity":"chord"}]);
+        boundary[1]["reversed"] = json!(true);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 2);
+        assert_eq!(resolved[0]["entity"], "a");
+        assert_eq!(resolved[0]["reversed"], true);
+        assert_eq!(resolved[1]["reversed"], false);
+        boundary[0]["reversed"] = json!(false);
+        assert_eq!(
+            ring(&boundary, &curves).unwrap_err(),
+            "two picks of one stretch state opposite directions"
+        );
+        boundary[1]["reversed"] = json!("true");
+        assert_eq!(
+            ring(&boundary, &curves).unwrap_err(),
+            "a fragment use direction is not stated"
+        );
+    }
+
+    #[test]
+    fn shared_line_directions_are_compared_along_the_geometry() {
+        // `extra` runs from right to left, against `bottom`.
+        let curves = open_square(&[
+            ("bottom", line((0., 0.), (10., 0.))),
+            ("extra", line((14., 0.), (4., 0.))),
+        ]);
+        let mut boundary = close(&[("bottom", 0, 2), ("bottom", 1, 2), ("extra", 1, 2)]);
+        boundary[1]["reversed"] = json!(false);
+        boundary[2]["reversed"] = json!(true);
+        assert_eq!(
+            ring(&boundary, &curves).unwrap().as_array().unwrap().len(),
+            5
+        );
+        boundary[2]["reversed"] = json!(false);
+        assert_eq!(
+            ring(&boundary, &curves).unwrap_err(),
+            "two picks of one stretch state opposite directions"
+        );
+    }
+
+    #[test]
+    fn shared_stretch_does_not_absorb_hole_boundaries() {
+        let mut curves = open_square(&[
+            ("bottom", line((0., 0.), (10., 0.))),
+            ("extra", line((4., 0.), (14., 0.))),
+        ]);
+        for (id, x) in [("hole_a", 3.), ("hole_b", 7.)] {
+            curves.insert(
+                id.into(),
+                json!({"kind":"circle", "center":{"u":x,"v":5.},"radius":1.}),
+            );
+        }
+        let outer = close(&[("bottom", 0, 2), ("bottom", 1, 2), ("extra", 0, 2)]);
+        assert_eq!(ring(&outer, &curves).unwrap().as_array().unwrap().len(), 5);
+        for id in ["hole_a", "hole_b"] {
+            let hole = ring(&json!([{"entity":id}]), &curves).unwrap();
+            assert_eq!(hole.as_array().unwrap().len(), 1);
+            assert_eq!(hole[0]["entity"], id);
+        }
     }
 
     #[test]
@@ -1759,6 +1891,23 @@ mod ellipse_tests {
         let far = Curve::Round((100., 100.), 1., 0., TAU, true);
         assert!(intersections(a, far).unwrap().is_empty());
         assert!(intersections(far, a).unwrap().is_empty());
+    }
+    #[test]
+    fn identical_whole_ellipses_keep_one_edge_and_unequal_arcs_are_refused() {
+        let curves = BTreeMap::from([
+            ("first".into(), ellipse(0., None)),
+            ("second".into(), ellipse(0., None)),
+        ]);
+        let resolved = ring(&json!([{"entity":"first"},{"entity":"second"}]), &curves).unwrap();
+        assert_eq!(resolved, json!([{"entity":"first","interval":[0., TAU]}]));
+        let overlapping = BTreeMap::from([
+            ("first".into(), ellipse(0., None)),
+            ("second".into(), ellipse(0., Some([0., 4.]))),
+        ]);
+        let boundary = json!([{"entity":"first","fragment":{"index":0,"count":1}}]);
+        assert!(ring(&boundary, &overlapping)
+            .unwrap_err()
+            .contains("coincident ellipse"));
     }
     #[test]
     fn a_ring_meets_only_at_its_ends() {

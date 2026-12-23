@@ -131,6 +131,8 @@ fn push(
                 input_faces: Vec::new(),
                 inferred_target: false,
                 inferred_body: false,
+                inferred_point_side: false,
+                datum_entry: false,
                 carried: Some(Carried { faces, fill }),
             },
         }

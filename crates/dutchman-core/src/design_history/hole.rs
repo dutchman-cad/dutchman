@@ -84,7 +84,14 @@ pub(super) fn project(
         row.insert("prove_design_entry".to_owned(), json!(true));
     }
     if infer_body {
-        row.insert("infer_target_body".to_owned(), json!(true));
+        if let Some(Ok(body)) = plan.hole_targets.get(feature) {
+            row.insert(
+                "targets".to_owned(),
+                json!({"kind":"bodies","value":[body]}),
+            );
+        } else {
+            row.insert("infer_target_body".to_owned(), json!(true));
+        }
     }
     if infer_target {
         row.insert("infer_target_face".to_owned(), json!(true));
@@ -403,6 +410,7 @@ fn thread_face(selection: &Value) -> Result<Value, String> {
     if selection.get("native").is_some() {
         return Err("its face has a native selection, which is not projected yet".to_owned());
     }
+    refuse_disagreement(selection)?;
     if let Some(faces) = resolved_faces(selection) {
         return Ok(json!({"kind": "faces", "value": faces}));
     }
@@ -410,6 +418,23 @@ fn thread_face(selection: &Value) -> Result<Value, String> {
         return Err("its face is not a named pick".to_owned());
     }
     Ok(selection.clone())
+}
+
+/// Refuse a selection the input-state proof found to contradict itself.
+fn refuse_disagreement(selection: &Value) -> Result<(), String> {
+    let conflicting = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| {
+            picks.iter().any(|pick| {
+                pick.pointer("/resolution/reason").and_then(Value::as_str)
+                    == Some("conflicting_identities")
+            })
+        });
+    if conflicting {
+        return Err(super::native_picks::DISAGREEMENT.to_owned());
+    }
+    Ok(())
 }
 
 /// The ids of the faces every pick of a named selection resolved to, when each pick resolved
@@ -424,6 +449,10 @@ fn resolved_faces(selection: &Value) -> Option<Vec<String>> {
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
     let mut faces = Vec::new();
     for pick in picks {
+        // An alias keeps its resolved face; only an unresolved outcome discards it.
+        if pick.pointer("/resolution/kind").and_then(Value::as_str) == Some("unresolved") {
+            return None;
+        }
         let [face] = pick.get("resolved")?.as_array()?.as_slice() else {
             return None;
         };
@@ -701,6 +730,7 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
             }
         }
     }
+    refuse_disagreement(selection)?;
     if let Some(faces) = resolved_faces(selection) {
         let states: Vec<_> = plan
             .input_topologies
@@ -1055,6 +1085,7 @@ fn extent(
             if body.get("extend").is_some() || body.get("far").is_some() {
                 return Ok(ends("to_shape"));
             }
+            refuse_disagreement(selection)?;
             let face = match resolved_faces(selection).filter(|faces| faces.len() == 1) {
                 Some(faces) => {
                     json!({"kind":"resolved","value":{"faces":faces,"native":"design limit face"}})
@@ -1183,6 +1214,11 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
     }
     match state.get("bodies").and_then(Value::as_array).map(Vec::as_slice) {
         Some([body]) if body.is_string() => Ok(true),
+        Some(bodies) if bodies.len() > 1 => {
+            plan.hole_targets.get(feature)
+                .ok_or_else(|| "its input or output state is missing".to_owned())?
+                .as_ref().map(|_| true).map_err(|reason| format!("its target body is not stated in the file; {reason}"))
+        }
         _ => Err("its target body is not stated in the file; exactly one body must exist before the hole".into()),
     }
 }
@@ -1235,7 +1271,7 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
         || plan
             .input_topologies
             .iter()
-            .any(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
+            .any(|s| super::implicit_input_of(s, feature))
     {
         return Ok(false);
     }
@@ -1307,4 +1343,30 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
         return Err("its target is not the unique earlier extrusion body".into());
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod unresolved_pick_tests {
+    use super::*;
+
+    #[test]
+    fn unresolved_faces_never_reuse_the_cached_resolved_list() {
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},"resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+        assert_eq!(
+            resolved_faces(&selection),
+            Some(vec!["test:brep:face#1".to_owned()])
+        );
+        selection["picks"]["value"][0]["resolution"] =
+            json!({"kind":"unresolved","reason":"different_evaluation"});
+        assert!(resolved_faces(&selection).is_none());
+        selection["picks"]["value"][0]["resolution"] = json!({"kind":"alias"});
+        assert!(resolved_faces(&selection).is_some());
+        selection["picks"]["value"][0]["resolution"] =
+            json!({"kind":"unresolved","reason":"conflicting_identities"});
+        assert_eq!(
+            thread_face(&selection).unwrap_err(),
+            super::super::native_picks::DISAGREEMENT
+        );
+    }
 }

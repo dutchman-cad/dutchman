@@ -43,13 +43,15 @@ pub(super) fn project(
     let state = states.next();
     // A shell without a stored input state can still name its faces by their producer.
     let producer = sole_extrude.filter(|_| family == "shell" && state.is_none() && !by_plane);
-    if state.is_none() && !by_plane && producer.is_none() {
-        return Err(match family {
-            "draft" => "a draft requires faces from its own input topology",
-            "shell" => "shell requires faces from its own input topology",
-            _ => "its dress-up input state is missing",
-        }
-        .into());
+    let missing_state = || match family {
+        "draft" => "a draft requires faces from its own input topology".to_owned(),
+        "shell" => "shell requires faces from its own input topology".to_owned(),
+        _ => "its dress-up input state is missing".to_owned(),
+    };
+    let unread = state.is_none() && !by_plane && producer.is_none();
+    // An offset keeps its type, with the selection the source states.
+    if unread && family != "offset" {
+        return Err(missing_state());
     }
     if states.next().is_some() {
         return Err("its historical input topology is ambiguous".into());
@@ -80,6 +82,11 @@ pub(super) fn project(
             );
         }
         let selection = selection.ok_or("its input faces are not given")?;
+        if unread {
+            return Ok(json!({"kind":"unresolved","value":{
+                "operand":"faces", "reason":missing_state(), "source":selection
+            }}));
+        }
         match (state, producer) {
             (None, Some(producer)) => produced_faces(selection, producer),
             (state, _) => selection_ids(selection, "face", state.unwrap_or(&Value::Null), feature),
@@ -101,13 +108,6 @@ pub(super) fn project(
                 ],
                 &[],
             )?;
-            if op
-                .get("faces")
-                .and_then(Value::as_array)
-                .is_some_and(|v| !v.is_empty())
-            {
-                return Err("variable shell thickness is not supported yet".into());
-            }
             if op.get("face_meeting").is_some() {
                 return Err("this shell offset mode is not supported yet".into());
             }
@@ -149,6 +149,25 @@ pub(super) fn project(
                 }
                 _ => return Err("this shell offset mode is not supported yet".into()),
             };
+            // Equal overrides state the same wall as the default. Still prove
+            // their selections; an unresolved face must not disappear here.
+            if let Some(overrides) = op.get("faces") {
+                let overrides = overrides
+                    .as_array()
+                    .filter(|faces| faces.len() <= 10_000)
+                    .ok_or("its shell face thicknesses are not resolved")?;
+                for face in overrides {
+                    refuse_stated(face, &["faces", "thickness"], &[])?;
+                    select(face.get("faces"))?;
+                    let value = binder.number(
+                        face.get("thickness")
+                            .ok_or("its face shell thickness is not resolved")?,
+                    )?;
+                    if row.get("thickness").and_then(Value::as_f64) != Some(value) {
+                        return Err("variable shell thickness is not supported yet".into());
+                    }
+                }
+            }
             if let Some(join) = op.get("join") {
                 if kind(join) != Some("sharp") {
                     return Err("this shell corner continuation is not supported yet".into());
@@ -438,6 +457,23 @@ fn selection_ids(
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
+        if let Some(resolved) =
+            super::native_picks::resolve_members(pick, topology, Some(target_kind), true)
+        {
+            for identity in &resolved {
+                let id = payload(identity)
+                    .as_str()
+                    .ok_or("its dress-up target has no id")?;
+                if !seen.insert(id.to_owned()) {
+                    return Err(
+                        "its dress-up picks are not unique members of its input topology".into(),
+                    );
+                }
+                ids.push(id.to_owned());
+            }
+            continue;
+        }
+
         super::ops::refuse_stated(pick, super::pick::WITH_RESOLVED, &[])?;
         let target = pick.get("target").ok_or("its dress-up target is missing")?;
         // The source record is provenance. The resolved face or the unique surface witness,
@@ -453,9 +489,9 @@ fn selection_ids(
                 .iter()
                 .filter_map(Value::as_str)
                 .find(|member| *member == id)
-                .filter(|id| seen.insert(*id))
+                .filter(|id| seen.insert((*id).to_owned()))
                 .ok_or("its dress-up picks are not unique members of its input topology")?;
-            ids.push(id);
+            ids.push(id.to_owned());
             continue;
         }
         let identity = if let Some(resolved) = pick.get("resolved") {
@@ -479,11 +515,11 @@ fn selection_ids(
             .ok_or("its dress-up target has no id")?;
         if kind(identity) != Some(target_kind)
             || !members.iter().any(|member| member.as_str() == Some(id))
-            || !seen.insert(id)
+            || !seen.insert(id.to_owned())
         {
             return Err("its dress-up picks are not unique members of its input topology".into());
         }
-        ids.push(id);
+        ids.push(id.to_owned());
     }
     if target_kind == "body" {
         Ok(json!({"kind":"bodies","value":ids}))

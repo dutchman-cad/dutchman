@@ -450,7 +450,9 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   and refused before decoding: "Dutchman doesn't convert IGES yet: open it in SolidCraft
   directly (File > Import)." Use SolidCraft's own importer. Batch results retain the same
   refusal; do not invite the user to make IGES test files.
-- **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
+- **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies, and mates that
+  together fix a rigid, revolute, or slider joint. The report names every other mate with its
+  reason; don't guess a joint for it. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
   and unreadable occurrences are left out and reported. If none can be read, the stop message
   names up to three distinct part files to find, with `...` when more are missing.
@@ -958,8 +960,9 @@ operation as sketch-profile coils only for targets SolidCraft 0.25 patch 1 or ne
 targets block the feature with `needs SolidCraft 0.25 patch 1 or newer` and the target version,
 preserving the original geometry. Feature parameter
 bindings drive dimensions when available; otherwise their resolved values are kept.
-Conical helices and spirals remain blocked because SolidCraft's coil has no cone-angle
-or radial-growth option. Check replay verification as for other mapped history.
+Conical helices remain blocked because SolidCraft's coil has no cone-angle or
+radial-growth option. Flat spirals map to equation-curve sweeps for targets 0.60 or newer;
+one that needs more than a spline's 500 points stays blocked. Check replay verification as for other mapped history.
 
 When cadmpeg's model fails its checks, Dutchman retries after removing history, sketches,
 parameters and associated design records, including parameter links on joints. A successful

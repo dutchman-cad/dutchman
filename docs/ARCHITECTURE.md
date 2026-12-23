@@ -41,7 +41,7 @@ part of the default `formats` set. See [Onshape](onshape.md).
 | Crate | Role | Depends on |
 |---|---|---|
 | `dutchman-launcher` | Discovers installed `dutchman-<tool>` commands and dispatches them; also supplies a small front command. | std only |
-| `dutchman-core` | Format gate, input caps, the `Writer` seam, the `Report`, the `convert` pipeline. Owns the cadmpeg decode call. | `cadmpeg-ir`, `cadmpeg-core`, `cadmpeg-registry` |
+| `dutchman-core` | Format gate, input caps, the `Writer` seam, the `Report`, the `convert` pipeline. Owns the cadmpeg decode call. | `cadmpeg-ir`, `cadmpeg-core`, `cadmpeg-measure`, `cadmpeg-registry` |
 | `dutchman-solidcraft` | Implements `Writer` for `.sc`. Knows the SolidCraft design format and nothing about native formats. | `dutchman-core`, cadmpeg's STEP encoder, `zip`, `sha2`, `serde_json` |
 | `dutchman` | The CLI (`dutchman convert <in> <out.sc>`) and the MCP server (`dutchman-mcp`), sharing one small library that sets up a conversion and builds the JSON reports both return. Front-end orchestration, printing, the MCP protocol, and plain presentation data. | both of the above, `clap` |
 | `dutchman-gui` | The desktop app (eframe/egui). Plans and converts through the `dutchman` library's batch code on background threads; draws the Dutchman design system's Day and Night themes. | `dutchman`, `eframe`, `rfd` |
@@ -177,9 +177,9 @@ explicitly for a plugin. Native advisory snapshot rendering remains native-only.
 conversion, history mapping, and component extraction.
 
 - From cadmpeg's git repository, pinned to one tested commit of its `main` (`cadmpeg-ir`,
-  `cadmpeg-core`, `cadmpeg-registry`, the same `rev` for each); Cargo fetches it, so CI and
-  `cargo install --git` work without a cadmpeg checkout. docs/releasing.md says when the pin
-  moves; the nightly build takes cadmpeg's `main` instead.
+  `cadmpeg-core`, `cadmpeg-measure`, `cadmpeg-registry`, the same `rev` for each); Cargo
+  fetches it, so CI and `cargo install --git` work without a cadmpeg checkout.
+  docs/releasing.md says when the pin moves; the nightly build takes cadmpeg's `main` instead.
 - `cadmpeg-registry` with `default-features = false`; each crate turns on the codecs it
   needs. `dutchman-core` has a feature per input format (`fusion`, `inventor`, `solidworks`,
   `catia`, `creo`, `nx`, `rhino`, `step`, `iges`, `sat`, `pvz`, `solidedge`, `alibre`), all of them in its default
@@ -383,7 +383,7 @@ binormal, optionally twisted up to four turns and scaled at the end by 0.01–10
 one rail without other orientation, twist, or scale options; a whole-sketch path or rail maps
 when it has a single non-construction curve; taper, explicit corner transitions, changing
 sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, traveling up or down it, of round or square section,
-turning either way (tapered coils, flat spirals, and triangular sections are not mapped);
+turning either way (tapered coils and triangular sections are not mapped; flat spiral sketch sections map to sweeps on SolidCraft 0.60 and newer);
 simple, counterbore, and countersink
 holes drilled at the circle centers, arc centers, or points of a sketch (including explicit
 entity selections), or at a directed spatial placement, through all or to a depth, flat or

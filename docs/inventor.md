@@ -318,13 +318,15 @@ from another direction kind. For another kind, it lists the kind and the directi
 and payload field names, without operand values. Keep the original geometry when
 that direction is not supported yet.
 
-Through-all bore holes with placed positions and an unread target can use the one
-rebuilt input face containing every resolved position and facing against the
-stated drilling direction. Planar faces are considered first; a cylindrical face
-needs unique matching positions and two complete measured rims. Missing or
-ambiguous matches stop the feature. Parameter-bound placements use their stated
-resolved positions. A successful inference adds an informational report note:
-"its target face is not stated in the file; Dutchman used the one face at the hole positions".
+Through-all bore holes with placed positions and an unread target can use the
+one rebuilt input face containing every resolved position and facing against the
+stated drilling direction. A single hole that points out of the material
+(SolidCraft 0.54 or newer, see below) can use a face that faces along it. Planar
+faces are considered first; a cylindrical face needs unique matching positions
+and two complete measured rims. Missing or ambiguous matches stop the feature.
+Parameter-bound placements use their stated resolved positions. A successful
+inference adds an informational report note: "its target face is not stated in
+the file; Dutchman used the one face at the hole positions".
 
 If the hole's body target is unread and its stored input state has one body,
 Dutchman uses that body only after replay confirms exactly one body still exists
@@ -358,9 +360,99 @@ have a unique name from an earlier mapped feature. Surface targets remain unsupp
 explicit solid targets require SolidCraft 0.60 or newer. Replay and verification
 checks continue to apply.
 
+Shell projection keeps resolved uniform wall thickness and its stated side. Face
+thickness overrides equal to the default wall are accepted only when their face
+selections belong to the feature's input topology. Unequal face thicknesses remain
+not supported yet. Face and full-round fillets remain not supported yet and are
+reported by form; they are never treated as edge-radius fillets. Native picks
+still require the shared input-state resolver. Replay verification remains required.
+
+A tapered extrusion of one selected region that states no hole, or of one whole
+sketch loop, can map when the source leaves its inner-loop taper policy unstated:
+there is no inner loop to taper. Several regions or loops, a region with holes,
+and whole-sketch or native picks still need a stated policy. The neutral plane and
+travel span must remain supported.
+
+An Inventor extrude can start or end on a stored work plane, or on the plane the
+file stores for a face's surface. The stored frame is the geometry and the native
+name of its one input is provenance only; an end on a face's surface may instead
+pick one proven input face. Method options, post steps, configured values, further
+constraints, nonparallel planes, and work point planes still stop the history with
+a reason. Replay and geometry verification still apply.
+
+Hole location sketches stay before the holes that use them, including in a partial
+history. A fixed constraint on a 3D sketch with stored solved geometry is reported
+as not supported yet and left out; its solved curve is retained. A fixed operand
+without stored solved geometry still stops that sketch. Replay and geometry
+verification continue to apply.
+
 An extrusion that joins or cuts, and a hole, can name the target body by the feature that made it. The
 stored state after that feature must hold exactly one new body, and the input of the later feature
 must still hold it. A feature with several new bodies, a body that an earlier feature consumed,
 and a feature that comes later are refused with separate reasons. When the input holds other
 bodies as well, an extrusion or a hole on only some of them stays refused. A sweep, a helical
-sweep, a coil, and a solid primitive keep the list on SolidCraft 0.60 and newer.
+sweep, a coil, and a solid primitive keep the list on SolidCraft 0.60 and newer. A Boolean or hole
+features whose bodies cannot be told apart still maps when the names account for every input body
+(docs/history.md).
+
+A first solid sweep, loft, or revolve recorded as a join with unread input targets
+creates a new body only when the shared extrusion timeline proof rules out every
+earlier possible body producer and every stored input body. Earlier shape,
+unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
+their existing handling. Section and path support and replay verification still apply.
+
+Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
+including a parameter resolved to zero. The report records the parameter binding;
+later changes to that taper parameter do not carry over. Non-zero taper, unread
+angles and growth taper remain unsupported.
+
+Flat spirals that state pitch and turns map to an editable equation-curve sweep on
+SolidCraft 0.60 and newer. Pitch and turns retain their feature parameter bindings. The
+section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
+Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
+axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
+0.01 mm. The point count is fixed when the file is written, so a large later increase of
+turns or pitch loosens the curve. The sweep keeps its section normal to the path rather than
+radial. Geometry verification uses the existing tolerances; without source geometry, the
+estimated wall thickness error must fit the existing length tolerance.
+
+Inventor's flat start and end options must be off and its flat and transition angles zero;
+options of other namespaces stay unread. A join with unread input targets joins the one body
+that a stored input state holds. It can make a new body only when its scope has no earlier
+possible body-producing step and no stored input state holds a body. Earlier unread steps or
+imported bodies keep the refusal, as do cut and intersect with unread targets. Replay and
+geometry verification still apply.
+
+Feature-scoped Inventor sketch-generated edge names retain the released blend
+mapping for extrusion and base-flange edges. The generating sketch entity and
+edge role must resolve, and exactly one edge must pass the existing proof on the
+replayed input body. Opaque names, unsupported roles, and qualified picks remain
+unsupported; geometry verification still applies.
+
+An inferred single placed entry can point out of the material. SolidCraft 0.54 or
+newer keeps that side with a one-point helper sketch when the only earlier body
+operation, a box or a blind extrusion, proves where the material lies. Such a hole
+removes nothing and the report says so. Other entries, and older targets, keep the
+signed-entry path. When the outward hole is the last feature that changes a body,
+it must also reproduce the stored source result. If it does not, that hole is
+refused and the prior editable history is retained. An outward hole that a later
+body operation follows is not compared.
+
+
+A split by an earlier coincident work plane can retain all pieces or one stated
+side. The known Inventor side Boolean must agree with the typed kept choice;
+other options stay unsupported. An unread body target requires a one-body timeline
+proof; a resolved producer target must identify an earlier body. One-side retention
+requires SolidCraft 0.40 or newer. Replay and geometry verification remain enabled.
+
+Inventor attached-plate and attached-bend native options are accepted only when
+they exactly repeat their typed operands. Attachment-edge comparisons include
+selection order, native provenance, and witnesses, as the source states them. A
+bend's attachment label must match its single native attachment label; its
+paired-plate, relief dimensions, and transition radius must match their
+corresponding typed fields. Missing typed counterparts and differing options
+stop history with the option's name. This check does not establish edge identity
+or bend equivalence: all existing input edge, construction, target-version,
+replay, and geometry checks still apply. A native attachment pick is taken only
+when its identity and witness agree with one edge of the feature's input state.
+Native `inventor:SheetMetalCorner` operations remain unsupported.

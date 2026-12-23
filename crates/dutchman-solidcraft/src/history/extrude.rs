@@ -320,9 +320,7 @@ pub(crate) fn map(
         if states.len() > 10_000 {
             return Err("through-next input topology exceeds the resolution limit".to_owned());
         }
-        let mut states = states
-            .iter()
-            .filter(|state| state.get("input_of") == feature.get("id"));
+        let mut states = ctx.implicit_input_states(feature);
         let state = states.next().ok_or("through-next extrude is not supported yet without stored input face geometry; cadmpeg must supply the feature's input topology")?;
         if states.next().is_some() {
             return Err("through-next extrude input topology is not uniquely resolved".to_owned());

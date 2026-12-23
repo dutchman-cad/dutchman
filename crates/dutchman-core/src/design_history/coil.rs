@@ -144,7 +144,7 @@ pub(super) fn project(
     // does not resolve, is read as an extrusion's is.
     let (op, targets) = match boolean_scope::named(output, feature, plan) {
         Ok(Some(scope)) => scope,
-        _ => (super::ops::extrude_op(output, feature, plan)?, None),
+        _ => (super::ops::coil_op(output, feature, plan)?, None),
     };
     let result = match op {
         "new_body" => json!({"kind": "new_body"}),

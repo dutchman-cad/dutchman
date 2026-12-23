@@ -3,9 +3,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use cadmpeg_ir::CadIr;
+
 use serde_json::{json, Value};
 
 use super::{consumed_by, input_topology, made_by, topology};
+
 use crate::design_history::tests::{
     blind, construction, cut, datum, design_only, extrude, feature, feature_id, new_body,
     sketch_id, square_sketch, xyz,
@@ -398,11 +400,11 @@ fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
     let mut only_later = wire.clone();
     only_later["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(3));
     only_later["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
-    assert_eq!(projected_blend(only_later)["kind"], "native");
+    assert_unresolved_blend(projected_blend(only_later));
     let mut missing_ids = wire.clone();
     missing_ids["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
         ["picks"]["value"][0]["resolved"][0]["value"] = json!("test:brep:edge#missing");
-    assert_eq!(projected_blend(missing_ids)["kind"], "native");
+    assert_unresolved_blend(projected_blend(missing_ids));
     // A newer evaluated boundary supersedes the old one. Never search farther
     // back just to find ids that are absent from the nearest state.
     let mut nearer = wire;
@@ -414,7 +416,7 @@ fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
         .as_array_mut()
         .unwrap()
         .push(evaluation);
-    assert_eq!(projected_blend(nearer)["kind"], "native");
+    assert_unresolved_blend(projected_blend(nearer));
 }
 
 #[test]
@@ -479,10 +481,10 @@ fn pinned_blend_input_honors_the_exact_position_without_fallback() {
     // The pin exists, but its geometry has none of the requested ids.
     wire["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]["at"]
         ["value"]["value"]["value"] = json!(feature_id(2));
-    assert_eq!(projected_blend(wire.clone())["kind"], "native");
+    assert_unresolved_blend(projected_blend(wire.clone()));
     // Removing the pinned evaluation must not fall back to the older Base Feature.
     wire["design"]["evaluations"].as_array_mut().unwrap().pop();
-    assert_eq!(projected_blend(wire)["kind"], "native");
+    assert_unresolved_blend(projected_blend(wire));
 }
 
 #[test]
@@ -495,12 +497,12 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
         .as_array_mut()
         .unwrap()
         .push(duplicate);
-    assert_eq!(projected_blend(ambiguous.clone())["kind"], "native");
+    assert_unresolved_blend(projected_blend(ambiguous.clone()));
 
     let at = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}}});
     ambiguous["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
         ["at"] = at.clone();
-    assert_eq!(projected_blend(ambiguous)["kind"], "native");
+    assert_unresolved_blend(projected_blend(ambiguous));
 
     let mut future = wire;
     future["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]["at"] =
@@ -509,7 +511,7 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
         ["value"]["value"]["value"] = json!(feature_id(3));
     future["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(3));
     future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
-    assert_eq!(projected_blend(future)["kind"], "native");
+    assert_unresolved_blend(projected_blend(future));
 }
 
 #[test]
@@ -916,6 +918,18 @@ fn design_history_duplicate_evaluation_ids_keep_first_record() {
     assert_eq!(*duplicate.state, original);
 }
 
+// A missing input now retains the fillet recipe with an unresolved operand;
+// neither that form nor an earlier refusal may claim a proven edge selection.
+fn assert_unresolved_blend(operation: Value) {
+    if operation["kind"] != "native" {
+        assert_eq!(operation["kind"], "fillet");
+        assert_eq!(
+            operation["value"]["groups"][0]["edges"]["kind"],
+            "unresolved"
+        );
+    }
+}
+
 #[test]
 fn exact_input_position_survives_a_shared_traversal_boundary() {
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
@@ -923,12 +937,21 @@ fn exact_input_position_survives_a_shared_traversal_boundary() {
     let place = index.outputs.places.get(&feature_id(2)).unwrap();
     let position = place.before.clone();
     let rank = *index.outputs.positions.get(&position).unwrap();
+    let scope = place.scope.definition.as_str();
     // Model two container positions sharing this traversal boundary. The
     // rank alone is ambiguous; the exact stored position remains unique.
     index.input_evaluations.insert(rank, None);
+    index
+        .scope_evaluations
+        .get_mut(scope)
+        .unwrap()
+        .insert(rank, None);
     assert!(index.input_topology(&feature_id(2)).is_some());
-    // Two evaluations of the exact position must still be refused.
-    index.pinned_evaluations.insert(position, None);
+    // Another scope stating this position does not make ours ambiguous.
+    index.pinned_evaluations.insert(position.clone(), None);
+    assert!(index.input_topology(&feature_id(2)).is_some());
+    // Two evaluations of the exact position in our scope must still be refused.
+    index.scoped_positions.insert((scope, position), None);
     assert!(index.input_topology(&feature_id(2)).is_none());
 }
 
@@ -1101,9 +1124,204 @@ fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
         format!("{rows}{report:?}")
     };
     let several = refusal(&first, both);
-    assert!(several.contains("made 2 bodies"), "{several}");
+    assert!(
+        several.contains("named by 1 features and its input holds 2 bodies"),
+        "{several}"
+    );
     let own = refusal(&itself, Value::clone);
     assert!(own.contains("does not come earlier"), "{own}");
+}
+
+/// Two extrusions that each make a body, then one that `op` combines with both by naming the
+/// two features. States are stored only after the second and the third.
+fn both_named(op: &str) -> CadIr {
+    let targets = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":feature_id(1)},
+            "native":{"codec":"inventor","value":{"kind":"text","value":"synthetic"}}},
+        {"target":{"kind":"feature_result","value":feature_id(2)},
+            "native":{"codec":"inventor","value":{"kind":"text","value":"synthetic"}}}]}});
+    let ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Second", extrude(2, Some(blind(5.0)), new_body())),
+            feature(
+                3,
+                "Both",
+                extrude(
+                    3,
+                    Some(blind(2.0)),
+                    json!({"kind":"apply","op":{"kind":op},"targets":targets}),
+                ),
+            ),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    let records = both(&elsewhere(&ir));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 2, &records), state(2, 3, &records)]);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+#[test]
+fn a_boolean_that_names_the_features_of_every_input_body_is_projected() {
+    for op in ["join", "cut"] {
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project(&both_named(op), &mut report).unwrap();
+        let combined = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row.pointer("/definition/value/value/op") == Some(&json!(op)));
+        assert!(combined.is_some(), "{rows}{report:?}");
+    }
+}
+
+#[test]
+fn hole_target_uses_complete_topology_at_its_own_endpoints() {
+    for case in [
+        "one",
+        "none",
+        "both",
+        "missing",
+        "appeared",
+        "vanished",
+        "forward_base",
+        "name_collision",
+        "two_outputs",
+        "two_outputs_reversed",
+        "two_inputs",
+        "two_inputs_reversed",
+        "stale_input",
+    ] {
+        let ir = history(|earlier, nothing| {
+            let second: Value = serde_json::from_str(
+                &earlier
+                    .to_string()
+                    .replace("synthetic:earlier:", "synthetic:second:"),
+            )
+            .unwrap();
+            let mut before = earlier.clone();
+            for (arena, rows) in second.as_object().unwrap() {
+                before[arena]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(rows.as_array().unwrap().clone());
+            }
+            if case == "name_collision" {
+                // An unchanged body's name spells the changed body's identity.
+                before["bodies"][1]["name"] = before["bodies"][0]["id"].clone();
+            }
+            let mut after = before.clone();
+            // Retain all topology identities: a changed carrier is still a change.
+            if case != "none" {
+                after["points"][0]["position"]["x"] = json!(19.0);
+            }
+            let move_second = |records: &mut Value| {
+                let point = records["points"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|p| p["id"].as_str().unwrap().starts_with("synthetic:second:"))
+                    .unwrap();
+                point["position"]["x"] = json!(23.0);
+            };
+            if case == "both" {
+                move_second(&mut after);
+            }
+            // The second capture of a position contradicts the first: it changes the
+            // other body. Arenas are read in id order, so swapping the records swaps
+            // which capture comes first.
+            if case.starts_with("two_outputs") {
+                let mut other = before.clone();
+                move_second(&mut other);
+                if case.ends_with("reversed") {
+                    std::mem::swap(&mut after, &mut other);
+                }
+                return vec![
+                    state(1, 1, &before),
+                    state(2, 2, &after),
+                    state(3, 2, &other),
+                ];
+            }
+            if case.starts_with("two_inputs") {
+                let mut other = before.clone();
+                move_second(&mut other);
+                if case.ends_with("reversed") {
+                    std::mem::swap(&mut before, &mut other);
+                }
+                return vec![
+                    state(1, 1, &before),
+                    state(2, 2, &after),
+                    state(3, 1, &other),
+                ];
+            }
+            if case == "stale_input" {
+                let mut input = state(1, 1, &before);
+                input["status"] = json!("stale");
+                return vec![input, state(2, 2, &after)];
+            }
+            if case == "missing" {
+                return vec![state(1, 1, &before)];
+            }
+            if case == "appeared" {
+                before = earlier.clone();
+            }
+            if case == "vanished" {
+                after = earlier.clone();
+            }
+            if case == "forward_base" {
+                let output = state(2, 2, &after);
+                let mut input = state(1, 1, nothing);
+                input["content"]["base"] =
+                    json!({"kind":"evaluation","value":"test:design:evaluation#2"});
+                input["content"]["delta"]["records"] = before;
+                return vec![output, input];
+            }
+            vec![state(1, 1, &before), state(2, 2, &after)]
+        });
+        let index = super::StateIndex::new(&ir);
+        let result = index.unique_hole_target(&feature_id(2));
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"] = json!({
+            "kind":"hole", "value":{"targets":{
+                "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}
+            }}
+        });
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        plan.collect_hole_proofs(&index);
+        assert!(plan.hole_targets.is_empty());
+        plan.input_topologies.push(json!({"input_of":feature_id(2),
+            "bodies":["synthetic:earlier:body#0","synthetic:second:body#0"]}));
+        // The lookup is by the plan's per-feature index, not a scan of every state.
+        plan.collect_hole_proofs(&index);
+        assert!(plan.hole_targets.is_empty());
+        plan.input_index.take();
+        plan.collect_hole_proofs(&index);
+        assert_eq!(plan.hole_targets.get(&feature_id(2)), Some(&result));
+        match case {
+            "one" | "forward_base" | "name_collision" => {
+                assert_eq!(result.unwrap(), "synthetic:earlier:body#0", "{case}");
+            }
+            "two_outputs" | "two_outputs_reversed" => {
+                assert!(result.unwrap_err().contains("output state is ambiguous"));
+            }
+            "two_inputs" | "two_inputs_reversed" => {
+                assert!(result.unwrap_err().contains("input state is ambiguous"));
+            }
+            "stale_input" => {
+                assert!(result.unwrap_err().contains("input state is not current"));
+            }
+            "none" => assert!(result.unwrap_err().contains("no body changed")),
+            "both" => assert!(result.unwrap_err().contains("several bodies changed")),
+            "missing" => assert!(result.unwrap_err().contains("state is missing")),
+            _ => assert!(result.unwrap_err().contains("appeared or vanished")),
+        }
+    }
 }
 
 #[test]

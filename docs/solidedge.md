@@ -119,11 +119,18 @@ keeps an empty occurrence and reports the Solid Edge reference and folder search
 For SolidCraft 0.60.0 or newer, resolved one-sided revolve history preserves literal
 negative angles by reversing the proven sweep direction. Zero angles, turns beyond
 a full revolution, and signed two-sided ends without a proven angular start retain
-the stored geometry. Chamfer reference
-faces and unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
+the stored geometry. Unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
 provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-face
 selector by identity or point: `flip` switches between the face facing most upward
-and the other face. A stated source reference face therefore retains a named
+and the other face. A chamfer's reference face maps when the stored input topology proves it:
+both faces of each picked edge are planes through the edge, and the reference face is exactly
+one of them. The first distance (or the distance of a distance-and-angle chamfer) then belongs
+to the reference face, or to the other face when the chamfer is flipped, and SolidCraft's face
+order is chosen to match. That order must also put the chamfer where the source's final body has
+it, so a body that disagrees keeps the refusal. A reference face the file does not identify (an
+unread or source-only record) leaves the order to the source's final body alone: the chamfer maps
+only when that body shows exactly one order. A reference face that is identified but not proven,
+a face that is not a plane, and edges of one chamfer that need different sides keep a named
 refusal rather than being discarded.
 
 Sheet walls, contour flanges, and edge flanges may carry unread native option maps,

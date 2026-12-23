@@ -23,14 +23,9 @@ pub(super) fn several(selection: &Value) -> bool {
         .any(|entries| entries.len() > 1)
 }
 
-/// The body that owns `face` in `state`.
+/// The one body that owns `face` in `state`.
 pub(super) fn face_body<'a>(face: &Value, state: &'a Value) -> Option<&'a str> {
-    state
-        .get("face_owners")?
-        .as_array()?
-        .iter()
-        .find(|row| row.get("face") == Some(face))
-        .and_then(|row| text(row, "body"))
+    super::sole_owner(state, Some(face))
 }
 
 /// The one body that owns the faces beside `edge` in `state`.

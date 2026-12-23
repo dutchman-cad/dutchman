@@ -2,6 +2,8 @@
 //! reading it back. The JSON round trip pulled every `Deserialize` implementation of the
 //! reader into the SolidCraft plugin; selecting typed rows needs none of them.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use cadmpeg_ir::document::{Design, Model, Topology};
 use cadmpeg_ir::schema::ArenaRecord;
 
@@ -16,11 +18,36 @@ fn pick<T: ArenaRecord + Clone>(rows: &[T], keep: &dyn Fn(&str) -> bool) -> Vec<
         .collect()
 }
 
+/// The identities of the records that name an identity, by the identity they name.
+pub(crate) type Namers = BTreeMap<String, BTreeSet<String>>;
+
+fn collect_names(
+    row: &serde_json::Value,
+    own: &str,
+    wanted: &BTreeSet<String>,
+    found: &mut Namers,
+) {
+    let mut pending = vec![row];
+    while let Some(value) = pending.pop() {
+        match value {
+            serde_json::Value::String(text) if text != own && wanted.contains(text) => {
+                found
+                    .entry(text.clone())
+                    .or_default()
+                    .insert(own.to_owned());
+            }
+            serde_json::Value::Array(values) => pending.extend(values),
+            serde_json::Value::Object(values) => pending.extend(values.values()),
+            _ => {}
+        }
+    }
+}
+
 fn lay<T: ArenaRecord>(under: &mut Vec<T>, over: Vec<T>) {
     if over.is_empty() {
         return;
     }
-    let rows: std::collections::BTreeMap<String, T> = std::mem::take(under)
+    let rows: BTreeMap<String, T> = std::mem::take(under)
         .into_iter()
         .chain(over)
         .map(|row| (row.record_identity().to_owned(), row))
@@ -40,6 +67,16 @@ macro_rules! topology_arenas {
         /// `topology` without the rows whose identity `keep` refuses.
         pub(crate) fn retain_geometry(topology: &mut Topology, keep: &dyn Fn(&str) -> bool) {
             $(topology.$field.retain(|row| keep(row.record_identity()));)*
+        }
+
+        /// The records that name each identity in `wanted`, itself aside, one row at a time.
+        pub(crate) fn namers(source: &Topology, wanted: &BTreeSet<String>) -> Option<Namers> {
+            let mut found = Namers::new();
+            $(for row in &source.$field {
+                let value = serde_json::to_value(row).ok()?;
+                collect_names(&value, row.record_identity(), wanted, &mut found);
+            })*
+            Some(found)
         }
 
         /// Calls `read` with the identity of every record of `topology`.
@@ -90,7 +127,6 @@ topology_arenas!(
 /// body); the body itself is not followed, so the region, shell and faces would stay behind as a
 /// shell with no body, and a STEP restatement of the part would count it as one more body.
 pub(crate) fn drop_unowned_shells(topology: &mut Topology) {
-    use std::collections::BTreeSet;
     let bodies: BTreeSet<String> = topology
         .bodies
         .iter()
@@ -151,7 +187,7 @@ macro_rules! design_arenas {
                     .iter()
                     .filter(|(entity, _)| keep(entity.id()))
                     .map(|(entity, entry)| (entity.clone(), entry.clone()))
-                    .collect::<std::collections::BTreeMap<_, _>>()
+                    .collect::<BTreeMap<_, _>>()
                     .into();
             selected
         }

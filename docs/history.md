@@ -11,6 +11,14 @@ to lose: the report says, at Info level, “This part holds an imported solid; t
 feature history to bring over”. A part made only of stored geometry is geometry without
 history, with no flattened-history warning.
 
+A Fusion Base Feature holding several bodies becomes one Import at its timeline
+position when every body has a distinct, proven stored state, and later features
+can select each body. When the source stores no state of any of them, the bodies
+are imported as the design ends, under the same rules as one body. States of only
+some of them, conflicting topology ids, a body that would import open or without
+some faces, and bodies without one imported shape each are refused by name; no
+subset is imported.
+
 - When every feature in a design's history maps onto SolidCraft, the SolidCraft design keeps
   that history, editable, with the original geometry kept beside it. If `solidcraft-cli` is
   installed, Dutchman replays the history in it and compares each body's position, box, area,
@@ -234,6 +242,15 @@ an open shell is still reported. Sheets remain exempt from volume and closed-she
 
 ## Feature by feature
 
+A join, cut, intersection, or hole can name each target body by the feature that made it. When the
+source's stored states show which one body each of those features made, that body is the target.
+When they cannot (for example, no state is stored between two extrusions that each make a body), the
+feature still maps if every name is a different earlier feature, the names can be matched one to one
+to the bodies each of those features can have made, and together they account for every body the
+feature has to work on. It is then written without a target list. Otherwise the history stops at the
+feature and the report says why. An operation that needs one particular body is not mapped from such
+a match, because which body belongs to which feature stays unknown.
+
 Sketch entity distances carry line lengths, point pairs, point-to-line distances, and
 spacing between parallel lines (a parallel relation plus a point-to-line dimension).
 Point-on-curve coincidences carry across alongside point coincidences. Resolved construction
@@ -356,7 +373,15 @@ cutting it elsewhere either way round are refused, saying which. A chamfer whose
 offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
 the faces, unless the faces meet at a right angle. It maps with equal or unequal distances where
 the right angle is proven as for a 45-degree chamfer above, and is refused otherwise, as is such
-a chamfer with an angle other than 45 degrees. Any other stated measure is refused. Variable fillets need a stated
+a chamfer with an angle other than 45 degrees. Any other stated measure is refused.
+Inventor and Solid Edge chamfers
+that state a reference face map when both faces of each picked edge are planes the stored input
+topology proves and the reference face is exactly one of them: the first distance goes on the
+reference face (on the other face when the chamfer is flipped), and the order must still match the
+source's final body. A reference face the file does not identify (an unread or source-only
+record) leaves the order to the source's final body alone: the chamfer maps only when that body
+shows exactly one order. Edges of one chamfer that need different sides, or a reference face that
+is identified but not proven, keep the refusal. Variable fillets need a stated
 chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
 own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
 two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical
@@ -722,6 +747,15 @@ in a sandbox with no `solidcraft-cli`) keeps a whole unchecked history the same 
 hidden **Editable history (unverified)** component beside the visible original, with
 `mode: partial_history` and verification `unverified`. In an assembly each part with a mapped
 history is written that way, inside the part's own component.
+
+Fusion profile picks on different line or circle carriers can share one complete stretch.
+When both ends and the path between them agree, reconstruction keeps one boundary edge,
+including a shared whole circle; separate hole boundaries remain separate. Picked pieces that
+only partly overlap are refused by name, as are such picks on different carriers that state
+opposite directions; a direction stated by only one of them is kept. Complementary arcs of one
+circle stay two edges. Identical whole ellipses give one edge, but ellipses that coincide where
+intersections are needed are refused. The existing native selection
+proof still applies; no tolerance or budget changes.
 
 A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
 region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
@@ -1111,3 +1145,111 @@ stated side, except between two parallel lines. When a step in between can have 
 material, the report says so. A join always needs the comparison with the stored result of
 the step or the final body, because the region it adds can also fill a hole or a gap that
 the profile spans. An open profile that makes a new body retains the original geometry.
+
+Shell face overrides equal to the default thickness use the uniform wall only
+after proving every selected face in the feature's input topology. Unequal walls
+remain unsupported. Face and full-round fillet sets receive a named refusal before
+edge operands are read; their support faces cannot be inferred from final geometry.
+
+A tapered extrusion of one selected region that states no hole, or of one whole
+sketch loop, can map when the source leaves its inner-loop taper policy unstated:
+there is no inner loop to taper. Several regions or loops, a region with holes,
+and whole-sketch or native picks still need a stated policy. The neutral plane and
+travel span must remain supported.
+
+An Inventor extrude can start or end on a stored work plane, or on the plane the
+file stores for a face's surface. The stored frame is the geometry and the native
+name of its one input is provenance only; an end on a face's surface may instead
+pick one proven input face. Method options, post steps, configured values, further
+constraints, nonparallel planes, and work point planes still stop the history with
+a reason. Replay and geometry verification still apply.
+
+A fixed constraint on a 3D sketch with stored solved geometry is reported
+as not supported yet and left out; its solved curve is retained. A fixed operand
+without stored solved geometry still stops that sketch. Replay and geometry
+verification continue to apply.
+
+A first solid sweep, loft, or revolve recorded as a join with unread input targets
+creates a new body only when the shared extrusion timeline proof rules out every
+earlier possible body producer and every stored input body. Earlier shape,
+unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
+their existing handling. Section and path support and replay verification still apply.
+
+Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
+including a parameter resolved to zero. The report records the parameter binding;
+later changes to that taper parameter do not carry over. Non-zero taper, unread
+angles and growth taper remain unsupported.
+
+Flat spirals that state pitch and turns map to an editable equation-curve sweep on
+SolidCraft 0.60 and newer. Pitch and turns retain their feature parameter bindings. The
+section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
+Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
+axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
+0.01 mm. The point count is fixed when the file is written, so a large later increase of
+turns or pitch loosens the curve. The sweep keeps its section normal to the path rather than
+radial. Geometry verification uses the existing tolerances; without source geometry, the
+estimated wall thickness error must fit the existing length tolerance.
+
+Inventor's flat start and end options must be off and its flat and transition angles zero;
+options of other namespaces stay unread. A join with unread input targets joins the one body
+that a stored input state holds. It can make a new body only when its scope has no earlier
+possible body-producing step and no stored input state holds a body. Earlier unread steps or
+imported bodies keep the refusal, as do cut and intersect with unread targets. Replay and
+geometry verification still apply.
+
+An unread hole target in a multibody input can map when the hole's own stored input
+and output states prove exactly one changed body and preserve every body identity.
+The hole names only that earlier body on targets supporting scoped bodies (SolidCraft
+0.44 or newer). Missing, duplicated, or non-current states, unchanged bodies, several changed bodies, and bodies
+appearing or vanishing retain the original geometry with a named reason. Stored
+evaluation bases are storage dependencies, not the hole's input state.
+
+Inventor feature-scoped sketch-generated blend picks use the same producer,
+sketch-entity, and role proof as the released generated-edge representation.
+Projection retains that representation for replay; a native name alone without
+that resolved form does not establish an edge.
+
+Native picks from any design reader first pass through the shared input-state
+resolver. Every resolved edge, face, or body must belong to the consuming
+feature's own input state. Witnesses must match unique input geometry; a body
+witness also needs a unique recorded owner. When a pick states both, the witness
+must describe the resolved member: an edge by its ends, interior point, and curve,
+a plane by its position and direction from any origin and side. A resolved name
+from another state counts for nothing, and the witness alone must then match one
+input member. The pick is refused as a conflict only when both were compared and
+differ. If the input state lacks the geometry to compare them, or the pick names
+something else, such as a sketch point, it stays as it was for its reader. Unresolved resolutions, qualified
+picks, missing members, and ambiguous matches retain their refusal. Missing input
+topology retains operation types and dimensions for the history mapper to report.
+
+
+Inventor splits by one earlier coincident datum plane retain stated kept pieces.
+All keeps both pieces; a literal side flag keeps the normal side when false and
+its opposite when true (CADIR's oriented-side convention). The known Inventor
+Boolean must complement a stated side; either Boolean is accepted for all pieces.
+Contradicting controls, unread tools, and unproven body targets stop history.
+Replay and geometry verification still decide whether the rebuilt history stays.
+A stated all-pieces form must request separate bodies; grouped regions and face
+forms remain not supported yet.
+
+Inventor attached-plate and attached-bend native options are accepted only when
+they exactly repeat their typed operands. Attachment-edge comparisons include
+selection order, native provenance, and witnesses, as the source states them. A
+bend's attachment label must match its single native attachment label; its
+paired-plate, relief dimensions, and transition radius must match their
+corresponding typed fields. Missing typed counterparts and differing options
+stop history with the option's name. This check does not establish edge identity
+or bend equivalence: all existing input edge, construction, target-version,
+replay, and geometry checks still apply. A native attachment pick is taken only
+when its identity and witness agree with one edge of the feature's input state.
+Native `inventor:SheetMetalCorner` operations remain unsupported.
+
+## Loft sections that name only their sketch
+
+A loft section that names a sketch through an opaque native pick can use the same complete
+geometry proof as an extrude profile when exactly one closed region is possible. The pick
+stays a sketch section even when a body face shares its plane, unless the source itself
+states the selected face. Multiple possible regions,
+open or unread curves, text, and regions with holes remain unsupported for these picks;
+the refusal explains the missing proof. Loft holes and Boolean targets keep their existing
+restrictions.

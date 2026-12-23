@@ -970,6 +970,29 @@ mod history_tests {
     }
 
     #[test]
+    fn partial_history_keeps_hole_locations_before_the_hole() {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        stopped.features = vec![
+            json!({"id":1,"type":"sketch","name":"Locations"}),
+            json!({"id":2,"type":"hole","points":{"sketch":1,"ids":["p1"]}}),
+            json!({"id":3,"type":"sketch","name":"Reference"}),
+        ];
+        stopped.next_id = 4;
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_30_0,
+            false,
+        );
+        assert_eq!(doc["features"][0]["id"], 1);
+        assert_eq!(doc["features"][1]["id"], 2);
+        assert_eq!(doc["timeline_groups"][0]["features"], json!([3]));
+    }
+
+    #[test]
     fn hole_location_sketch_stays_before_its_consumer_when_later_history_stops() {
         let model = crate::testing::cube();
         let mut stopped = history();
