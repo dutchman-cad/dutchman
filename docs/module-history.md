@@ -69,7 +69,7 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | `sketch_3d` | Names an entry in `sketches_3d`. See [3D sketches](#3d-sketches). |
 | `extrude`, `revolve`, `fillet`, `chamfer`, `hole`, `shell` | See below. |
 | `pattern`, `mirror` | See [Pattern and mirror](#pattern-and-mirror). |
-| `sheet_base`, `sheet_edge_flange`, `sheet_attached_plate`, `sheet_bend` | See [Sheet metal](#sheet-metal). |
+| `sheet_base`, `sheet_edge_flange`, `sheet_contour_flange`, `sheet_attached_plate`, `sheet_bend`, `sheet_corner`, `sheet_hem` | See [Sheet metal](#sheet-metal). |
 | `combine`, `split_body`, `move_bodies`, `delete_bodies` | See [Steps on whole bodies](#steps-on-whole-bodies). |
 | `move_faces`, `offset_faces`, `delete_faces`, `replace_faces`, `split_faces` | See [Steps on faces](#steps-on-faces). |
 | `thin_extrude`, `thin_revolve`, `variable_fillet` | An `extrude`, `revolve`, or `fillet` with a wall or a changing radius. See [Walls and changing radii](#walls-and-changing-radii). |
@@ -276,8 +276,53 @@ the stored shape is `unread`, and so is one that has sheet-metal options we don'
   `form` and a `radius`. We describe the sizes the design states; the shape a named `form` makes is the
   source's own.
 
-Hems, contour flanges, corners, bends of a sheet along a line, unfolds, refolds, and flat patterns are still
-`unread`. The design layer has no readable unfold or refold yet.
+- **`sheet_contour_flange`** is a sheet from an open `profile` of `curves`, with a bend of `bend_radius` at
+  each corner of the chain. It is extruded along `direction` with `first`, `second`, and `symmetric` as in an
+  [extrude](#extrude-and-revolve), and thickened by `thickness` to one `side` of the profile. `left` and `right`
+  are seen with the sketch's `normal` pointing at you, while you walk the curves from the first toward the next
+  (`"walk": "as_listed"`). With only one curve the file doesn't say which way to walk it: `not_stated`. Whether the
+  result joins a sheet that is already there isn't stated either.
+- **`sheet_corner`** is a corner that the source keeps as a step after the step `bend`. `changes_shape` is always
+  `false`: the shape after it is the same as before, so you can skip it.
+- **`sheet_hem`** folds the sheet back over itself at `edges`. `over` is the face it folds over: the
+  `face_of_picked_edge`, or the `opposite_face` of the sheet. `fold_position` is `at_edge` when the fold starts
+  at the picked edge, and `tangent_to_side` when the fold is tangent to the plane of the sheet's end face.
+  Both can be `not_stated`. `rule_bend_radius` is the bend radius of the sheet's rule, when the source keeps it
+  with the hem. The hem doesn't fold with it: `form` says how it folds.
+
+| `form.kind` | Meaning |
+|---|---|
+| `flat`, `open` | Folds through half a turn and runs back parallel to the face at `gap`, so the inside radius of the fold is half the gap. A `flat` hem can have a `gap` of `null`: the file states none. |
+| `flat_or_open` | The same, but the file doesn't say which of the two it is. |
+| `teardrop` | Folds past half a turn with `inside_radius`, then runs straight back until its inner face is `gap` from the face. |
+| `rolled` | An arc of `inside_radius` through `angle`, with no straight part. |
+
+A hem's `length` counts from what `length_from` says: `outer_apex` is the outermost point of the fold, measured
+along the face to the free end, `developed` is the length of flat sheet the hem takes, and `not_stated` means that
+the file doesn't say.
+
+#### Sheet rules
+
+`sheet_rules` lists the rules of the design: sizes that several steps share. The list is left out when there are
+none. `sheet_base`, `sheet_edge_flange`, `sheet_contour_flange`, and `sheet_hem` have the id of their rule in `rule`
+when the design names one.
+
+**The step's own values win.** A flange can have a bend radius of its own, so its `bend_radius` can differ from
+its rule's. Build with the step's value, and use the rule for what the step leaves `null`.
+
+| Field | Meaning |
+|---|---|
+| `id`, `name` | The rule's id, and its name when it has one. |
+| `thickness` | The thickness of the sheet, or `null`. |
+| `bend_radius`, `bend_radius_side` | The radius of a bend, or `null`, and whether it is the `inside` or the `outside` radius of the bend. With `not_stated`, the file gives a radius but not which one. |
+| `bend_allowance` | How the flat length of a bend is found: by a `k_factor`, by a table or formula we can't describe yet (`not_described`), or `not_stated`. |
+| `k_factor` | The K-factor, counted as above, or `null`. |
+| `relief` | The cut beside a bend, or `null`: its `shape` (`obround` is a slot with round ends), `width`, `width_in_thicknesses` (the width as a multiple of the thickness), and `depth`. |
+| `source_options` | The names of settings of the rule that we don't read. |
+
+Bends of a sheet along a line, seams and broken corners, unfolds, refolds, and flat patterns are still `unread`. The
+design layer has no readable unfold or refold yet. So are hems whose form the file names only in its own words, and
+contour flanges that are attached to an edge, thickened to both sides, or bent with other radii at some corners.
 
 ### Walls and changing radii
 
@@ -612,7 +657,7 @@ These stay in the list as `unread`:
 
 - the lofts, sweeps, and coils named under [Loft, sweep, and coil](#loft-sweep-and-coil)
 - the drafts, walls, and changing radii named under [Walls and changing radii](#walls-and-changing-radii) and [Draft](#draft)
-- hems, contour flanges, corners, unfolds, and refolds of sheet metal
+- the sheet-metal steps named under [Sheet rules](#sheet-rules), such as unfolds and refolds
 - tapered holes
 - ellipses and other curves in a 3D sketch that the design layer doesn't read yet, and 3D sketches that
   are profiles, paths, or tools

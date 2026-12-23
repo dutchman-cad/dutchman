@@ -25,6 +25,7 @@
     "parameters": {"type": "array", "items": {"$ref": "#/$defs/parameter"}},
     "sketches": {"type": "array", "items": {"$ref": "#/$defs/sketch"}},
     "sketches_3d": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/sketch_3d"}, "description": "The 3D sketches. Left out when the design has none."},
+    "sheet_rules": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/sheet_rule"}, "description": "The sheet-metal rules. Left out when the design has none."},
     "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
     "bodies": {"type": "array", "items": {"$ref": "#/$defs/body"}},
     "notes": {"type": "array", "items": {"$ref": "#/$defs/note"}}
@@ -434,7 +435,8 @@
             "thickness": {"$ref": "#/$defs/dimension"},
             "side": {"enum": ["along_normal", "against_normal", "symmetric"]},
             "bend_radius": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
-            "k_factor": {"type": ["number", "null"]}
+            "k_factor": {"type": ["number", "null"]},
+            "rule": {"$ref": "#/$defs/id"}
           },
           "required": ["profile", "normal", "thickness", "side", "bend_radius", "k_factor"]
         },
@@ -448,7 +450,8 @@
             "bend_radius": {"$ref": "#/$defs/dimension"},
             "bend_position": {"enum": ["material_inside", "material_outside"]},
             "thickness": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
-            "k_factor": {"type": ["number", "null"]}
+            "k_factor": {"type": ["number", "null"]},
+            "rule": {"$ref": "#/$defs/id"}
           },
           "required": ["edges", "height", "height_from", "angle", "bend_radius", "bend_position", "thickness", "k_factor"]
         },
@@ -489,6 +492,47 @@
           "required": ["plate", "edges", "inside_radius", "relief", "transition"]
         },
         {"properties": {"kind": {"const": "plane"}, "plane": {"$ref": "#/$defs/frame"}}, "required": ["plane"]},
+        {
+          "properties": {
+            "kind": {"const": "sheet_contour_flange"},
+            "profile": {"$ref": "#/$defs/profile"},
+            "normal": {"$ref": "#/$defs/vec3"},
+            "direction": {"$ref": "#/$defs/vec3"},
+            "first": {"$ref": "#/$defs/extrude_end"},
+            "second": {"$ref": "#/$defs/extrude_end"},
+            "symmetric": {"const": true},
+            "thickness": {"$ref": "#/$defs/dimension"},
+            "side": {
+              "type": "object",
+              "required": ["side", "walk"],
+              "properties": {"side": {"enum": ["left", "right"]}, "walk": {"enum": ["as_listed", "not_stated"]}}
+            },
+            "bend_radius": {"$ref": "#/$defs/dimension"},
+            "k_factor": {"type": ["number", "null"]},
+            "rule": {"$ref": "#/$defs/id"}
+          },
+          "required": ["profile", "normal", "direction", "first", "thickness", "side", "bend_radius", "k_factor"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_corner"},
+            "bend": {"$ref": "#/$defs/id"},
+            "changes_shape": {"const": false}
+          },
+          "required": ["bend", "changes_shape"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "sheet_hem"},
+            "edges": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pick"}},
+            "form": {"$ref": "#/$defs/hem_form"},
+            "over": {"enum": ["face_of_picked_edge", "opposite_face", "not_stated"]},
+            "fold_position": {"enum": ["at_edge", "tangent_to_side", "not_stated"]},
+            "rule_bend_radius": {"$ref": "#/$defs/dimension", "description": "The bend radius of the rule, kept beside the hem. The hem's own fold comes from `form`."},
+            "rule": {"$ref": "#/$defs/id"}
+          },
+          "required": ["edges", "form", "over", "fold_position"]
+        },
         {"properties": {"kind": {"const": "axis"}, "axis": {"$ref": "#/$defs/axis"}}, "required": ["axis"]},
         {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["at"]},
         {
@@ -746,6 +790,73 @@
         {"properties": {"kind": {"const": "stored_shape"}}},
         {"properties": {"kind": {"const": "no_shape"}, "source_kind": {"type": "string"}}, "required": ["source_kind"]},
         {"properties": {"kind": {"const": "unread"}, "source_kind": {"type": "string"}, "reason": {"type": "string"}}, "required": ["source_kind", "reason"]}
+      ]
+    },
+    "sheet_rule": {
+      "description": "Sizes that several sheet-metal steps share. A step's own size wins over its rule's.",
+      "type": "object",
+      "required": ["id", "thickness", "bend_radius", "bend_radius_side", "bend_allowance", "k_factor", "relief"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string"},
+        "thickness": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "bend_radius": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+        "bend_radius_side": {"enum": ["inside", "outside", "not_stated"]},
+        "bend_allowance": {"enum": ["k_factor", "not_described", "not_stated"]},
+        "k_factor": {"type": ["number", "null"]},
+        "relief": {"oneOf": [{"type": "null"}, {
+          "type": "object",
+          "required": ["shape", "width", "width_in_thicknesses", "depth"],
+          "properties": {
+            "shape": {"enum": ["obround", "not_described", "not_stated"]},
+            "width": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]},
+            "width_in_thicknesses": {"type": ["number", "null"]},
+            "depth": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]}
+          }
+        }]},
+        "source_options": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "hem_form": {
+      "type": "object",
+      "required": ["kind"],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"enum": ["flat", "flat_or_open"]},
+            "length": {"$ref": "#/$defs/dimension"},
+            "length_from": {"enum": ["outer_apex", "developed", "not_stated"]},
+            "gap": {"oneOf": [{"$ref": "#/$defs/dimension"}, {"type": "null"}]}
+          },
+          "required": ["length", "length_from", "gap"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "open"},
+            "length": {"$ref": "#/$defs/dimension"},
+            "length_from": {"enum": ["outer_apex", "developed", "not_stated"]},
+            "gap": {"$ref": "#/$defs/dimension"}
+          },
+          "required": ["length", "length_from", "gap"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "teardrop"},
+            "inside_radius": {"$ref": "#/$defs/dimension"},
+            "length": {"$ref": "#/$defs/dimension"},
+            "length_from": {"const": "outer_apex"},
+            "gap": {"$ref": "#/$defs/dimension"}
+          },
+          "required": ["inside_radius", "length", "length_from", "gap"]
+        },
+        {
+          "properties": {
+            "kind": {"const": "rolled"},
+            "inside_radius": {"$ref": "#/$defs/dimension"},
+            "angle": {"$ref": "#/$defs/dimension"}
+          },
+          "required": ["inside_radius", "angle"]
+        }
       ]
     },
     "face_motion": {

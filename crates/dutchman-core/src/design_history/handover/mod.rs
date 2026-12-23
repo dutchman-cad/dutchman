@@ -111,6 +111,10 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
         .filter_map(|row| Some((text(row, "id")?, payload(row.get("value")?).as_f64()?)))
         .filter(|(_, value)| value.is_finite())
         .collect();
+    let sheet_rules = sheet::rule_rows(&design, &values);
+    if !sheet_rules.is_empty() {
+        out.insert("sheet_rules".into(), json!(sheet_rules));
+    }
     let (rows, plan) = match projected {
         Some((rows, _, Some(plan))) => (rows, plan),
         other => {

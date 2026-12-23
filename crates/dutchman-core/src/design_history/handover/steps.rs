@@ -170,6 +170,8 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         {
             faces::step(source, id, raw)
         }
+        // The projection refuses every hem, but the design states its form and sizes.
+        _ if sheet::is_hem(raw) => sheet::hem(source, id, raw),
         Some("split_face") => faces::split(source, id, value, raw),
         Some("combine") => bodies::combine(source, id, value, raw),
         Some("split_body") => bodies::split_body(source, id, value, raw),
@@ -181,6 +183,8 @@ fn operation(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Value {
         Some("sheet_metal_edge_flange") => sheet::edge_flange(source, id, value, raw),
         Some("sheet_metal_attached_plate") => sheet::attached_plate(source, id, value, raw),
         Some("sheet_metal_bend") => sheet::bend(source, id, value, raw),
+        Some("sheet_metal_contour_flange") => sheet::contour_flange(source, id, value, raw),
+        Some("sheet_metal_corner") => sheet::corner(value),
         Some("loft") => loft::loft(source, id, value, raw),
         Some("sweep") => loft::sweep(source, id, value, raw),
         Some("coil") => coil::coil(source, id, value, raw),
@@ -431,8 +435,44 @@ pub(super) fn extrude(
     out.insert("start".into(), start(source, id, row, raw)?);
 
     let extent = row.get("extent").ok_or("how far it goes is not stated")?;
-    let span = raw.get("span").unwrap_or(&Value::Null);
-    let taper = |key: &str| raw.get("draft").and_then(|draft| draft.get(key));
+    ends(
+        source,
+        id,
+        extent,
+        raw.get("span"),
+        raw.get("draft"),
+        &mut out,
+    )?;
+    if let Some(solid) = row.get("solid") {
+        out.insert("solid".into(), solid.clone());
+    }
+    if row.get("inner_wire_taper").is_some() {
+        out.insert("holes_taper_with_outside".into(), json!(true));
+    }
+    out.insert(
+        "effect".into(),
+        effect(
+            source,
+            id,
+            row.get("op"),
+            raw.pointer("/output/boolean/targets"),
+        ),
+    );
+    Ok(Value::Object(out))
+}
+
+/// Writes how far an extrusion goes: `first`, `second`, and `symmetric`. `span` and `draft` are
+/// what the design states for it.
+pub(super) fn ends(
+    source: &Source<'_>,
+    id: &str,
+    extent: &Value,
+    span: Option<&Value>,
+    draft: Option<&Value>,
+    out: &mut Map<String, Value>,
+) -> Result<(), String> {
+    let span = span.unwrap_or(&Value::Null);
+    let taper = |key: &str| draft.and_then(|draft| draft.get(key));
     let side = |key: &str| {
         extent
             .get(key)
@@ -481,22 +521,7 @@ pub(super) fn extrude(
         }
         _ => return Err("how far it goes is not known".to_owned()),
     }
-    if let Some(solid) = row.get("solid") {
-        out.insert("solid".into(), solid.clone());
-    }
-    if row.get("inner_wire_taper").is_some() {
-        out.insert("holes_taper_with_outside".into(), json!(true));
-    }
-    out.insert(
-        "effect".into(),
-        effect(
-            source,
-            id,
-            row.get("op"),
-            raw.pointer("/output/boolean/targets"),
-        ),
-    );
-    Ok(Value::Object(out))
+    Ok(())
 }
 
 /// Where an extrusion starts.
