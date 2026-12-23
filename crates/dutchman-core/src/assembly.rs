@@ -8132,7 +8132,7 @@ mod tests {
     }
 
     /// [`root_timeline_part`], with the whole design placed a second time when `second` is given:
-    /// that many millimetres apart is the part's component inside the second one.
+    /// that many millimeters apart is the part's component inside the second one.
     fn root_timeline_part_placed(
         moved: bool,
         mixed: bool,

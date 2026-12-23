@@ -5816,6 +5816,44 @@ fn a_long_design_is_borrowed_and_only_its_linked_planes_are_copied() {
     }
 }
 
+/// A cylinder or cone feature that states no sweep angle.
+fn turned_primitive(n: u32, label: &str) -> Value {
+    let radius = |v: f64| json!({"kind":"radius","value":lit(json!(v))});
+    let mut shape = json!({"kind":label,"value":{"height":lit(json!(8.0))}});
+    if label == "cylinder" {
+        shape["value"]["radius"] = radius(3.0);
+    } else {
+        shape["value"]["radii"] = json!([radius(3.0), radius(1.0)]);
+    }
+    feature(
+        n,
+        label,
+        json!({"kind":"primitive","value":{"shape":shape,"output":output(new_body()),
+            "native_options":{},"source_settings":{}}}),
+    )
+}
+
+#[test]
+fn a_primitive_without_a_sweep_angle_does_not_stop_the_history() {
+    for label in ["cylinder", "cone"] {
+        let features = vec![
+            turned_primitive(1, label),
+            feature(2, "Block", extrude(1, Some(blind(7.0)), new_body())),
+        ];
+        let mut ir = design_only(features, vec![square_sketch(1, 2)], None);
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 0, "{:?}", report.losses());
+        let rows = rows(&ir);
+        assert_eq!(operation(&rows[0])["kind"], "primitive");
+        assert_eq!(
+            operation(&rows[0])["value"]["solid"]["angle"],
+            std::f64::consts::TAU
+        );
+        assert_eq!(operation(rows.last().unwrap())["kind"], "extrude");
+    }
+}
+
 #[test]
 fn design_history_body_free_items_keep_the_timeline() {
     for source in ["f3d:Canvas", "f3d:CoordinateSystem", "f3d:Unknown"] {
@@ -6774,6 +6812,26 @@ fn a_3d_sketch_before_a_sweep_is_no_earlier_body() {
                 .detail
                 .contains("its sweep target members are not read yet")),
             "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_partly_read_primitive_without_a_sweep_angle_is_named() {
+    for label in ["cylinder", "cone"] {
+        let mut partly_read = turned_primitive(1, label);
+        partly_read["unstated"] = json!("members");
+        let mut ir = design_only(vec![partly_read], vec![], None);
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 1);
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("sweep angle is not known")),
+            "{:?}",
+            report.losses()
         );
     }
 }

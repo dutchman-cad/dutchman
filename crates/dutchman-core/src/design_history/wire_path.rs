@@ -17,7 +17,7 @@ use super::json::{kind, payload, vector, xyz};
 
 /// The most edges one path names.
 const MAX_EDGES: usize = 256;
-/// The distance in millimetres within which two edge ends are one point. SolidCraft joins path
+/// The distance in millimeters within which two edge ends are one point. SolidCraft joins path
 /// curves within the same distance.
 const JOIN: f64 = 1e-3;
 

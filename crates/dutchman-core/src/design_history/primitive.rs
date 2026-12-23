@@ -4,6 +4,30 @@ use super::parameters::Binder;
 use super::{boolean_scope, Plan};
 use serde_json::{json, Value};
 
+/// The sweep of a cylinder or cone, in radians. cadmpeg states an angle only to bound a partial
+/// one, so an absent angle is a full turn. On a feature marked `unstated`, an absent operand is
+/// one the reader could not read, so it proves nothing about the sweep.
+fn sweep(body: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<f64, String> {
+    match body.get("angle") {
+        Some(angle) => binder
+            .angle(angle)
+            .map_err(|reason| format!("its sweep angle is not readable: {reason}")),
+        None if partly_read(plan.design, feature) => Err(
+            "its sweep angle is not known: the reader could not read every value of this feature"
+                .into(),
+        ),
+        None => Ok(std::f64::consts::TAU),
+    }
+}
+
+/// Whether the reader marked `feature` as one with operands it could not read.
+fn partly_read(design: &Value, feature: &str) -> bool {
+    super::json::rows(design, "features")
+        .find(|row| super::json::text(row, "id") == Some(feature))
+        .is_some_and(|row| row.get("unstated").is_some())
+}
+
+/// Projects the primitive `value`, the operation of `feature`.
 pub(super) fn project(
     value: &Value,
     feature: &str,
@@ -54,11 +78,6 @@ pub(super) fn project(
             .ok_or_else(|| format!("its {key} is malformed"))
             .and_then(|v| binder.number(v))
     };
-    let angle = |key| {
-        body.get(key)
-            .ok_or_else(|| format!("its {key} is malformed"))
-            .and_then(|v| binder.angle(v))
-    };
     let radial = |v: &Value| -> Result<f64, String> {
         let n = binder.number(payload(v))?;
         match kind(v) {
@@ -100,8 +119,8 @@ pub(super) fn project(
             json!({"kind":"block","value":{"dimensions":size,"placement":placement,"op":op}})
         }
         "cylinder" | "cone" => {
-            let mut solid =
-                json!({"kind":label,"height":number("height")?,"angle":angle("angle")?});
+            let angle = sweep(body, feature, plan, binder)?;
+            let mut solid = json!({"kind":label,"height":number("height")?,"angle":angle});
             if let Some(fields) = solid.as_object_mut() {
                 if label == "cylinder" {
                     fields.insert(
