@@ -782,6 +782,18 @@ fn decode_onshape(
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<Model, Error> {
+    // cadmpeg states an assembly's instances, but the model holds its placed Part Studios as
+    // separate parts, which only the in-tree reader builds.
+    if crate::onshape::is_assembly(bytes) {
+        report.push_coded_at(
+            Stage::Decode,
+            Severity::Info,
+            "history",
+            crate::report::ONSHAPE_IN_TREE_READER,
+            "the Part Studios of an Onshape assembly are read by Dutchman's own Onshape reader",
+        );
+        return onshape_in_tree(path, bytes, &policy, planning, report, progress);
+    }
     let original_report = report.clone();
     let mut refusal = None;
     let routed = decode_native(
@@ -799,15 +811,6 @@ fn decode_onshape(
     );
     let reason = match routed {
         Ok(model) => {
-            // Partial rollback boundaries cannot establish historical producer identity.
-            // Keep the established reader until the codec can state that evidence.
-            let incomplete = report.losses().iter().any(|loss| {
-                matches!(
-                    loss.code.as_deref(),
-                    Some("onshape/history.evaluation-boundary-partial")
-                        | Some("onshape/history.not-supported")
-                )
-            });
             // Some options are left out of cadmpeg's history without refusing their step.
             let dropped = {
                 let arena = DecodeArena::new();
@@ -817,9 +820,9 @@ fn decode_onshape(
                 ctx.finish_session().map_err(onshape_failure)?;
                 dropped?
             };
-            if !incomplete && dropped.is_none() {
+            let Some(option) = dropped else {
                 return Ok(model);
-            }
+            };
             // The file states no rollback position: that holds whichever reader is used. The
             // codec's other history findings are about its own reading, which is not used here.
             let history_losses: Vec<_> = report
@@ -829,15 +832,11 @@ fn decode_onshape(
                 .cloned()
                 .collect();
             *report = original_report;
-            let why = match dropped {
-                Some(option) => format!("cadmpeg's history leaves out the option {option}"),
-                None => "cadmpeg's history does not state complete rollback evidence".to_owned(),
-            };
             report.push_at(
                 Stage::Decode,
                 Severity::Info,
                 "history",
-                format!("{why}; the Part Studio history is read by Dutchman's own Onshape reader instead"),
+                format!("cadmpeg's history leaves out the option {option}; the Part Studio history is read by Dutchman's own Onshape reader instead"),
             );
             let mut fallback = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
             for loss in history_losses {
@@ -1222,6 +1221,9 @@ fn decode_native(
         note.code.to_string().rsplit('/').next() != Some("body.construction")
             || !retained.contains(&note.message)
     }));
+    if format == Format::OnshapeBundle {
+        preserve_onshape_refusals(&mut ir, report)?;
+    }
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
@@ -3624,6 +3626,58 @@ fn refuse_steps(
     candidate.design.features = serde_json::from_value(features)
         .map_err(|_| "cannot encode refused feature recipes for validation recovery")?;
     Ok(candidate)
+}
+
+/// Preserve codec admission evidence when model-history views are rebuilt later
+/// without the original decode report. The operation and decoded values stay intact.
+fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Result<(), Error> {
+    let mut features = serde_json::to_value(&ir.design.features)
+        .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
+    if let Some(rows) = features.as_array_mut() {
+        for loss in report.losses() {
+            if crate::design_history::replay_only_diagnostic(&loss.detail) {
+                continue;
+            }
+            let refusal = match loss.code.as_deref() {
+                Some("onshape/history.not-supported" | "onshape/history.hole-default-assumed") => Some(loss.detail.clone()),
+                Some("onshape/record.malformed") if loss.detail.starts_with("a feature repeats an earlier feature") =>
+                    Some("its feature identity is ambiguous because the reader found repeated records".to_owned()),
+                _ => None,
+            };
+            let (Some(reason), Some((_, subject))) =
+                (refusal, loss.detail.rsplit_once("; subject: "))
+            else {
+                continue;
+            };
+            for row in rows
+                .iter_mut()
+                .filter(|row| row.get("name").and_then(serde_json::Value::as_str) == Some(subject))
+            {
+                if crate::design_history::restates_note(&loss.detail, row) {
+                    continue;
+                }
+                // A through bore may retain an unresolved thread-depth control.
+                // Its absent bottom angle does not affect the material cut.
+                if loss.code.as_deref() == Some("onshape/history.hole-default-assumed")
+                    && row
+                        .pointer("/definition/operation/value/extent/kind")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("through_all")
+                {
+                    continue;
+                }
+                if let Some(settings) = row
+                    .pointer_mut("/definition/operation/value/source_settings")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    settings.insert("dutchman:projection_refusal".into(), serde_json::json!({"kind":"text","value":{"kind":"literal","value":reason}}));
+                }
+            }
+        }
+    }
+    ir.design.features = serde_json::from_value(features)
+        .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
+    Ok(())
 }
 
 fn validation_diagnostics(

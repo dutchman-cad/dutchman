@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 #[cfg(test)]
 use crate::Format;
 use crate::{Error, Model, Progress, Report, Severity};
-pub(crate) use archive::failure as bundle_failure;
 use archive::Bundle;
+pub(crate) use archive::{failure as bundle_failure, is_assembly};
 
 type Mapping<T> = Result<T, String>;
 const ROWS: usize = 10_000;

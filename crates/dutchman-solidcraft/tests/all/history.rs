@@ -4212,7 +4212,6 @@ fn every_non_angle_revolve_end_has_a_specific_refusal() {
     let face = json!({"kind": "faces", "value": ["synthetic:cube:face#top"]});
     for (termination, reason) in [
         (json!({"kind": "unresolved"}), "termination is not resolved"),
-        (json!({"kind": "through_all"}), "through_all revolve ends"),
         (json!({"kind": "through_next"}), "through_next revolve ends"),
         (json!({"kind": "to_first"}), "to_first revolve ends"),
         (json!({"kind": "to_last"}), "to_last revolve ends"),
@@ -29831,14 +29830,43 @@ fn generated_combine_tools_require_a_single_declared_producer_result() {
         ),
     ] {
         let mut model = combined_spheres("cut", false);
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["feature_result_topologies"] = json!([{
-            "id":"synthetic:history-result:state#0", "output_of":"f3d:model:feature#3", "members":members
-        }]);
-        wire["model"]["features"][2]["definition"]["value"]["value"]["operands"]["tools"] = json!({
-            "kind":"generated", "value":{"bodies":[{"feature":"f3d:model:feature#3", "local_id":selected}], "native":"opaque tool"}
+        // Declare the selection and its independent identity-only tool result
+        // in CADIR, without editing the retired projected history cache.
+        let mut typed = serde_json::to_value(&model.ir).unwrap();
+        let scope = typed["design"]["scopes"][0]["definition"].clone();
+        let boolean = typed["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["id"] == "f3d:model:feature#4")
+            .unwrap();
+        boolean["definition"]["operation"]["value"]["tools"] = json!({
+            "at":{"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"f3d:model:feature#3"}}},
+            "picks":{"kind":"named","value":[{
+                "target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"body","feature":"f3d:model:feature#3","index":0}}},
+                "resolved":[{"kind":"body","value":format!("test:historical:body#{selected}")}]
+            }]}
         });
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        records["bodies"] = json!(members.as_array().unwrap().iter().map(|member| {
+            json!({"id":format!("test:historical:body#{}", member["id"].as_str().unwrap()),"kind":"solid"})
+        }).collect::<Vec<_>>());
+        let owners: serde_json::Map<String, Value> = records["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|body| (body["id"].as_str().unwrap().to_owned(), scope.clone()))
+            .collect();
+        let evaluations = typed["design"]["evaluations"].as_array_mut().unwrap();
+        evaluations.retain(|evaluation| {
+            evaluation["of"] != json!({"kind":"tool","value":"f3d:model:feature#3"})
+        });
+        evaluations.push(json!({"id":"synthetic:history-result:evaluation#0", "scope":scope,"status":"current",
+            "of":{"kind":"tool","value":"f3d:model:feature#3"},
+            "content":{"base":{"kind":"empty"},"delta":{
+                "records":records,"owners":owners,"removed":[],"names":[],"members":{},"poses":[],"instance_bodies":[]}}
+        }));
+        model.ir = dutchman_core::ir_wire::from_value(typed).unwrap();
         for target in ["0.43.0", "0.44.0"] {
             let (document, report) = convert(
                 &model,
@@ -35037,11 +35065,36 @@ fn solid_edge_two_sided_revolve_extents_keep_both_ends() {
 }
 
 #[test]
-fn solid_edge_revolve_material_search_keeps_a_precise_refusal() {
+fn solid_edge_through_all_revolve_rebuilds_a_full_turn() {
     let _integration_test = crate::parallel_test();
     let mut operation = design_revolve(1, 1.0);
     operation["value"]["span"] =
         design_span(json!({"kind": "at_origin"}), json!({"kind": "through_all"}));
+    let model = design_cube(
+        vec![design_feature(1, "Protrusion", operation)],
+        &[(1, 1)],
+        None,
+    );
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let feature = &document["features"][1];
+    assert_eq!(feature["type"], "revolve", "{report:?}");
+    let degrees: f64 = feature["angle"]
+        .as_str()
+        .unwrap()
+        .trim_end_matches(" deg")
+        .parse()
+        .unwrap();
+    assert!((degrees.abs() - 360.0).abs() < 1e-6, "{feature}");
+}
+
+#[test]
+fn solid_edge_revolve_material_search_keeps_a_precise_refusal() {
+    let _integration_test = crate::parallel_test();
+    let mut operation = design_revolve(1, 1.0);
+    operation["value"]["span"] = design_span(json!({"kind": "at_origin"}), json!({"kind": "next"}));
     let (_, report) = projected(design_cube(
         vec![design_feature(1, "Cutout", operation)],
         &[(1, 1)],
@@ -40781,5 +40834,63 @@ fn an_earlier_base_face_extrude_requires_a_stored_result() {
         false,
         false,
         Some("the source states no result after this feature"),
+    );
+}
+
+#[test]
+fn onshape_variable_assignment_keeps_live_extrude_expression() {
+    let _integration_test = crate::parallel_test();
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let assignment = "synthetic:design:feature#variable";
+    let parameter = "synthetic:design:parameter#depth";
+    wire["design"]["features"].as_array_mut().unwrap().push(json!({
+        "id":assignment,"name":"Assignment","definition":{"operation":{
+            "kind":"native","value":{"kind":"onshape:assignVariable","native_options":{},"source_settings":{}}}}}));
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    let timeline = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap();
+    timeline["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind":"feature","value":assignment}));
+    let mut row = design_user_parameter(1, "Depth", "10 mm", 10.0, false);
+    row["id"] = json!(parameter);
+    row["scope"] = scope;
+    row["position"] = json!(0);
+    wire["design"]["parameters"]
+        .as_array_mut()
+        .unwrap()
+        .push(row);
+    let extrude = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["definition"]["operation"]["kind"] == "extrude")
+        .unwrap();
+    extrude["definition"]["operation"]["value"]["span"] = json!({"kind":"between",
+        "start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"parameter","value":parameter}}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(document["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["name"] == "Depth" && row["expr"] == "10 mm"));
+    assert!(
+        document["features"].to_string().contains("Depth"),
+        "{document}"
+    );
+    assert!(
+        !history_line(&report).contains("states only its own kind"),
+        "{report:?}"
     );
 }

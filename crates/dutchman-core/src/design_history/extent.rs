@@ -732,7 +732,25 @@ fn input_faces_in<'a>(
                     .ok_or("its extent pick must resolve to one face")
             })
             .transpose()?;
-        let id = if let Some(id) = resolved.filter(|id| members.contains(id)) {
+        // A face the input state names exactly as the pick does, where no surface witness is stated.
+        let named = pick
+            .get("native")
+            .filter(|_| pick.get("witness").is_none_or(Value::is_null))
+            .and_then(|native| {
+                let mut matches = state
+                    .get("entity_names")?
+                    .as_array()?
+                    .iter()
+                    .filter(|row| {
+                        row.pointer("/entity/kind").and_then(Value::as_str) == Some("face")
+                            && row.get("native") == Some(native)
+                    })
+                    .filter_map(|row| row.pointer("/entity/value").and_then(Value::as_str))
+                    .filter(|id| members.contains(id));
+                let id = matches.next()?;
+                matches.next().is_none().then_some(id)
+            });
+        let id = if let Some(id) = resolved.or(named).filter(|id| members.contains(id)) {
             id
         } else {
             let witness = pick.get("witness").filter(|v| !v.is_null())
@@ -908,7 +926,13 @@ pub(super) fn extrude_selected(
             };
         }
         let body = payload(limit);
-        super::ops::refuse_stated(body, &["target", "offset"], &[])?;
+        super::ops::refuse_stated(body, &["target", "offset", "extend"], &[])?;
+        let extend = match body.get("extend") {
+            None => false,
+            Some(value) => super::json::literal(value)
+                .and_then(Value::as_bool)
+                .ok_or("its limit extension is not resolved")?,
+        };
         let face = resolve(body.get("target").ok_or("its limit target is missing")?)?;
         let offset = match body.get("offset") {
             None => 0.0,
@@ -926,7 +950,7 @@ pub(super) fn extrude_selected(
                 "native":"design pinned face plane"}}),
             );
         }
-        if body.get("offset").is_none() {
+        if body.get("offset").is_none() && !extend {
             Ok(json!({"termination":{"kind":"to_shape","target":face}}))
         } else {
             let mut termination = json!({"kind":"to_face","face":face,"offset":offset});

@@ -464,7 +464,8 @@ and bounds, so the final comparison cannot always catch a wrong pick. An edge in
 candidate still maps and is proven as usual.
 
 Fusion keeps each fillet and chamfer set's own flags beside its CADIR groups (`fillet:sets`,
-`chamfer:sets`). A set whose tangent chain is off becomes a blend of only its listed edges
+`chamfer:sets`). Other sources state the same in CADIR, as a selection rule with propagation off. A
+set whose tangent chain is off becomes a blend of only its listed edges
 (`tangent_chain: false`, SolidCraft 0.40 or newer), since SolidCraft would otherwise run the blend on
 along tangent edges the source leaves sharp; only groups that agree on it fold into one blend. A
 curvature-continuous fillet set stops the history there instead of becoming a circular fillet, as do
@@ -573,6 +574,15 @@ Taper, explicit right or round corners,
 changing sections, tangent-path extension, and post-sweep simplification keep the original
 geometry and report the unsupported option. Twist, end scale, and the supported orientations
 remain editable; a guide rail requires the default orientation without twist or scale.
+A sweep whose section keeps its angle to the path tangent is written with the default
+orientation when the path is drawn in one plane sketch; on any other path it is not mapped
+yet.
+
+Loft settings that state the plain loft keep the loft editable: trimming at the end sections,
+a position-only or default section condition, and smoothing that is off. A surface style,
+rebuild, reversed or chosen section start, condition that shapes the surface at a section,
+point end, or guide rail, chosen section coupling, and spine are not mapped yet; each is
+named in the report.
 
 Revolves keep one-sided partial solid sweeps about the oriented source axis when the selected
 profile curves can be bounded on one side of it: lines, circles, ellipses, and arcs whose

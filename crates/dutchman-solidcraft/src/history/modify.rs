@@ -158,6 +158,16 @@ fn generated_names(
         ) else {
             return Err("its generated body reference is malformed".to_owned());
         };
+        // A decoded input identity can alias an already named final body.
+        // Legacy whole-body naming needs no scoped-body feature, but still
+        // requires the sole-result proof below and a globally unique name.
+        let named_alias = source.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with("onshape:"))
+            && ctx.row("features", feature).and_then(|row| row.get("outputs"))
+                .and_then(Value::as_array).is_some_and(|outputs| {
+                    matches!(outputs.as_slice(), [output] if output.as_str().is_some_and(|id| {
+                        ctx.named_bodies.iter().any(|(known, name)| known == id && !ctx.body_name_shared(id, name))
+                    }))
+                });
         let resolved = if let Some((_, name)) = ctx
             .generated_bodies
             .iter()
@@ -177,15 +187,14 @@ fn generated_names(
                 .next()
                 .ok_or("it selects no generated bodies")?
         } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
-            let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
-            generated_output_bodies(source, &selected, ctx)?
-                .into_iter()
-                .next()
-                .ok_or("its generated body has no single named output")?
+            sole_output_body(source, body, ctx)?
         } else {
-            return Err(
-                "it selects a body made by an earlier feature that did not name it".to_owned(),
-            );
+            if !named_alias {
+                return Err(
+                    "it selects a body made by an earlier feature that did not name it".to_owned(),
+                );
+            }
+            sole_output_body(source, body, ctx)?
         };
         if names.iter().any(|(_, known)| known == &resolved.1) {
             return Err("it selects one body twice".to_owned());
@@ -368,6 +377,19 @@ pub(super) fn remove(
     ctx.generated_bodies
         .retain(|(_, name)| !bodies.contains(name));
     Ok(out)
+}
+
+/// The named output of the feature that made one generated body.
+fn sole_output_body(
+    source: &Value,
+    body: &Value,
+    ctx: &Context,
+) -> Result<(Option<String>, String), String> {
+    let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
+    generated_output_bodies(source, &selected, ctx)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "its generated body has no single named output".to_owned())
 }
 
 /// A single generated body can be identified with its producer's single named output.

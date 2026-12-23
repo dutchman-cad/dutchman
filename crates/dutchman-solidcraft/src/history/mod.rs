@@ -5933,6 +5933,10 @@ fn map_feature(
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
         Some("native") if definition.get("projection_reason").and_then(Value::as_str).is_some() => {
+            // Name unsupported typed thin operands even when solid-profile
+            // projection refused before extrude dispatch. A successful bridge
+            // does not override the projection's other safety checks.
+            let _ = thin::map(feature, ctx)?;
             Err(definition.get("projection_reason").and_then(Value::as_str).unwrap_or("its projection is not supported yet").to_owned())
         }
         // Older Fusion decoders retain canvases as native operations. Match the

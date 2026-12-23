@@ -1035,6 +1035,9 @@ fn local_components_with_threads(
     let packed = crate::ir_wire::to_string(&model.ir).map_err(|err| err.to_string())?;
     let source = slicing::Packed::read(&packed)?;
     let mut document = source.document()?;
+    if studio_of_loose_parts(&document) {
+        return Ok(None);
+    }
     restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
@@ -1042,6 +1045,36 @@ fn local_components_with_threads(
     local_components_in_document(
         model, external, threads, positions, report, &source, document,
     )
+}
+
+/// Whether this is an Onshape Part Studio whose STEP export lists several parts as products
+/// that nothing places. Its parts share one history: a split, shell, cut or pattern belongs to
+/// no single part's product, so a history cut up by product would lose it.
+fn studio_of_loose_parts(document: &Value) -> bool {
+    let arena = |name: &str| {
+        document
+            .get("model")
+            .and_then(|model| model.get(name))
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    arena("occurrences").is_empty()
+        && arena("features").iter().any(|feature| {
+            feature
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("onshape:"))
+        })
+        && arena("product_definitions")
+            .iter()
+            .filter(|definition| {
+                definition
+                    .get("bodies")
+                    .and_then(Value::as_array)
+                    .is_some_and(|bodies| !bodies.is_empty())
+            })
+            .nth(1)
+            .is_some()
 }
 
 /// Takes out each Fusion occurrence that states no placement: no transform of its own and no
@@ -5452,6 +5485,33 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_part_studio_with_unplaced_parts_keeps_one_history() {
+        let studio = |feature: &str, occurrences: Value| {
+            json!({"model": {
+                "features": [{"id": feature}],
+                "occurrences": occurrences,
+                "product_definitions": [
+                    {"id": "first", "bodies": ["a"]},
+                    {"id": "second", "bodies": ["b"]}
+                ]
+            }})
+        };
+        assert!(studio_of_loose_parts(&studio(
+            "onshape:model:feature#split",
+            json!([])
+        )));
+        // Placed parts are an assembly, and other sources keep their parts' own histories.
+        assert!(!studio_of_loose_parts(&studio(
+            "onshape:model:feature#split",
+            json!([{"id": "placed"}])
+        )));
+        assert!(!studio_of_loose_parts(&studio(
+            "f3d:public@model:feature#split",
+            json!([])
+        )));
+    }
 
     #[test]
     fn native_occurrence_order_survives_uuid_order_and_preserves_names() {

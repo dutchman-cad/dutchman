@@ -510,7 +510,13 @@ fn selection_ids(
                     .iter()
                     .any(|key| pick.get(*key).is_some_and(super::ops::stated)))
         {
-            let id = recorded_face(pick, selection, topology, feature)?;
+            // A point and a direction state the surface of the face; a stated surface
+            // must match an input surface exactly.
+            let id = if pick.pointer("/witness/point").is_some() {
+                witnessed_face(pick, topology)?.to_owned()
+            } else {
+                recorded_face(pick, selection, topology, feature)?
+            };
             let id = members
                 .iter()
                 .filter_map(Value::as_str)
@@ -578,6 +584,88 @@ fn explicit_seeds(rule: &Value) -> Option<Vec<Value>> {
         seeds.extend(term.get("seeds")?.as_array()?.iter().cloned());
     }
     Some(seeds)
+}
+
+/// The input face of a pick that the source names only by its own identity. The pick's witness
+/// states a point and a direction of the face's surface: a plane and its normal, or a
+/// cylinder's axis. Exactly one input face must lie on that plane or axis.
+fn witnessed_face<'a>(pick: &Value, topology: &'a Value) -> Result<&'a str, String> {
+    super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
+    let (point, direction) = pick
+        .get("witness")
+        .and_then(|witness| {
+            Some((
+                super::json::vector(witness.get("point")?)?,
+                unit(super::json::vector(witness.get("direction")?)?)?,
+            ))
+        })
+        .ok_or("its face pick states no resolved input face or surface witness")?;
+    let members = topology
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or("its input topology is missing")?;
+    let geometry = topology
+        .get("face_geometry")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or("its input face geometry is missing")?;
+    let mut matches = geometry
+        .iter()
+        .filter(|row| {
+            row.get("surface")
+                .is_some_and(|surface| on_surface(surface, point, direction))
+        })
+        .filter_map(|row| row.get("face").and_then(Value::as_str))
+        .filter(|id| members.iter().any(|member| member.as_str() == Some(id)));
+    let id = matches
+        .next()
+        .ok_or("its face witness matches no face of its input topology")?;
+    if matches.next().is_some() {
+        return Err("its face witness matches more than one input face".into());
+    }
+    Ok(id)
+}
+
+/// Whether `point` and the unit `direction` describe the plane or the cylinder axis of `surface`.
+fn on_surface(surface: &Value, point: [f64; 3], direction: [f64; 3]) -> bool {
+    let vector = |key: &str| surface.get(key).and_then(super::json::vector);
+    let axis = match kind(surface) {
+        Some("plane") => vector("normal"),
+        Some("cylinder") => vector("axis"),
+        _ => None,
+    };
+    let (Some(origin), Some(axis)) = (vector("origin"), axis.and_then(unit)) else {
+        return false;
+    };
+    if dot(axis, direction).abs() < 1.0 - 1e-9 {
+        return false;
+    }
+    let between = [
+        point[0] - origin[0],
+        point[1] - origin[1],
+        point[2] - origin[2],
+    ];
+    let along = dot(between, axis);
+    if kind(surface) == Some("plane") {
+        along.abs() <= 1e-6
+    } else {
+        let off = [
+            between[0] - along * axis[0],
+            between[1] - along * axis[1],
+            between[2] - along * axis[2],
+        ];
+        dot(off, off).sqrt() <= 1e-6
+    }
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = dot(v, v).sqrt();
+    (length.is_finite() && length > 1e-9).then(|| v.map(|c| c / length))
 }
 
 #[cfg(test)]

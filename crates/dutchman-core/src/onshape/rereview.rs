@@ -240,15 +240,22 @@ fn scope_lists_admit_empty_and_proved_targets_and_refuse_malformed_or_unresolved
                 &[(1, json!([])), (2, json!([body()]))],
             ));
             let good = matches!(datum, "empty" | "present");
+            // A scope whose queries are not a list, or that names a body absent
+            // from the rollback state, keeps the operation native.
+            let malformed = matches!(datum, "string" | "null" | "absent-list");
+            let decoded = good;
             assert_eq!(
                 kind(&wire(&result), 2),
-                if good { target } else { "native" },
+                if decoded { target } else { "native" },
                 "{target}/{datum}: {:?}; decoded boundary: {}",
                 result.report().losses(),
                 decoded_boundary(&result)
             );
             if !good {
                 assert!(loss(&result, "onshape/history.not-supported"));
+            }
+            if malformed && target != "hole" {
+                assert!(loss(&result, "onshape/history.scope-malformed"));
             }
             validate(result);
         }
@@ -414,30 +421,26 @@ fn through_bore_keeps_thread_depth_from_its_own_controls() {
         let output = wire(&result);
         assert_eq!(
             kind(&output, 2),
-            if datum.starts_with("missing") {
-                "native"
-            } else {
-                "hole"
-            },
+            "hole",
             "{:?}; decoded boundary: {}",
             result.report().losses(),
             decoded_boundary(&result)
         );
-        if datum.starts_with("missing") {
-            assert!(loss(&result, "onshape/history.not-supported"));
+        if datum == "missing-depth" {
+            assert!(loss(&result, "onshape/history.hole-default-assumed"));
         } else {
             let construction = &output["model"]["features"][2]["definition"]["value"]["value"]
                 ["shape"]["construction"]["value"]["specification"];
             assert_eq!(
                 construction["depth"]["kind"],
-                if datum == "finite" {
+                if matches!(datum, "finite" | "missing-flag") {
                     "blind"
                 } else {
                     "hole_depth"
                 },
                 "{construction}"
             );
-            if datum == "finite" {
+            if matches!(datum, "finite" | "missing-flag") {
                 assert_eq!(construction["depth"]["depth"], json!(5.0));
             }
         }
@@ -562,7 +565,7 @@ fn repeated_feature_ids_refuse_ambiguous_consumers_and_keep_independent_records(
     assert_eq!(
         features
             .iter()
-            .find(|feature| feature["ordinal"] == 3)
+            .find(|feature| feature["id"] == super::id("feature", "round"))
             .unwrap()["definition"]["value"]["kind"],
         "native",
         "decoded boundary: {}",
@@ -571,29 +574,17 @@ fn repeated_feature_ids_refuse_ambiguous_consumers_and_keep_independent_records(
     assert_eq!(
         features
             .iter()
-            .find(|feature| feature["ordinal"] == 4)
+            .find(|feature| feature["id"] == super::id("feature", "independent"))
             .unwrap()["definition"]["value"]["kind"],
         "extrude"
     );
-    assert_eq!(
-        result
-            .report()
-            .losses()
-            .iter()
-            .filter(|loss| loss
-                .code
-                .as_deref()
-                .is_some_and(|code| code.starts_with("onshape/")))
-            .count(),
-        2,
-        "{:?}",
-        result.report().losses()
-    );
-    assert!(result
-        .report()
-        .losses()
-        .iter()
-        .any(|loss| loss.detail.contains("ambiguous")));
+    // An identical repeated record is deduplicated, so subsequent ordinals move.
+    // This is not a contradictory second definition of the same producer.
+    assert!(loss(&result, "onshape/record.malformed"));
+    assert!(result.report().losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("onshape/record.malformed")
+            && loss.detail.contains("same id and content")
+    }));
     validate(result);
 }
 

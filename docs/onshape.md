@@ -3,10 +3,15 @@
 Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
 design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
 legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
-The fallback also applies when the codec reports incomplete rollback boundaries or an
-unsupported history operand: those histories need the established reader’s producer and
-required-control checks. It applies as well to an option the codec leaves out of a step that changes its shape (a flat-pattern extrude, smooth fillet corners, or a revolve end that isn’t blind). The codec’s typed source history remains available for diagnosis
-and inspection while the fallback history drives conversion. Malformed containers and resource limits do not trigger that fallback.
+The legacy reader also reads a studio whose history states an option that the codec leaves out of
+a step that changes its shape: a flat-pattern extrude, smooth fillet corners, or a revolve end
+that isn’t blind. The codec’s typed source history remains available for diagnosis and inspection
+while the legacy history drives conversion.
+Incomplete rollback evidence and unsupported history operands keep the codec's history.
+A feature with a named missing-evidence diagnostic stops editable replay at that feature;
+earlier features remain editable. An unscoped diagnostic alone does not stop history.
+Malformed containers and resource limits do not trigger the legacy reader.
+The Part Studios of an **Assembly** bundle are read by the legacy reader, which places them.
 Unsupported individual features remain named native operations.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
@@ -68,7 +73,8 @@ of another document keeps that document's embedded export.
 A Part Studio with several parts converts as one design holding every part as a
 body, with one shared history, as in Onshape. Its STEP export lists each part as a
 product of its own; when every part sits once in the Part Studio's own frame, those
-products are not written as an assembly: the design's root product holds every part's bodies. Each part keeps its name and color when
+products are not written as an assembly: the design's root product holds every part's bodies. An export that lists the parts as products without placing them is one design too, so a
+split, shell, cut, or pattern stays in the one history. Each part keeps its name and color when
 the bundle proves which feature made it: exactly one named part appears across that
 feature, and exactly one body in the STEP export has that name. Otherwise SolidCraft
 names the part, its color is left out, and the conversion says how many parts were
@@ -97,6 +103,11 @@ Design-layer history follows the timeline even when final parts cannot be matche
 producing features. `design-history/parts-unbound` names the missing bindings: rows
 remain, but part identities and colors cannot be attached to those rows. Resolved
 body bindings are retained. Unsupported operations still carry their own named refusal.
+
+A linear pattern, circular pattern, or mirror becomes an editable step when the design reader
+states its seeds, layout, and every control. The reader's `onshape/history.not-supported` note
+about replaying stored geometry does not stop such a step. A pattern with a reversed run or axis
+stays stopped, because the reader states the direction of the selected reference for it.
 
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
 body, face, and edge selections need a unique earlier producer proved by rollback
@@ -906,6 +917,25 @@ Fetch troubleshooting:
   version (`/v/`) links work; workspace fetches check that the document did not
   change while being fetched. A document-only address does not select a tab.
 
+Design-layer fillets with an unstated section profile use the ordinary circular
+profile, including when the optional profile is serialized as null. Explicit
+unsupported profiles still retain the original geometry with a named reason.
+
+Typed thin extrusion writer fixtures retain the complete design timeline and sketch
+producer. When ordinary solid-profile projection refuses a thin feature, the writer
+checks its typed wall operands and reports unsupported profile or curve picks by name.
+Other projection refusals still preserve the final geometry.
+
+Native edge picks require a proved producing feature even when an input evaluation
+names the edge. Resolving native picks in an input state preserves their stated
+producer as a history dependency.
+
+History projection preserves codec refusals for contradictory topology producers
+and repeated feature identities. Holes marked with unstated controls remain native
+features, so assumed drill points and thread controls are not replayed as stated
+settings. A resolved revolve axis gains a producer dependency only when one input
+line and a recorded creation transition prove it.
+
 ### Incomplete bundles
 
 If a derived Part Studio is missing or a Part Studio response is truncated,
@@ -913,6 +943,26 @@ Dutchman names the missing or unreadable data in the conversion report. Parts
 available in the final STEP export still convert; unavailable history is reported
 as a loss. Download the bundle again with CAD Lifeboat to recover the missing data.
 
+Derived Boolean operations resolve bodies from the recorded input evaluation.
+Projected history omits input topology for refused opaque operations and blends, preserving
+the decoded evaluation records for inspection.
+
+A point-only hole sketch needs no circle-center filter. When its target is unread,
+a sole earlier new-body extrusion can supply the target only after the writer
+proves a bounded cap and an inward drilling direction. Isolated sketch points
+do not contribute to the extrusion boundary.
+
+Captured design retention follows sketch entity and constraint membership even
+when a sketch has no explicit loop list, so linked companions keep editable profiles.
+Successive holes retain the original extrusion entry proof because they only remove
+material from that body.
+
+Older targets can reuse a proved alias of a globally unique existing body name
+for a Derived Boolean. Unnamed or ambiguous results still need the existing
+scoped-body support and identity checks.
+
+Variable assignment steps with decoded design parameters retain their expressions without
+changing geometry. Position-scoped reassignment of the same variable name is not supported yet.
 Feature dimensions without stored numbers can use neutral CADIR expressions evaluated by
 cadmpeg's evaluator. The history report names evaluated parameters; stored numbers and editable
 parameter bindings are retained. Source-language expressions still require a stored value.

@@ -121,6 +121,23 @@ pub(super) fn read(
                 }
             }
         }
+        // Sketch membership points from each entity/constraint to its sketch;
+        // a sketch need not enumerate its entities in loops (notably points).
+        for arena in [
+            "sketch_entities",
+            "sketch_constraints",
+            "spatial_sketch_entities",
+            "spatial_sketch_constraints",
+        ] {
+            for row in scope.design.rows(arena) {
+                if let (Some(sketch), Some(id)) = (
+                    row.get("sketch").and_then(Value::as_str),
+                    row.get("id").and_then(Value::as_str),
+                ) {
+                    children.entry(sketch).or_default().push(id);
+                }
+            }
+        }
         let mut ids = BTreeSet::new();
         let mut queue = seeds.to_vec();
         queue.push(definition.to_owned());
