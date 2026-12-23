@@ -14611,11 +14611,6 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
         ),
         (
             "/model/features/2/definition/value/value/bend_position",
-            json!("adjacent"),
-            "bend position",
-        ),
-        (
-            "/model/features/2/definition/value/value/bend_position",
             json!("tangent_to_side"),
             "bend position",
         ),
@@ -14671,6 +14666,18 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
             unshared_value(&model.ir).unwrap()["model"]["feature_input_topologies"]
         );
     }
+    // A bend that starts at the edge has a SolidCraft equal, and is no longer refused.
+    let model = input_edge_flange(false, "adjacent", std::f64::consts::FRAC_PI_2, 2.0);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert!(document.to_string().contains("\"outside\""), "{document}");
 }
 
 /// The stated height runs from where the inner faces meet; the written one from where the outer
