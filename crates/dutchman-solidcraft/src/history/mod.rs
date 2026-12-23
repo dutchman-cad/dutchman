@@ -2152,6 +2152,7 @@ pub(crate) fn map_frozen(
         features,
         references,
         keep_sketches,
+        withdrawn: Vec::new(),
     };
     discard_reference_sketches(&mut mapping);
     mapping

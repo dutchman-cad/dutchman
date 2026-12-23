@@ -2730,8 +2730,8 @@ mod prepare_tests {
             part,
             transform: IDENTITY,
         };
-        let holding = |parts, placements| Assembly {
-            parts,
+        let holding = |parts: Vec<Model>, placements| Assembly {
+            parts: parts.into(),
             placements,
             own_part: None,
             joints: Vec::new(),
