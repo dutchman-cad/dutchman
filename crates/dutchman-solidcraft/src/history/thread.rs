@@ -168,11 +168,33 @@ fn map_one(
         }
         format!("M{diameter}x{pitch}")
     };
-    let (mut face, radius, axis, radial) = cylinder_point(
-        feature,
-        ctx,
-        definition.get("face").ok_or("its thread face is missing")?,
-    )?;
+    let replaced = replaced_face(feature, definition, ctx)?;
+    // A face known only from the input state is the state's own, as a historical pick names it.
+    let mut held;
+    let definition = if replaced.is_some()
+        && definition.pointer("/face/kind").and_then(Value::as_str) == Some("faces")
+    {
+        held = definition.clone();
+        if let Some(face) = held.get_mut("face").and_then(Value::as_object_mut) {
+            let faces = face.remove("value").unwrap_or(Value::Null);
+            face.insert("kind".to_owned(), json!("historical"));
+            face.insert("value".to_owned(), json!({"faces": faces}));
+        }
+        &held
+    } else {
+        definition
+    };
+    let ((mut face, radius, axis, radial), reversed) = match replaced {
+        Some(input) => (input.band, input.reversed),
+        None => (
+            cylinder_point(
+                feature,
+                ctx,
+                definition.get("face").ok_or("its thread face is missing")?,
+            )?,
+            thread_face_reversed(face_definition, ctx),
+        ),
+    };
     let nominal = definition
         .get("designation")
         .and_then(Value::as_str)
@@ -181,7 +203,7 @@ fn map_one(
     let on_axis = [0, 1, 2].map(|i| {
         face.get(i).copied().unwrap_or(0.0) - radial.get(i).copied().unwrap_or(0.0) * radius
     });
-    let target_key = if thread_face_reversed(face_definition, ctx) {
+    let target_key = if reversed {
         "minor_diameter"
     } else {
         "major_diameter"
@@ -221,7 +243,7 @@ fn map_one(
         // the retained source geometry.
         ctx.topological_replay_required = true;
         let radial_offset = ((after - radius) * 1e9).round() / 1e9;
-        let offset = if thread_face_reversed(face_definition, ctx) {
+        let offset = if reversed {
             -radial_offset
         } else {
             radial_offset
@@ -259,7 +281,7 @@ fn map_one(
         // thread changes nothing, so the same resize is written as its own offset-face
         // feature on the sketched cylinder, just before the annotation.
         let radial_offset = ((radius - sketched) * 1e9).round() / 1e9;
-        let offset = if thread_face_reversed(face_definition, ctx) {
+        let offset = if reversed {
             -radial_offset
         } else {
             radial_offset
@@ -690,6 +712,16 @@ fn witness_faces<'a>(selection: &Value, ctx: &Context<'a>) -> Option<Vec<(&'a Va
     let origin = v3(witness.get("origin"))?;
     let axis = v3(witness.get("axis")).and_then(unit)?;
     let radius = number(witness.get("radius")).filter(|r| *r > 0.0)?;
+    coaxial_faces(ctx, origin, axis, radius)
+}
+
+/// The final faces on the cylinder about `axis` through `origin`, within 3 % of `radius`.
+fn coaxial_faces<'a>(
+    ctx: &Context<'a>,
+    origin: V3,
+    axis: V3,
+    radius: f64,
+) -> Option<Vec<(&'a Value, &'a Value)>> {
     let faces = ctx.arena("faces");
     if faces.len() > 10_000 {
         return None;
@@ -701,6 +733,258 @@ fn witness_faces<'a>(selection: &Value, ctx: &Context<'a>) -> Option<Vec<(&'a Va
             .then_some((face, geometry))
     });
     Some(matches.collect())
+}
+
+/// A point on a cylinder, its radius, its axis and the direction from the axis to the point.
+type Band = (V3, f64, V3, V3);
+
+/// The cylinder of a thread whose picked face a later step replaced, as it was before the
+/// thread.
+struct InputCylinder {
+    band: Band,
+    /// Whether the material lies outside it, as around a hole.
+    reversed: bool,
+}
+
+/// A picked face as the thread's own input state holds it.
+struct StoredFace {
+    surface: Value,
+    reversed: Option<bool>,
+    body: Option<String>,
+    /// The middle of the face and its direction from the axis, when two whole rims bound it.
+    band: Option<Band>,
+}
+
+/// The one face a thread's selection resolved to, when the final geometry no longer has it.
+fn replaced_id<'a>(selection: &'a Value, ctx: &Context) -> Option<&'a str> {
+    let id = if selection.get("kind").and_then(Value::as_str) == Some("faces") {
+        let [id] = selection.get("value")?.as_array()?.as_slice() else {
+            return None;
+        };
+        id.as_str()?
+    } else {
+        input_witness(selection, ctx)?;
+        let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+            return None;
+        };
+        // The candidates of an unresolved pick are not its faces.
+        if pick.pointer("/resolution/kind").and_then(Value::as_str) == Some("unresolved") {
+            return None;
+        }
+        let [face] = pick.get("resolved")?.as_array()?.as_slice() else {
+            return None;
+        };
+        if face.get("kind").and_then(Value::as_str) != Some("face") {
+            return None;
+        }
+        face.get("value")?.as_str()?
+    };
+    ctx.row("faces", id).is_none().then_some(id)
+}
+
+/// The face `id` in the one stored input state of `feature`. None when no such state holds it,
+/// or when its body is placed, so that the stored surface is not where the model has it.
+fn stored_face(feature: &Value, ctx: &Context, id: &str) -> Option<StoredFace> {
+    let mut states = ctx.implicit_input_states(feature);
+    let state = states.next()?;
+    if states.next().is_some() {
+        return None;
+    }
+    let state = ctx.whole(state);
+    let rows = |key: &str| {
+        state
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= 10_000)
+    };
+    let of_face = |row: &&Value| row.get("face").and_then(Value::as_str) == Some(id);
+    let mut found = rows("face_geometry")?.iter().filter(of_face);
+    let row = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    let surface = row.get("surface")?;
+    let mut owners = rows("face_owners").into_iter().flatten().filter(of_face);
+    let body = match (owners.next(), owners.next()) {
+        (Some(owner), None) => owner.get("body").and_then(Value::as_str),
+        _ => None,
+    };
+    if let Some(unplaced) = state.get("solid_bodies").and_then(Value::as_array) {
+        let body = body?;
+        if !unplaced.iter().any(|held| held == body) {
+            return None;
+        }
+    }
+    let band = rows("edge_geometry").and_then(|edges| stored_band(edges, id, surface));
+    Some(StoredFace {
+        surface: surface.clone(),
+        reversed: row.get("reversed").and_then(Value::as_bool),
+        body: body.map(str::to_owned),
+        band,
+    })
+}
+
+/// `band_point` for a face of a stored state, from its sampled edges: two whole circles bound
+/// it, and any straight edge is its own seam. The point lies on the far side from the ends of a
+/// rim, away from the seam.
+fn stored_band(edges: &[Value], id: &str, surface: &Value) -> Option<Band> {
+    let origin = v3(surface.get("origin"))?;
+    let axis = v3(surface.get("axis")).and_then(unit)?;
+    let radius = number(surface.get("radius")).filter(|r| *r > 0.0)?;
+    let sub = |a: V3, b: V3| -> V3 {
+        std::array::from_fn(|i| {
+            a.get(i).copied().unwrap_or_default() - b.get(i).copied().unwrap_or_default()
+        })
+    };
+    // The height of a point on the cylinder, and its direction from the axis.
+    let on_wall = |point: V3| -> Option<(f64, V3)> {
+        let delta = sub(point, origin);
+        let height = dot(delta, axis);
+        let out = sub(delta, axis.map(|a| a * height));
+        ((dot(out, out).sqrt() - radius).abs() <= 1e-6)
+            .then(|| unit(out))
+            .flatten()
+            .map(|out| (height, out))
+    };
+    let mut rims: Vec<(f64, V3)> = Vec::new();
+    for edge in edges {
+        let faces = edge.get("faces").and_then(Value::as_array);
+        let Some(faces) = faces.filter(|faces| faces.iter().any(|face| face == id)) else {
+            continue;
+        };
+        match edge.get("curve_kind")?.as_str()? {
+            "line" if faces.iter().all(|face| face == id) => continue,
+            "circle" => {}
+            _ => return None,
+        }
+        let start = v3(edge.get("start"))?;
+        let gap = sub(start, v3(edge.get("end"))?);
+        let (height, near) = on_wall(start)?;
+        let (across, far) = on_wall(v3(edge.get("interior"))?)?;
+        // A whole circle around the axis: its middle is straight across from its closed end.
+        if dot(gap, gap) > 1e-12 || (height - across).abs() > 1e-6 || dot(near, far) > -1.0 + 1e-9 {
+            return None;
+        }
+        rims.push((height, far));
+    }
+    let [(a, radial), (b, _)] = rims.as_slice() else {
+        return None;
+    };
+    if (a - b).abs() <= 1e-6 {
+        return None;
+    }
+    let mut point = [0.0; 3];
+    for (i, coordinate) in point.iter_mut().enumerate() {
+        *coordinate = origin.get(i)? + axis.get(i)? * ((a + b) * 0.5) + radial.get(i)? * radius;
+    }
+    Some((point, radius, axis, *radial))
+}
+
+/// Which side of a final face its material lies on, when the face states it.
+fn final_side(face: &Value) -> Option<bool> {
+    face.get("reversed")
+        .and_then(Value::as_bool)
+        .or_else(|| match face.get("sense")?.as_str()? {
+            "forward" => Some(false),
+            "reversed" => Some(true),
+            _ => None,
+        })
+}
+
+/// The final body a final face belongs to.
+fn final_body<'a>(ctx: &Context<'a>, face: &Value) -> Option<&'a str> {
+    let shell = ctx.row("shells", face.get("shell")?.as_str()?)?;
+    let region = ctx.row("regions", shell.get("region")?.as_str()?)?;
+    region.get("body")?.as_str()
+}
+
+const FACE_DISAGREES: &str =
+    "its picked face and the cylinder stated with the pick disagree; which cylinder it threads is not known";
+
+/// The cylinder of a thread whose one picked face stood in its input and was replaced by a later
+/// step, such as a chamfer on its end. The input state's face gives the cylinder, or without that
+/// state the surface stated with the pick. The final body must still have exactly one wall on it,
+/// at the same radius or the thread's class size. `Ok(None)` for any other selection.
+fn replaced_face(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+) -> Result<Option<InputCylinder>, String> {
+    let selection = definition.get("face").unwrap_or(&Value::Null);
+    let Some(id) = replaced_id(selection, ctx) else {
+        return Ok(None);
+    };
+    let stored = stored_face(feature, ctx, id);
+    let witness = input_witness(selection, ctx);
+    let Some(surface) = stored.as_ref().map(|face| &face.surface).or(witness) else {
+        return Ok(None);
+    };
+    if surface.get("kind").and_then(Value::as_str) != Some("cylinder") {
+        return Err("its thread face is not cylindrical".to_owned());
+    }
+    let read = |surface: &Value| {
+        Some((
+            v3(surface.get("origin"))?,
+            v3(surface.get("axis")).and_then(unit)?,
+            number(surface.get("radius")).filter(|r| *r > 0.0)?,
+        ))
+    };
+    let (origin, axis, radius) = read(surface).ok_or(ONE_CYLINDER)?;
+    if let Some(witness) = witness {
+        let agrees = coaxial(witness, origin, axis) == Some(true)
+            && number(witness.get("radius")).is_some_and(|r| (r - radius).abs() <= 1e-6);
+        if !agrees {
+            return Err(FACE_DISAGREES.to_owned());
+        }
+    }
+    let side = stored.as_ref().and_then(|face| face.reversed);
+    let body = stored
+        .as_ref()
+        .and_then(|face| face.body.as_deref())
+        .filter(|body| ctx.row("bodies", body).is_some());
+    let mut faces = coaxial_faces(ctx, origin, axis, radius).ok_or(ONE_CYLINDER)?;
+    faces.retain(|(face, _)| {
+        body.is_none_or(|body| final_body(ctx, face) == Some(body))
+            && side
+                .zip(final_side(face))
+                .is_none_or(|(before, after)| before == after)
+    });
+    // The same radius or the class size says more than lying within 3 %.
+    let sized = |(face, geometry): &(&Value, &Value)| {
+        let key = if side.or_else(|| final_side(face)) == Some(true) {
+            "minor_diameter"
+        } else {
+            "major_diameter"
+        };
+        let class = number(definition.get(key)).map(|diameter| diameter / 2.0);
+        number(geometry.get("radius")).is_some_and(|found| {
+            (found - radius).abs() <= 1e-6 || class.is_some_and(|c| (found - c).abs() <= 1e-4)
+        })
+    };
+    if faces.iter().any(sized) {
+        faces.retain(sized);
+    }
+    let reversed = side
+        .or_else(|| faces.first().and_then(|(face, _)| final_side(face)))
+        .unwrap_or(false);
+    let wall = match faces.as_slice() {
+        [] => return Err(ONE_CYLINDER.to_owned()),
+        [(face, geometry)] => band_point(ctx, face, geometry),
+        several => Some(joined_band(ctx, several).ok_or(ONE_CYLINDER)?),
+    };
+    if let Some(band) = stored.and_then(|face| face.band) {
+        return Ok(Some(InputCylinder { band, reversed }));
+    }
+    // Without the input's rims, the final wall gives the height; the input gives the radius.
+    let (mut point, after, axis, radial) = wall
+        .ok_or("its thread face needs two resolved complete circular rims on the same cylinder")?;
+    for (coordinate, direction) in point.iter_mut().zip(radial) {
+        *coordinate += direction * (radius - after);
+    }
+    Ok(Some(InputCylinder {
+        band: (point, radius, axis, radial),
+        reversed,
+    }))
 }
 
 /// Whether a cylinder's axis is the line through `origin` along the unit vector `axis`.
@@ -2421,5 +2705,181 @@ mod tests {
         // One cylinder without two whole rims refuses the thread on all of them.
         row(&mut model, "edges", "eh")["carrier"]["param_range"] = json!([0, 1]);
         assert!(thread_on(&model, faces).is_err());
+    }
+
+    /// A cylinder of radius 3.9625 from 0 to 8 mm, threaded M8x1.25 and then chamfered at its
+    /// top: the final wall "w0" stands on `body` at the class size and ends at 7 mm. The thread
+    /// picks the face "before" of its own input state.
+    fn chamfered_after_the_thread(body: &str) -> (Value, Value) {
+        let mut model = model();
+        for arena in ["faces", "surfaces", "loops", "coedges", "edges", "curves"] {
+            model[arena] = json!([]);
+        }
+        for arena in ["bodies", "regions", "shells"] {
+            model[arena] = json!([]);
+        }
+        add_final_wall(&mut model, "w", body, 3.933);
+        row(&mut model, "curves", "w-hi")["geometry"]["value"]["center"]["z"] = json!(7.0);
+        let at = |x: f64, z: f64| json!({"x": x, "y": 0.0, "z": z});
+        let up = json!({"x": 0.0, "y": 0.0, "z": 1.0});
+        let surface = json!({"kind": "cylinder", "origin": at(0.0, 0.0), "axis": up,
+            "ref_direction": at(1.0, 0.0), "radius": 3.9625});
+        let rim = |edge: &str, z: f64| {
+            json!({"edge": edge, "faces": ["before", format!("{edge}-cap")],
+                "curve_kind": "circle", "start": at(3.9625, z), "end": at(3.9625, z),
+                "interior": at(-3.9625, z)})
+        };
+        model["feature_input_topologies"] = json!([{"id": "thread:design-input",
+            "input_of": "thread", "bodies": ["b"], "solid_bodies": ["b"], "faces": ["before"],
+            "face_owners": [{"face": "before", "body": "b"}],
+            "face_geometry": [{"face": "before", "surface": surface, "reversed": false}],
+            "edge_geometry": [rim("low", 0.0), rim("high", 8.0),
+                {"edge": "seam", "faces": ["before", "before"], "curve_kind": "line",
+                    "start": at(3.9625, 0.0), "end": at(3.9625, 8.0),
+                    "interior": at(3.9625, 4.0)}]}]);
+        let mut d = input_witness_thread().1;
+        d["face"] = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "native", "value": {}},
+            "resolved": [{"kind": "face", "value": "before"}],
+            "witness": {"curves": [], "surface": surface}}]}});
+        (model, d)
+    }
+
+    /// A whole final wall in two halves about the z axis, on a body of its own.
+    fn add_final_wall(model: &mut Value, name: &str, body: &str, radius: f64) {
+        add_wall(model, name, [0.0, 0.0], radius, 2);
+        for part in 0..2 {
+            let face = row(model, "faces", &format!("{name}{part}"));
+            face["shell"] = json!(format!("{name}-shell"));
+        }
+        for (arena, new) in [
+            ("bodies", json!({"id": body})),
+            (
+                "regions",
+                json!({"id": format!("{name}-region"), "body": body}),
+            ),
+            (
+                "shells",
+                json!({"id": format!("{name}-shell"), "region": format!("{name}-region")}),
+            ),
+        ] {
+            model[arena].as_array_mut().unwrap().push(new);
+        }
+    }
+
+    fn mapped<'a>(model: &'a Value, d: &Value) -> Result<(Value, Context<'a>), String> {
+        let mut ctx = Context::testing(model);
+        ctx.target_version = "0.63.0".parse().unwrap();
+        let feature = json!({"id": "thread"});
+        map(&feature, d, &mut ctx, &mut Report::default()).map(|out| (out, ctx))
+    }
+
+    #[test]
+    fn a_thread_keeps_its_input_face_when_a_later_chamfer_replaces_it() {
+        let (mut model, d) = chamfered_after_the_thread("b");
+        // The chamfer's own input: the threaded cylinder's top rim at the class size.
+        let at = |x: f64, y: f64| json!({"x": x, "y": y, "z": 8.0});
+        model["feature_input_topologies"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"id": "chamfer:design-input", "input_of": "chamfer", "bodies": ["b"],
+                "edges": ["end"], "edge_geometry": [{"edge": "end", "faces": ["side", "top"],
+                    "curve_kind": "circle", "start": at(3.933, 0.0), "end": at(3.933, 0.0),
+                    "interior": at(-3.933, 0.0), "tangent": {"x": 0.0, "y": -1.0, "z": 0.0},
+                    "carrier": {"range": [0.0, TURN], "curve": {"kind": "circle",
+                        "center": at(0.0, 0.0), "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+                        "radius": 3.933}}}]}),
+            );
+        let (out, mut ctx) = mapped(&model, &d).unwrap();
+        // The middle of the input face, not of the shorter final one, away from its seam.
+        assert_eq!(ctx.extra.len(), 1);
+        assert!(close(&ctx.extra[0]["faces"][0], [-3.9625, 0.0, 4.0]));
+        assert_eq!(ctx.extra[0]["distance"], "-0.0295 mm");
+        assert!(close(&out["face"], [-3.933, 0.0, 4.0]));
+        assert!(ctx.topological_replay_required);
+        // The chamfer after it still gets its edge.
+        let chamfer = json!({"id": "chamfer", "name": "Chamfer", "ordinal": 2,
+            "definition": {"kind": "operation", "value": {"kind": "chamfer", "value": {"groups": [{
+                "edges": {"kind": "historical", "value": {"state": "chamfer:design-input",
+                    "edges": ["end"], "native": "n"}},
+                "spec": {"kind": "distance", "distance": 1.0}}]}}}});
+        let written = super::super::blend::map(
+            &chamfer,
+            super::super::operation(&chamfer),
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap();
+        assert!(close(&written["edges"][0], [-3.933, 0.0, 8.0]), "{written}");
+    }
+
+    #[test]
+    fn a_replaced_face_is_read_from_the_state_or_the_witness_alone() {
+        let (model, d) = chamfered_after_the_thread("b");
+        let mut bare = d.clone();
+        bare["face"] = json!({"kind": "faces", "value": ["before"]});
+        let (out, ctx) = mapped(&model, &bare).unwrap();
+        assert_eq!(ctx.extra[0]["distance"], "-0.0295 mm");
+        assert!(close(&out["face"], [-3.933, 0.0, 4.0]));
+        // Without the state, the height is the final wall's.
+        let mut stateless = model.clone();
+        stateless["feature_input_topologies"] = json!([]);
+        let (out, ctx) = mapped(&stateless, &d).unwrap();
+        assert_eq!(ctx.extra[0]["distance"], "-0.0295 mm");
+        assert_eq!(out["face"][2], 3.5);
+        // Neither names a cylinder.
+        assert!(mapped(&stateless, &bare).is_err());
+    }
+
+    #[test]
+    fn a_replaced_bore_face_takes_the_minor_diameter() {
+        let (mut model, mut d) = chamfered_after_the_thread("b");
+        model["feature_input_topologies"][0]["face_geometry"][0]["reversed"] = json!(true);
+        for id in ["w0", "w1"] {
+            let face = row(&mut model, "faces", id).as_object_mut().unwrap();
+            face.remove("reversed");
+            face.insert("sense".to_owned(), json!("reversed"));
+        }
+        d["major_diameter"] = json!(8.1);
+        d["minor_diameter"] = json!(7.866);
+        let (_, ctx) = mapped(&model, &d).unwrap();
+        assert_eq!(ctx.extra[0]["distance"], "0.0295 mm");
+        // A final wall with its material on the other side is not the bore.
+        for id in ["w0", "w1"] {
+            row(&mut model, "faces", id)["sense"] = json!("forward");
+        }
+        assert_eq!(mapped(&model, &d).err().unwrap(), ONE_CYLINDER);
+    }
+
+    #[test]
+    fn coaxial_final_cylinders_on_two_bodies_need_the_picked_body() {
+        // The picked face's body is not a final body: either wall could be the thread's.
+        let (mut model, d) = chamfered_after_the_thread("one");
+        add_final_wall(&mut model, "t", "two", 3.933);
+        assert_eq!(mapped(&model, &d).err().unwrap(), ONE_CYLINDER);
+        // Nor does the witness alone tell them apart.
+        model["feature_input_topologies"] = json!([]);
+        assert_eq!(mapped(&model, &d).err().unwrap(), ONE_CYLINDER);
+        // The input state names the body, and the final geometry still has it.
+        let (mut model, d) = chamfered_after_the_thread("b");
+        add_final_wall(&mut model, "t", "two", 3.933);
+        assert!(mapped(&model, &d).is_ok());
+        // Two walls of that radius on the picked body.
+        add_final_wall(&mut model, "u", "b", 3.933);
+        assert_eq!(mapped(&model, &d).err().unwrap(), ONE_CYLINDER);
+    }
+
+    #[test]
+    fn a_witness_that_contradicts_the_input_face_is_refused() {
+        let (model, d) = chamfered_after_the_thread("b");
+        for (pointer, value) in [
+            ("radius", json!(3.933)),
+            ("origin", json!({"x": 1.0, "y": 0.0, "z": 0.0})),
+        ] {
+            let mut d = d.clone();
+            d["face"]["picks"]["value"][0]["witness"]["surface"][pointer] = value;
+            assert_eq!(mapped(&model, &d).err().unwrap(), FACE_DISAGREES);
+        }
     }
 }

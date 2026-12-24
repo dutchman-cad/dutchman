@@ -508,7 +508,12 @@ several faces side by side counts as one: the faces lie on one cylinder with the
 the same side, each straight seam joins two of them, and their arcs close both rims. A thread
 that names several cylinders becomes one Thread feature for each, with the same type and size.
 Faces stacked along the axis, a wall with a face missing, and picks the source leaves
-unresolved stay refused, for all of the thread's cylinders together. Historical
+unresolved stay refused, for all of the thread's cylinders together. When a later step replaced
+the picked face, such as a chamfer on the end of the threaded cylinder, the cylinder is read from
+the thread's stored input state, or from the surface stored with the pick when there is no such
+state. The final body must then still have exactly one wall on that cylinder, at the same radius
+or the thread's class size. The thread stays refused when several walls fit, or when the stored
+face and the surface stored with the pick disagree. Historical
 face IDs without input surface geometry remain unresolved; Dutchman does not infer faces
 from opaque ID text. Modeled threads, unsupported designation controls, other standards,
 and unresolved extents or face geometry remain reported losses. When the source does not
