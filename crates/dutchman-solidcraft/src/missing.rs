@@ -185,7 +185,7 @@ impl Source {
     /// The source as the STEP file states it, going by the losses in `report`. The file states a
     /// constructed surface as its construction; where it left faces out, any of the constructed
     /// ones may be among them.
-    fn as_written(self, report: &Report) -> Self {
+    fn into_written(self, report: &Report) -> Self {
         let left_out = report
             .losses()
             .iter()
@@ -589,7 +589,7 @@ fn stated_volume(model: &Model) -> Option<(f64, f64)> {
 /// was not read, and `open` solids written as open surfaces. SolidCraft's own measure
 /// replaces this when it opens the part.
 pub(crate) fn written(model: &Model, open: usize, report: &mut Report) {
-    let source = Source::of(model).as_written(report);
+    let source = Source::of(model).into_written(report);
     record_written(&source, open, report);
 }
 
@@ -747,7 +747,7 @@ fn check(
     opened: &Opened,
     report: &Report,
 ) -> (MissingGeometry, Option<&'static str>) {
-    let source = Source::of(model).as_written(report);
+    let source = Source::of(model).into_written(report);
     let (lost, not_compared) = match lost_sheet_faces(model, &source, opened) {
         Ok(lost) => (lost, None),
         Err(why) => (0, Some(why)),
@@ -895,7 +895,7 @@ pub(crate) fn record(model: &Model) -> MissingGeometry {
 
 /// Records that SolidCraft did not open the part, so what was read is all there is to go by.
 pub(crate) fn unchecked(model: &Model, report: &mut Report) {
-    let source = Source::of(model).as_written(report);
+    let source = Source::of(model).into_written(report);
     let record = source.record();
     let known = report
         .missing_geometry()
@@ -1520,8 +1520,8 @@ mod tests {
         }
     }
 
-    /// A cube with one face that has no solved shape, only a construction if `constructed`.
-    fn cube_with_unsolved_face(constructed: bool) -> Model {
+    /// A cube with one face that has no solved shape, only a construction if `procedural`.
+    fn cube_with_unsolved_face(procedural: bool) -> Model {
         let mut model = Model {
             ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
             fidelity: None,
@@ -1536,7 +1536,7 @@ mod tests {
             linked_copies: Default::default(),
         };
         let unknown = SolvedSurfaceGeometry::Unknown { record: None };
-        model.ir.geometry.surfaces[0].geometry = if constructed {
+        model.ir.geometry.surfaces[0].geometry = if procedural {
             constructed(Some(unknown))
         } else {
             SurfaceGeometry::Solved(unknown)
