@@ -6897,6 +6897,7 @@ pub(crate) fn construction<T>(run: impl FnOnce() -> T) -> T {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod exact_measure_tests {
     use super::*;
     use serde_json::json;
