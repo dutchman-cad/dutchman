@@ -188,11 +188,24 @@ const ASSUMED_FACE_PICKS: [&str; 5] = [
     "/feature.extrude-profile-face-order-assumed",
 ];
 
+/// Losses the decoder states only about the faces of an extrude's own profile, so they concern no
+/// other step.
+///
+/// - It took the faces the step deleted, with no end face to show which it swept.
+/// - It took the faces of a feature that a pick names only in part.
+///
+/// `feature.extrude-profile-cap-faces-inferred` is left out: there the decoder has shown that the
+/// end faces the step added repeat the faces it took.
+const ASSUMED_PROFILE_PICKS: [&str; 2] = [
+    "/feature.extrude-profile-deleted-faces-inferred",
+    "/feature.face-recipe-feature-side-assumed",
+];
+
 /// Whether an assumed face pick can be one an extrude's profile is made of, by the ending of the
 /// decoder's loss.
 ///
-/// - The order of a profile's faces is assumed only after the end faces the extrude left have
-///   shown which faces they are, and the order changes nothing about what they sweep.
+/// - The order of a profile's faces changes nothing about what they sweep. Which faces they are
+///   is stated by end faces, or else by a loss of [`ASSUMED_PROFILE_PICKS`].
 /// - A Delete Face pick is never an extrude's.
 /// - A face told apart by its names, or whose design reference is taken for stale, is where an
 ///   extrude starts or ends, never its profile, so an extrude that states neither has none.
@@ -275,18 +288,22 @@ pub(super) fn assumed_pick(
     };
     // The replaced and replacement faces can be exchanged. A split's face operand can be
     // framed wrongly; its loss names the source's record of the split, not the feature.
-    let face = named_operands(operation, "face")
-        && (ASSUMED_FACE_PICKS.iter().any(|suffix| {
-            lost(suffix) && (step != Some("extrude") || concerns_extrude(suffix, operation))
-        }) || (step == Some("replace_faces")
-            && named_loss(feature, losses, "/feature.replace-face-frame-assumed"))
-            || (step == Some("split") && lost("/feature.split-face-indexed-operand-assumed")));
     let extrude = step == Some("extrude");
-    (body || (face && !(extrude && swept()))).then(|| {
+    let face = named_operands(operation, "face")
+        && (ASSUMED_FACE_PICKS
+            .iter()
+            .any(|suffix| lost(suffix) && (!extrude || concerns_extrude(suffix, operation)))
+            || (extrude && ASSUMED_PROFILE_PICKS.iter().any(|suffix| lost(suffix)))
+            || (step == Some("replace_faces")
+                && named_loss(feature, losses, "/feature.replace-face-frame-assumed"))
+            || (step == Some("split") && lost("/feature.split-face-indexed-operand-assumed")));
+    // An extrude's faces stand when the stored models show that it swept them.
+    let face = face && !(extrude && swept());
+    (body || face).then(|| {
         let mut reason =
             "the decoder assumed which face or body it picks, which is not supported yet"
                 .to_owned();
-        if extrude {
+        if face && extrude {
             reason.push_str(
                 "; the models the file keeps before and after it don't show that it extrudes that face",
             );
@@ -2082,7 +2099,8 @@ mod tests {
             "f3d/feature.body-tail-slot-assumed",
             "feature synthetic:feature#1: a body node is assumed to name the body.",
         );
-        assert!(assumed_pick(&row(1), &design, body.losses(), || false).is_some());
+        assert!(assumed_pick(&row(1), &design, body.losses(), || false)
+            .is_some_and(|reason| !reason.contains("extrudes that face")));
         assert!(assumed_pick(&row(2), &design, body.losses(), || false).is_none());
         let face = losses(
             "f3d/feature.extrude-face-recipe-every-name-assumed",
@@ -2142,6 +2160,16 @@ mod tests {
         for ending in [order, deleted, named, stale] {
             assert!(refused(&blind, ending, false).is_none(), "{ending}");
         }
+        for ending in [
+            "extrude-profile-deleted-faces-inferred",
+            "face-recipe-feature-side-assumed",
+        ] {
+            // Whether or not the extrude starts and ends without a face.
+            assert!(refused(&blind, ending, false)
+                .is_some_and(|reason| reason.contains("extrudes that face")));
+            assert!(refused(&blind, ending, true).is_none(), "{ending}");
+        }
+        assert!(refused(&blind, "extrude-profile-cap-faces-inferred", false).is_none());
         assert!(refused(&blind, prior, true).is_none());
         assert!(refused(&blind, prior, false)
             .is_some_and(|reason| reason.contains("before and after it don't show")));

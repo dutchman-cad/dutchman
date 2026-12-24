@@ -34,12 +34,15 @@ A pick with no resolved identity, or whose cached surface differs from the face'
 loss, and so does a step whose pick cadmpeg reports as assumed. An extrude of a face of an
 imported base is one exception: it is kept when its result matches the source's.
 
-An extrude of faces is the other. cadmpeg's note about an assumed face names no step, so
-Dutchman first leaves out what cannot be meant: a note about the order of a profile's faces (the
-end faces the extrude left already show which faces they are, and the order changes nothing), and
-a note about a face an extrude starts or ends at when this extrude states a start and ends
-without one. For the rest, the models the file keeps right before and right after the step must
-prove the pick of a straight, one-sided extrude over a stated length. Either shows it:
+An extrude of faces is the other. Two notes are about an extrude's own profile alone, and stop
+no other kind of step: cadmpeg took the faces the step deleted, with no end face to show which it
+swept, or it took the faces of a feature that a pick names only in part. A profile whose faces
+cadmpeg took from the step's end faces needs no further check. cadmpeg's note about an assumed
+face names no step, so Dutchman first leaves out what cannot be meant: a note about the order of a
+profile's faces (the order changes nothing about what they sweep), and a note about a face an
+extrude starts or ends at when this extrude states a start and ends without one. For the rest, the
+models the file keeps right before and right after the step must both be current, and must prove
+the pick of a straight, one-sided extrude over a stated length. Either shows it:
 
 - The end face the extrude left. The step added it itself, with every line, arc, and circle of
   the picked face moved by exactly that length, facing out of the added material or into the
