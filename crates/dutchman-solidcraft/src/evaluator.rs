@@ -29,6 +29,11 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
         false
     }
 
+    /// Whether this host refused an imported body before, and may show it now without saying so.
+    fn saw_refusal(&self) -> bool {
+        false
+    }
+
     /// Open and evaluate the archive, returning the complete eval JSON: bodies with
     /// volume, area and bounding box, and timeline errors and warnings. This combines
     /// inspect.measure with document.inspect, just as CLI eval does.
@@ -149,6 +154,12 @@ impl SolidCraftEvaluator for CliEvaluator {
     /// make the answers differ.
     fn answers_alike(&self, design: &[u8]) -> bool {
         !crate::import_store::may_import(design) || self.knows_first_opening(design)
+    }
+
+    fn saw_refusal(&self) -> bool {
+        self.own_store
+            .as_deref()
+            .is_some_and(crate::import_store::saw_refusal)
     }
 
     fn supports_measured_rollbacks(&self) -> bool {
@@ -513,6 +524,10 @@ impl Budgeted {
 }
 
 impl SolidCraftEvaluator for Budgeted {
+    fn saw_refusal(&self) -> bool {
+        self.evaluator.saw_refusal()
+    }
+
     fn supports_measured_rollbacks(&self) -> bool {
         self.evaluator.supports_measured_rollbacks()
     }
@@ -639,6 +654,10 @@ impl OneOriginal {
 }
 
 impl SolidCraftEvaluator for OneOriginal {
+    fn saw_refusal(&self) -> bool {
+        self.evaluator.saw_refusal()
+    }
+
     fn supports_measured_rollbacks(&self) -> bool {
         self.evaluator.supports_measured_rollbacks()
     }
@@ -749,6 +768,10 @@ impl Reusing {
 }
 
 impl SolidCraftEvaluator for Reusing {
+    fn saw_refusal(&self) -> bool {
+        self.evaluator.saw_refusal()
+    }
+
     fn supports_measured_rollbacks(&self) -> bool {
         self.evaluator.supports_measured_rollbacks()
     }
@@ -980,6 +1003,10 @@ impl Proof {
     }
 }
 impl SolidCraftEvaluator for Proof {
+    fn saw_refusal(&self) -> bool {
+        self.evaluator.saw_refusal()
+    }
+
     fn supports_measured_rollbacks(&self) -> bool {
         self.evaluator.supports_measured_rollbacks()
     }

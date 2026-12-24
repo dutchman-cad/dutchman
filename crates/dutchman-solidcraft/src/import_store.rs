@@ -103,6 +103,16 @@ pub(crate) fn all_taken(store: &Path, design: &[u8]) -> bool {
         })
 }
 
+/// Whether SolidCraft refused a body when this conversion first showed it one. A later opening
+/// with `store` says nothing of it.
+pub(crate) fn saw_refusal(store: &Path) -> bool {
+    VERDICTS.lock().is_ok_and(|verdicts| {
+        verdicts
+            .get(store)
+            .is_some_and(|verdicts| !verdicts.refused.is_empty())
+    })
+}
+
 /// One run's view of a conversion's own store. What the run adds to it is its own first look at
 /// those bodies, also when other runs work beside it.
 #[derive(Debug)]
@@ -344,7 +354,7 @@ mod tests {
         let run = conversion.run();
         import(&run, "a");
         run.answered(&[answer(Value::Null)]);
-        assert!(conversion.all_taken());
+        assert!(conversion.all_taken() && !saw_refusal(&conversion.store()));
         // The next run finds that body, stores another one, and SolidCraft refuses it.
         let run = conversion.run();
         assert!(run.folder().join("a.step-import").exists());
@@ -355,7 +365,7 @@ mod tests {
         let run = conversion.run();
         assert!(run.folder().join("b.step-import").exists());
         run.answered(&[answer(Value::Null)]);
-        assert!(!conversion.all_taken());
+        assert!(!conversion.all_taken() && saw_refusal(&conversion.store()));
     }
 
     #[test]

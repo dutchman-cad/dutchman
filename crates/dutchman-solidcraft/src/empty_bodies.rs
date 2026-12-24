@@ -27,6 +27,7 @@ const MAX_IMPORTS: usize = 64;
 const NO_SIZE: f64 = 1e-9;
 
 const LEFT_OUT: &str = "geometry/empty-body-left-out";
+const REFUSED: &str = "geometry/refused-body-left-out";
 const SURFACED: &str = "geometry/empty-body-surfaces";
 
 const EXPORT_STEP: &str = "export STEP from the source program and convert that";
@@ -151,6 +152,8 @@ struct Body {
     /// The faces SolidCraft lists of its surfaces, when it says; unused for one left out.
     shown: Option<u64>,
     left_out: bool,
+    /// Why SolidCraft refuses it, when it does.
+    refused: Option<String>,
     solid: bool,
     /// The component of its import.
     component: Option<u64>,
@@ -199,7 +202,14 @@ impl Filled {
         };
         for body in &self.bodies {
             let Body { name, faces, .. } = body;
-            if body.left_out {
+            if let Some(why) = &body.refused {
+                say(
+                    Severity::Dropped,
+                    name,
+                    REFUSED,
+                    format!("body \"{name}\" is left out, so that the others of its import open: SolidCraft refuses it ({why}). To get it, {EXPORT_STEP}"),
+                );
+            } else if body.left_out {
                 let why = if *faces == 0 {
                     "it has no faces".to_owned()
                 } else {
@@ -768,6 +778,7 @@ pub(crate) fn drop_bare(design: &[u8]) -> Option<Filled> {
                     faces: 0,
                     shown: None,
                     left_out: true,
+                    refused: None,
                     solid: item.solid,
                     component,
                     parts: parts.clone(),
@@ -994,6 +1005,7 @@ pub(crate) fn fill(
                 faces: item.faces as u64,
                 shown: shown.get(&item.id).copied().flatten(),
                 left_out: remove.contains(&item.id),
+                refused: None,
                 solid: item.solid,
                 component,
                 parts: parts.clone(),
@@ -1039,6 +1051,153 @@ pub(crate) fn fill(
         removed: removed_features,
         unsearched,
         ran_out,
+    })
+}
+
+/// The most bodies, and the most bytes of STEP, that one search for refused bodies opens.
+const MAX_REFUSED_BODIES: usize = 256;
+const MAX_REFUSED_BYTES: usize = 128 << 20;
+/// The most characters of SolidCraft's own reason that a report repeats.
+const MAX_REFUSAL: usize = 200;
+
+/// The first line of what SolidCraft says of a body it refuses.
+fn refusal(error: &str) -> String {
+    let line = error.lines().next().unwrap_or_default();
+    line.trim_end_matches(':')
+        .chars()
+        .take(MAX_REFUSAL)
+        .collect()
+}
+
+/// `design` without the imported bodies that SolidCraft refuses, where an import holds others
+/// that it takes: one refused body makes SolidCraft give up the whole import. One opening of a
+/// design with an import per body, on a store that never saw them, finds them all. `None` when
+/// there is nothing to leave out, or no answer.
+pub(crate) fn drop_refused(
+    cli: &dyn SolidCraftEvaluator,
+    timeout: Duration,
+    design: &[u8],
+) -> Option<Filled> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(design)).ok()?;
+    let mut doc: Value = serde_json::from_reader(archive.by_name("document.json").ok()?).ok()?;
+    let none = BTreeSet::new();
+    let mut container = Container::empty();
+    let mut alone = Vec::new();
+    let mut searched = Vec::new();
+    let mut bytes = 0usize;
+    for (at, _, path) in imports(&doc) {
+        let Some(text) = step_text(&mut archive, &path) else {
+            continue;
+        };
+        let Some(items) = step::items(&text).filter(|items| items.len() > 1) else {
+            continue;
+        };
+        bytes = bytes.saturating_add(text.len().saturating_mul(items.len()));
+        if bytes > MAX_REFUSED_BYTES || alone.len().saturating_add(items.len()) > MAX_REFUSED_BODIES
+        {
+            break;
+        }
+        for item in &items {
+            let others = items
+                .iter()
+                .map(|other| other.id)
+                .filter(|other| *other != item.id)
+                .collect();
+            let only = step::restate_items(&text, &none, &others, false)?;
+            let blob = container.add_step(only.as_bytes()).ok()?;
+            let id = alone.len().saturating_add(1);
+            alone.push(
+                json!({"id": id, "type": "import", "name": format!("Probe {id}"),
+                "file": "probe.step", "step": "", "step_blob": blob, "suppressed": false}),
+            );
+        }
+        searched.push((at, text, items));
+    }
+    if alone.is_empty() {
+        return None;
+    }
+    let probe = container
+        .finish(&json!({
+            "format": doc.get("format"),
+            "name": "Probe",
+            "units": doc.get("units"),
+            "next_id": alone.len().saturating_add(1),
+            "params": [],
+            "features": alone,
+        }))
+        .ok()?;
+    let result = cli
+        .first_opening(&probe, timeout, "refused-body")
+        .ok()
+        .filter(|result| result.get("evaluation_failed").is_none())?;
+    let errors: BTreeMap<u64, String> = rows(&result, "timeline")
+        .filter_map(|row| {
+            let error = row
+                .get("error")?
+                .as_str()
+                .filter(|error| !error.is_empty())?;
+            Some((row.get("id")?.as_u64()?, refusal(error)))
+        })
+        .collect();
+
+    let mut blobs = BTreeMap::new();
+    let mut found = Vec::new();
+    let mut probed = 0u64;
+    for (at, text, items) in searched {
+        let refused: BTreeMap<u64, &String> = items
+            .iter()
+            .filter_map(|item| {
+                probed = probed.saturating_add(1);
+                Some((item.id, errors.get(&probed)?))
+            })
+            .collect();
+        // An import without a good body stays: its failure is what the report has to say.
+        if refused.is_empty() || refused.len() == items.len() {
+            continue;
+        }
+        let remove: BTreeSet<u64> = refused.keys().copied().collect();
+        let written = step::restate_items(&text, &none, &remove, false)?;
+        let component = doc
+            .pointer(&format!("/features/{at}/component"))
+            .and_then(Value::as_u64);
+        let parts = part_names(&doc, component);
+        let feature = doc
+            .get_mut("features")?
+            .as_array_mut()?
+            .get_mut(at)?
+            .as_object_mut()?;
+        for (index, item) in items.iter().enumerate() {
+            let Some(why) = refused.get(&item.id) else {
+                continue;
+            };
+            found.push(Body {
+                name: body_name(feature, &items, index),
+                listed: is_listed(feature, &items, index),
+                faces: item.faces as u64,
+                shown: None,
+                left_out: true,
+                refused: Some((*why).clone()),
+                solid: item.solid,
+                component,
+                parts: parts.clone(),
+            });
+        }
+        replace_step(feature, &items, &remove, written, &mut blobs);
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let mut removed = BTreeSet::new();
+    forget_bodies(&mut doc, &found, &mut removed);
+    drop_features(&mut doc, &removed)?;
+    Some(Filled {
+        bytes: Some(crate::opening::replace_document(archive, &doc, &blobs).ok()?),
+        bodies: found,
+        unmeasured: Vec::new(),
+        shapeless: Vec::new(),
+        removed,
+        unsearched: 0,
+        ran_out: None,
     })
 }
 

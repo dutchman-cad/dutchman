@@ -61,6 +61,7 @@ impl SolidCraftWriter {
         let work = crate::work::Budget::new(64, "final opening verification");
         let mut reported_warnings = BTreeSet::new();
         let mut filled_empty = false;
+        let mut dropped_refused = false;
         for _ in 0..64 {
             work.charge().map_err(failure)?;
             let remaining = budget;
@@ -107,6 +108,24 @@ impl SolidCraftWriter {
                     crate::body_owners::Owners::Own => {}
                     crate::body_owners::Owners::Foreign(rows) => failures = rows,
                     crate::body_owners::Owners::Unread(why) => unread = Some(why),
+                }
+            }
+            // One refused body fails its whole import, and only a first opening says so.
+            let import_failed = failures
+                .iter()
+                .any(|(row, _)| row.get("type").and_then(Value::as_str) == Some("BaseFeature"));
+            if !dropped_refused && (import_failed || cli.saw_refusal()) {
+                dropped_refused = true;
+                if let Some(rest) = crate::empty_bodies::drop_refused(cli.as_ref(), budget, &bytes)
+                {
+                    rest.report(report);
+                    if record {
+                        rest.record_missing(report);
+                    }
+                    if let Some(rewritten) = rest.bytes {
+                        bytes = rewritten;
+                        continue;
+                    }
                 }
             }
             if failures.is_empty() {
