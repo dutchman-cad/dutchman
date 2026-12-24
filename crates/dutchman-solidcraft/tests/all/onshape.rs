@@ -2170,3 +2170,127 @@ fn onshape_feature(document: &mut Value, ordinal: u64) -> &mut Value {
         .find(|feature| feature["ordinal"] == ordinal)
         .unwrap()
 }
+
+/// The `hole` fixture placed `places` times in an assembly, 100 mm apart, with one more extrude
+/// after its last step: the plate 25 mm thick. `at_end` puts the rollback bar behind that step,
+/// else it lies before it, where the stored body was made.
+fn ended_part(places: usize, at_end: bool) -> (Model, Report) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/onshape-hole.onshape-bundle");
+    let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut put = |name: &str, bytes: &[u8]| {
+        output
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(bytes).unwrap();
+    };
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes).unwrap();
+        if name == "manifest.json" {
+            let mut manifest: Value = serde_json::from_slice(&bytes).unwrap();
+            manifest["root_element"] = json!("assembly");
+            manifest["elements"] = json!([
+                {"id": "studio", "type": "PARTSTUDIO"},
+                {"id": "assembly", "type": "ASSEMBLY"}
+            ]);
+            bytes = serde_json::to_vec(&manifest).unwrap();
+        } else if name.ends_with("features.json") {
+            let mut response: Value = serde_json::from_slice(&bytes).unwrap();
+            let steps = response["features"].as_array_mut().unwrap();
+            let mut later = steps[1].clone();
+            later["featureId"] = json!("Past the end");
+            later["name"] = json!("Past the end");
+            for parameter in later["parameters"].as_array_mut().unwrap() {
+                match parameter["parameterId"].as_str() {
+                    Some("depth") => parameter["expression"] = json!("25 mm"),
+                    Some("operationType") => parameter["value"] = json!("ADD"),
+                    _ => {}
+                }
+            }
+            steps.push(later);
+            let bar = steps.len() - usize::from(!at_end);
+            response["rollbackIndex"] = json!(bar);
+            bytes = serde_json::to_vec(&response).unwrap();
+        }
+        put(&name, &bytes);
+    }
+    let names: Vec<String> = (0..places).map(|i| format!("Part {i}")).collect();
+    let instances: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            json!({"id": name, "type": "Part", "elementId": "studio", "partId": "part",
+                "name": name})
+        })
+        .collect();
+    let occurrences: Vec<Value> = names
+        .iter()
+        .zip(0_i32..)
+        .map(|(name, i)| {
+            let x = 0.1 * f64::from(i);
+            json!({"path": [name],
+                "transform": [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]})
+        })
+        .collect();
+    let definition = json!({
+        "rootAssembly": {"elementId": "assembly", "instances": instances,
+            "occurrences": occurrences},
+        "subAssemblies": [],
+        "parts": [{"elementId": "studio", "partId": "part", "name": "Part"}]
+    });
+    put(
+        "assemblies/assembly/definition.json",
+        &serde_json::to_vec(&definition).unwrap(),
+    );
+    let bytes = output.finish().unwrap().into_inner();
+    let mut report = Report::default();
+    let path = Path::new("synthetic.onshape-bundle");
+    let model =
+        dutchman_core::read_bytes(Format::OnshapeBundle, path, &bytes, &mut report).unwrap();
+    (model, report)
+}
+
+#[test]
+fn solidcraft_opens_an_ended_part_of_an_assembly_at_its_rollback_bar() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os(dutchman_solidcraft::CLI_ENV).map(PathBuf::from) else {
+        eprintln!("Set SOLIDCRAFT_CLI to open the assemblies");
+        return;
+    };
+    // The plate of 10 x 20 x 2 mm with its bore; 5000 mm3 when the later step runs.
+    let stored = 393.7168;
+    for places in [1, 2] {
+        for at_end in [false, true] {
+            let (model, mut report) = ended_part(places, at_end);
+            let mut bytes = Vec::new();
+            SolidCraftWriter::new()
+                .verification(Verification::With(cli.clone()))
+                .write(&model, &mut bytes, &mut report)
+                .unwrap();
+            let case = format!("{places} placed, bar at the end: {at_end}");
+            let steps = document(&bytes)["features"].as_array().unwrap().clone();
+            let later = steps.iter().find(|step| step["name"] == "Past the end");
+            let check = &report.outcome().unwrap().check;
+            if at_end {
+                // The step counts here and does not make the stored body, so that is kept.
+                assert_ne!(*check, Check::Verified, "{case}");
+                assert!(
+                    later.is_none_or(|step| step["suppressed"] == true),
+                    "{case}"
+                );
+            } else {
+                assert_eq!(*check, Check::Verified, "{case}: {:?}", report.losses());
+                assert_eq!(later.unwrap()["suppressed"], true, "{case}");
+            }
+            let bodies = crate::assembly::evaluate(&cli, &bytes);
+            assert_eq!(bodies.len(), places, "{case}");
+            for body in bodies {
+                let volume = body["volume_mm3"].as_f64().unwrap();
+                assert!((volume - stored).abs() < 0.01, "{case}: {volume}");
+            }
+        }
+    }
+}

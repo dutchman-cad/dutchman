@@ -3731,7 +3731,7 @@ These codes use subject `geometry` and stage `solidcraft`:
 
 ### Wrong bodies in an assembly
 
-A finished assembly that has a history is compared body by body with the same assembly written from
+A finished assembly that has a history, also one of a single part, is compared body by body with the same assembly written from
 its original geometry. If a body has another volume or place,
 `ok` is `false`, `verification.status` is `partial`, and the exit code is 3. The `reason` code is
 `wrong_bodies`, unless geometry or parts are also missing. The file keeps its history, also in a

@@ -832,7 +832,7 @@ fn solidcraft_composes_nested_placements() {
     );
 }
 
-fn evaluate(cli: &Path, design: &[u8]) -> Vec<Value> {
+pub(crate) fn evaluate(cli: &Path, design: &[u8]) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("design.solidcraft");
     let output = dir.path().join("eval.json");

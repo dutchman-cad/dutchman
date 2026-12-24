@@ -144,20 +144,11 @@ fn bodies(
         .collect()
 }
 
-/// Whether `assembly` places two parts or more, at any level.
-fn several_parts(assembly: &dutchman_core::Assembly) -> bool {
-    assembly.placements.len() > 1
-        || assembly
-            .parts
-            .iter()
-            .filter_map(|part| part.assembly.as_ref())
-            .any(several_parts)
-}
-
 impl SolidCraftWriter {
     /// Compares the finished assembly in `bytes`, body by body and place by place, with the same
     /// assembly written from its original geometry alone. A design with no history written has
-    /// no step that could change a body, and one that differs already is reported so.
+    /// no step that could change a body, and one that differs already is reported so. One placed
+    /// part is compared too: its own check opens it alone, not as the assembly's design holds it.
     pub(crate) fn check_places(
         &self,
         model: &Model,
@@ -176,7 +167,7 @@ impl SolidCraftWriter {
         let Some(cli) = evaluator else {
             return;
         };
-        if !undecided || !several_parts(assembly) {
+        if !undecided {
             return;
         }
         let compared = (|| -> Result<Vec<String>, String> {
@@ -253,58 +244,18 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn parts_below_one_placed_assembly_count() {
-        let place = |parts: Vec<Model>, places: usize| dutchman_core::Assembly {
-            placements: (0..places)
-                .map(|_| dutchman_core::Placement {
-                    unproven: false,
-                    name: None,
-                    part: 0,
-                    transform: dutchman_core::placement::IDENTITY,
-                    hidden: false,
-                })
-                .collect(),
-            parts: parts.into(),
-            own_part: None,
-            joints: Vec::new(),
-            left_out: Vec::new(),
-            held: Vec::new(),
-            joint_notes: Vec::new(),
-            stored_placements: Vec::new(),
-            identities: Vec::new(),
-            definitions: Vec::new(),
-        };
-        let holding = |assembly: Option<dutchman_core::Assembly>| Model {
-            preview: None,
-            ir: cadmpeg_ir::CadIr::empty().into(),
-            fidelity: None,
-            name: "Synthetic".to_owned(),
-            source_file: None,
-            assembly,
-            source_step: None,
-            configuration_geometry: Default::default(),
-            linked_copies: Default::default(),
-            merge_bodies: false,
-            openscad: None,
-        };
-        assert!(!several_parts(&place(vec![holding(None)], 1)));
-        assert!(several_parts(&place(vec![holding(None)], 2)));
-        let inner = place(vec![holding(None)], 2);
-        assert!(several_parts(&place(vec![holding(Some(inner))], 1)));
-    }
-
-    /// A SolidCraft that opens the originals as two cubes, and the design `finished` as said.
+    /// A SolidCraft that opens the originals as the first value, and the design `finished` as the
+    /// second.
     #[derive(Debug)]
-    struct Opens(Value);
+    struct Opens(Result<Value, String>, Value);
 
     impl SolidCraftEvaluator for Opens {
         fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
-            Ok(if design == b"finished" {
-                self.0.clone()
+            if design == b"finished" {
+                Ok(self.1.clone())
             } else {
-                rows(&[(0.0, 1000.0), (30.0, 1000.0)])
-            })
+                self.0.clone()
+            }
         }
 
         fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
@@ -325,15 +276,21 @@ mod tests {
         json!({"bodies": bodies})
     }
 
-    #[test]
-    fn an_assembly_is_compared_whatever_its_steps_name() {
+    /// The check of an assembly with a cube at each of `places` after its comparison: SolidCraft
+    /// opens the originals as `originals` and the finished design as `finished`.
+    fn compared(
+        places: &[f64],
+        before: Check,
+        originals: Result<Value, String>,
+        finished: &[(f64, f64)],
+    ) -> Check {
         let part = crate::testing::cube();
-        let place = |x: f64| dutchman_core::Placement {
+        let place = |x: &f64| dutchman_core::Placement {
             unproven: false,
             name: None,
             part: 0,
             transform: [
-                [1.0, 0.0, 0.0, x],
+                [1.0, 0.0, 0.0, *x],
                 [0.0, 1.0, 0.0, 0.0],
                 [0.0, 0.0, 1.0, 0.0],
             ],
@@ -341,7 +298,7 @@ mod tests {
         };
         let mut model = part.clone();
         let assembly = dutchman_core::Assembly {
-            placements: vec![place(0.0), place(30.0)],
+            placements: places.iter().map(place).collect(),
             parts: vec![part].into(),
             own_part: None,
             joints: Vec::new(),
@@ -353,25 +310,30 @@ mod tests {
             definitions: Vec::new(),
         };
         model.assembly = Some(assembly.clone());
-        let check = |before: Check, finished: &[(f64, f64)]| {
-            let evaluator: std::sync::Arc<dyn SolidCraftEvaluator> =
-                std::sync::Arc::new(Opens(rows(finished)));
-            let mut report = Report::default();
-            report.set_outcome(dutchman_core::Outcome {
-                mode: dutchman_core::Mode::History,
-                check: before,
-                features: Vec::new(),
-            });
-            SolidCraftWriter::new().check_places(
-                &model,
-                &assembly,
-                b"finished",
-                &mut report,
-                Some(&evaluator),
-                dutchman_core::time::Instant::now(),
-            );
-            report.outcome().unwrap().check.clone()
-        };
+        let evaluator: std::sync::Arc<dyn SolidCraftEvaluator> =
+            std::sync::Arc::new(Opens(originals, rows(finished)));
+        let mut report = Report::default();
+        report.set_outcome(dutchman_core::Outcome {
+            mode: dutchman_core::Mode::History,
+            check: before,
+            features: Vec::new(),
+        });
+        SolidCraftWriter::new().check_places(
+            &model,
+            &assembly,
+            b"finished",
+            &mut report,
+            Some(&evaluator),
+            dutchman_core::time::Instant::now(),
+        );
+        report.outcome().unwrap().check.clone()
+    }
+
+    #[test]
+    fn an_assembly_is_compared_whatever_its_steps_name() {
+        let two = [(0.0, 1000.0), (30.0, 1000.0)];
+        let check =
+            |before, finished: &[_]| compared(&[0.0, 30.0], before, Ok(rows(&two)), finished);
         let unverified = || Check::Unverified("a part was not checked".to_owned());
         let right = [(30.0, 1000.0), (0.0, 1000.0)];
         assert_eq!(check(Check::Verified, &right), Check::Verified);
@@ -390,6 +352,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_assembly_of_one_part_is_compared_too() {
+        let one = [(30.0, 1000.0)];
+        let check =
+            |originals, finished: &[_]| compared(&[30.0], Check::Verified, originals, finished);
+        assert_eq!(check(Ok(rows(&one)), &one), Check::Verified);
+        // Another volume, and the right body at another place.
+        for wrong in [[(30.0, 2500.0)], [(0.0, 1000.0)]] {
+            let after = check(Ok(rows(&one)), &wrong);
+            assert!(matches!(after, Check::Partial(_)), "{wrong:?}: {after:?}");
+        }
+        // Without the comparison nothing is called verified.
+        let after = check(Err("no time was left for the check".to_owned()), &one);
+        assert!(
+            matches!(&after, Check::Unverified(why) if why.contains("no time was left")),
+            "{after:?}"
+        );
     }
 
     #[test]
