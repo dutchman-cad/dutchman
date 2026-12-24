@@ -41149,7 +41149,7 @@ fn the_body_at_the_marker_is_the_one_the_replay_is_checked_against() {
 }
 
 #[test]
-fn selected_region_union_keeps_adjacent_rectangles_and_not_overlapping_circles() {
+fn selected_region_union_keeps_adjacent_rectangles_and_refuses_overlapping_circles() {
     for circles in [false, true] {
         let mut model = cube_with_history(2.0, whole_sketch(), None);
         let mut wire = unshared_value(&model.ir).unwrap();
