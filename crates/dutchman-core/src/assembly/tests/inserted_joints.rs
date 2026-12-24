@@ -260,8 +260,11 @@ fn a_pick_of_an_inserted_designs_own_origin_stays_in_that_design() {
 fn assert_rigid_group_holds_each_copy(other: Value) {
     let finger = json!([{"occurrence": {"kind": "occurrence", "value": FINGER}}]);
     let mut row = finger_joint("fixed");
+    // Members are a set, which is stated in order.
+    let mut members = [other, finger];
+    members.sort_by_key(Value::to_string);
     row["group"] = json!({"operation": {"kind": "rigid_group", "value": {
-        "members": [other, finger],
+        "members": members,
         "native_options": {}, "source_settings": {}}}});
     let model = hands(Some(lower()), false, row);
     let (assembly, notes) = local_components(&model).unwrap().unwrap();
