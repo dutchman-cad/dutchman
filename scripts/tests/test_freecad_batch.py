@@ -70,6 +70,8 @@ doc = Document()
 dutchman_parts = []
 
 def rebuild(row, body, objects, names, tip):
+    if row['type'] == 'chamfer':
+        return blend(row, objects)
     obj = doc.add('Feature%d' % row['id'])
     if row.get('break') == 'raise':
         raise RuntimeError('Feature failed: ' + row['name'])
@@ -79,6 +81,26 @@ def rebuild(row, body, objects, names, tip):
         obj.State = ['Invalid']
     objects[row['id']] = obj
     return obj
+
+def blend(row, objects):
+    # Another function finishes the step, after an attempt that fails.
+    try:
+        raise ValueError('first attempt')
+    except ValueError:
+        made = objects[row['id']] = doc.add('Feature%d' % row['id'])
+    if row.get('break') == 'raise':
+        raise RuntimeError('Feature failed: ' + row['name'])
+    return made
+
+def step_combine(row, states):
+    if row.get('break') == 'raise':
+        raise RuntimeError('No such body: ' + row['name'])
+
+def rebuild_bodies(row, states, sketch_rows):
+    if row['type'] == 'combine':
+        step_combine(row, states)
+        return
+    rebuild(row, body, objects, {}, None)
 
 body = doc.add('Body', 'PartDesign::Body')
 original = doc.add('OriginalBody', 'PartDesign::Body')
@@ -92,7 +114,11 @@ def call(row):
     return f'tip = rebuild(json.loads({text}), body, objects, names, tip)\n'
 
 
-def macro(*rows):
+def call_bodies(row):
+    return f'rebuild_bodies(json.loads({json.dumps(json.dumps(row))}), [], {{}})\n'
+
+
+def macro(*rows, call=call):
     """A macro in the generated form: the steps in a `try`, and the STEP when one raises."""
     steps = ''.join('    ' + call(row) for row in rows)
     return (PRELUDE + 'try:\n    objects, names, tip = {}, {}, None\n' + steps
@@ -165,6 +191,32 @@ class BatchTest(unittest.TestCase):
                          ['rebuilt', 'failed', 'not_run'])
         self.assertIn('Feature failed: Two', result['steps'][1]['reason'])
         self.assertTrue(result['finished_shape'])
+
+    def test_a_step_another_function_finishes_counts(self):
+        for name, rows, broken in (
+                ('blend', [row(1, 'Block'), row(2, 'Bevel', 'chamfer')], None),
+                ('bad', [row(1, 'Block'), row(2, 'Bevel', 'chamfer', **{'break': 'raise'})],
+                 'RuntimeError: Feature failed: Bevel')):
+            with self.subTest(name):
+                self.add(name, macro(*rows))
+                self.run_main()
+                steps = self.result(name)['steps']
+                self.assertEqual([step['outcome'] for step in steps],
+                                 ['rebuilt', 'failed' if broken else 'rebuilt'])
+                self.assertEqual(steps[1]['reason'], broken)
+
+    def test_a_step_on_whole_bodies_counts(self):
+        for name, more, broken in (
+                ('joined', {}, None),
+                ('lost', {'break': 'raise'}, 'RuntimeError: No such body: Merge')):
+            with self.subTest(name):
+                self.add(name, macro(row(1, 'Block'), row(2, 'Tool'),
+                                     row(3, 'Merge', 'combine', **more), call=call_bodies))
+                self.run_main()
+                steps = self.result(name)['steps']
+                self.assertEqual([step['outcome'] for step in steps],
+                                 ['rebuilt', 'rebuilt', 'failed' if broken else 'rebuilt'])
+                self.assertEqual(steps[2]['reason'], broken)
 
     def test_an_object_the_document_marks_invalid_does_not_count(self):
         self.add('invalid', macro(row(1, 'One', **{'break': 'invalid'})))

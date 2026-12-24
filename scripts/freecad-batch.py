@@ -71,22 +71,30 @@ def main():
 
     def watch(frame, event, argument):
         code = frame.f_code
-        if event != 'call' or code.co_name != 'rebuild' or code.co_filename != NAME:
+        if event != 'call' or code.co_filename != NAME \
+                or code.co_name not in ('rebuild', 'rebuild_bodies'):
             return None
-        raised = []
+        # `rebuild` builds a step in one body. `rebuild_bodies` is one step of a part with
+        # several bodies: it calls `rebuild`, or works on whole bodies by itself.
+        outer = code.co_name == 'rebuild_bodies'
+        raised, last, first = [], [None], len(calls)
 
         def local(frame, event, argument):
             if event == 'exception':
                 raised.append(message(argument[1]))
             elif event == 'return':
-                values = frame.f_locals
-                row, obj = values.get('row'), values.get('obj')
-                # The macro records an object for a step only after the step succeeded.
-                ok = obj is not None and values.get('objects', {}).get(row.get('id')) is obj
-                calls.append({'key': json.dumps(row, sort_keys=True), 'kind': row.get('type'),
-                              'reason': None if ok else (raised[-1] if raised else
-                                                        'the step did not finish')})
-                made.append(obj if ok else None)
+                row = frame.f_locals.get('row')
+                key = json.dumps(row, sort_keys=True)
+                # An exception as the last event before the return leaves the function.
+                left = last[0] == 'exception'
+                if not (outer and any(call['key'] == key for call in calls[first:])):
+                    calls.append({'key': key, 'kind': row.get('type'),
+                                  'reason': (raised[-1] if raised else
+                                             'the step did not finish') if left else None})
+                    # What the macro holds for the step, if it is one object.
+                    made.append(None if left or outer else
+                                frame.f_locals.get('objects', {}).get(row.get('id')))
+            last[0] = event
             return local
 
         return local
@@ -112,7 +120,7 @@ def main():
             raise RuntimeError('the macro made no document')
         document.recompute()
         for call, obj in zip(calls, made):
-            if call['reason'] is None:
+            if call['reason'] is None and obj is not None:
                 call['reason'] = holds(obj, call['kind'])
         records = namespace.get('dutchman_parts') or []
         notes = [str(record[3]) for record in records if record[3] is not None]
