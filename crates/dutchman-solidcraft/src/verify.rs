@@ -8550,7 +8550,7 @@ mod outside_containment_tests {
             serde_json::json!({"id":id,"construction":false,"geometry":{"kind":"line",
                 "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
         };
-        let mut corner = serde_json::json!({"origin":[0,0,0],"x":[1,0,0],"y":[0,1,0],
+        let corner = serde_json::json!({"origin":[0,0,0],"x":[1,0,0],"y":[0,1,0],
             "low":[-10,-10],"high":[10,10],"material":[[-9,-9],[9,9]],
             "entities":[line([10.0, 0.0], [0.0, 0.0], "a"), line([0.0, 0.0], [0.0, 10.0], "b")]});
         let inside = at(5.0, 5.0, 0.0);
