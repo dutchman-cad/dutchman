@@ -42,6 +42,8 @@ pub(super) struct Index {
     pub turned: BTreeMap<String, super::pattern_frame::Turned>,
     /// The body a step made, where the states around it leave out the bodies of another history.
     pub born: BTreeMap<String, String>,
+    /// The faces of the part right after a step that takes a solved plane of another component.
+    pub faces: BTreeMap<String, super::solved_plane::Faces>,
     /// The features with two stored states that only they stand between, so that the difference
     /// shows everything they change.
     pub isolated: BTreeSet<String>,
@@ -249,6 +251,7 @@ impl Index {
             evidence: BTreeMap::new(),
             turned: BTreeMap::new(),
             born: BTreeMap::new(),
+            faces: BTreeMap::new(),
             isolated: BTreeSet::new(),
             descendants: BTreeMap::new(),
             settled: BTreeSet::new(),
@@ -761,6 +764,64 @@ impl Index {
                     .map(|id| (id.as_str(), history.definition.as_str()))
             })
             .collect();
+        let holders: BTreeMap<&str, &str> = ir
+            .design
+            .features
+            .iter()
+            .filter_map(|feature| {
+                let id = feature.id.as_str();
+                let stated = feature.component.as_ref().map(|id| id.as_str());
+                Some((id, stated.or_else(|| timelines.get(id).copied())?))
+            })
+            .collect();
+        for feature in &features {
+            let id = feature.id.as_str();
+            let Some(changed) = self.feature_bodies.get(id) else {
+                continue;
+            };
+            let away = serde_json::to_value(&feature.definition).is_ok_and(|definition| {
+                super::solved_plane::uses(&definition)
+                    .iter()
+                    .any(|used| holders.get(used.datum.as_str()) != holders.get(id))
+            });
+            // Bodies the reader only assumed around the step don't show which faces it made.
+            if !away || stored.rests_on_assumed(id) {
+                continue;
+            }
+            let mut parts = changed.iter().map(|body| homes.get(body.as_str()));
+            let Some(Some(part)) = parts.next() else {
+                continue;
+            };
+            if part.len() != 1 || !parts.all(|other| other == Some(part)) {
+                continue;
+            }
+            let Some(before) = stored.faces_before(id) else {
+                continue;
+            };
+            let after = stored.records_after(id);
+            let current = current_bodies(&ir.design, id);
+            let Some(records) = after.as_deref().or(current.as_ref().map(|_| &ir.geometry)) else {
+                continue;
+            };
+            let bodies: BTreeSet<&str> = records
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str())
+                .filter(|body| {
+                    self.ids
+                        .get(*body)
+                        .and_then(|number| descendants.get(number))
+                        .is_some_and(|targets| {
+                            targets
+                                .iter()
+                                .all(|body| homes.get(body.as_str()) == Some(part))
+                        })
+                })
+                .collect();
+            if let Some(found) = super::solved_plane::Faces::of(&bodies, records, &before) {
+                self.faces.insert(id.to_owned(), found);
+            }
+        }
         let mut evidence = BTreeMap::new();
         for feature in features {
             let id = feature.id.as_str();
