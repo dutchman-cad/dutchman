@@ -447,7 +447,7 @@ fn solidcraft_shows_every_face_of_the_rewritten_body() {
 }
 
 /// The STEP text of a cube, a one-face solid and a faceless one.
-fn three_solids() -> String {
+fn solids_with_a_gap() -> String {
     let text = two_solids(true);
     let data = text.rfind("ENDSEC;").unwrap();
     format!(
@@ -459,7 +459,7 @@ fn three_solids() -> String {
 
 #[test]
 fn a_body_left_out_of_one_import_stays_in_another_of_the_same_text() {
-    let mut container = Container::new(three_solids().as_bytes()).unwrap();
+    let container = Container::new(solids_with_a_gap().as_bytes()).unwrap();
     let blob = container.step_blob().to_owned();
     let original = json!({"id": 2, "type": "import", "name": "Original", "component": 1,
         "file": "part.step", "step": "", "step_blob": blob, "suppressed": true});
@@ -485,7 +485,7 @@ fn a_body_left_out_of_one_import_stays_in_another_of_the_same_text() {
 
 /// A cube, a one-face solid and a faceless one in one import, and a part that is only faceless.
 fn assembly_with_empty_bodies() -> Vec<u8> {
-    let three = three_solids();
+    let three = solids_with_a_gap();
     let empty = "ISO-10303-21;\nDATA;\n#1 = CLOSED_SHELL('',());\n\
 #2 = MANIFOLD_SOLID_BREP('Lid',#1);\nENDSEC;\nEND-ISO-10303-21;\n";
     let mut container = Container::empty();

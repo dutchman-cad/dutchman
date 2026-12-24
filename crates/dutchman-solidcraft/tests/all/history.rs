@@ -13176,15 +13176,13 @@ fn a_named_stored_body_of_an_assembly_part_has_the_parts_own_text() {
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     let mut model = assembly_of_histories();
     let assembly = model.assembly.as_mut().unwrap();
-    let mut parts = assembly.parts.to_vec();
-    for part in &mut parts {
+    for part in assembly.parts.iter_mut() {
         *part = Model {
             name: part.name.clone(),
             source_file: part.source_file.clone(),
             ..based_cube_of_body("Block")
         };
     }
-    assembly.parts = parts.into();
     let (document, _) = convert(&model, &writer);
     let (bytes, _) = written_with(&model, &writer);
     let bases: Vec<&Value> = document["features"]
