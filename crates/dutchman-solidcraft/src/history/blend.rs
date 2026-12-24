@@ -3,7 +3,7 @@
 //! SolidCraft rebuilds from the history before the blend, never on the final body.
 //!
 //! Mapping keeps each selected input edge ([`Pending`]); once SolidCraft has replayed the
-//! mapped history ([`crate::verify::replay_edges`]), [`prove`] finds it among the edges of the
+//! mapped history ([`crate::verify::replay_edges`]), [`prove_group`] finds it among the edges of the
 //! bodies the blend starts from. SolidCraft reports each rebuilt edge's ends, the point
 //! halfway along it and its length, but no carrier or tangent, so the rule is:
 //!
@@ -17,8 +17,8 @@
 //! - Closed circles additionally require inspect.measure to confirm each rebuilt circular
 //!   carrier's center, axis, radius and analytic length. A circle must have one complete,
 //!   non-overlapping covering by rebuilt circular pieces
-//!   on exactly one body (a history edge id names no body, so two bodies with the same rim are
-//!   refused). Their geometry, not their seams, identifies the circle. Picks use
+//!   on exactly one body (two bodies with the same rim are refused, unless the body of the
+//!   picked edge is known). Their geometry, not their seams, identifies the circle. Picks use
 //!   each proven piece's midpoint.
 //! - A straight edge may match a complete non-overlapping rebuilt partition on one body.
 //!   Open circular arcs may also match a complete measured partition on one body.
@@ -27,9 +27,10 @@
 //!   exactly one rebuilt edge across every body: within the segment
 //!   of a straight one (a length equal to its chord proves it straight), or at the midpoint of
 //!   a curved one. Anything else, including two rebuilt edges through it, is refused.
-//! - Two bodies can hold an edge each in one place, such as a body and its copy. Where that
-//!   leaves an open edge undecided and the input topology shows the body of the picked edge, the
-//!   same rules apply to the edges of that body alone.
+//! - Two bodies can hold an edge each in one place: a body and its copy, or bodies that touch
+//!   along an edge. Where that leaves an edge or a closed circle undecided and the input topology
+//!   shows the body of every picked edge, the same rules apply to the edges of that body alone,
+//!   for all edges of the group and of the source blend's later groups ([`prove_group`]).
 //! - That edge must have the input edge's ends, in either order, and its length. A line's is
 //!   its chord. SolidCraft measures a curved edge along its display polyline, whose points lie
 //!   on the curve, so an arc's rebuilt length must lie above the chord and at most the arc's
@@ -352,6 +353,29 @@ pub(super) struct Input {
 }
 
 impl Input {
+    /// An open edge that the source holds on `body`.
+    #[cfg(test)]
+    pub(super) fn testing(
+        body: &str,
+        ends: Segment,
+        point: V3,
+        tangent: V3,
+        length: f64,
+        straight: bool,
+    ) -> Self {
+        Self {
+            point,
+            ends,
+            tangent,
+            length,
+            straight,
+            circle: None,
+            slack: 0.0,
+            curve: None,
+            body: Some(body.to_owned()),
+        }
+    }
+
     pub(super) fn is_curve(&self) -> bool {
         self.curve.is_some()
     }
@@ -1783,7 +1807,7 @@ fn stored_inputs(
                     .to_owned(),
             );
         };
-        // A curved edge's faces are proven square on SolidCraft's replay ([`prove`]).
+        // A curved edge's faces are proven square on SolidCraft's replay ([`prove_group`]).
         inputs.push(Input {
             body: edge_body(sample, state, ctx),
             ..input
@@ -2553,18 +2577,41 @@ pub(super) fn at_rebuilt_feature(reason: String, feature: Option<usize>) -> Stri
     reason
 }
 
-/// Match open edges against the rebuilt history and closed circles within their source body.
-/// Unequal chamfer face order is settled separately by `cuts`.
+/// Rebuilt edges by body and edge index, each with the point that picks it.
+type Chosen = (Vec<(usize, usize)>, Vec<V3>);
+
+/// [`prove_group`] for a blend of one group.
+#[cfg(test)]
 pub(crate) fn prove(
     pending: &Pending,
     bodies: &ReplayedBodies,
     faces: &[Vec<ReplayedFace>],
+) -> Result<Vec<Selection>, String> {
+    prove_group(pending, bodies, faces, &mut false)
+}
+
+/// Match open edges against the rebuilt history and closed circles within their source body.
+/// Unequal chamfer face order is settled separately by `cuts`.
+///
+/// `by_body` says whether an earlier group of the same source blend had an edge in one place
+/// with an edge of another body; it is set when this group has one. From then on every edge is
+/// looked for on its own body only: once a group has shortened or taken an edge of that body, the
+/// other body's edge would be the only one left in its place.
+pub(crate) fn prove_group(
+    pending: &Pending,
+    bodies: &ReplayedBodies,
+    faces: &[Vec<ReplayedFace>],
+    by_body: &mut bool,
 ) -> Result<Vec<Selection>, String> {
     if let Some(Err(why)) = pending.unequal.as_ref().and_then(|u| u.binding.as_ref()) {
         return Err(why.clone());
     }
     let square_faces = |b: usize| pending.faces_of(faces, b);
     if !pending.named_edges.is_empty() || !pending.carriers.is_empty() {
+        // These picks do not say which body holds their edge.
+        if *by_body {
+            return Err(INPUT_MANY.to_owned());
+        }
         let selections = if pending.named_edges.is_empty() {
             prove_carriers(&pending.carriers, bodies)?
         } else {
@@ -2579,21 +2626,14 @@ pub(crate) fn prove(
         }
         return Ok(selections);
     }
-    let mut chosen: Vec<(usize, usize)> = Vec::new();
-    let mut picks = Vec::new();
-    for input in &pending.edges {
-        let before = chosen.len();
-        let found = prove_edge(pending, input, bodies, faces, &mut chosen, &mut picks);
-        let Err(why) = found else { continue };
-        // Edges of two bodies in one place: the picked one is on the body that held it.
-        let own = (why == INPUT_MANY)
-            .then(|| only_own_body(pending, input, bodies))
-            .flatten()
-            .ok_or_else(|| why.clone())?;
-        chosen.truncate(before);
-        picks.truncate(before);
-        prove_edge(pending, input, &own, faces, &mut chosen, &mut picks).map_err(|_| why)?;
-    }
+    let (mut chosen, mut picks) = match prove_edges(pending, bodies, faces, *by_body) {
+        Err(why) if !*by_body && (why == INPUT_MANY || why == CLOSED) => {
+            let found = prove_edges(pending, bodies, faces, true).map_err(|_| why)?;
+            *by_body = true;
+            found
+        }
+        found => found?,
+    };
     if chosen.is_empty() {
         return Err(INPUT.to_owned());
     }
@@ -2634,6 +2674,27 @@ pub(crate) fn prove(
         }
     }
     Ok(selections)
+}
+
+/// Finds every edge of `pending`, each on the body that holds it when `by_body` is set, and on
+/// any body otherwise.
+fn prove_edges(
+    pending: &Pending,
+    bodies: &ReplayedBodies,
+    faces: &[Vec<ReplayedFace>],
+    by_body: bool,
+) -> Result<Chosen, String> {
+    let mut chosen = Vec::new();
+    let mut picks = Vec::new();
+    for input in &pending.edges {
+        if by_body {
+            let own = only_own_body(pending, input, bodies).ok_or(INPUT_MANY)?;
+            prove_edge(pending, input, &own, faces, &mut chosen, &mut picks)?;
+        } else {
+            prove_edge(pending, input, bodies, faces, &mut chosen, &mut picks)?;
+        }
+    }
+    Ok((chosen, picks))
 }
 
 /// `bodies` with only the edges of the body that holds `input`, each body in its place. `None`
@@ -4989,6 +5050,100 @@ mod tests {
         let mut unknown = input;
         unknown.body = None;
         many(&proof(vec![unknown]), &twins);
+    }
+
+    /// A quarter circle of radius 5 on the copy.
+    fn copy_arc() -> super::Input {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        super::Input::testing(
+            "Copy",
+            ([5.0, 0.0, 0.0], [0.0, 5.0, 0.0]),
+            [5.0 * h, 5.0 * h, 0.0],
+            [-h, h, 0.0],
+            2.5 * std::f64::consts::PI,
+            false,
+        )
+    }
+
+    #[test]
+    fn another_bodys_edge_does_not_stand_in_for_one_an_earlier_group_shortened() {
+        let line = doubled_input(&doubled_plate(), &[("a", "Plate"), ("b", "Copy")], &[]);
+        let arc = copy_arc();
+        // What an earlier blend of the copy left of its arc: other ends, and another middle.
+        let (sin, cos) = 0.6_f64.sin_cos();
+        let mut short = rebuilt(&arc);
+        short.start = [5.0 * 0.4_f64.cos(), 5.0 * 0.4_f64.sin(), 0.0];
+        short.end = [5.0 * 0.8_f64.cos(), 5.0 * 0.8_f64.sin(), 0.0];
+        short.mid = [5.0 * cos, 5.0 * sin, 0.0];
+        short.length = 2.0;
+        let bodies = |copy: &crate::verify::ReplayedEdge| {
+            vec![
+                ("Plate".to_owned(), vec![rebuilt(&line), rebuilt(&arc)]),
+                ("Copy".to_owned(), vec![rebuilt(&line), copy.clone()]),
+            ]
+        };
+        let (cut, uncut) = (bodies(&short), bodies(&rebuilt(&arc)));
+
+        let mut by_body = false;
+        let first = proof(vec![line.clone()]);
+        let selected = super::prove_group(&first, &uncut, &[], &mut by_body).unwrap();
+        assert_eq!(selected[0].body, "Copy");
+        assert!(by_body);
+        let mut second = proof(vec![arc.clone()]);
+        second.trimmed = true;
+        let refused = super::prove_group(&second, &cut, &[], &mut by_body).unwrap_err();
+        assert!(refused.starts_with(super::INPUT_NONE), "{refused}");
+        let selected = super::prove_group(&second, &uncut, &[], &mut by_body).unwrap();
+        assert_eq!(selected[0].body, "Copy");
+        // An edge whose body is not known could be the other body's.
+        let mut unknown = second.clone();
+        unknown.edges[0].body = None;
+        assert_eq!(
+            super::prove_group(&unknown, &uncut, &[], &mut by_body).unwrap_err(),
+            super::INPUT_MANY
+        );
+        // Without such a group before it, the one edge there is taken as before.
+        let selected = super::prove(&second, &cut, &[]).unwrap();
+        assert_eq!(selected[0].body, "Plate");
+
+        // The same within one group, whichever edge comes first.
+        for edges in [vec![line.clone(), arc.clone()], vec![arc, line]] {
+            let group = proof(edges);
+            let refused = super::prove(&group, &cut, &[]).unwrap_err();
+            assert_eq!(refused, super::INPUT_MANY);
+            let selected = super::prove(&group, &uncut, &[]).unwrap();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].body, "Copy");
+        }
+    }
+
+    #[test]
+    fn a_circle_of_a_body_and_its_copy_is_picked_on_the_body_that_held_it() {
+        let mut input = circle_input();
+        input.circle.as_mut().unwrap().1 = None;
+        let bodies = |copy: Vec<crate::verify::ReplayedEdge>| {
+            vec![
+                ("Plate".to_owned(), circle_pieces(1)),
+                ("Copy".to_owned(), copy),
+            ]
+        };
+        let refused = |input: &super::Input, copy| {
+            let reason = super::prove(&proof(vec![input.clone()]), &bodies(copy), &[]).unwrap_err();
+            assert_eq!(reason, super::CLOSED);
+        };
+        // The body is not known.
+        refused(&input, circle_pieces(2));
+        input.body = Some("Copy".to_owned());
+        let selected =
+            super::prove(&proof(vec![input.clone()]), &bodies(circle_pieces(2)), &[]).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].body, "Copy");
+        assert_eq!(selected[0].points.len(), 2);
+        // The copy's circle has a gap, or a curve on it was not measured.
+        refused(&input, circle_pieces(2)[..1].to_vec());
+        let mut unmeasured = circle_pieces(2);
+        unmeasured[1].circle = None;
+        refused(&input, unmeasured);
     }
 
     #[test]

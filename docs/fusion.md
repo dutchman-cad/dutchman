@@ -1591,11 +1591,13 @@ that edge; spline and elliptical edges can only be read this way. Otherwise the 
 blocked, and the reason gives the number of candidates. A face beside the edge that cannot be read
 afterward proves nothing, and nothing is read without both states.
 
-A body and its copy can lie in one place, so that an edge of each runs through the point that
-finds the picked edge. Dutchman then takes the edge on the body that holds the picked edge in the
-stored state, when the history makes that body under a name of its own. The feature stays blocked
-when that body is not known or has two edges there itself. A sweep path, a variable fillet, and a
-fillet or chamfer with two different setbacks stay blocked too.
+Two bodies can have an edge or a full circle each in one place: a body and its copy, or bodies
+that touch along an edge. The point that finds the picked edge then finds both. Dutchman takes the
+edge on the body that holds the picked edge in the stored state, when the history makes that body
+under a name of its own, and looks for all other edges of the feature on their own bodies too. The
+feature stays blocked when one of those bodies is not known, has two edges there itself, or no
+longer has the whole edge because an earlier group of the feature shortened it. A sweep path, a
+variable fillet, and a fillet or chamfer with two different setbacks stay blocked too.
 
 When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
 come from an earlier stored state. Every state in between must record that nothing changed; a
