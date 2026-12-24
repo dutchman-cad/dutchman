@@ -321,6 +321,14 @@ fn map_ends(
     let cuts_region = cuts_a_region(definition);
     if !(surface || face_profile || spatial_profile || cuts_region || thin.is_some()) {
         super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
+    } else if surface && thin.is_none() {
+        super::profile::settled(reference, &profiles, ctx)?;
+    } else if cuts_outside(definition) && super::profile::picks_overlap(reference, ctx) {
+        // Their regions have no nesting with the boundary around them, so nothing would be kept.
+        return Err(
+            "an outside cut needs separated non-crossing selected loops; not supported yet"
+                .to_owned(),
+        );
     }
     let profile_sketch = if surface || face_profile || thin.is_some() {
         None

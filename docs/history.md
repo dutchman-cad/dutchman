@@ -874,6 +874,14 @@ same number of bodies, the same volumes and the same face counts, all of them kn
 is refused with `its sketch doesn't say which of its loops are holes, and nothing stored proves
 the result`. A sketch whose curves bound one region has no hole to fill.
 
+The same proof is needed where a step takes several whole loops that share area. Loops with
+straight sides are split where they cross, and every part is taken once. Where one has an arc, a
+circle or another curve, or their sides run along each other, the parts can't be split yet, so the
+step is kept only when the source's bodies prove it, and otherwise refused with `its selected
+profile loops overlap each other, and it isn't known that every area they cover together is taken,
+and nothing stored proves the result`. A loft, an emboss or a
+surface that takes such loops is refused.
+
 Selected faces of two bodies that meet along an edge each of them lists on its own (two half
 rings around one hole) are refused: neither face's loops show the hole they surround together.
 

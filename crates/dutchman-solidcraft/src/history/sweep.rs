@@ -57,8 +57,10 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         None
     } else {
         let (sketch_id, mut profiles) = profile(section.get("value"), ctx)?;
-        if !surface {
-            let reference = section.get("value").map(super::profile::planar);
+        let reference = section.get("value").map(super::profile::planar);
+        if surface {
+            super::profile::settled(reference, &profiles, ctx)?;
+        } else {
             super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
         }
         let mapped = ctx

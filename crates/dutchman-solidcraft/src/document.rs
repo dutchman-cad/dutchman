@@ -856,6 +856,7 @@ mod history_tests {
             only_bodies: Default::default(),
             unsided: Default::default(),
             holes_unknown: Default::default(),
+            overlap_unknown: Default::default(),
             copies_unknown: Default::default(),
             wall_sides_unknown: Default::default(),
             measured: Default::default(),

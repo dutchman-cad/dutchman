@@ -41251,6 +41251,61 @@ fn overlapping_whole_loops_take_every_region_of_their_union() {
     }
 }
 
+/// The sketch's loops `rings`, all of them taken by one new-body extrusion, as a list of loops
+/// or as loop regions.
+fn picked_loops_history(rings: &[Vec<Value>], regions: bool) -> Model {
+    let profile = if regions {
+        let picked: Vec<Value> = (0..rings.len())
+            .map(|index| json!({"kind":"loops","outer":index,"holes":[]}))
+            .collect();
+        json!({"kind":"sketch_regions","value":{"sketch":SKETCH,"regions":picked}})
+    } else {
+        let picked: Vec<usize> = (0..rings.len()).collect();
+        json!({"kind":"sketch_profiles","value":{"sketch":SKETCH,"profiles":picked}})
+    };
+    // It ends where the stored cube has no face to measure it by.
+    let mut wire = cube_wire_with_history(4.0, profile, None);
+    let loops: Vec<Vec<Value>> = rings
+        .iter()
+        .map(|ring| {
+            ring.iter()
+                .map(|curve| json!({"entity": curve["id"], "reversed": false}))
+                .collect()
+        })
+        .collect();
+    wire["model"]["sketch_entities"] = json!(rings.concat());
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["sketches"][0]["profiles"] = json!(loops);
+    wire["model"]["features"][1]["outputs"] = json!([]);
+    cube_model(&wire)
+}
+
+#[test]
+fn picked_loops_that_overlap_with_an_arc_need_a_stored_body() {
+    let _integration_test = crate::parallel_test();
+    let circles = [
+        vec![circle(1, [0.0, 0.0], 4.0)],
+        vec![circle(2, [5.0, 0.0], 4.0)],
+    ];
+    for regions in [false, true] {
+        let (document, report) = convert(
+            &picked_loops_history(&circles, regions),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let line = history_line(&report);
+        assert!(
+            line.contains("its selected profile loops overlap each other")
+                && line.contains("nothing stored proves the result"),
+            "{line}"
+        );
+        assert!(document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|feature| feature["type"] != "extrude"));
+    }
+}
+
 #[test]
 fn overlapping_loops_along_one_line_are_refused_by_name() {
     let _integration_test = crate::parallel_test();
