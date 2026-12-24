@@ -174,6 +174,10 @@ pub(crate) struct History {
     pub(crate) native_loft_replay_required: bool,
     /// The features that import the stored shape of a Combine tool.
     pub(crate) tool_imports: BTreeSet<u64>,
+    /// Ids of the resizes a thread wrote on a face only its input state gives. The point that
+    /// picks such a face can lie on its rim and take the flat face beside it, so each stays
+    /// only where a comparison confirmed the bodies ([`History::first_input_resize`]).
+    pub(crate) input_resizes: BTreeSet<u64>,
     /// Source features that became SolidCraft features or needed none.
     pub(crate) mapped: usize,
     /// Of those, the ones that needed no feature: a component insert, a joint, a default plane.
@@ -1258,6 +1262,16 @@ impl History {
         });
     }
 
+    /// The source row of the first kept thread whose resize nothing but a comparison can
+    /// confirm, and none did. `confirmed`: see [`Self::first_unconfirmed`].
+    pub(crate) fn first_input_resize(&self, confirmed: &BTreeSet<usize>) -> Option<usize> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            let source = *self.sources.get(&id)?;
+            (self.input_resizes.contains(&id) && !confirmed.contains(&source)).then_some(source)
+        })
+    }
+
     /// Source features that became SolidCraft features, but those that only re-apply to a base
     /// body already holding their result.
     pub(crate) fn rebuilt(&self) -> usize {
@@ -1964,6 +1978,8 @@ pub(crate) struct Context<'a> {
     pattern_replay_required: bool,
     topological_replay_required: bool,
     native_loft_replay_required: bool,
+    /// See [`History::input_resizes`].
+    input_resizes: BTreeSet<u64>,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
     /// Body identities two bodies have until a later join, with the timeline ordinal of the
@@ -2182,6 +2198,7 @@ impl<'a> Context<'a> {
             pattern_replay_required: false,
             topological_replay_required: false,
             native_loft_replay_required: false,
+            input_resizes: BTreeSet::new(),
             named_bodies: Vec::new(),
             shared_ids: Vec::new(),
             imported: BTreeMap::new(),
@@ -4751,6 +4768,7 @@ fn map_into(
         .values()
         .map(|sketch| (sketch.feature, [sketch.origin, sketch.x_dir, sketch.y_dir]))
         .collect();
+    history.input_resizes = std::mem::take(&mut ctx.input_resizes);
     history.blends = std::mem::take(&mut ctx.blends);
     history.name_split_bodies(std::mem::take(&mut ctx.split_names));
     history.group_names = std::mem::take(&mut ctx.group_names);

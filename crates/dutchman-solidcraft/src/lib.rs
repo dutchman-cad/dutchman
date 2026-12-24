@@ -2335,7 +2335,7 @@ impl SolidCraftWriter {
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
     ) -> Result<Check, Error> {
         let mut compared = Compared::default();
-        let check = self.partial_prefix(
+        let mut check = self.partial_prefix(
             model,
             mapping,
             step,
@@ -2345,6 +2345,22 @@ impl SolidCraftWriter {
             evaluator,
             &mut compared,
         )?;
+        // Each cut takes at least that thread, so this ends.
+        while matches!(check, Check::Partial(_))
+            && unconfirmed_resize_stop(mapping, &compared.confirmed)
+        {
+            compared = Compared::default();
+            check = self.partial_prefix(
+                model,
+                mapping,
+                step,
+                None,
+                report,
+                progress,
+                evaluator,
+                &mut compared,
+            )?;
+        }
         let Check::Partial(message) = check else {
             return Ok(check);
         };
@@ -5261,6 +5277,35 @@ fn keep_listed_references(features: &[Value], references: &mut history::History,
             *reference = changed.clone();
         }
     }
+}
+
+/// Cuts the history before its first thread that resized a face only its input state gives.
+/// False when it has none.
+///
+/// `confirmed`: see [`history::History::first_unconfirmed`].
+fn unconfirmed_resize_stop(
+    mapping: &mut history::Mapping,
+    confirmed: &std::collections::BTreeSet<usize>,
+) -> bool {
+    let Some(source) = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.first_input_resize(confirmed))
+    else {
+        return false;
+    };
+    let name = mapping
+        .features
+        .get(source)
+        .and_then(|feature| feature.name.as_deref())
+        .unwrap_or("?");
+    let why = format!(
+        "feature \"{name}\": the thread changed the size of its face, and no comparison with \
+         the original could confirm the resized body"
+    );
+    history::shorten(mapping, source, why);
+    true
 }
 
 fn partial_summary(history: &history::History) -> String {

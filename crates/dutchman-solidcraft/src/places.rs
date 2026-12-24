@@ -159,10 +159,11 @@ impl SolidCraftWriter {
         checking: dutchman_core::time::Instant,
     ) {
         let undecided = report.outcome().is_some_and(|outcome| {
-            matches!(
-                outcome.check,
-                Check::Verified | Check::Partial(_) | Check::Unverified(_)
-            )
+            outcome.mode != dutchman_core::Mode::Import
+                && matches!(
+                    outcome.check,
+                    Check::Verified | Check::Partial(_) | Check::Unverified(_)
+                )
         });
         let Some(cli) = evaluator else {
             return;
@@ -284,6 +285,22 @@ mod tests {
         originals: Result<Value, String>,
         finished: &[(f64, f64)],
     ) -> Check {
+        compared_as(
+            dutchman_core::Mode::History,
+            places,
+            before,
+            originals,
+            finished,
+        )
+    }
+
+    fn compared_as(
+        mode: dutchman_core::Mode,
+        places: &[f64],
+        before: Check,
+        originals: Result<Value, String>,
+        finished: &[(f64, f64)],
+    ) -> Check {
         let part = crate::testing::cube();
         let place = |x: &f64| dutchman_core::Placement {
             unproven: false,
@@ -314,7 +331,7 @@ mod tests {
             std::sync::Arc::new(Opens(originals, rows(finished)));
         let mut report = Report::default();
         report.set_outcome(dutchman_core::Outcome {
-            mode: dutchman_core::Mode::History,
+            mode,
             check: before,
             features: Vec::new(),
         });
@@ -327,6 +344,24 @@ mod tests {
             dutchman_core::time::Instant::now(),
         );
         report.outcome().unwrap().check.clone()
+    }
+
+    #[test]
+    fn an_assembly_without_a_written_history_is_not_compared() {
+        for before in [
+            Check::Verified,
+            Check::Partial("a body was refused".to_owned()),
+            Check::Unverified("a part was not checked".to_owned()),
+        ] {
+            let after = compared_as(
+                dutchman_core::Mode::Import,
+                &[0.0],
+                before.clone(),
+                Err("must not open".to_owned()),
+                &[(0.0, 500.0)],
+            );
+            assert_eq!(after, before);
+        }
     }
 
     #[test]

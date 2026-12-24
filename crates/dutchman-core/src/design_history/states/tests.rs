@@ -166,7 +166,7 @@ fn a_step_without_a_readable_state_before_it_claims_no_body() {
             index.new_bodies(&feature_id(3)),
         )
     };
-    let unknown = (Vec::new(), Vec::new(), None);
+    let unknown = (Vec::<String>::new(), Vec::<String>::new(), None);
     let missing = |states: &mut Vec<Value>| {
         states.remove(0);
     };
