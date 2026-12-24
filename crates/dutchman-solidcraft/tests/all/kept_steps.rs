@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dutchman_core::{FeatureStatus, Format, Model, Report, Writer};
+use dutchman_core::{FeatureStatus, Format, Model, Report, Severity, Writer};
 use dutchman_solidcraft::{SolidCraftEvaluator, SolidCraftWriter};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -323,4 +323,110 @@ fn a_file_with_a_stored_state_is_checked_against_that() {
             && !why[0].contains("no step could be confirmed"),
         "{why:?}"
     );
+}
+
+/// Four steps, the second a cut whose profile the source does not state, with the body stored
+/// after the first step and what `after` makes of that state for the second.
+fn unread_cut(after: impl FnOnce(&mut Value), edit: impl FnOnce(&mut Value)) -> Model {
+    let mut model = part(&[false, true, true, true], true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let design = &mut wire["design"];
+    let mut state = design["evaluations"][0].clone();
+    state["id"] = json!("test:design:evaluation#2");
+    state["of"]["value"]["value"]["value"] = json!(feature_id(2));
+    after(&mut state);
+    design["evaluations"].as_array_mut().unwrap().push(state);
+    // Its sketch holds two squares, so the unread pick leaves open which one it cuts.
+    let second = |row: &Value| {
+        let text = row.to_string().replace("sketch#4", "sketch#2");
+        serde_json::from_str::<Value>(&text.replace("sketch-entity#4", "sketch-entity#2")).unwrap()
+    };
+    let square = second(&design["sketches"][3]["loops"][1]);
+    design["sketches"][1]["loops"]
+        .as_array_mut()
+        .unwrap()
+        .push(square);
+    let entities = design["sketch_entities"].as_array_mut().unwrap();
+    let lines: Vec<_> = entities
+        .iter()
+        .filter(|row| {
+            row["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("test:design:sketch-entity#41"))
+        })
+        .map(second)
+        .collect();
+    assert_eq!(lines.len(), 4);
+    entities.extend(lines);
+    design["features"][1]["definition"]["operation"]["value"]["profile"]["picks"] =
+        json!({"kind": "unread"});
+    edit(design);
+    let source = model.ir.source.clone();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+    model
+}
+
+#[test]
+fn a_refused_cut_between_two_equal_stored_states_is_left_out_and_later_steps_stay() {
+    let rows = |model: &Model| {
+        let mut report = Report::default();
+        SolidCraftWriter::new()
+            .verification(dutchman_solidcraft::Verification::Off)
+            .write(model, &mut Vec::new(), &mut report)
+            .unwrap();
+        let told = report.losses().iter().any(|loss| {
+            loss.severity == Severity::Degraded
+                && loss
+                    .code
+                    .as_deref()
+                    .is_some_and(|code| code.ends_with("history/unchanged-step-left-out"))
+        });
+        let steps: Vec<_> = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .filter(|feature| feature.kind == "extrude")
+            .cloned()
+            .collect();
+        assert_eq!(told, steps[1].status == FeatureStatus::LeftOut, "{steps:?}");
+        steps
+    };
+    let left_out = rows(&unread_cut(|_| {}, |_| {}));
+    assert_eq!(left_out[1].status, FeatureStatus::LeftOut);
+    // The report still says why the step could not be rebuilt.
+    let why = left_out[1].reason.as_deref().unwrap();
+    assert!(
+        why.strip_prefix("changes no geometry in the source: ")
+            .is_some_and(|refusal| !refusal.is_empty()),
+        "{why}"
+    );
+    assert_eq!((left_out[0].status, left_out[2].status), (Mapped, Mapped));
+
+    let moved = |state: &mut Value| {
+        state["content"]["delta"]["records"]["bodies"][0]["transform"] = json!([
+            [1.0, 0.0, 0.0, 5.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
+    };
+    let stale = |state: &mut Value| state["status"] = json!("stale");
+    // States that show no new body contradict a step that makes one.
+    let makes_a_body = |design: &mut Value| {
+        design["features"][1]["definition"]["operation"]["value"]["output"]["boolean"] =
+            json!({"kind": "new_body"});
+    };
+    for model in [
+        unread_cut(moved, |_| {}),
+        unread_cut(stale, |_| {}),
+        unread_cut(|_| {}, makes_a_body),
+    ] {
+        let kept = rows(&model);
+        assert_eq!(
+            (kept[1].status, kept[2].status),
+            (Blocked, Blocked),
+            "{kept:?}"
+        );
+    }
 }

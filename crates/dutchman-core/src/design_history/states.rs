@@ -1792,6 +1792,29 @@ impl<'a> StateIndex<'a> {
         Ok(touched.changed)
     }
 
+    /// Whether the states stored on each side of `feature` hold the same bodies, record for record
+    /// and at the same place. A state that is not stored, not current, not readable or leaves
+    /// bodies out proves nothing.
+    pub fn changes_nothing(&self, feature: &str) -> bool {
+        let same = || {
+            let place = self.outputs.places.get(feature)?;
+            let touched = self.touched_bodies(feature).ok()?;
+            let kept = !touched.held.is_empty()
+                && touched.changed.is_empty()
+                && touched.gone.is_empty()
+                && !touched.made;
+            let (before, after) = (
+                self.step_state(place, false).ok()?,
+                self.step_state(place, true).ok()?,
+            );
+            Some(
+                kept && before.poses() == after.poses()
+                    && before.instance_bodies() == after.instance_bodies(),
+            )
+        };
+        same() == Some(true)
+    }
+
     /// What a step did to the bodies of its input, read from the stored states on each side.
     pub(super) fn touched_bodies(&self, feature: &str) -> Result<Touched, String> {
         let missing = "its input or output state is missing";

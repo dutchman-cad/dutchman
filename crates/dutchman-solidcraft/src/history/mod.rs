@@ -74,6 +74,7 @@ mod thin;
 mod thin_loft;
 mod thread;
 mod unchanged_end;
+mod unchanged_step;
 mod wire;
 
 pub(crate) use blend::{blend_listed_edges, with_listed_blends};
@@ -4434,6 +4435,34 @@ fn map_into(
                     pending.outcome = out.len().saturating_sub(1);
                     pending.subject = describe(feature);
                 }
+            }
+            // The stored states show that the refused step changes no body, so the steps after it
+            // work on what stood before it.
+            Err(reason) if unchanged_step::proven(feature, &ctx) => {
+                report.push_coded(
+                    Severity::Degraded,
+                    describe(feature),
+                    "history/unchanged-step-left-out",
+                    format!("changes no geometry in the source; left out: {reason}"),
+                );
+                ctx.builds = builds;
+                ctx.named_bodies.truncate(named_bodies);
+                ctx.unnamed_bodies = unnamed_bodies;
+                ctx.profile_unverified = false;
+                ctx.profile_mismatch = false;
+                ctx.final_body = false;
+                ctx.inferred = None;
+                ctx.measured = None;
+                ctx.extra.clear();
+                history.features.truncate(before);
+                history.total = history.total.saturating_sub(1);
+                ctx.blends.truncate(blends);
+                ctx.terminal_faces.truncate(terminal_faces);
+                body_groups::restore(&body_groups, formed, &mut ctx);
+                out.push(outcome(
+                    FeatureStatus::LeftOut,
+                    Some(format!("changes no geometry in the source: {reason}")),
+                ));
             }
             // A Split Face only partitions faces; the body's shape is unchanged. When its
             // tool can't be mapped, the step is left out and later features continue on the

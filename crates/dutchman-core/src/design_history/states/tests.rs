@@ -4369,6 +4369,65 @@ fn a_missing_or_unchanged_result_shows_no_pieces() {
 }
 
 #[test]
+fn only_two_equal_stored_states_prove_that_a_step_changes_nothing() {
+    let changes_nothing = |ir: &CadIr| super::StateIndex::new(ir).changes_nothing(&feature_id(2));
+    let beside = |edit: &dyn Fn(&mut Value)| {
+        history(|earlier, _| {
+            let mut after = state(2, 2, earlier);
+            edit(&mut after);
+            vec![state(1, 1, earlier), after]
+        })
+    };
+    assert!(changes_nothing(&beside(&|_| {})));
+    let records = "/content/delta/records";
+    let cases: [(&str, &dyn Fn(&mut Value)); 6] = [
+        ("one more face", &|after| {
+            bore_into(after.pointer_mut(records).unwrap(), "earlier");
+        }),
+        ("a moved body", &|after| {
+            let held = after.pointer_mut(records).unwrap();
+            *held = placed_copy(held, "earlier", 5.0);
+        }),
+        ("another body", &|after| {
+            let held = after.pointer_mut(records).unwrap();
+            *held = both(held);
+        }),
+        ("no body left", &|after| {
+            for rows in after
+                .pointer_mut(records)
+                .and_then(Value::as_object_mut)
+                .unwrap()
+                .values_mut()
+            {
+                *rows = json!([]);
+            }
+        }),
+        ("a stale state", &|after| after["status"] = json!("stale")),
+        ("a state without content", &|after| {
+            after.as_object_mut().unwrap().remove("content");
+        }),
+    ];
+    for (case, edit) in cases {
+        assert!(!changes_nothing(&beside(edit)), "{case}");
+    }
+    // One state alone says nothing about the step, and neither do two empty ones.
+    for at in [1, 2] {
+        assert!(!changes_nothing(&history(|earlier, _| vec![state(
+            at, at, earlier
+        )])));
+    }
+    assert!(!changes_nothing(&history(|_, nothing| vec![
+        state(1, 1, nothing),
+        state(2, 2, nothing)
+    ])));
+    // A state said to leave bodies out does not hold everything the step had to change.
+    let omitting = leaving_out("synthetic:cube:body#0", |earlier| {
+        vec![state(1, 1, earlier), state(2, 2, earlier)]
+    });
+    assert!(!changes_nothing(&omitting));
+}
+
+#[test]
 fn a_paste_of_an_input_body_projects_as_a_copying_move_with_the_copy_as_its_output() {
     let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &both(earlier))]);
     let geometry = both(&elsewhere(&ir));

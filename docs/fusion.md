@@ -62,6 +62,9 @@ left out with a named reason; a Split Face changes no shape, so the features aft
 their editable history on the unpartitioned faces.
 A Fusion Split Face that projects its tool, along a vector or to the closest point, instead of
 intersecting it with the faces stops the history with a named reason.
+An extrude or a revolve that joins, cuts, or intersects and can't be rebuilt is left out too, when the file stores the same bodies
+right before and right after it and no later feature names it. The report gives the reason it could
+not be rebuilt, and the features after it keep their history.
 
 Linked components whose designs are absent from the file are left out and reported,
 including unresolved placeholders in definition-owned product structure. Export the

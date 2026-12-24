@@ -3778,6 +3778,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `history/split-face-left-out` | The split-face feature is left out of editable history. |
 | `history/split-options-unread` | A body split's native options were not read; exactly one rebuilt result matched the bodies recorded after it. |
 | `history/thread-face-resize-unproven` | An equivalent resize of the threaded face has not been proven; editable thread mapping is not supported yet for this selection. |
+| `history/unchanged-step-left-out` | A feature Dutchman could not rebuild is left out of editable history: the file's stored states show that it changes nothing. |
 
 OpenSCAD conversion uses these codes:
 

@@ -100,6 +100,7 @@ naming the reference; a resolved placement or axis continues through the usual c
 
 Features whose source records that they changed no geometry are reported as `left_out`
 with reason "changes no geometry in the source"; later features can keep editable history.
+When Dutchman can't rebuild such a feature, the reason also says why.
 
 If a reader supplies only CADIR v11 design history, the final geometry is kept and
 the report says its ordered selections and evaluation states are not mapped yet.
