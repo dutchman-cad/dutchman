@@ -153,7 +153,11 @@ fn stored(ir: &CadIr, states: impl Iterator<Item = Value>) -> CadIr {
 
 /// The sketch entities of each region the last step was given, or everything said about it.
 fn regions(ir: &CadIr) -> Result<Vec<Vec<u64>>, String> {
-    let mut report = Report::default();
+    regions_with(ir, Report::default())
+}
+
+/// [`regions`], where the reader has already reported `report`.
+fn regions_with(ir: &CadIr, mut report: Report) -> Result<Vec<Vec<u64>>, String> {
     let (model, _) = project(ir, &mut report).ok_or("nothing projected")?;
     let said = report
         .losses()
@@ -283,5 +287,22 @@ fn a_step_that_changed_no_stored_body_is_refused_as_before() {
     let shapes = [[0., 0., 4., 10.], [4., 0., 10., 10.]];
     let after = [block("part", [0.; 3], [10., 10., 5.])];
     let said = regions(&cut_from(&shapes, &after)).unwrap_err();
+    assert!(said.contains(TODAY), "{said}");
+}
+
+#[test]
+fn a_body_the_reader_only_assumed_picks_no_region() {
+    let first = block("part", [0.; 3], [10., 10., 5.]);
+    let ir = made(&APART, Some(&[first]));
+    assert_eq!(regions(&ir).unwrap(), [FIRST]);
+    // A loss whose bodies do not read can mean any body.
+    let mut report = Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "f3d/history.state-body-inherited",
+        "bodies in a wording that is not known".to_owned(),
+    );
+    let said = regions_with(&ir, report).unwrap_err();
     assert!(said.contains(TODAY), "{said}");
 }

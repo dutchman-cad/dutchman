@@ -49573,7 +49573,8 @@ fn older_targets_open_with_the_volume_of_the_newest() {
     }
 }
 
-/// [`face_move`] on a base feature's body, lifted `lift` above where the move takes it.
+/// [`face_move`] on a base feature's body, lifted `lift` above where the move takes it. The
+/// source stores that body as it stood after the base feature.
 fn face_move_on_an_import(lift: f64) -> Model {
     let model = face_move(json!({"kind": "offset", "distance": 2.0}));
     let mut wire = unshared_value(&model.ir).unwrap();
@@ -49585,9 +49586,12 @@ fn face_move_on_an_import(lift: f64) -> Model {
         .find(|f| f["definition"]["value"]["kind"] == "extrude")
         .unwrap();
     base["name"] = json!("Base Feature 1");
-    base["outputs"] = json!([]);
     base["definition"] = json!({"kind": "operation", "value": {"kind": "base_feature", "value": {
         "bodies": {"kind": "resolved", "value": {"bodies": [body], "native": "f3d:base#1"}}}}});
+    let producer = base["id"].clone();
+    let nests = based_cube_changed_later_fixture(true).1;
+    wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
+    wire["model"]["history_bodies"][0]["produced_by"] = producer;
     fn raise(value: &mut Value, lift: f64) {
         match value {
             Value::Object(fields) => {
@@ -49606,6 +49610,7 @@ fn face_move_on_an_import(lift: f64) -> Model {
         }
     }
     raise(&mut wire["geometry"], lift);
+    raise(&mut wire["model"]["history_bodies"][0]["topology"], lift);
     cube_model(&wire)
 }
 
