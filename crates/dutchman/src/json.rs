@@ -1178,6 +1178,21 @@ pub fn unplaced_message(report: &Value) -> Option<String> {
     }
 }
 
+/// The pattern copies left out because their pattern does not list them, in words.
+pub fn excluded_copies_message(report: &Value) -> Option<String> {
+    let count = report
+        .pointer("/completeness/left_out")?
+        .as_array()?
+        .iter()
+        .filter(|group| {
+            group.get("reason").and_then(Value::as_str)
+                == Some(dutchman_core::Completeness::EXCLUDED_COPY)
+        })
+        .filter_map(|group| group.get("count").and_then(Value::as_u64))
+        .fold(0u64, u64::saturating_add);
+    dutchman_core::Completeness::excluded_copies_message(count)
+}
+
 /// What the written design lacks of the source's geometry, in words.
 pub fn missing_geometry_message(report: &Value) -> Option<String> {
     report
@@ -1210,11 +1225,12 @@ pub fn failed_step_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why a written design is incomplete: parts without a place, missing geometry, wrong bodies,
-/// edges far off their faces, or steps that don't rebuild.
+/// Why a written design is incomplete: parts without a place, pattern copies left out, missing
+/// geometry, wrong bodies, edges far off their faces, or steps that don't rebuild.
 pub fn incomplete_message(report: &Value) -> Option<String> {
     let said: Vec<String> = [
         unplaced_message(report),
+        excluded_copies_message(report),
         missing_geometry_message(report),
         wrong_body_message(report),
         edge_gap_message(report),

@@ -413,6 +413,34 @@ impl Completeness {
             .fold(0u64, |n, count| n.saturating_add(*count))
     }
 
+    /// Why a copy that its assembly pattern doesn't list is left out.
+    pub const EXCLUDED_COPY: &'static str =
+        "the file stores this copy of a pattern, and the pattern does not list it";
+
+    /// How many pattern copies are left out for [`Self::EXCLUDED_COPY`].
+    fn excluded_copies(&self) -> u64 {
+        self.left_out
+            .iter()
+            .filter(|group| group.reason == Self::EXCLUDED_COPY)
+            .fold(0u64, |total, group| total.saturating_add(group.count))
+    }
+
+    /// Plain explanation of `count` pattern copies left out for [`Self::EXCLUDED_COPY`].
+    pub fn excluded_copies_message(count: u64) -> Option<String> {
+        match count {
+            0 => None,
+            1 => Some(
+                "1 pattern copy is left out because its pattern does not list it; compare the \
+                 assembly with the original."
+                    .into(),
+            ),
+            n => Some(format!(
+                "{n} pattern copies are left out because their patterns do not list them; \
+                 compare the assembly with the original."
+            )),
+        }
+    }
+
     /// Plain explanation of unreadable positions, when present.
     pub fn unplaced_message(&self) -> Option<String> {
         match self.unplaced_count() {
@@ -1773,11 +1801,15 @@ impl Report {
             .completeness
             .as_ref()
             .and_then(Completeness::unplaced_message);
+        let copies = self.completeness.as_ref().and_then(|completeness| {
+            Completeness::excluded_copies_message(completeness.excluded_copies())
+        });
         let geometry = self.missing_geometry_message();
         let bodies = self.wrong_body_message();
         let edges = self.edge_gap_message();
         let steps = self.failed_step_message();
         if unplaced.is_none()
+            && copies.is_none()
             && geometry.is_none()
             && bodies.is_none()
             && edges.is_none()
@@ -1787,7 +1819,7 @@ impl Report {
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, geometry, bodies, edges, steps]
+        let said: Vec<String> = [links, unplaced, copies, geometry, bodies, edges, steps]
             .into_iter()
             .flatten()
             .collect();

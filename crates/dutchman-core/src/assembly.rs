@@ -677,6 +677,9 @@ fn keep_solid_edge_empty(
     Ok(())
 }
 
+/// The reader's code for a pattern copy of a Solid Edge assembly that it does not state.
+const EXCLUDED_COPY_CODE: &str = "solidedge/assembly.pattern-copy-excluded";
+
 /// Reads the parts the assembly `model`, read from `input`, places, found by `finder`. A
 /// placement whose part cannot be found or read is left out and reported; an assembly with
 /// none left is an error.
@@ -715,7 +718,18 @@ pub(crate) fn resolve(
     // Each file read, once: its part, or the stage and reason it could not be read.
     let mut by_file: BTreeMap<PathBuf, Result<usize, (Stage, String)>> = BTreeMap::new();
     let mut placements = Vec::new();
-    let mut left_out: Vec<LeftOut> = Vec::new();
+    // The reader reports each pattern copy it leaves out, and states no occurrence for it.
+    let mut left_out: Vec<LeftOut> = report
+        .losses()
+        .iter()
+        .filter(|loss| solid_edge && loss.code.as_deref() == Some(EXCLUDED_COPY_CODE))
+        .map(|loss| LeftOut {
+            name: None,
+            file: None,
+            reason: crate::report::Completeness::EXCLUDED_COPY.to_owned(),
+            stage: loss.stage,
+        })
+        .collect();
     let mut nested = 0usize;
     let mut suppressed_names: Vec<String> = Vec::new();
     for occurrence in &occurrences {
@@ -7212,6 +7226,68 @@ mod tests {
             .collect();
         assert!(messages.iter().any(|detail| detail.contains("missing.psm")));
         assert!(messages.iter().all(|detail| !detail.contains("Fusion")));
+    }
+
+    #[test]
+    fn a_pattern_copy_the_reader_leaves_out_makes_the_assembly_partial() {
+        let project = Project::new(&[
+            (
+                "top.asm",
+                vec![
+                    occurrence(1, "child.asm", root(), 0.0),
+                    occurrence(2, "child.asm", root(), 9.0),
+                ],
+            ),
+            ("child.asm", vec![occurrence(3, "part.par", root(), 3.0)]),
+        ]);
+        std::fs::write(project.dir.path().join("part.par"), b"").unwrap();
+        // The copies the reader leaves out of child.asm, which is placed twice.
+        for copies in [0, 1, 2] {
+            let decode = |format: Format, path: &Path, report: &mut Report| {
+                if format == Format::SolidEdgePart {
+                    return Ok(project.cube.clone());
+                }
+                if path.ends_with("child.asm") {
+                    for _ in 0..copies {
+                        report.push_coded(
+                            Severity::Degraded,
+                            EXCLUDED_COPY_CODE,
+                            EXCLUDED_COPY_CODE,
+                            "a stale pattern copy",
+                        );
+                    }
+                }
+                project.decode(format, path, report)
+            };
+            let mut report = Report::default();
+            let model = read(
+                Format::SolidEdgeAssembly,
+                &project.dir.path().join("top.asm"),
+                &mut report,
+                &decode,
+                &Finder::new(&PartSearch::project(project.dir.path())),
+                &mut Vec::new(),
+            )
+            .unwrap();
+            let counts = model.assembly.unwrap().completeness();
+            assert_eq!(counts.placed, 4);
+            assert_eq!(counts.left_out_count(), 2 * copies);
+            report.set_outcome(crate::Outcome {
+                mode: crate::Mode::History,
+                check: crate::Check::Verified,
+                features: Vec::new(),
+            });
+            report.set_completeness(counts);
+            let check = &report.outcome().unwrap().check;
+            if copies == 0 {
+                assert_eq!(*check, crate::Check::Verified);
+            } else {
+                let crate::Check::Partial(why) = check else {
+                    panic!("{check:?}");
+                };
+                assert!(why.starts_with(&format!("{} pattern copies", 2 * copies)));
+            }
+        }
     }
 
     fn placed_document(model: &Model) -> Value {
