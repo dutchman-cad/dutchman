@@ -536,9 +536,9 @@ fn a_sweep_that_follows_a_3d_path_stays_only_where_the_finished_shape_confirms_i
     }
 }
 
-/// The 10 mm cube, then a join of the same square with an end the reader left unread. `stored`
-/// are the lists of the state stored before the join, beside its body.
-fn a_join_with_an_unread_end(stored: &[&str]) -> Model {
+/// The 10 mm cube, then a join of the same square from through all to an end of the kind `end`.
+/// `stored` are the lists of the state stored before the join, beside its body.
+fn a_last_join_ending(end: &str, stored: &[&str]) -> Model {
     let model = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let last = "f3d:model:feature#3";
@@ -566,7 +566,7 @@ fn a_join_with_an_unread_end(stored: &[&str]) -> Model {
     join["name"] = json!("Join");
     let extrude = &mut join["definition"]["operation"]["value"];
     extrude["span"] = json!({"kind": "between", "start": {"kind": "through_all"},
-        "end": {"kind": "unread"}});
+        "end": {"kind": end}});
     extrude["output"] = json!({"body": {"kind": "solid"}, "boolean": {"kind": "apply",
         "op": {"kind": "join"}, "targets": {"kind": "selected", "at": {"kind": "input"},
             "picks": {"kind": "named", "value": [{"target": {"kind": "native", "value": {}},
@@ -600,7 +600,7 @@ fn a_last_join_with_an_unread_end_is_left_out_only_where_it_changes_nothing() {
         (&[][..], dutchman_core::FeatureStatus::LeftOut),
         (&["faces"][..], dutchman_core::FeatureStatus::Blocked),
     ] {
-        let (_, report) = convert(&a_join_with_an_unread_end(stored), &writer);
+        let (_, report) = convert(&a_last_join_ending("unread", stored), &writer);
         let features = &report.outcome().unwrap().features;
         let join = features
             .iter()
@@ -620,6 +620,26 @@ fn a_last_join_with_an_unread_end_is_left_out_only_where_it_changes_nothing() {
         };
         assert!(why.contains(expected), "{why}");
     }
+}
+
+#[test]
+#[ignore = "open for 0.7.1: a last step that is read is built, also where the stored state shows that it changes nothing"]
+fn a_last_join_through_all_to_both_sides_is_left_out_where_it_changes_nothing() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = convert(&a_last_join_ending("through_all", &[]), &writer);
+    let features = &report.outcome().unwrap().features;
+    let join = features
+        .iter()
+        .find(|row| row.name.as_deref() == Some("Join"))
+        .unwrap();
+    assert_eq!(
+        join.status,
+        dutchman_core::FeatureStatus::LeftOut,
+        "{features:?}"
+    );
+    let why = join.reason.as_deref().unwrap();
+    assert!(why.contains("changes no geometry in the source"), "{why}");
 }
 
 /// A circle swept along two connected lines of a 3D sketch. The sketch holds the relations as
