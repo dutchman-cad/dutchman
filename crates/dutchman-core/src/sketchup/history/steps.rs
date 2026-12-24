@@ -15,8 +15,8 @@ use crate::sketchup::minus;
 /// How far apart two places may be that are one, in millimeters. SolidCraft takes the ends of two
 /// curves for one point up to twice this.
 const SAME: f64 = 5e-7;
-/// How far the end of an arc may be from the corner it meets. The writers take two ends for one up to
-/// 1e-7, and a ring with a wider gap for one that is open.
+/// How far the end of an arc may be from the corner it meets. The writers take two ends for one up
+/// to 1e-7, and a ring with a wider gap for one that is open.
 const MEETS: f64 = 9e-8;
 /// How far the ends of a cylinder may be from those of a level, and the least depth and radius.
 const OFF: f64 = 1e-3;

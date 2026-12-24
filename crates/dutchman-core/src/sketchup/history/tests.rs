@@ -318,8 +318,8 @@ fn extrusions(ir: &CadIr) -> Vec<(String, f64, f64)> {
             })
             .sum::<f64>()
     };
-    // The design's own rows say which sketch belongs to which extrusion. Those of drawn lines belong
-    // to none.
+    // The design's own rows say which sketch belongs to which extrusion. Those of drawn lines
+    // belong to none.
     let mut sketches = design(ir, "sketches");
     sketches.retain(|row| row["id"].as_str().unwrap().starts_with("skp:design:"));
     let made: Vec<_> = rows
@@ -736,8 +736,8 @@ fn a_rounded_corner_is_an_arc_between_its_lines() {
     assert_eq!(extrusions(&ir), [step("new_body", 0.0, 10.0)]);
     assert_eq!(curves(&ir), [4, 1, 0]);
 
-    // They would not with this gap between the arc and its lines, though it is within what makes two
-    // corners one.
+    // They would not with this gap between the arc and its lines, though it is within what makes
+    // two corners one.
     slabs.levels[0].outlines[0].arcs[0].radius += 3e-7;
     assert!(steps::plan(&body, &slabs, &firsts(&body)).is_none());
 }
