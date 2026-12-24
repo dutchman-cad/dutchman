@@ -2947,6 +2947,10 @@ the time for the opening runs out, the steps are still checked. `status` is then
 `reason` says that it isn't confirmed that the design opens the same on another computer, and an
 `Info` loss has the code `verification/opening-not-confirmed`.
 
+Each written design has a folder of its own for the bodies that SolidCraft imports. The folder is
+empty at the start and goes with the conversion, so a design doesn't open from what an earlier one
+left there. The checks don't use a folder that you name in `SOLIDCRAFT_IMPORT_CACHE_DIR`. SolidCraft
+as a Flatpak can't see the folder; there the whole file is always opened anew.
 
 An interrupted check also gives an `Info` loss with the code `verification/incomplete` and the
 subject `verification`, whose message is the `reason`. The features it didn't reach stay

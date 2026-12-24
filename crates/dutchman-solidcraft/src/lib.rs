@@ -145,6 +145,8 @@ pub struct SolidCraftWriter {
     stands_up: Option<bool>,
     memory_budget: Option<u64>,
     memory_skip: std::sync::Arc<OnceLock<(u64, u64)>>,
+    #[cfg(not(target_family = "wasm"))]
+    imports: import_store::WriteImports,
 }
 
 impl Default for SolidCraftWriter {
@@ -177,6 +179,8 @@ impl Default for SolidCraftWriter {
             stands_up: None,
             memory_budget: None,
             memory_skip: std::sync::Arc::new(OnceLock::new()),
+            #[cfg(not(target_family = "wasm"))]
+            imports: import_store::WriteImports::default(),
         }
     }
 }
@@ -218,7 +222,10 @@ impl SolidCraftWriter {
                     eprintln!("{notice}");
                 }
             }
-            Ok(self.guard_evaluator(std::sync::Arc::new(CliEvaluator::new(path))))
+            let store = self.imports.store(&path);
+            let mut cli = CliEvaluator::new(path);
+            cli.own_store = store;
+            Ok(self.guard_evaluator(std::sync::Arc::new(cli)))
         }
         #[cfg(target_family = "wasm")]
         {
@@ -231,6 +238,17 @@ impl SolidCraftWriter {
                 .to_owned(),
             ))
         }
+    }
+
+    /// This writer with a store of imported bodies that no other design uses.
+    fn for_one_design(&self) -> Self {
+        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+        let mut writer = self.clone();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            writer.imports = import_store::WriteImports::default();
+        }
+        writer
     }
 
     fn guard_evaluator(
@@ -3020,7 +3038,8 @@ impl Writer for SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
-        let mut builder = self.clone();
+        let checker = self.for_one_design();
+        let mut builder = checker.clone();
         builder.construction = true;
         // Verification settings must not change candidate/proof work or archive bytes.
         // Keep the established construction work limits; finite timeouts belong
@@ -3043,7 +3062,7 @@ impl Writer for SolidCraftWriter {
             }
         };
         if !self.construction {
-            self.verify_written(model, &bytes, report, progress);
+            checker.verify_written(model, &bytes, report, progress);
         }
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))

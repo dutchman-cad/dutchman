@@ -138,8 +138,13 @@ impl SolidCraftWriter {
             let log = tempfile::tempfile().map_err(|e| e.to_string())?;
             std::fs::write(&design, &bytes).map_err(|e| e.to_string())?;
             let timeout = self.timeout.min(Duration::from_secs(30));
+            // The build stored the imported bodies there.
+            let store = self.imports.store(&cli);
             let mut child =
                 crate::verify::spawn(&cli, "render a Parts library picture", |command| {
+                    if let Some(store) = &store {
+                        command.env(crate::import_store::VARIABLE, store);
+                    }
                     command
                         .arg("render")
                         .arg(&design)
