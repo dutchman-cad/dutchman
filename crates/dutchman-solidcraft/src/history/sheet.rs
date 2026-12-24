@@ -1341,7 +1341,7 @@ pub(super) fn edge_flange(
         *slot = sheet.clone();
     }
     match wall(feature, definition, ctx, &converted, true, report) {
-        Ok((flange, _)) => {
+        Ok(flange) => {
             // The pad becomes a sheet only now that the wall on it is proven.
             if let Some(slot) = preceding.get_mut(index) {
                 *slot = sheet;
@@ -4365,6 +4365,7 @@ mod stacked_tests {
         ))
     }
 
+    const RIGHT: Edge = ([40.0, 0.0, 2.0], [40.0, 30.0, 2.0]);
     const BACK: Edge = ([40.0, 30.0, 2.0], [0.0, 30.0, 2.0]);
 
     const LEFT: Edge = ([0.0, 30.0, 2.0], [0.0, 0.0, 2.0]);
