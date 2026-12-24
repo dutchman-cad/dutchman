@@ -8,7 +8,7 @@ use cadmpeg_ir::ids::VertexId;
 use cadmpeg_ir::math::Point3;
 use cadmpeg_ir::topology::{BodyKind, Coedge, Sense};
 use cadmpeg_ir::CadIr;
-use cadmpeg_measure::value::Quantity;
+use cadmpeg_measure::value::{Quantity, Reading};
 use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection};
 use dutchman_skp::{Body, Cavity, Cone, Document, Instance, Limits, Part};
 
@@ -336,10 +336,20 @@ pub(in crate::sketchup) fn volume(ir: &CadIr) -> f64 {
         .measure(&context, &Selection::default())
         .unwrap();
     let volume = report.bodies()[0].volume().as_ref();
-    let Some(measured) = volume.and_then(Quantity::measured) else {
-        panic!("no volume: {volume:?}");
+    let readings = match volume.unwrap() {
+        Quantity::Measured(measured) => return measured.value().value.get(),
+        Quantity::Unavailable(unavailable) => unavailable.candidates(),
     };
-    measured.value().value.get()
+    // A half ball and a part of a ring could as well be the rest of the surface, so the library
+    // leaves the choice to us. What the faces and what the loops say has to agree.
+    let read = |wanted: Reading| {
+        let mut readings = readings.iter();
+        let found = readings.find(|candidate| candidate.reading() == wanted);
+        found.unwrap().value().value.get()
+    };
+    let (by_sense, by_loops) = (read(Reading::FaceSense), read(Reading::LoopWinding));
+    assert!((by_sense - by_loops).abs() < 1e-9 * by_sense.abs());
+    by_sense
 }
 
 /// The volume between the flat faces of a body.
