@@ -9348,11 +9348,7 @@ mod tests {
                         "Block",
                         design::extrude(1, Some(design::blind(5.0)), design::new_body()),
                     ),
-                    design::feature(
-                        2,
-                        "Other",
-                        design::extrude(2, Some(design::blind(6.0)), design::new_body()),
-                    ),
+                    design::feature(2, "Other", operation),
                 ],
                 vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
                 &[2],
@@ -10534,7 +10530,7 @@ mod tests {
             let origin = &mut wire["design"]["sketches"][0]["plane"]["resolved"]["origin"][name];
             *origin = json!(origin.as_f64().unwrap() + drawn);
             let model = Model {
-                ir: crate::ir_wire::from_value(wire).unwrap(),
+                ir: crate::ir_wire::from_value(wire).unwrap().into(),
                 ..model
             };
             let assembly = local_assembly(&model).unwrap().unwrap();
@@ -12648,7 +12644,7 @@ mod tests {
                     .count();
                 assert_eq!(removed, 1);
             }
-            model.ir = serde_json::from_value(wire).unwrap();
+            model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap().into();
             local_components(&model).unwrap().unwrap().1
         };
         let said = |notes: &[String], number: u32, name: u32| {

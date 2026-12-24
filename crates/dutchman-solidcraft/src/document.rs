@@ -836,6 +836,7 @@ mod history_tests {
             pattern_replay_required: false,
             topological_replay_required: false,
             tool_imports: Default::default(),
+            consumed: Default::default(),
             native_loft_replay_required: false,
             mapped: 2,
             not_needed: 0,

@@ -3161,9 +3161,9 @@ fn relocate_once(
         if !id.starts_with("f3d:") {
             continue;
         }
-        let Some(param) = rows.get(local.as_str()) else {
+        if !rows.contains_key(local.as_str()) {
             continue;
-        };
+        }
         let key = (file.to_owned(), id.clone());
         let Some(first) = written.get(&key) else {
             fresh.insert(local.clone(), key);

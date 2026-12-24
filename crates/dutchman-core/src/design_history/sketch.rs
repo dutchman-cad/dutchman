@@ -1816,7 +1816,7 @@ impl Sketches<'_> {
             .collect::<Vec<_>>()))
     }
 
-    fn boundaries(&self, sketch: &str) -> Vec<Value> {
+    pub(super) fn boundaries(&self, sketch: &str) -> Vec<Value> {
         let mut boundaries = Vec::new();
         // Source loop positions are identities, including loops no consumer uses.
         // Keep unread entries in place rather than renumbering later selections.
