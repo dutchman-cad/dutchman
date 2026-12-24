@@ -17,6 +17,9 @@ const EPS: f64 = 1e-7;
 /// The widest gap, in millimeters, between two ends of a stated boundary that rounding leaves.
 /// Only [`bridged`] uses it.
 const GAP: f64 = 10. * EPS;
+/// [`GAP`] between Fusion curves: the linear tolerance a Fusion document states. Its reader joins
+/// sketch curves within that, so a boundary it states as closed can hold such gaps.
+const FUSION_GAP: f64 = 100. * EPS;
 /// Curves whose carriers overlap by no more than this touch in one point. The root of a
 /// rounding error is far longer than `EPS`, and would split the touch point into two cuts.
 const TOUCH: f64 = 1e-10;
@@ -1010,7 +1013,19 @@ pub(super) fn loops_named(
     }
 }
 
-/// The uses with every open end moved onto the one other end within [`GAP`] of it. `None` when
+/// The widest gap that rounding leaves between the pieces of `uses`.
+fn widest_gap(uses: &[(Value, P, P)]) -> f64 {
+    let fusion = uses
+        .iter()
+        .all(|(row, ..)| text(row, "entity").is_some_and(|id| id.starts_with("f3d:")));
+    if fusion {
+        FUSION_GAP
+    } else {
+        GAP
+    }
+}
+
+/// The uses with every open end moved onto the one other end within [`widest_gap`] of it. `None` when
 /// no end is open, or when an open end has no such partner or more than one: then the gap
 /// doesn't say which pieces join. The pieces' own intervals stay as they are.
 fn bridged(uses: &[(Value, P, P)]) -> Option<Vec<(Value, P, P)>> {
@@ -1022,6 +1037,7 @@ fn bridged(uses: &[(Value, P, P)]) -> Option<Vec<(Value, P, P)>> {
             (other != at && dot(d, d) <= reach * reach).then_some(other)
         })
     };
+    let gap = widest_gap(uses);
     let mut joined = ends.clone();
     let mut open = false;
     for at in 0..ends.len() {
@@ -1029,7 +1045,7 @@ fn bridged(uses: &[(Value, P, P)]) -> Option<Vec<(Value, P, P)>> {
             continue;
         }
         open = true;
-        let mut partners = within(at, GAP);
+        let mut partners = within(at, gap);
         let partner = partners.next()?;
         // A piece shorter than the gap has both of its own ends within it.
         if partners.next().is_some() || partner / 2 == at / 2 {
@@ -1810,6 +1826,39 @@ mod tests {
             (row, (1. + 9. * EPS, 0.), (0., 0.)),
         ];
         assert!(bridged(&short).is_none());
+    }
+
+    #[test]
+    fn a_fusion_outline_closes_within_the_tolerance_of_its_document() {
+        let square = |format: &str, gap: f64| {
+            let id = |n: u32| format!("{format}:sketch-entity#{n}");
+            let curves = BTreeMap::from([
+                (id(1), line((0., 0.), (4., 0.))),
+                (id(2), line((4. + gap, 0.), (4., 4.))),
+                (id(3), line((4., 4. + gap), (0., 4.))),
+                (id(4), line((0., 4.), (0., gap))),
+            ]);
+            let boundary = json!([1, 2, 3, 4].map(|n| json!({"entity": id(n)})));
+            let closed = ring(&boundary, &curves);
+            assert_eq!(closed.is_ok(), loops(&boundary, &curves).is_ok());
+            closed.is_ok()
+        };
+        for gap in [0., 9. * EPS, 25. * EPS, 90. * EPS] {
+            assert!(square("f3d", gap), "{gap}");
+        }
+        assert!(!square("f3d", 200. * EPS));
+        // Another format's reader joins curves by a rule of its own.
+        assert!(square("sldprt", 9. * EPS));
+        assert!(!square("sldprt", 25. * EPS));
+        // Two ends within the wider gap still leave open which pieces join.
+        let row = json!({"entity": "f3d:sketch-entity#1"});
+        let fork = vec![
+            (row.clone(), (0., 0.), (1., 0.)),
+            (row.clone(), (1. + 30. * EPS, 0.), (1., 1.)),
+            (row.clone(), (1. - 30. * EPS, 0.), (2., 0.)),
+            (row, (1., 1.), (0., 0.)),
+        ];
+        assert!(bridged(&fork).is_none());
     }
 
     #[test]
