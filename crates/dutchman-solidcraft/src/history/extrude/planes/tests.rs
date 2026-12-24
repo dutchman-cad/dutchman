@@ -98,3 +98,18 @@ fn an_arc_is_held_by_the_square_around_its_circle() {
     let unknown = [json!({"geometry": {"kind": "parabola"}})];
     assert!(outline(frame, &unknown).is_none());
 }
+
+#[test]
+fn an_offset_from_a_slanted_plane_is_refused_and_not_dropped() {
+    let mut side = plane(5.0, 0.25);
+    side["termination"]["offset"] = json!(0.0);
+    let extent = json!({"kind": "one_sided", "side": side.clone()});
+    assert!(mapped(&extent, &base(true)).unwrap().is_some());
+    side["termination"]["offset"] = json!(2.0);
+    let extent = json!({"kind": "one_sided", "side": side.clone()});
+    let why = mapped(&extent, &base(true)).unwrap_err();
+    assert!(why.contains("offset from an end plane"), "{why}");
+    let extent = between(plane(9.0, -0.25), side);
+    let why = mapped(&extent, &base(true)).unwrap_err();
+    assert!(why.contains("offset from an end plane"), "{why}");
+}

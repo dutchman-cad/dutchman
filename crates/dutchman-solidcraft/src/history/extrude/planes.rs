@@ -88,6 +88,18 @@ pub(super) fn ends(
     }) {
         return Err("a taper to a plane at a slant to the sketch is not supported yet".to_owned());
     }
+    // The plane is written where it is stored, so an offset from it would be lost.
+    if sides.iter().any(|side| {
+        extent
+            .get(side)
+            .and_then(|side| side.get("termination"))
+            .and_then(|end| number(end.get("offset")))
+            .is_some_and(|offset| offset != 0.0)
+    }) {
+        return Err(
+            "an offset from an end plane at a slant to the sketch is not supported yet".to_owned(),
+        );
+    }
     if planes
         .iter()
         .any(|plane| dot(plane.normal, base.normal).abs() < LEAST_SLOPE)
