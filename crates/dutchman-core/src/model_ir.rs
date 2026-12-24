@@ -6,7 +6,7 @@
 //! reachable for writing only through `DerefMut`, and that drops them first. Only the display
 //! records, which the projection does not read, can be released without that.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
