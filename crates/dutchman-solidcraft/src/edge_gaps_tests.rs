@@ -248,3 +248,62 @@ fn a_cut_list_with_no_time_left_to_read_it_again_says_so() {
             && loss.detail.contains("SolidCraft ran out of time after ")
     }));
 }
+
+#[test]
+fn a_cut_list_that_is_not_read_again_says_so() {
+    let design = |blob: Option<&str>| {
+        let container = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+        let blob = blob.unwrap_or(container.step_blob()).to_owned();
+        container
+            .finish(&json!({"features": [{"id": 1, "type": "import", "step_blob": blob}]}))
+            .unwrap()
+    };
+    let result = evaluation(&["A", "B"], &format!("{} (+1 more)", line("A", 2, "0.02")));
+    let noted = |design: &[u8], host: Host| {
+        let mut report = Report::default();
+        record(&result, design, &host, Duration::from_secs(60), &mut report);
+        report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("geometry/edge-gaps-not-listed")
+                && loss
+                    .detail
+                    .starts_with("not every edge off its faces is listed")
+        })
+    };
+    // The second read fails, and the import's geometry can't be read.
+    assert!(noted(&design(None), Host(None)));
+    assert!(noted(
+        &design(Some("blobs/none.step")),
+        Host(Some(Vec::new()))
+    ));
+    assert!(!noted(&design(None), Host(Some(Vec::new()))));
+}
+
+#[test]
+fn an_import_that_cannot_be_read_does_not_keep_the_others_from_being_read() {
+    let container = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+    let blob = container.step_blob().to_owned();
+    let design = container
+        .finish(&json!({"features": [
+            {"id": 1, "type": "import", "step_blob": blob},
+            {"id": 2, "type": "import", "step_blob": "blobs/none.step"}
+        ]}))
+        .unwrap();
+    let mut result = evaluation(&["A", "B"], &format!("{} (+1 more)", line("A", 2, "0.02")));
+    let mut second = result["timeline"][0].clone();
+    second["id"] = json!(2);
+    result["timeline"].as_array_mut().unwrap().push(second);
+    let mut report = Report::default();
+    let host = Host(Some(vec![line("B", 3, "0.5")]));
+    record(
+        &result,
+        &design,
+        &host,
+        Duration::from_secs(60),
+        &mut report,
+    );
+    assert!(report.incomplete_message().unwrap().contains("\"B\""));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("geometry/edge-gaps-not-listed")));
+}

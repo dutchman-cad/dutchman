@@ -3661,7 +3661,9 @@ geometry. The surfaces may be slightly wrong where they do, although every face 
 The `reason` code is `edges_off_faces`, or `missing_geometry` when faces or bodies are also
 missing; its `message` then has both sentences. Where a design's feature lists only its first
 warnings, the CLI reads that STEP import again for the whole list. A host that runs SolidCraft
-itself, such as the plugin, reads only the warnings listed.
+itself, such as the plugin, reads only the warnings listed. When the whole list can't be had, an
+informational loss says so, with the code `geometry/edge-gaps-not-listed`, or
+`verification/out-of-time` when time ran out.
 
 ### Volume compared with the source
 
