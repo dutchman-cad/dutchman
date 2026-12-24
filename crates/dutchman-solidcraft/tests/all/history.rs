@@ -22508,6 +22508,111 @@ fn solidcraft_extrudes_a_historical_face_along_its_outward_normal() {
     }
 }
 
+/// A 10 by 10 by 4 mm plate with one opening, and a join that extrudes the plate's top face, as
+/// it was before that step, by 3 mm. The face is known only by its stored edges: four lines
+/// around it and the edges of the opening. `opening` is a circle (center and radius) or the
+/// corners of an outline of lines.
+fn face_with_an_opening_extrude(opening: Result<([f64; 2], f64), &[[f64; 2]]>) -> Model {
+    const PLATE: f64 = 4.0;
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let mut lines: Vec<([f64; 2], [f64; 2])> =
+        (0..4).map(|k| (square[k], square[(k + 1) % 4])).collect();
+    if let Err(corners) = opening {
+        lines.extend((0..corners.len()).map(|k| (corners[k], corners[(k + 1) % corners.len()])));
+    }
+
+    let mut wire = cube_wire_with_history(PLATE, whole_sketch(), None);
+    let mut curves: Vec<Value> = (1..)
+        .zip(&lines)
+        .map(|(key, &(from, to))| line(key, from, to))
+        .collect();
+    if let Ok((center, radius)) = opening {
+        curves.push(circle(21, center, radius));
+    }
+    wire["model"]["sketch_entities"] = json!(curves);
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    // The stored cube is not this plate, so no body measures the profile's area.
+    wire["model"]["features"][1]["outputs"] = json!([]);
+
+    let join = face_wire_with_history(true, |definition| {
+        definition["extent"]["side"]["termination"]["length"] = json!(3.0);
+    });
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(join["model"]["features"][2].clone());
+
+    let face = "test:face:historical-face#target";
+    let edge = |k: usize| format!("test:face:historical-edge#{k}");
+    let side = |k: usize| format!("test:face:historical-face#side{k}");
+    let point = |x: f64, y: f64| json!({"x": x, "y": y, "z": PLATE});
+    let mut geometry: Vec<Value> = lines
+        .iter()
+        .enumerate()
+        .map(|(k, (a, b))| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let length = dx.hypot(dy);
+            json!({"edge": edge(k), "start": point(a[0], a[1]), "end": point(b[0], b[1]),
+                "interior": point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0), "supports": [],
+                "tangent": {"x": dx / length, "y": dy / length, "z": 0.0},
+                "faces": [face, side(k)]})
+        })
+        .collect();
+    if let Ok((center, radius)) = opening {
+        let k = geometry.len();
+        let end = point(center[0] + radius, center[1]);
+        geometry.push(json!({"edge": edge(k), "start": end, "end": end,
+            "interior": point(center[0] - radius, center[1]), "supports": [],
+            "tangent": {"x": 0.0, "y": 1.0, "z": 0.0}, "faces": [face, side(k)]}));
+    }
+    let mut topology = join["model"]["feature_input_topologies"][0].clone();
+    topology["edges"] = json!((0..geometry.len()).map(edge).collect::<Vec<_>>());
+    topology["faces"] = json!((0..geometry.len())
+        .map(side)
+        .chain([face.to_owned()])
+        .collect::<Vec<_>>());
+    topology["edge_geometry"] = json!(geometry);
+    wire["model"]["feature_input_topologies"] = json!([topology]);
+    cube_model(&wire)
+}
+
+#[test]
+fn solidcraft_keeps_the_opening_of_a_face_it_extrudes() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // An L of six lines: 4 by 2 mm and 2 by 2 mm.
+    let outline = [
+        [3.0, 3.0],
+        [7.0, 3.0],
+        [7.0, 5.0],
+        [5.0, 5.0],
+        [5.0, 7.0],
+        [3.0, 7.0],
+    ];
+    for (name, opening, area) in [
+        ("round", Ok(([4.0, 6.0], 2.0)), 4.0 * std::f64::consts::PI),
+        ("outline", Err(outline.as_slice()), 12.0),
+    ] {
+        let model = face_with_an_opening_extrude(opening);
+        let (bytes, report) = written_with(&model, &replaying(&cli));
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{name}: {}",
+            history_line(&report)
+        );
+        let open = (100.0 - area) * 7.0;
+        let filled = (100.0 - area) * 4.0 + 100.0 * 3.0;
+        assert!((filled - open) / open > 0.05, "{name}: {open} {filled}");
+        let volume = volumes(&cli, &bytes);
+        assert_eq!(volume.len(), 1, "{name}: {volume:?}");
+        assert!(
+            (volume[0] - open).abs() / open < dutchman_solidcraft::VOLUME_TOLERANCE,
+            "{name}: {volume:?}, open {open}, filled {filled}"
+        );
+    }
+}
+
 /// The example cube with a loft that joins a square of side `top`, 10 mm beyond the cube's top
 /// (`up`) or bottom face, onto that face as it was before the loft: a historical face section.
 /// `change` edits the loft's definition.
