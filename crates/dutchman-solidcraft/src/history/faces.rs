@@ -251,21 +251,26 @@ pub(super) fn interior_point(ctx: &Context, id: &str) -> Option<V3> {
 /// Whether `selection` names exactly one face whose surface the source states and is not a
 /// plane. Only such an end may be replaced by the feature's stored result when refused.
 pub(super) fn curved(ctx: &Context, feature: &Value, selection: Option<&Value>) -> bool {
-    let Some(selection) = selection else {
-        return false;
-    };
-    if selection.get("kind").and_then(Value::as_str) == Some("historical") {
-        return historical_surface(ctx, feature, selection.get("value"))
-            .is_some_and(|kind| kind != "plane");
-    }
+    surface_kind(ctx, feature, selection).is_some_and(|kind| kind != "plane")
+}
+
+/// The kind of surface the source states for the one face `selection` names, in the feature's
+/// own input state or in the current geometry.
+pub(super) fn surface_kind<'a>(
+    ctx: &'a Context,
+    feature: &Value,
+    selection: Option<&Value>,
+) -> Option<&'a str> {
+    let selection = selection?;
     let ids = match selection.get("kind").and_then(Value::as_str) {
+        Some("historical") => return historical_surface(ctx, feature, selection.get("value")),
         Some("faces") => selection.get("value"),
         Some("resolved") => selection.pointer("/value/faces"),
         _ => None,
     }
     .and_then(Value::as_array);
     let Some([id]) = ids.map(Vec::as_slice) else {
-        return false;
+        return None;
     };
     id.as_str()
         .and_then(|id| ctx.row("faces", id))
@@ -274,7 +279,6 @@ pub(super) fn curved(ctx: &Context, feature: &Value, selection: Option<&Value>) 
         .and_then(|id| ctx.row("surfaces", id))
         .and_then(|surface| surface.pointer("/geometry/value/kind"))
         .and_then(Value::as_str)
-        .is_some_and(|kind| kind != "plane")
 }
 
 /// The surface kind (`plane`, `cylinder`, `cone`, `sphere`, `torus`, `nurbs`) the source states
@@ -381,8 +385,10 @@ pub(super) fn start_plane(
     let surface = row
         .get("surface")
         .ok_or("its start face plane is not given")?;
-    if surface.get("kind").and_then(Value::as_str) != Some("plane") {
-        return Err("a nonplanar start face is not supported yet".to_owned());
+    match surface.get("kind").and_then(Value::as_str) {
+        Some("plane") => {}
+        Some(kind) => return Err(format!("a start on a curved ({kind}) face is not supported yet")),
+        None => return Err("its start face plane is not given".to_owned()),
     }
     let origin = v3(surface.get("origin")).ok_or("its start face plane origin is not given")?;
     let normal = v3(surface.get("normal"))

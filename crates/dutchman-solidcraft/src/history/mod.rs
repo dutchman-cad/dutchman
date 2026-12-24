@@ -6764,6 +6764,7 @@ fn map_feature(
             let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
             if proven { ctx.profile_unverified = false; }
             note_earlier_removal(feature, &mut mapped, report);
+            extrude::starts::note(feature, &mut mapped, report);
             Ok(Mapped::Feature(mapped))
         },
         Some("revolve") => {

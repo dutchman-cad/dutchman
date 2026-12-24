@@ -216,6 +216,7 @@ fn sweeps(
             }
         }
         note_earlier_removal(feature, &mut sweep, report);
+        extrude::starts::note(feature, &mut sweep, report);
         let last = index.saturating_add(1) == recipes.len();
         proven.sweep(&mut sweep, ctx, earlier_proofs, last)?;
         if last {

@@ -18363,7 +18363,7 @@ fn nonplanar_extent_starts_keep_a_named_reason() {
     let (_, report) = convert(&model, &trim_extent_writer());
     assert!(
         history_line(&report)
-            .contains("nonplanar extrude terminating or starting face is not supported yet"),
+            .contains("an extrude starting on a curved (cylinder) face is not supported yet"),
         "{}",
         history_line(&report)
     );

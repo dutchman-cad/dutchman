@@ -9,6 +9,7 @@ use super::{name, Context};
 mod offset_end;
 pub(super) mod open_join;
 mod planes;
+pub(super) mod starts;
 
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
@@ -257,6 +258,22 @@ fn map_ends(
         .ok_or("its sketch is not an earlier mapped sketch")?;
     // Each half of a split extrude maps on its own, with its own region.
     let forward = forward(definition.get("direction"), sketch.normal)?;
+    // A start that From Object cannot take is a height above the sketch from here on.
+    let level = if face_profile {
+        None
+    } else {
+        starts::level(
+            feature,
+            definition,
+            &sketch,
+            profile_sketch.unwrap_or(sketch.feature),
+            forward,
+            preceding,
+            ctx,
+        )?
+    };
+    let mut start_lost = level.as_ref().is_some_and(|level| level.lost);
+    let definition = level.as_ref().map_or(definition, |level| &level.definition);
     // SolidCraft has no point to end at, so a point end is a blind distance from here on.
     let source_definition = definition;
     let point_ends = has_point_end(source_definition);
@@ -331,7 +348,11 @@ fn map_ends(
                 );
             }
             // Each side fixes its own point end again, so neither takes a parameter for it.
-            return map_split(feature, source_definition, ctx, preceding);
+            let mut last = map_split(feature, source_definition, ctx, preceding)?;
+            if start_lost {
+                starts::mark(&mut last);
+            }
+            return Ok(last);
         }
     }
     let mut sketch_feature = profile_sketch.unwrap_or(sketch.feature);
@@ -737,7 +758,7 @@ fn map_ends(
             .ok_or("its starting plane normal is malformed")?;
         if dot(plane_normal, sketch.normal).abs() < ALONG_NORMAL {
             return Err(
-                "a starting plane not parallel to the extrude sketch is not supported yet"
+                "an extrude starting at a plane not parallel to its sketch is not supported yet"
                     .to_owned(),
             );
         }
@@ -788,6 +809,7 @@ fn map_ends(
                 forward,
             )?;
             start_height = height;
+            start_lost = true;
             extent.insert("start_offset".to_owned(), json!(mm(height)));
             // The height is along the sketch normal, which the replay may turn over: the
             // plane stays, so its distance changes sign and the offset along the travel
@@ -921,14 +943,18 @@ fn map_ends(
     } else {
         None
     };
+    // The helper sketch lies on the start plane, so every end is measured from there, and the
+    // stored result proves the whole step. One half of it cannot be held against that result.
+    let one_blind = definition.pointer("/extent/kind").and_then(Value::as_str) == Some("one_sided")
+        && definition
+            .pointer("/extent/side/termination/kind")
+            .and_then(Value::as_str)
+            == Some("blind");
     if shifted_draft
-        && (definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
-            || definition
-                .pointer("/extent/side/termination/kind")
-                .and_then(Value::as_str)
-                != Some("blind"))
+        && !one_blind
+        && source.pointer("/extent/kind") != definition.pointer("/extent/kind")
     {
-        return Err("extrude draft from a displaced start with a non-blind or multi-sided extent is not supported yet".to_owned());
+        return Err("extrude draft from a displaced start is not supported yet on an extrude written as two features".to_owned());
     }
     if let Some(plane) = extent.remove(PLANE_END) {
         // SolidCraft has no construction plane to end at, and a To Object point could
@@ -1160,6 +1186,9 @@ fn map_ends(
         "extent": extent,
         "operation": operation,
     });
+    if start_lost {
+        starts::mark(&mut out);
+    }
     if let Some(samples) = result_samples {
         if let Some(fields) = out.as_object_mut() {
             fields.insert(RESULT_SAMPLES.to_owned(), json!(samples));
@@ -1607,6 +1636,12 @@ fn map_split(
                 *value = json!(-offset);
             }
         }
+        // The parameter's sign follows the travel like the offset does.
+        if let Some(value) = second.pointer_mut("/start/parameter_negated") {
+            if let Some(negated) = value.as_bool() {
+                *value = json!(!negated);
+            }
+        }
     }
     // SplitTwoSidedExtrude targets all have scoped body selection.
     let earlier_bodies = ctx.builds;
@@ -1623,6 +1658,10 @@ fn map_split(
             .insert("op".to_owned(), json!("join"));
     }
     let mut b = map(feature, &second, ctx, preceding)?;
+    // The step is reported once, with its last half.
+    if starts::take_note(&mut a) {
+        starts::mark(&mut b);
+    }
     // Neither side alone says where the feature ends.
     for half in [&mut a, &mut b] {
         if let Some(fields) = half.as_object_mut() {
@@ -1801,7 +1840,7 @@ fn object_start_height(
 ) -> Result<f64, String> {
     if dot(normal, profile_normal).abs() < ALONG_NORMAL {
         return Err(
-            "an object start plane not parallel to the extrude profile is not supported yet".into(),
+            "an extrude starting at an offset from a flat (plane) face not parallel to its sketch is not supported yet".into(),
         );
     }
     let height: f64 = point
