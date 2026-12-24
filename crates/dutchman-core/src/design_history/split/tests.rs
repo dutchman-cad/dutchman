@@ -386,9 +386,17 @@ fn a_split_of_a_face_partitions_it_and_keeps_its_body_whole() {
         .unwrap_err();
         assert!(why.contains("not supported yet for Onshape"), "{why}");
     }
-    // A tool or a target that is not matched is handed on, never replaced by the body.
+    // A flat tool that is not extended keeps its plane and says that it cuts only where it is.
     let (row, _) = run_elsewhere(&of(wall_tool("off"), "TOP", as_faces.clone())).unwrap();
-    assert_eq!(row["value"]["tool"], json!({"kind": "unresolved"}));
+    assert_eq!(
+        row["value"]["tool"]["value"]["frame"]["origin"],
+        xyz([25.0, 0.0, 0.0])
+    );
+    assert_eq!(
+        row["value"]["method"],
+        json!({"kind": "surface_intersection", "extend": false})
+    );
+    // A target that is not matched is handed on, never replaced by the body.
     let (row, _) = run_elsewhere(&of(datum_tool(), "GONE", as_faces)).unwrap();
     assert_eq!(row["kind"], "split_face");
     assert_eq!(row["value"]["targets"], json!({"kind": "unresolved"}));

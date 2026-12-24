@@ -1544,7 +1544,7 @@ fn an_onshape_flange_and_corner_break_stop() {
     let d = onshape_plate(2.0);
     let plan = Plan::new(&d).unwrap();
     for (kind, reason) in [
-        ("flange", "only part of its edge"),
+        ("flange", "Onshape edge flanges are not supported yet"),
         ("break_corner", "break_corner operands are not supported"),
     ] {
         let why = project(
