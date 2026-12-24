@@ -846,6 +846,12 @@ fn convert_once(
             command.env("DUTCHMAN_CHECKED_OUTPUT", text);
         }
     }
+    // Kept until the child has ended. Without it the conversion only depends on what this
+    // computer opened before, which is no reason to refuse it.
+    let imports = dutchman_solidcraft::ConversionImports::new().ok();
+    if let Some(imports) = &imports {
+        imports.pass_on(&mut command);
+    }
     command.env("DUTCHMAN_MEMBER_PROGRESS", "1");
     command
         .arg(WORKER_ARG)
@@ -1994,6 +2000,31 @@ mod output_kept_tests {
             ..ConvertOptions::default()
         };
         convert_isolated(program, job, &options, limits)
+    }
+
+    #[test]
+    fn the_store_of_imported_bodies_is_the_conversions_own_and_goes_when_it_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("store-path");
+        let output = dir.path().join("out.sc");
+        let program = fake_child(
+            dir.path(),
+            &format!(
+                "printf '%s' \"$SOLIDCRAFT_IMPORT_CACHE_DIR\" > \"$2\"\n\
+                 printf body > \"$SOLIDCRAFT_IMPORT_CACHE_DIR/body\"\n{WRITE_STAGE}\nsleep 30"
+            ),
+        );
+        let mut stores = Vec::new();
+        for _ in 0..2 {
+            let report = run_until_write_stage(&program, &job(&input, &output));
+            assert_eq!(report["ok"], false);
+            stores.push(std::fs::read_to_string(&input).unwrap());
+        }
+        assert!(!stores[0].is_empty());
+        assert_ne!(stores[0], stores[1]);
+        for store in stores {
+            assert!(!Path::new(&store).exists(), "store left: {store}");
+        }
     }
 
     /// The progress line a fake child prints when it reaches the write stage.

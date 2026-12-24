@@ -31,8 +31,12 @@ mod written_verification;
 #[cfg(not(target_family = "wasm"))]
 pub use evaluator::CliEvaluator;
 pub use evaluator::SolidCraftEvaluator;
+#[cfg(not(target_family = "wasm"))]
+pub use import_store::ConversionImports;
 mod historical_profiles;
 mod history;
+#[cfg(not(target_family = "wasm"))]
+mod import_store;
 mod placements;
 mod repeats;
 mod replay;

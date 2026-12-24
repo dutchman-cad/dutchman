@@ -3110,10 +3110,6 @@ pub(crate) fn evaluate_json(
     evaluate_json_with(cli, timeout, dir, name, design, None)
 }
 
-/// The variable that names the folder where SolidCraft keeps bodies it imported.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) const IMPORT_STORE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
-
 /// Like [`evaluate_json`], with SolidCraft's imported bodies kept in `imports` instead of its
 /// own store.
 #[cfg(not(target_family = "wasm"))]
@@ -3142,7 +3138,7 @@ pub(crate) fn evaluate_json_with(
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if let Some(imports) = imports {
-            command.env(IMPORT_STORE, imports);
+            command.env(crate::import_store::VARIABLE, imports);
         }
     })
     .map_err(|err| launch_failure(cli, err))?;
@@ -3634,7 +3630,7 @@ pub(crate) fn run_script_until(
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if let Some(imports) = imports {
-            command.env(IMPORT_STORE, imports);
+            command.env(crate::import_store::VARIABLE, imports);
         }
     })
     .map_err(|err| launch_failure(cli, err))?;
@@ -3728,7 +3724,10 @@ pub(crate) fn spawn(
         let mut command = dutchman_core::background_command(cli);
         configure(&mut command);
         #[cfg(target_os = "linux")]
-        check_flatpak_paths(cli, &command)?;
+        {
+            check_flatpak_paths(cli, &command)?;
+            crate::import_store::show_to_flatpak(cli, &mut command)?;
+        }
         match command.spawn() {
             Err(err)
                 if err.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES =>
