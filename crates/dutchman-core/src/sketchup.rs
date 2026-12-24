@@ -3,10 +3,11 @@
 //! The crate returns planar faces, parts, and placements in millimeters. This module states them
 //! as the neutral model: every body is a B-rep, solid when its faces close (its cavities as inner
 //! shells) and a sheet when they don't. Its faces are flat, except where the file's own arcs say
-//! that a row of flat strips is a cylinder or a cone, which then takes their place. Colors are appearance
-//! bindings on faces, tags are presentation layers, and hidden bodies and placements are marked not
-//! visible. Lines that no face uses are sketches of their component. The unit the file shows lengths
-//! in is stated on each component definition; every length stays in millimeters.
+//! that rows of flat strips are a cylinder, a cone, a sphere, or a torus, which then takes their
+//! place. Colors are appearance bindings on faces, tags are presentation layers, and hidden bodies
+//! and placements are marked not visible. Lines that no face uses are sketches of their component.
+//! The unit the file shows lengths in is stated on each component definition; every length stays in
+//! millimeters.
 //!
 //! A component is one definition however often it is placed, except where placements give its
 //! unpainted faces different colors: the model has no color for one placement that a writer
@@ -18,6 +19,7 @@
 
 mod cones;
 mod round;
+mod turned;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -49,6 +51,7 @@ use crate::{Error, Report, Severity, MAX_INPUT_BYTES};
 
 pub use cones::CONES;
 use round::{corner, Counts, Grid, RoundFace, Rounds};
+pub use turned::SPHERES_AND_TORI;
 use wires::Drawings;
 
 /// Code for a face too thin to have a plane.
@@ -601,6 +604,14 @@ impl Definitions {
             "countersinks, chamfered rims, or tapered pins, counting each copy written, are true cones, read from SketchUp's own arcs, so the volume differs slightly from SketchUp's faceted model",
         );
         say(
+            self.round.turned,
+            Severity::Info,
+            "faces",
+            SPHERES_AND_TORI,
+            "ball, dome, or ring, counting each part and each copy written, is a true sphere or torus, read from SketchUp's own arcs, so the volume differs slightly from SketchUp's faceted model",
+            "balls, domes, or rings, counting each part and each copy written, are true spheres or tori, read from SketchUp's own arcs, so the volume differs slightly from SketchUp's faceted model",
+        );
+        say(
             ir.model.presentation_layers.len(),
             Severity::Degraded,
             "tags",
@@ -759,6 +770,7 @@ fn grids_by_shell(body: &dutchman_skp::Body) -> Vec<Vec<Grid<'_>>> {
         .filter_map(|cylinder| round::cylinder(cylinder, None))
         .collect();
     grids.extend(body.cones.iter().filter_map(cones::cone));
+    grids.extend(turned::grids(&body.turned));
     if grids.is_empty() {
         return Vec::new();
     }
@@ -1348,6 +1360,7 @@ mod tests {
                 cavities: Vec::new(),
                 cylinders: Vec::new(),
                 cones: Vec::new(),
+                turned: Vec::new(),
                 closed: true,
                 open: None,
                 layer: None,

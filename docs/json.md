@@ -3344,6 +3344,7 @@ A build with the `import-skp` feature reports these for SketchUp files:
 | `sketchup/older-large` | A file from before SketchUp 2021 is over 20 MB, so reading it can take several minutes. |
 | `sketchup/open-bodies` | Bodies whose faces do not close stay surfaces. The message gives the count (a component counts once for each size it is placed at), the reasons (among them a face too thin to have a plane or not flat, and an edge that is too short), and a place to look in the first one. |
 | `sketchup/round-faces` | Round holes, rods, and rounded edges are written as true cylinders, read from SketchUp's own arcs. The message gives how many, and each copy written counts, such as one for another size or color. The volume differs slightly from SketchUp's faceted model. |
+| `sketchup/spheres-and-tori` | Balls, domes, and rings are written as true spheres and tori, but only where SketchUp's own arcs state them both ways, around the axis and across it. Others stay flat. The message gives how many, and each part and each copy written counts. The volume differs slightly from SketchUp's faceted model. |
 | `sketchup/tag-folders-unread` | The tag folders of the file could not be read. What a hidden folder hides in SketchUp may show. |
 | `sketchup/tag-unnamed` | A face or a drawn line has a tag the file does not name, so it is untagged and shown. |
 | `sketchup/tags-not-written` | SketchUp tags have no place in a SolidCraft design. A placement they hide stays hidden, and so does a body when all its faces are hidden. |
