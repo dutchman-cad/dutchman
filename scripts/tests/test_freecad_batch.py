@@ -102,9 +102,20 @@ def rebuild_bodies(row, states, sketch_rows):
         return
     rebuild(row, body, objects, {}, None)
 
+class Once:
+    done = False
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if self.done:
+            raise StopIteration
+        self.done = True
+
 def copy_bodies(row, states):
     if row.get('break') == 'raise':
         raise RuntimeError('No such body: ' + row['name'])
+    for _ in Once():
+        pass
 
 def rebuild_faces_in_bodies(row, states, sketch_rows):
     copy_bodies(row, states)

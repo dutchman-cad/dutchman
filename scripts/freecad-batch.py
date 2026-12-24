@@ -83,6 +83,9 @@ def main():
         raised, last, first = [], [None], len(calls)
 
         def local(frame, event, argument):
+            # Python reports the plain end of a loop over some iterators this way too.
+            if event == 'exception' and issubclass(argument[0], StopIteration):
+                return local
             if event == 'exception':
                 raised.append(message(argument[1]))
             elif event == 'return':
@@ -341,8 +344,12 @@ def run_freecad(freecad, content, name, results, timeout, environment):
         macro.write_bytes(content)
         paths = json.dumps([str(macro), name, str(output), STEP_CALLS])
         driver.write_text(DRIVER % paths, encoding='utf-8')
-        code, stdout, stderr = coverage.run_tool(
-            process_of(freecad, work, driver), timeout, environment, work)
+        for _ in range(3):
+            code, stdout, stderr = coverage.run_tool(
+                process_of(freecad, work, driver), timeout, environment, work)
+            # Two sandboxes that start at once can get in each other's way.
+            if code in (None, 0) or output.is_file() or not stderr.startswith('bwrap: '):
+                break
         if output.is_file():
             # Written last and in one piece, so it is complete even if FreeCAD then hangs.
             return coverage.read_json(output), ''
