@@ -1709,12 +1709,24 @@ may add no face, and where healing took neighbors away beside the picks, it is g
 is gone. The faces an extrude starts from must lie in one plane, and each must have a cap at
 the stated distance: outside the body for a join, inside it for a cut. Any other change, and a
 design without both states, leaves the feature blocked.
-A deleted face can be flat or cylindrical, also a whole cylinder that states no seam. A band of
-a cylinder or a cone between two circles can have sides of any shape, when the stored shapes show
-that the step removed it, added no face, and left every other face on its surface. Such a pick takes
-three stored points of each side for its course, so it rests on the replay comparison: where the
-history can't be compared, as with `--check none` or `--no-verify`, it is kept hidden beside the
-imported shape. Other surfaces still stop the Delete Face.
+A deleted face can be flat or cylindrical, also a whole cylinder that states no seam. Some other
+round faces work too, when the stored shapes show that the step removed the face, added no face, and
+left every other face on its surface:
+
+- A band of a cylinder or a cone between two circles about its axis, with sides of any shape.
+- A band of a torus between two circles about its axis, such as the round of a circular edge.
+- A part of a sphere inside one loop of three or more arcs, such as the corner where rounds meet.
+
+Such a pick takes three stored points of each side for its course, so it rests on the replay
+comparison: where the history can't be compared, as with `--check none` or `--no-verify`, it is kept
+hidden beside the imported shape. Each picked face gets its own point. These faces still stop the
+Delete Face, because the stored edges don't show a point inside them:
+
+- A part of a sphere with a hole, or with an edge that is not an arc.
+- A piece of a torus between two circles around its tube.
+- A closed band of a torus without a seam that reaches halfway around the tube or farther.
+- Any round face with an edge that could not be read.
+- A face on any other surface, such as a spline.
 
 When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
 come from an earlier stored state. Every state in between must record that nothing changed; a

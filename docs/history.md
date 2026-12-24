@@ -102,7 +102,9 @@ subset is imported.
     points, body mirrors, and body booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
   - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces and
-    cylindrical faces, each written as a point inside the face, with the heal setting kept. A
+    cylindrical faces, each written as a point inside the face, with the heal setting kept. Bands
+    of cones and tori and ball corners work where the
+    [stored shapes show the gap closing](fusion.md). A
     delete-face selection cadmpeg leaves native is reported as such and stops the history there.
     When SolidCraft refuses to close the gap the picked faces leave, the step is
     [written another way](#a-face-deletion-solidcraft-refuses) where the source stores enough;
