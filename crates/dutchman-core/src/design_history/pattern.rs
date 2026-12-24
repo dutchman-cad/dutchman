@@ -40,6 +40,13 @@ pub(super) fn project(
     refuse_stated(operation, KEYS, &[])?;
     let (seeds, dependencies) = seeds(operation.get("seeds"), feature, plan)?;
     let pattern = placed(operation, feature, plan, sketches, binder)?;
+    if operation
+        .pointer("/seeds/method/kind")
+        .and_then(Value::as_str)
+        == Some("adjust")
+    {
+        super::adjust::starts_stay(&dependencies, &pattern, plan)?;
+    }
     Ok((
         json!({"kind": "pattern", "value": {"seeds": seeds, "pattern": pattern}}),
         dependencies,

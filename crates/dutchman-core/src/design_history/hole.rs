@@ -402,7 +402,7 @@ fn thread_face(selection: &Value) -> Result<Value, String> {
 
 /// The ids of the faces every pick of a named selection resolved to, when each pick resolved
 /// to exactly one face.
-fn resolved_faces(selection: &Value) -> Option<Vec<String>> {
+pub(super) fn resolved_faces(selection: &Value) -> Option<Vec<String>> {
     if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
         return None;
     }

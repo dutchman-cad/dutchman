@@ -8,11 +8,14 @@
 
 use serde_json::Value;
 
-use super::json::{kind, literal, payload, text};
+use super::json::{kind, literal, payload, text, vector};
+use super::landing::{dot, parallel, unit};
 use super::Plan;
 
 /// What every refusal of this module starts with.
 const ADJUSTING: &str = "its copies are rebuilt against the model (an adjusting pattern)";
+/// How far (as a cosine) a step may be from square to a hole's direction and still be square.
+const SQUARE: f64 = 1e-9;
 
 /// A refusal of an adjusting pattern, for `reason`.
 pub(super) fn refusal(reason: &str) -> String {
@@ -48,6 +51,27 @@ fn fixed_span(span: Option<&Value>) -> bool {
     }
 }
 
+/// Whether an extrude also cuts away what lies outside its profile.
+pub(super) fn cuts_outside(extrude: &Value) -> bool {
+    extrude.get("outside").is_some_and(|outside| {
+        !outside.is_null() && literal(outside).and_then(Value::as_bool) != Some(false)
+    })
+}
+
+/// Whether a hole states where each of its positions is. A position on an axis alone is where
+/// that axis meets the model.
+fn placed(hole: &Value) -> bool {
+    let Some(positions) = hole
+        .get("positions")
+        .filter(|positions| kind(positions) == Some("placed"))
+    else {
+        return true;
+    };
+    payload(positions)
+        .as_array()
+        .is_some_and(|rows| rows.iter().all(|row| row.get("resolved").is_some()))
+}
+
 /// Why the copies of seed `id` can differ from the seed, or `None` when each of them must be
 /// the seed moved.
 pub(super) fn differs(id: &str, plan: &Plan) -> Option<String> {
@@ -67,9 +91,7 @@ pub(super) fn differs(id: &str, plan: &Plan) -> Option<String> {
                 Some("profile_plane" | "offset")
             ) {
                 Some("does not start at its sketch plane or at a distance from it")
-            } else if body.get("outside").is_some_and(|outside| {
-                !outside.is_null() && literal(outside).and_then(Value::as_bool) != Some(false)
-            }) {
+            } else if cuts_outside(body) {
                 Some("cuts away what lies outside its profile, as far as the model reaches")
             } else if !fixed_span(body.get("span")) {
                 Some("ends where the model around it says, not at a stated distance")
@@ -83,11 +105,18 @@ pub(super) fn differs(id: &str, plan: &Plan) -> Option<String> {
         Some("revolve" | "primitive") => None,
         // Material that an earlier copy removed cannot change where a hole through everything
         // ends, so it does not matter which copy is drilled first.
-        Some("hole") => (!matches!(
-            body.get("extent").and_then(kind),
-            Some("amount" | "through_all")
-        ))
-        .then_some("ends where the model around it says, not at a stated depth"),
+        Some("hole") => {
+            if !matches!(
+                body.get("extent").and_then(kind),
+                Some("amount" | "through_all")
+            ) {
+                Some("ends where the model around it says, not at a stated depth")
+            } else if !placed(body) {
+                Some("starts where the model around it says, not at a stated point")
+            } else {
+                None
+            }
+        }
         _ => Some("is not an extrusion, a revolution, a primitive, or a hole"),
     };
     let reason = reason.or_else(|| {
@@ -105,6 +134,85 @@ pub(super) fn agree(ids: &[String], plan: &Plan) -> Result<(), String> {
     match ids.iter().find_map(|id| differs(id, plan)) {
         Some(reason) => Err(refusal(&reason)),
         None => Ok(()),
+    }
+}
+
+/// Whether the copies of every hole that starts on a face or plane start on that same plane,
+/// as `layout` places them. A copy that leaves it would start wherever the model is there.
+pub(super) fn starts_stay(ids: &[String], layout: &Value, plan: &Plan) -> Result<(), String> {
+    for id in ids {
+        let Some(hole) = plan
+            .features
+            .get(id)
+            .and_then(|feature| feature.pointer("/definition/operation"))
+            .filter(|operation| kind(operation) == Some("hole"))
+            .map(payload)
+        else {
+            continue;
+        };
+        let Some(start) = hole.get("start").filter(|start| !start.is_null()) else {
+            continue;
+        };
+        let name = label(id, plan);
+        if curved(start, id, plan) {
+            return Err(refusal(&format!(
+                "its seed {name} starts on a face that isn't flat"
+            )));
+        }
+        // A hole is drilled square to the face it starts on.
+        let along = hole
+            .pointer("/direction/resolved")
+            .and_then(vector)
+            .and_then(unit)
+            .ok_or_else(|| {
+                refusal(&format!(
+                    "its seed {name} starts on a face and doesn't state its drilling direction"
+                ))
+            })?;
+        if !keeps_plane(layout, along) {
+            return Err(refusal(&format!(
+                "its seed {name} starts on a face that its copies would leave"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the model stored before seed `id` shows a face of `start` that isn't flat.
+fn curved(start: &Value, id: &str, plan: &Plan) -> bool {
+    let Some(faces) = super::hole::resolved_faces(start) else {
+        return false;
+    };
+    plan.input_topologies
+        .iter()
+        .filter(|state| text(state, "input_of") == Some(id))
+        .filter_map(|state| state.get("face_geometry").and_then(Value::as_array))
+        .flatten()
+        .filter(|row| text(row, "face").is_some_and(|face| faces.iter().any(|id| id == face)))
+        .any(|row| row.get("surface").and_then(kind) != Some("plane"))
+}
+
+/// Whether every step of a projected layout moves within a plane square to `along`.
+fn keeps_plane(layout: &Value, along: [f64; 3]) -> bool {
+    let square = |run: &Value| {
+        run.get("direction")
+            .and_then(vector)
+            .and_then(unit)
+            .is_some_and(|direction| dot(direction, along).abs() <= SQUARE)
+    };
+    match kind(layout) {
+        Some("linear" | "linear_offsets") => {
+            square(layout)
+                && layout
+                    .get("second")
+                    .is_none_or(|second| second.is_null() || square(second))
+        }
+        Some("circular" | "circular_angles") => layout
+            .get("axis_dir")
+            .and_then(vector)
+            .and_then(unit)
+            .is_some_and(|axis| parallel(axis, along)),
+        _ => false,
     }
 }
 
@@ -267,6 +375,56 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_hole_that_starts_on_a_face_agrees_only_where_its_copies_stay_on_it() {
+        let design = json!({"scopes": [{"definition": "part", "roots": ["root"]}],
+            "containers": [{"kind": "ordered", "value":
+                {"id": "root", "kind": "timeline", "members": []}}]});
+        let start = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+            {"target": {"kind": "native", "value": "synthetic"},
+                "resolved": [{"kind": "face", "value": "top"}]}]}});
+        let hole = json!({"extent": {"kind": "through_all"}, "start": start,
+            "direction": resolved(xyz([0.0, 0.0, -1.0]))});
+        let check = |hole: &Value, surface: &str, layout: &Value| {
+            let mut plan = Plan::new(&design).unwrap();
+            plan.features.insert(
+                "seed".into(),
+                json!({"id": "seed", "name": "Seed",
+                    "definition": {"operation": {"kind": "hole", "value": hole}}}),
+            );
+            plan.input_topologies = vec![json!({"input_of": "seed",
+                "face_geometry": [{"face": "top", "surface": {"kind": surface}}]})];
+            starts_stay(&["seed".to_owned()], layout, &plan)
+        };
+        let row = |v: [f64; 3]| json!({"kind": "linear", "direction": xyz(v)});
+        let about = |v: [f64; 3]| json!({"kind": "circular", "axis_dir": xyz(v)});
+        let mut grid = row([1.0, 0.0, 0.0]);
+        grid["second"] = json!({"direction": xyz([0.6, 0.8, 0.0])});
+        for layout in [&grid, &row([0.0, 2.0, 0.0]), &about([0.0, 0.0, 1.0])] {
+            assert_eq!(check(&hole, "plane", layout), Ok(()), "{layout}");
+        }
+        grid["second"] = json!({"direction": xyz([0.0, 0.0, 1.0])});
+        for layout in [
+            &grid,
+            &row([0.0, 0.6, 0.8]),
+            &about([1.0, 0.0, 0.0]),
+            &json!({"kind": "curve_driven"}),
+        ] {
+            let refused = check(&hole, "plane", layout).unwrap_err();
+            assert!(refused.contains("that its copies would leave"), "{refused}");
+        }
+        let flat = row([1.0, 0.0, 0.0]);
+        let refused = check(&hole, "cylinder", &flat).unwrap_err();
+        assert!(refused.contains("isn't flat"), "{refused}");
+        let mut undirected = hole.clone();
+        undirected.as_object_mut().unwrap().remove("direction");
+        let refused = check(&undirected, "plane", &flat).unwrap_err();
+        assert!(refused.contains("drilling direction"), "{refused}");
+        // Without a start, the tool is only moved.
+        undirected.as_object_mut().unwrap().remove("start");
+        assert_eq!(check(&undirected, "plane", &row([0.0, 0.0, 1.0])), Ok(()));
+    }
+
+    #[test]
     fn only_a_seed_that_reads_nothing_from_the_model_agrees() {
         let amount = || json!({"kind": "amount", "value": lit(2.0)});
         for operation in [
@@ -274,6 +432,8 @@ pub(super) mod tests {
             json!({"kind": "primitive", "value": {"shape": {"kind": "sphere"}}}),
             json!({"kind": "hole", "value": {"extent": amount()}}),
             json!({"kind": "hole", "value": {"extent": {"kind": "through_all"}}}),
+            json!({"kind": "hole", "value": {"extent": amount(),
+                "positions": {"kind": "placed", "value": [resolved(xyz([1.0, 2.0, 3.0]))]}}}),
         ] {
             assert_eq!(answer(operation.clone()), None, "{operation}");
         }
@@ -301,6 +461,11 @@ pub(super) mod tests {
                 "stated depth",
             ),
             (json!({"kind": "hole", "value": {}}), "stated depth"),
+            (
+                json!({"kind": "hole", "value": {"extent": amount(), "positions":
+                    {"kind": "placed", "value": [{"inputs": [], "after": []}]}}}),
+                "stated point",
+            ),
             (json!({"kind": "fillet", "value": {}}), "is not an extrusion"),
             (json!({"kind": "pattern", "value": {}}), "is not an extrusion"),
         ] {

@@ -12,8 +12,8 @@ use std::f64::consts::TAU;
 
 use serde_json::{json, Value};
 
-use super::adjust::{differs, label, refusal};
-use super::json::{kind, literal, payload, text, vector, xyz};
+use super::adjust::{cuts_outside, differs, label, refusal};
+use super::json::{kind, payload, text, vector, xyz};
 use super::landing::{self, add, cross, dot, parallel, scale, unit, Sweep, V3};
 use super::parameters::Binder;
 use super::sketch::Sketches;
@@ -374,10 +374,7 @@ impl<'p> Seed<'p> {
         if output.get("body").and_then(kind) != Some("solid") {
             return Err(format!("its seed {name} is not a solid extrusion"));
         }
-        if operation
-            .pointer("/value/outside")
-            .is_some_and(|outside| literal(outside).and_then(Value::as_bool) != Some(false))
-        {
+        if cuts_outside(payload(&operation)) {
             return Err(format!("its seed {name} cuts what lies outside its profile"));
         }
         let boolean = output.get("boolean").unwrap_or(&Value::Null);
@@ -676,8 +673,9 @@ fn profile_sketch(extrude: &Value) -> Option<&str> {
     }
 }
 
-/// Whether every step between seed `id` and the pattern is a sketch, a reference, or another
-/// of the pattern's seeds, so the model the seed read is the one its copies read.
+/// Whether every step between seed `id` and the pattern leaves the faces the seed read where
+/// they were: a sketch, a reference, a suppressed step, or another of the pattern's seeds,
+/// which joins or cuts and so can trim a face but not move its plane.
 fn undisturbed(id: &str, pattern: &str, seeds: &[String], plan: &Plan) -> bool {
     let (Some(from), Some(to)) = (plan.positions.get(id), plan.positions.get(pattern)) else {
         return false;
@@ -687,6 +685,10 @@ fn undisturbed(id: &str, pattern: &str, seeds: &[String], plan: &Plan) -> bool {
         .filter(|(_, position)| from < *position && *position < to)
         .all(|(other, _)| {
             seeds.contains(other)
+                || plan
+                    .features
+                    .get(other)
+                    .is_some_and(|step| matches!(super::suppressed(step), Ok(Some(true))))
                 || matches!(
                     operation_of(other, plan).and_then(kind),
                     Some("sketch" | "spatial_sketch" | "datum")
