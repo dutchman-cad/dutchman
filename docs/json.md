@@ -3531,7 +3531,12 @@ names and structured counts are unchanged.
 A `verification_checks` entry with `kind: "saved_design_replay"` describes report-only
 verification of the finished SolidCraft archive. `status` is `complete` or `incomplete`;
 `step` names the current check and `reason` explains an interruption, including a time
-or memory limit. `checked` and `not_checked` count source features with saved output IDs.
+or memory limit. `opening` is `from_build` when the answer of the last opening during the
+conversion was used, because it was for exactly the same bytes and no step failed, and `own`
+when this check opened the design itself. After saving, the file is compared with those bytes;
+if it differs, it is
+opened again, a second entry follows, and an `Info` loss has the code `verification/file-changed`.
+A file that can't be read for that comparison gives `verification/file-not-read`. `checked` and `not_checked` count source features with saved output IDs.
 `features` links each `source_id` and `name` to `output_ids` and its verification `status`
 (`checked` or `not_checked`). This does not change the feature's conversion status or
 output links: a mapped feature remains in the file even when it was not checked.

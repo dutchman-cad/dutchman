@@ -6382,6 +6382,17 @@ impl Writer for SolidCraftWriter {
             .any(|suffix| extension.eq_ignore_ascii_case(suffix))
     }
 
+    fn check_again(
+        &self,
+        model: &Model,
+        written: &[u8],
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) {
+        let none = written_verification::LastOpening::default();
+        self.verify_written(model, written, &none, report, progress);
+    }
+
     fn write(
         &self,
         model: &Model,

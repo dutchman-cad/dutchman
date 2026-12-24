@@ -480,7 +480,14 @@ fn a_finished_design_is_opened_once_where_the_same_bytes_give_the_same_answer() 
         let asked = host.asked.lock().unwrap();
         let again = asked.iter().any(|label| label == "saved design opening");
         assert_eq!(again, !alike, "{asked:?}");
-        let checks = report.verification_checks().last().unwrap().clone();
+        let mut checks = report.verification_checks().last().unwrap().clone();
+        let opening = checks.as_object_mut().unwrap().remove("opening").unwrap();
+        assert_eq!(opening, if alike { "from_build" } else { "own" });
+        // A file that holds other bytes than the ones given out is opened anew.
+        drop(asked);
+        writer.check_again(&model, b"changed", &mut Report::default(), None);
+        let asked = host.asked.lock().unwrap();
+        assert_eq!(asked.last().unwrap(), "saved design opening");
         written.push((bytes, checks, report.outcome().unwrap().check.clone()));
     }
     // The file, the evidence, and the verdict stay the same.

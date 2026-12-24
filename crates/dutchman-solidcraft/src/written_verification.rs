@@ -101,6 +101,7 @@ impl SolidCraftWriter {
         });
         let mut step = "saved design".to_owned();
         let mut failed: Vec<FailedStep> = Vec::new();
+        let mut from_build = false;
         let result = (|| -> Result<(), String> {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
@@ -115,7 +116,10 @@ impl SolidCraftWriter {
             }
             let known = cli.answers_alike().then(|| opening.of(bytes)).flatten();
             let result = match known {
-                Some(answer) => answer,
+                Some(answer) => {
+                    from_build = true;
+                    answer
+                }
                 None => cli
                     .measure(
                         bytes,
@@ -240,6 +244,7 @@ impl SolidCraftWriter {
         report.record_verification_checks(
             json!({"subject":"saved design", "kind":"saved_design_replay",
             "status":if incomplete.is_some() {"incomplete"} else {"complete"},
+            "opening":if from_build {"from_build"} else {"own"},
             "step":step,"reason":incomplete,"checked":checked,"not_checked":total_features.saturating_sub(checked),"features":features}),
         );
     }
