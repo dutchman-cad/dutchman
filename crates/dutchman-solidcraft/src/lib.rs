@@ -4108,7 +4108,7 @@ impl SolidCraftWriter {
         let (model, step, stored, progress) = (host.model, host.step, host.stored, host.progress);
         let mut checks = Report::default();
         let wanted = retry.as_ref().map(|step| step.feature.clone());
-        let linked = self.try_linked_copies(model, step, progress, stored, losses)?;
+        let linked = self.try_linked_copies(model, step, progress, stored, losses, part)?;
         let mut checked = None;
         // What the check that was accepted says, from the entry it added last.
         let mut note = None;
@@ -4137,6 +4137,9 @@ impl SolidCraftWriter {
                 if let Err(why) = history::base::restate(history, model) {
                     mapping.result = Err(why);
                 }
+            }
+            if part {
+                mapping.switch_off_past_end();
             }
             self.prove_blends(model, &mut mapping, step, progress)?;
             (mapping, notes)

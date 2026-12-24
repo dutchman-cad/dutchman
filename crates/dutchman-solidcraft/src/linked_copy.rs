@@ -34,7 +34,8 @@ impl Trial {
 
 impl SolidCraftWriter {
     /// Rebuilds `model` on the bodies its part copies take from linked files, and checks the
-    /// result against the geometry the file stores, `step`.
+    /// result against the geometry the file stores, `step`. `part`: it is a part of an assembly.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn try_linked_copies(
         &self,
         model: &Model,
@@ -42,6 +43,7 @@ impl SolidCraftWriter {
         progress: Option<&Progress<'_>>,
         stored: &DesignStates<'_>,
         source_losses: &[Loss],
+        part: bool,
     ) -> Result<Trial, Error> {
         let found = |copy: &LinkedCopy| matches!(copy, LinkedCopy::Found(_));
         if !model.linked_copies.values().any(found) {
@@ -79,6 +81,9 @@ impl SolidCraftWriter {
             if let Err(why) = history::base::restate(history, model) {
                 mapping.result = Err(why);
             }
+        }
+        if part {
+            mapping.switch_off_past_end();
         }
         if let Some(why) = unfinished(&mapping) {
             return Ok(Trial::Refused(why));

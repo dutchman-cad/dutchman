@@ -4085,3 +4085,120 @@ fn solidcraft_turns_a_part_about_the_hinge_its_mates_make() {
         [[20.0, 10.0, 0.0, 30.0, 20.0], [30.0, 0.0, 0.0, 40.0, 10.0]]
     );
 }
+
+/// The steps of a written design by name, with whether each is suppressed.
+fn suppressed_steps(document: &Value) -> Vec<(String, bool)> {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            (
+                step["name"].as_str().unwrap().to_owned(),
+                step["suppressed"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_part_that_ends_early_keeps_its_later_steps_suppressed_in_an_assembly() {
+    // Fusion's kind of end: the bar of the part's own timeline, before "Boss A".
+    let early = crate::history::rolled_back_history(Some("Boss A"), &[]);
+    let whole = crate::history::rolled_back_history(None, &[]);
+    for early_first in [true, false] {
+        let mut model = placed_twice();
+        let assembly = model.assembly.as_mut().unwrap();
+        assembly.parts = if early_first {
+            vec![early.clone(), whole.clone()].into()
+        } else {
+            vec![whole.clone(), early.clone()].into()
+        };
+        assembly.placements[1].part = 1;
+        let (bytes, report) = written(&model);
+        let document = document(&bytes);
+        // One timeline holds every part, so no marker may end it.
+        assert!(document.get("marker").is_none(), "{document}");
+        let off: Vec<(String, bool)> = suppressed_steps(&document)
+            .into_iter()
+            .filter(|(_, off)| *off)
+            .collect();
+        assert_eq!(off.len(), 2, "{off:?}");
+        assert!(
+            off.iter().all(|(name, _)| name.starts_with("Boss ")),
+            "{off:?}"
+        );
+        // The two steps are neither rebuilt nor lost.
+        let parts = report.parts();
+        let part = &parts[usize::from(!early_first)];
+        assert_eq!(
+            (part.rebuilt, part.needing, part.total),
+            (2, 2, 4),
+            "{part:?}"
+        );
+        let lines = report.losses();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.detail.contains("2 of 2 features rebuilt")),
+            "{lines:?}"
+        );
+        let other = &parts[usize::from(early_first)];
+        assert_eq!((other.rebuilt, other.needing), (4, 4), "{other:?}");
+    }
+}
+
+#[test]
+fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
+    let _integration_test = crate::parallel_test();
+    if !Format::FreeCadDocument.can_convert() {
+        return;
+    }
+    // Body1 ends at 527 mm³ after two of its four steps; with all four it has 617 mm³.
+    for (name, volumes) in [
+        ("parts_first_ends_early", &[527.0, 1176.0][..]),
+        ("parts_second_ends_early", &[527.0, 1176.0]),
+        // The later part places the body that ends early once more.
+        ("later_part_links_the_body", &[527.0, 1176.0]),
+        // The later part has a binder on a face of the body that ends early.
+        ("later_part_binds_a_face", &[150.0, 527.0]),
+    ] {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/part-ends")
+            .join(format!("{name}.FCStd"));
+        let model = read(Format::FreeCadDocument, &input, &mut Report::default()).unwrap();
+        let (bytes, _) = written(&model);
+        let doc = document(&bytes);
+        assert!(doc.get("marker").is_none(), "{name}: {doc}");
+        for (step, off) in suppressed_steps(&doc) {
+            let past_end = ["Body1S2", "Body1F2", "Body1S3", "Body1F3"].contains(&step.as_str());
+            assert!(!past_end || off, "{name}: {step} is on");
+            let live = ["Body1S0", "Body1F0", "Body1S1", "Body1F1"].contains(&step.as_str());
+            assert!(!live || !off, "{name}: {step} is off");
+        }
+        let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        assert!(report.wrong_bodies().is_empty(), "{name}: {report:?}");
+        assert_eq!(report.incomplete_message(), None, "{name}");
+        let mut found: Vec<f64> = evaluate(&cli, &bytes)
+            .iter()
+            .map(|body| body["volume_mm3"].as_f64().unwrap())
+            .collect();
+        found.sort_by(f64::total_cmp);
+        found.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+        assert_eq!(found.len(), volumes.len(), "{name}: {found:?}");
+        for (found, wanted) in found.iter().zip(volumes) {
+            assert!(
+                (found - wanted).abs() < 1e-3,
+                "{name}: {found} for {wanted}"
+            );
+        }
+    }
+}

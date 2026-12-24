@@ -41456,7 +41456,7 @@ fn editing_a_neighbor_preserves_a_typed_feature_definition() {
 /// `suppress` names the features the source suppresses. Joining 10 mm square extrudes of
 /// length 20 would make the final body twice the cube, so a replay that builds past the bar
 /// differs from the source's stored cube.
-fn rolled_back_history(bar: Option<&str>, suppress: &[&str]) -> Model {
+pub(crate) fn rolled_back_history(bar: Option<&str>, suppress: &[&str]) -> Model {
     let base = cube_with_history(10.0, first_profile(), None);
     let mut wire = unshared_value(&base.ir).unwrap();
     let boss = |key: u32, name: &str, ordinal: u32| {

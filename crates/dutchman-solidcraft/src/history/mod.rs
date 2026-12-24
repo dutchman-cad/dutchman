@@ -259,6 +259,11 @@ pub(crate) struct History {
     /// the bar, so the document's timeline marker is written there and the body the source
     /// stores is the body at the marker. `None` when the source rolls back nothing.
     pub(crate) marker: Option<usize>,
+    /// The first row of [`Mapping::features`] past the rollback bar, when there is one.
+    pub(crate) end_row: Option<usize>,
+    /// Whether the features past the bar are written suppressed instead of past a marker
+    /// ([`Mapping::switch_off_past_end`]).
+    pub(crate) switched_off: bool,
     /// The names of the source steps held as frozen shapes ([`base::freeze`],
     /// [`base::freeze_custom`]).
     pub(crate) frozen: Vec<String>,
@@ -2666,6 +2671,10 @@ impl<'a> Context<'a> {
     }
 }
 
+/// Why a step of an assembly's part that lies past the part's rollback bar is suppressed.
+pub(crate) const PAST_END: &str =
+    "the source ends this part before this step; it is written suppressed";
+
 /// The history as far as it maps, and what became of each feature.
 pub(crate) struct Mapping {
     pub(crate) notes: Report,
@@ -2682,6 +2691,47 @@ pub(crate) struct Mapping {
 }
 
 impl Mapping {
+    /// Suppresses the features past the source's rollback bar, for a part of an assembly. An
+    /// assembly's design has one timeline for all parts, so its marker can't end one of them.
+    /// Done before the part is checked, so that the check sees what is written.
+    ///
+    /// Such a step is in the design and rebuilds when it is unsuppressed, but nothing compares
+    /// it, so it counts neither as rebuilt nor as lost.
+    pub(crate) fn switch_off_past_end(&mut self) {
+        let Ok(history) = &mut self.result else {
+            return;
+        };
+        let Some(marker) = history.timeline_marker() else {
+            return;
+        };
+        for feature in history.features.iter_mut().skip(marker) {
+            if let Some(fields) = feature.as_object_mut() {
+                fields.insert("suppressed".to_owned(), Value::Bool(true));
+            }
+        }
+        history.switched_off = true;
+        let end = history.end_row.unwrap_or(self.features.len());
+        // A sketch past the bar that an earlier step uses was moved before that step
+        // ([`History::order`]), so it is live although its row lies past the bar.
+        let rows = |features: &[Value]| -> BTreeSet<usize> {
+            features
+                .iter()
+                .filter_map(|feature| history.sources.get(&feature.get("id")?.as_u64()?))
+                .copied()
+                .collect()
+        };
+        let (live, off) = history.features.split_at(marker);
+        let (live, off) = (rows(live), rows(off));
+        for (index, row) in self.features.iter_mut().enumerate().skip(end) {
+            let is_live = live.contains(&index) && !off.contains(&index);
+            if row.status == FeatureStatus::Mapped && !is_live {
+                row.status = FeatureStatus::NotNeeded;
+                row.reason = Some(PAST_END.to_owned());
+            }
+        }
+        recount(history, &self.features);
+    }
+
     /// Takes out of `report` what was said about sketches that are not written after all.
     pub(crate) fn withdraw_notes(&mut self, report: &mut Report) {
         // A history can also be given up after its sketches were chosen. Then none is written,
@@ -3561,6 +3611,7 @@ fn map_into(
         }
         if rollback == Some(position) {
             history.marker = Some(history.features.len());
+            history.end_row = Some(out.len());
         }
         if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());

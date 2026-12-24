@@ -109,3 +109,16 @@ corners and a 0.2 mm chamfer on one 120 degree edge, made for these tests with a
 script and dedicated to the public domain under CC0-1.0. `chamfer_plate_wide.FCStd` is the same
 file with the chamfer's `Size` set to 0.285 mm in `Document.xml` and nothing recomputed, so its
 history and its stored shape disagree.
+
+## Parts that end before their last step
+
+`part-ends/` holds four assemblies drawn for this repository in FreeCAD 1.1.4 with a script.
+They are dedicated to the public domain under CC0-1.0. In each, `Body1` has four pads (500, 527,
+581 and 617 mm³ after each) and its Tip is the second one, so its finished volume is 527 mm³.
+
+| File | What else it holds |
+|---|---|
+| `parts_first_ends_early.FCStd` | A part after it with `Body0`, 1176 mm³ |
+| `parts_second_ends_early.FCStd` | The same `Body0` in a part before it |
+| `later_part_links_the_body.FCStd` | A later part that links `Body1` 30 mm away, with `Body0` |
+| `later_part_binds_a_face.FCStd` | A later part with a SubShapeBinder on a face of `Body1` and `Body2`, 150 mm³ |

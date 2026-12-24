@@ -379,7 +379,7 @@ pub(crate) fn history_design(
     // the original import appended after them.
     if let (Some(marker), true, Some(fields)) = (
         history.timeline_marker(),
-        matches!(live, Live::History | Live::Whole),
+        matches!(live, Live::History | Live::Whole) && !history.switched_off,
         doc.as_object_mut(),
     ) {
         fields.insert("marker".to_owned(), json!(marker));
@@ -865,6 +865,8 @@ mod history_tests {
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,
+            end_row: None,
+            switched_off: false,
             last_builder: None,
             stop: None,
             other_timelines: false,

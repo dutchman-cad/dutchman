@@ -766,6 +766,7 @@ fn plan_parts(
             writer.plan_deadline,
             &|| writer.compares_copies(),
         );
+        mapping.switch_off_past_end();
         writer.plan_blends(&mut mapping);
         mapping.withdraw_notes(&mut part_report);
         crate::output_links::not_written(&mut mapping.features);

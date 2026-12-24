@@ -266,6 +266,10 @@ suppressed feature is still left out and reported, separate from the rolled-back
 marker is written when the history is `verified` or the whole design; a `partial`, `flattened`
 or `unverified` result writes none.
 
+An assembly's design has one timeline for all its parts, so a marker can't end a single part. There
+the steps after a part's rollback bar are written suppressed, and the part is checked in that form.
+They count as `not_needed`: they are in the design, but not part of the finished shape.
+
 ### Verification tolerances
 
 Every number below is a constant in `crates/dutchman-solidcraft/src/tolerances.rs`, and the
