@@ -3157,18 +3157,22 @@ fn a_state_that_fills_a_gap_settles_no_body() {
         format!("scope {SCOPE}: the state after feature {sketch} is not stated: its scope tail is not read."),
     );
     assert!(held(&ir(2), &[unread]));
+    // Where the rollback marker stands says which steps the design ends with, and nothing of a
+    // state stored after a step before it.
+    let timeline = ir(2).design.scopes[0].roots[0].as_str().to_owned();
+    for timeline in [timeline.as_str(), "test:other"] {
+        for code in ["history.rollback-unread", "history.rollback-bound-unread"] {
+            let text = format!(
+                "timeline {timeline}: rollback marker not read; stated built through its last item"
+            );
+            assert!(held(&ir(2), &[loss_of(code, text)]), "{timeline}: {code}");
+        }
+    }
     // These make every state unusable, as they do for the measures of the states.
     for (code, text) in [
         (
             "history.record-framing-failed",
             "a record is cut short.".to_owned(),
-        ),
-        (
-            "history.rollback-unread",
-            format!(
-                "timeline {}: its marker is not read.",
-                ir(2).design.scopes[0].roots[0].as_str()
-            ),
         ),
         (
             "history.state-of-a-new-kind",

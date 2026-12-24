@@ -272,13 +272,24 @@ pub(crate) struct Doubts {
     unusable: BTreeSet<String>,
     /// No state of the document is evidence.
     nothing_usable: bool,
+    /// Where a timeline's rollback marker stands is not known, nor then which of its last steps
+    /// the current state holds. The state stored after a step is that step's all the same.
+    marker_unread: bool,
 }
 
 impl Doubts {
     /// Reads `losses`, which the reader of the document `ir` reported.
     pub(crate) fn read(losses: &[Loss], ir: &CadIr) -> Self {
         let mut read = Self::default();
-        read.take_steps(Qualifiers::read(losses, ir, "", true), ir);
+        let (markers, losses_of_states): (Vec<&Loss>, Vec<&Loss>) =
+            losses.iter().partition(|loss| {
+                let how = loss.code.as_deref().and_then(reading);
+                matches!(how, Some(Reading::Timeline))
+            });
+        let markers = Qualifiers::read(markers, ir, "", true);
+        read.marker_unread =
+            markers.unusable || markers.scopes.values().any(|scope| scope.unusable);
+        read.take_steps(Qualifiers::read(losses_of_states, ir, "", true), ir);
         for loss in losses {
             let Some(code) = loss.code.as_deref() else {
                 continue;
@@ -318,6 +329,7 @@ impl Doubts {
         self.unborn.extend(other.unborn);
         self.unusable.extend(other.unusable);
         self.nothing_usable |= other.nothing_usable;
+        self.marker_unread |= other.marker_unread;
     }
 
     /// Takes what `read` says of the steps and scopes of `ir`.
@@ -373,7 +385,10 @@ impl Doubts {
 
     /// Whether the state after `step` is not known, so that it may have changed any body.
     pub(crate) fn step_unread(&self, step: &str) -> bool {
-        self.nothing_usable || !self.unusable.is_empty() || self.unread_steps.contains(step)
+        self.nothing_usable
+            || self.marker_unread
+            || !self.unusable.is_empty()
+            || self.unread_steps.contains(step)
     }
 
     /// Whether no body is held on an assumption that a comparison of two states can't rest on.
@@ -426,7 +441,12 @@ fn addressed(detail: &str) -> (Option<&str>, &str) {
 impl Qualifiers {
     /// Reads `losses` for the document `ir`, which was read as `name`. `top` when it is the
     /// converted design itself: a loss about a design it references carries `xref <name>: `.
-    pub(super) fn read(losses: &[Loss], ir: &CadIr, name: &str, top: bool) -> Self {
+    pub(super) fn read<'l>(
+        losses: impl IntoIterator<Item = &'l Loss>,
+        ir: &CadIr,
+        name: &str,
+        top: bool,
+    ) -> Self {
         let features: BTreeSet<&str> = ir
             .design
             .features
