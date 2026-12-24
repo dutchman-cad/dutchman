@@ -9,6 +9,7 @@
 pub(crate) mod consumed;
 mod export;
 mod foreign;
+mod foreign_face;
 mod freecad;
 mod history_slice;
 mod linked_copy;
@@ -5378,6 +5379,12 @@ fn slice(
                         .is_some_and(|(here, there)| poses::close(&here, &there))
             })
     };
+    // Whether the row is in the coordinates of this part.
+    let in_part = |row: &Value| {
+        owned(row)
+            || matches!(frame_of, HistoryOwner::Definition(id)
+                if feature_owner(row).as_deref() == Some(id))
+    };
     // The steps of a component without bodies that changed this part's bodies, with the movement
     // that takes what they draw into the part's coordinates: where that component is placed, and
     // how often, says nothing more.
@@ -6028,7 +6035,13 @@ fn slice(
             let definition =
                 serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
             let uses = solved_plane::uses(&definition, &model.ir.design);
-            if uses.is_empty() {
+            // Faces of other components are placed only for a step in the part's own coordinates.
+            let limits = if rows.get(id).is_some_and(|entry| in_part(entry.row)) {
+                foreign_face::limits(&definition)
+            } else {
+                Vec::new()
+            };
+            if uses.is_empty() && limits.is_empty() {
                 continue;
             }
             let needs = lookup.needs(&model.ir, feature)?;
@@ -6174,6 +6187,44 @@ fn slice(
                             shown_name(id)
                         ),
                     );
+                }
+            }
+            let occurrence = |id: &str| {
+                let mut placed = model.ir.model.occurrences.iter();
+                serde_json::to_value(placed.find(|row| row.id.as_str() == id)?).ok()
+            };
+            let verdicts =
+                foreign_face::place(feature, &definition, &limits, &occurrence, drawn, faces);
+            for (limit, verdict) in limits.into_iter().zip(verdicts) {
+                match verdict {
+                    foreign_face::Verdict::Stops(why) => {
+                        taken.unplaced.insert(
+                            id.to_owned(),
+                            format!(
+                                "it {}, which has no place in this part: {why}",
+                                limit.name()
+                            ),
+                        );
+                    }
+                    foreign_face::Verdict::Moves(by, why) => {
+                        if let Some(why) = why {
+                            let note = format!(
+                                "{name}: {} {} at the place it has now, which isn't certain to be right: {why}; check where the step is",
+                                shown_name(id),
+                                limit.name()
+                            );
+                            taken
+                                .unsure
+                                .entry(id.to_owned())
+                                .and_modify(|held| {
+                                    held.push_str("; ");
+                                    held.push_str(&note);
+                                })
+                                .or_insert(note);
+                        }
+                        let limits = taken.limits.entry(id.to_owned()).or_default();
+                        limits.push((limit, by));
+                    }
                 }
             }
         }
@@ -6456,6 +6507,8 @@ struct Taken {
     left_out: BTreeMap<String, String>,
     /// The solved planes of other components that move into the part, by the step that uses them.
     planes: BTreeMap<String, Vec<(solved_plane::Use, Placement3x4)>>,
+    /// The faces of other components that a step starts or ends at, moved into the part.
+    limits: BTreeMap<String, Vec<(foreign_face::Limit, Placement3x4)>>,
     /// Why a step stops that uses a solved plane of another component, by id.
     unplaced: BTreeMap<String, String>,
     /// What the report says of a step whose solved plane has no certain place, by id.
@@ -6486,6 +6539,9 @@ fn typed_part(
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
     solved_plane::settle(&mut ir.design, &taken.planes)?;
+    if let Some(own) = definition {
+        foreign_face::settle(&mut ir.design, &taken.limits, own)?;
+    }
     history_slice::refuse(&mut ir.design, refused)?;
     history_slice::refuse(&mut ir.design, &taken.unplaced)?;
     for feature in &mut ir.design.features {
@@ -9637,6 +9693,218 @@ mod tests {
         let (_, report) = block_of(model);
         let mut losses = report.losses().iter();
         losses.any(|loss| loss.code.as_deref() == Some("history/foreign-plane-unsure"))
+    }
+
+    /// The occurrence `key` of the design's root, as a path.
+    fn path_to(key: u32) -> Value {
+        json!([{"occurrence": {"kind": "occurrence",
+            "value": format!("f3d:model:occurrence#{key}")}}])
+    }
+
+    /// A pick of a face of occurrence `key`, a step of occurrence 0 taking it, on `surface`.
+    fn face_in(key: u32, surface: &Value) -> Value {
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "native", "value": {}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}},
+            "context": {"kind": "in_context", "value": {
+                "assembly": {"definition": "synthetic:fixture:definition#file"},
+                "own": path_to(0), "target": path_to(key)}},
+            "witness": {"curves": [], "surface": surface}}]}})
+    }
+
+    /// The plane x = 5.
+    fn flat() -> Value {
+        use crate::design_history::tests::xyz;
+        json!({"kind": "plane", "origin": xyz([5.0, 0.0, 0.0]), "normal": xyz([1.0, 0.0, 0.0]),
+            "u_axis": xyz([0.0, 1.0, 0.0])})
+    }
+
+    fn up_to_a_face(face: Value) -> Value {
+        crate::design_history::tests::extrude(
+            1,
+            Some(json!({"kind": "between", "start": {"kind": "at_origin"},
+                "end": {"kind": "to_geometry", "value": {"target": face}}})),
+            crate::design_history::tests::new_body(),
+        )
+    }
+
+    fn from_a_face(face: Value) -> Value {
+        let mut extrude = crate::design_history::tests::extrude(
+            1,
+            Some(crate::design_history::tests::blind(2.0)),
+            crate::design_history::tests::new_body(),
+        );
+        extrude["value"]["origin"] = json!({"kind": "faces", "value": {"faces": face}});
+        extrude
+    }
+
+    /// A design whose component `Block` makes the step `operation`. Block stands at the origin,
+    /// and the component Layout at each of `places`, as the occurrences from 1 on. `losses` are
+    /// what the reader says of the step: a code and how its text goes on after the step.
+    fn at_a_face(operation: Value, places: &[Value], losses: &[(&str, &str)]) -> Model {
+        use crate::design_history::tests as design;
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        let mut sketch = design::square_sketch(1, 1);
+        for (key, value) in [
+            ("origin", [-3.0, 0.0, 0.0]),
+            ("x_axis", [0.0, 1.0, 0.0]),
+            ("y_axis", [0.0, 0.0, 1.0]),
+            ("z_axis", [1.0, 0.0, 0.0]),
+        ] {
+            sketch.0["plane"]["resolved"][key] = design::xyz(value);
+        }
+        let model = component_histories(
+            design::two_scopes(
+                vec![
+                    design::feature(1, "Block", operation),
+                    design::datum(
+                        4,
+                        "Other plane",
+                        "plane",
+                        design::construction(json!({"origin": design::xyz([5.0, 0.0, 0.0]),
+                            "normal": design::xyz([1.0, 0.0, 0.0]),
+                            "x_axis": design::xyz([0.0, 1.0, 0.0])})),
+                    ),
+                ],
+                vec![sketch],
+                &[4],
+            ),
+            "layout",
+            false,
+            places.len() - 1,
+        );
+        let mut placements = vec![json!(IDENTITY)];
+        placements.extend(places.iter().cloned());
+        let mut model = placed_at(model, &placements);
+        let losses: Vec<LossNote> = losses
+            .iter()
+            .map(|(code, text)| {
+                let code = NamespacedLossKind::new_owned(
+                    "f3d".to_owned(),
+                    (*code).to_owned(),
+                    LossTaxonomy::GeometryNotTransferred,
+                );
+                let message = format!("feature {}: {text}", design::feature_id(1));
+                LossNote::new(code.unwrap(), message)
+            })
+            .collect();
+        crate::design_history::foreign_limits::record(&mut model.ir, &losses);
+        model
+    }
+
+    /// The plane Block's step starts or ends at in the part, as its history projects it, or why
+    /// the step stops.
+    fn face_of(model: &Model) -> Result<Value, String> {
+        use crate::design_history::tests as design;
+        let (wire, report) = block_of(model);
+        let id = design::feature_id(1);
+        let stated = row_of(&wire["design"]["features"], &id).unwrap();
+        let reason = "/definition/operation/value/source_settings/dutchman:validation_reason";
+        if let Some(why) = stated.pointer(&format!("{reason}/value/value")) {
+            return Err(why.as_str().unwrap().to_owned());
+        }
+        let row = row_of(&wire["model"]["features"], &id).unwrap();
+        for at in [
+            "/definition/value/value/extent/side/termination/plane",
+            "/definition/value/value/start/plane",
+        ] {
+            if let Some(plane) = row.pointer(at) {
+                return Ok(plane.clone());
+            }
+        }
+        panic!("{row} {:?}", report.losses())
+    }
+
+    fn assert_plane(plane: &Value, origin: [f64; 3], normal: [f64; 3]) {
+        for (key, expected) in [("origin", origin), ("normal", normal)] {
+            for (axis, expected) in ["x", "y", "z"].into_iter().zip(expected) {
+                assert!(near_mm(&plane[key][axis], expected), "{plane}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_face_of_another_component_moves_into_the_part_as_a_start_and_as_an_end() {
+        for step in [up_to_a_face, from_a_face] {
+            let model = at_a_face(step(face_in(1, &flat())), &[json!(TURNED)], &[]);
+            assert_plane(&face_of(&model).unwrap(), [8.0, 5.0, 0.0], [0.0, 1.0, 0.0]);
+            assert!(!unsure_of_a_plane(&model));
+        }
+    }
+
+    #[test]
+    fn a_face_of_a_repeated_component_is_in_the_occurrence_the_pick_names() {
+        let at = |x: f64| {
+            json!([
+                [1.0, 0.0, 0.0, x],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0]
+            ])
+        };
+        for (key, x) in [(1, 35.0), (2, 65.0)] {
+            let step = up_to_a_face(face_in(key, &flat()));
+            let model = at_a_face(step, &[at(30.0), at(60.0)], &[]);
+            assert_plane(&face_of(&model).unwrap(), [x, 0.0, 0.0], [1.0, 0.0, 0.0]);
+            assert!(!unsure_of_a_plane(&model));
+        }
+        // An occurrence the design doesn't hold gives no place.
+        let model = at_a_face(up_to_a_face(face_in(9, &flat())), &[at(30.0)], &[]);
+        assert!(face_of(&model).unwrap_err().contains("doesn't state where"));
+    }
+
+    #[test]
+    fn the_place_at_the_pick_counts_before_the_one_the_component_has_now() {
+        use crate::design_history::tests::xyz;
+        let frame = json!({"kind": "frame", "value": {"origin": xyz([20.0, 0.0, 0.0]),
+            "x_axis": xyz([1.0, 0.0, 0.0]), "y_axis": xyz([0.0, 1.0, 0.0]),
+            "z_axis": xyz([0.0, 0.0, 1.0])}});
+        let moved = [(
+            "feature.design-operand-omitted",
+            "the design operation does not state the stored placement of the component of a target of the extent.",
+        )];
+        let mut step = up_to_a_face(face_in(1, &flat()));
+        step["value"]["native_options"]["f3d:Side1TargetPlacement"] = frame.clone();
+        let model = at_a_face(step.clone(), &[json!(TURNED)], &moved);
+        assert_plane(&face_of(&model).unwrap(), [25.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(!unsure_of_a_plane(&model));
+        // Two sides with places of their own don't say which end is which.
+        step["value"]["native_options"]["f3d:Side2TargetPlacement"] = frame;
+        let model = at_a_face(step, &[json!(TURNED)], &moved);
+        assert!(face_of(&model).unwrap_err().contains("not for which end"));
+        // Where the file states no such place, the one it has now is kept and named.
+        let model = at_a_face(up_to_a_face(face_in(1, &flat())), &[json!(TURNED)], &moved);
+        assert_plane(&face_of(&model).unwrap(), [8.0, 5.0, 0.0], [0.0, 1.0, 0.0]);
+        assert!(unsure_of_a_plane(&model));
+    }
+
+    #[test]
+    fn a_face_known_by_its_name_alone_is_named_in_the_report() {
+        for (step, text) in [
+            (
+                up_to_a_face as fn(Value) -> Value,
+                "a side of the extent ends at face 4 of state 3 of BREP stream a.smbh by the names of its recipe.",
+            ),
+            (
+                from_a_face,
+                "the extent starts at face 4 of state 3 of BREP stream a.smbh by the names of its recipe.",
+            ),
+        ] {
+            let losses = [("feature.face-recipe-own-name-assumed", text)];
+            let model = at_a_face(step(face_in(1, &flat())), &[json!(TURNED)], &losses);
+            assert_plane(&face_of(&model).unwrap(), [8.0, 5.0, 0.0], [0.0, 1.0, 0.0]);
+            assert!(unsure_of_a_plane(&model));
+        }
+    }
+
+    #[test]
+    fn a_face_of_another_component_that_is_not_flat_stops_the_step() {
+        use crate::design_history::tests::xyz;
+        let round = json!({"kind": "cylinder", "origin": xyz([0.0, 0.0, 0.0]),
+            "axis": xyz([0.0, 0.0, 1.0]), "ref_direction": xyz([1.0, 0.0, 0.0]), "radius": 4.0});
+        for step in [up_to_a_face, from_a_face] {
+            let model = at_a_face(step(face_in(1, &round)), &[json!(TURNED)], &[]);
+            assert!(face_of(&model).unwrap_err().contains("isn't flat"));
+        }
     }
 
     #[test]

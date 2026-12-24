@@ -67,7 +67,7 @@ impl Plane {
         Self::new(field(frame, "origin")?, normal)?.by(by)
     }
 
-    fn by(&self, by: &Placement3x4) -> Option<Self> {
+    pub fn by(&self, by: &Placement3x4) -> Option<Self> {
         Some(Self {
             origin: self.origin.map(|origin| moved(origin, by)),
             normal: unit(turned(self.normal, by))?,
@@ -520,6 +520,16 @@ impl Faces {
             }
         }
         (!faces.made.is_empty()).then_some(faces)
+    }
+
+    /// Whether an extrude left a cap at `plane`, one of the places it starts or ends at.
+    /// `on_sketch` says that it starts on its sketch, whose plane is `drawn`.
+    pub fn show_limit(&self, on_sketch: bool, plane: &Plane, drawn: Option<&Plane>) -> bool {
+        let role = Role::Limit {
+            from_sketch: on_sketch,
+            straight: true,
+        };
+        self.show(role, plane, drawn)
     }
 
     /// Whether the step did what its `role` says at `plane`. `drawn` is the plane of its sketch.

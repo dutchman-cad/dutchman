@@ -455,7 +455,7 @@ impl Lookup {
     }
 }
 
-const SCALED: &str = "one of the components is scaled or mirrored where it is placed";
+pub(super) const SCALED: &str = "one of the components is scaled or mirrored where it is placed";
 pub(super) const MOVED: &str =
     "the components can have moved after this step, and the design doesn't state where they were";
 /// Why a plane beside a sketch the part holds unmoved isn't certain.
@@ -516,7 +516,7 @@ impl Places {
 
 /// The movement from the coordinates of a component at `from` into those of one at `to`. `None`
 /// when it isn't rigid.
-fn between(to: &Placement3x4, from: &Placement3x4) -> Option<Placement3x4> {
+pub(super) fn between(to: &Placement3x4, from: &Placement3x4) -> Option<Placement3x4> {
     if super::poses::close(from, to) {
         return Some(IDENTITY);
     }

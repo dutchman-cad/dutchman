@@ -578,6 +578,11 @@ pub(super) fn faces(
     plan: &super::Plan,
 ) -> Result<Value, String> {
     let value = selection.ok_or("its extent face selection is missing")?;
+    // A face of another component that the part's slice has put into the part.
+    if let Some(surface) = super::foreign_limits::placed(value) {
+        let plane = StatedPlane::read(surface)?;
+        return Ok(json!({"kind": PINNED_PLANE, "plane": plane.row}));
+    }
     // A pin to the state right before the feature is an input pick, read below as before.
     if let Some(after) = pinned_after(value) {
         if plan.input_after(feature) != Some(after) {

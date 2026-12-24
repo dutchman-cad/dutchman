@@ -1,0 +1,437 @@
+//! The faces of other components that an extrude of a part starts or ends at.
+//!
+//! The reader states such a face by the occurrence that holds it, with its surface in the
+//! coordinates of its own component. It moves into the part like the planes in
+//! [`super::solved_plane`], but its coordinates are never in question, and its occurrence is one
+//! place even where the component has several. So:
+//!
+//! - where the file states how the two components lay at the pick, that places it;
+//! - otherwise the places they have now do. The reader has compared them with those at the pick,
+//!   and says so when they differ or can't be compared. Then the step keeps the place they have
+//!   now, and the report names it, unless the faces the step made show that it was there;
+//! - a step stops when neither gives a place.
+
+use cadmpeg_ir::design::feature::{Feature, FeatureOperation};
+use cadmpeg_ir::design::options::NativeOption;
+use cadmpeg_ir::document::Design;
+use serde_json::{json, Value};
+
+use super::foreign::{between, SCALED};
+use super::primitive_frame::{field, unit, Vector};
+use super::profile_frame::{moved, turned};
+use super::solved_plane::{Faces, Plane};
+use super::{transform, MAX_DEPTH};
+use crate::design_history::foreign_limits::{self, END_PLACEMENTS, START_PLACEMENT};
+use crate::placement::{compose, rigid, Placement3x4, IDENTITY};
+
+const NOT_FLAT: &str = "it isn't flat, which is not supported yet";
+const BOTH_ENDS: &str =
+    "the file states where a component was at the pick, but not for which end of the step";
+const NOT_RIGID: &str =
+    "the place that the file states for its component at the pick isn't a plain move and turn";
+const NO_OWN_PLACE: &str = "the design doesn't state one place for the step's own component";
+const NO_PLACE: &str = "the design doesn't state where its component is";
+const UNCONFIRMED: &str =
+    "the file doesn't show that the two components were where they are now when it was picked";
+const BY_NAME: &str = "only its name in the file says which face it is";
+
+/// A face of another component that a step starts or ends at.
+#[derive(Clone, Debug)]
+pub(super) struct Limit {
+    /// Where the step's definition states the selection.
+    at: &'static str,
+    pub start: bool,
+    /// Whether the step starts on its sketch.
+    on_sketch: bool,
+    context: Value,
+    surface: Value,
+}
+
+const LIMITS: [(&str, &str, bool); 3] = [
+    (
+        "/operation/value/origin",
+        "/operation/value/origin/value/faces",
+        true,
+    ),
+    (
+        "/operation/value/span/start",
+        "/operation/value/span/start/value/target",
+        false,
+    ),
+    (
+        "/operation/value/span/end",
+        "/operation/value/span/end/value/target",
+        false,
+    ),
+];
+
+/// The faces of other components that the extrude `definition` starts or ends at.
+pub(super) fn limits(definition: &Value) -> Vec<Limit> {
+    let text = |at: &str| definition.pointer(at).and_then(Value::as_str);
+    if text("/operation/kind") != Some("extrude") {
+        return Vec::new();
+    }
+    let on_sketch = matches!(
+        text("/operation/value/origin/kind"),
+        None | Some("profile_plane")
+    ) && text("/operation/value/span/start/kind") == Some("at_origin");
+    LIMITS
+        .into_iter()
+        .filter(|(limit, _, start)| {
+            let kind = definition
+                .pointer(limit)
+                .and_then(|limit| limit.get("kind"));
+            kind.and_then(Value::as_str) == Some(if *start { "faces" } else { "to_geometry" })
+        })
+        .filter_map(|(_, at, start)| {
+            let [pick] = definition
+                .pointer(at)?
+                .pointer("/picks/value")?
+                .as_array()?
+                .as_slice()
+            else {
+                return None;
+            };
+            let stated = |key: &str| pick.get(key).filter(|value| !value.is_null());
+            Some(Limit {
+                at,
+                start,
+                on_sketch,
+                context: stated("context")?.clone(),
+                surface: stated("witness")?.get("surface")?.clone(),
+            })
+        })
+        .collect()
+}
+
+impl Limit {
+    fn plane(&self) -> Option<Plane> {
+        if self.surface.get("kind")?.as_str()? != "plane" {
+            return None;
+        }
+        Plane::new(
+            field(&self.surface, "origin")?,
+            field(&self.surface, "normal")?,
+        )
+    }
+
+    /// What the report calls it.
+    pub fn name(&self) -> &'static str {
+        if self.start {
+            "starts at a face of another component"
+        } else {
+            "ends at a face of another component"
+        }
+    }
+}
+
+/// What becomes of a limit.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Verdict {
+    /// It moves into the part this way, and why that isn't certain, when it isn't.
+    Moves(Placement3x4, Option<String>),
+    Stops(String),
+}
+
+/// What becomes of each of the `limits` of `feature`, a step in the part's own coordinates.
+/// `occurrence` gives the design's own row of an occurrence. `drawn` is the plane of the step's
+/// sketch in the part, and `faces` are those of its result, when stored.
+pub(super) fn place(
+    feature: &Feature,
+    definition: &Value,
+    limits: &[Limit],
+    occurrence: &dyn Fn(&str) -> Option<Value>,
+    drawn: Option<Plane>,
+    faces: Option<&Faces>,
+) -> Vec<Verdict> {
+    let doubts = definition
+        .pointer("/operation/value")
+        .map(foreign_limits::doubts)
+        .unwrap_or_default();
+    limits
+        .iter()
+        .map(|limit| {
+            let Some(plane) = limit.plane() else {
+                return Verdict::Stops(NOT_FLAT.to_owned());
+            };
+            let (unplaced, unnamed) = if limit.start {
+                (doubts.start_place, doubts.start_face)
+            } else {
+                (doubts.end_place, doubts.end_face)
+            };
+            let (by, unplaced) = match at_pick(feature, definition, limits, limit) {
+                Err(why) => return Verdict::Stops(why.to_owned()),
+                Ok(Some(by)) => (by, false),
+                Ok(None) => match now(&limit.context, occurrence) {
+                    Err(why) => return Verdict::Stops(why.to_owned()),
+                    Ok(by) => (by, unplaced),
+                },
+            };
+            let why = match (unplaced, unnamed) {
+                (false, false) => None,
+                (true, false) => Some(UNCONFIRMED.to_owned()),
+                (false, true) => Some(BY_NAME.to_owned()),
+                (true, true) => Some(format!("{UNCONFIRMED}, and {BY_NAME}")),
+            };
+            // A cap the step made there settles both: which plane, and where.
+            let why = why.filter(|_| {
+                !plane.by(&by).zip(faces).is_some_and(|(there, faces)| {
+                    faces.show_limit(limit.on_sketch, &there, drawn.as_ref())
+                })
+            });
+            Verdict::Moves(by, why)
+        })
+        .collect()
+}
+
+/// How the component of the face lay in the step's at the pick, where the file states it.
+fn at_pick(
+    feature: &Feature,
+    definition: &Value,
+    limits: &[Limit],
+    limit: &Limit,
+) -> Result<Option<Placement3x4>, &'static str> {
+    let FeatureOperation::Extrude(extrude) = &feature.definition.operation else {
+        return Ok(None);
+    };
+    let read = |key: &str| extrude.native_options.get(key).map(placement).transpose();
+    if limit.start {
+        return read(START_PLACEMENT);
+    }
+    let stated: Vec<Placement3x4> = END_PLACEMENTS
+        .into_iter()
+        .filter_map(|key| read(key).transpose())
+        .collect::<Result<_, _>>()?;
+    let foreign = limits.iter().filter(|limit| !limit.start).count();
+    // A side counts from the stored record, and the span is stated along the travel. So with two
+    // faces nothing says which of them a side is.
+    let faces = LIMITS
+        .into_iter()
+        .filter(|(at, _, start)| {
+            let kind = definition.pointer(at).and_then(|limit| limit.get("kind"));
+            !start && kind.and_then(Value::as_str) == Some("to_geometry")
+        })
+        .count();
+    match stated.as_slice() {
+        [] => Ok(None),
+        [by] if foreign == 1 && faces == 1 => Ok(Some(*by)),
+        [by, other] if foreign == 2 && super::poses::close(by, other) => Ok(Some(*by)),
+        _ => Err(BOTH_ENDS),
+    }
+}
+
+/// The placement that `option` states as a frame.
+fn placement(option: &NativeOption) -> Result<Placement3x4, &'static str> {
+    let NativeOption::Frame(frame) = option else {
+        return Err(NOT_RIGID);
+    };
+    let origin = frame.origin.get();
+    let [x, y, z] = [frame.x_axis, frame.y_axis, frame.z_axis].map(cadmpeg_ir::math::Vector3::from);
+    match rigid(&[
+        [x.x, y.x, z.x, origin.x],
+        [x.y, y.y, z.y, origin.y],
+        [x.z, y.z, z.z, origin.z],
+    ]) {
+        Ok((placement, false)) => Ok(placement),
+        _ => Err(NOT_RIGID),
+    }
+}
+
+/// How the component a pick's `context` names lies in the component of the step now.
+fn now(
+    context: &Value,
+    occurrence: &dyn Fn(&str) -> Option<Value>,
+) -> Result<Placement3x4, &'static str> {
+    let kind = context.get("kind").and_then(Value::as_str);
+    let value = context.get("value").unwrap_or(&Value::Null);
+    let (own, target) = match kind {
+        Some("occurrence") => (IDENTITY, down(value, occurrence)?),
+        Some("in_context") => {
+            let path = |key: &str| value.get(key).filter(|path| !path.is_null());
+            // Both paths start at one assembly. Without the second, the face is in the assembly.
+            let own = path("own").ok_or(NO_OWN_PLACE)?;
+            (
+                down(own, occurrence)?,
+                path("target").map_or(Ok(IDENTITY), |path| down(path, occurrence))?,
+            )
+        }
+        _ => return Err(NO_PLACE),
+    };
+    between(&own, &target).ok_or(SCALED)
+}
+
+/// Where the last occurrence of a path lies in the component the path starts at.
+fn down(
+    path: &Value,
+    occurrence: &dyn Fn(&str) -> Option<Value>,
+) -> Result<Placement3x4, &'static str> {
+    let steps = path.as_array().filter(|steps| steps.len() <= MAX_DEPTH);
+    let steps = steps.ok_or(NO_PLACE)?;
+    let mut at = IDENTITY;
+    for (n, step) in steps.iter().enumerate() {
+        let named = step.get("occurrence").ok_or(NO_PLACE)?;
+        if step
+            .get("configuration")
+            .is_some_and(|value| !value.is_null())
+            || named.get("kind").and_then(Value::as_str) != Some("occurrence")
+        {
+            return Err(NO_PLACE);
+        }
+        let row = named
+            .get("value")
+            .and_then(Value::as_str)
+            .and_then(occurrence)
+            .ok_or(NO_PLACE)?;
+        // An occurrence can hold those inside it at other places than their own component does.
+        let overrides = row.get("overrides").and_then(Value::as_array);
+        if n + 1 < steps.len() && overrides.is_some_and(|rows| !rows.is_empty()) {
+            return Err(NO_PLACE);
+        }
+        at = compose(&at, &transform(&row).map_err(|_| NO_PLACE)?);
+    }
+    Ok(at)
+}
+
+/// Puts the limits of the steps in `design` into the part whose component is `own`, each with its
+/// movement.
+pub(super) fn settle(
+    design: &mut Design,
+    placed: &std::collections::BTreeMap<String, Vec<(Limit, Placement3x4)>>,
+    own: &str,
+) -> Result<(), String> {
+    for feature in &mut design.features {
+        let Some(limits) = placed.get(feature.id.as_str()) else {
+            continue;
+        };
+        let mut definition =
+            serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+        for (limit, by) in limits {
+            put(&mut definition, limit, by, own).ok_or("the face a step ends at is malformed")?;
+        }
+        if let Some(operation) = definition.pointer_mut("/operation/value") {
+            foreign_limits::forget(operation);
+        }
+        feature.definition = serde_json::from_value(definition).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+fn put(definition: &mut Value, limit: &Limit, by: &Placement3x4, own: &str) -> Option<()> {
+    let xyz = |[x, y, z]: Vector| json!({"x": x, "y": y, "z": z});
+    let mut surface = limit.surface.clone();
+    let origin = moved(field(&surface, "origin")?, by);
+    let normal = unit(turned(field(&surface, "normal")?, by))?;
+    let u_axis = field(&surface, "u_axis").and_then(|axis| unit(turned(axis, by)));
+    let fields = surface.as_object_mut()?;
+    fields.insert("origin".to_owned(), xyz(origin));
+    fields.insert("normal".to_owned(), xyz(normal));
+    if let Some(axis) = u_axis {
+        fields.insert("u_axis".to_owned(), xyz(axis));
+    }
+    *definition.pointer_mut(limit.at)? = foreign_limits::placed_pick(&surface, own);
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    /// A quarter turn about z, then a move along x.
+    fn turned_at(x: f64) -> Value {
+        json!([
+            [0.0, -1.0, 0.0, x],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ])
+    }
+
+    fn at(x: f64) -> Value {
+        json!([
+            [1.0, 0.0, 0.0, x],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ])
+    }
+
+    fn path(steps: &[&str]) -> Value {
+        steps
+            .iter()
+            .map(|id| json!({"occurrence": {"kind": "occurrence", "value": id}}))
+            .collect()
+    }
+
+    fn row(id: &str) -> Option<Value> {
+        let (transform, overrides) = match id {
+            "outer" => (turned_at(10.0), json!([])),
+            "middle" => (at(5.0), json!([])),
+            "inner" => (at(2.0), json!([])),
+            "again" => (at(40.0), json!([])),
+            "changed" => (at(1.0), json!([{"path": []}])),
+            "scaled" => (
+                json!([
+                    [2.0, 0.0, 0.0, 0.0],
+                    [0.0, 2.0, 0.0, 0.0],
+                    [0.0, 0.0, 2.0, 0.0]
+                ]),
+                json!([]),
+            ),
+            _ => return None,
+        };
+        Some(json!({"id": id, "transform": transform, "overrides": overrides}))
+    }
+
+    fn origin(context: &Value) -> Result<[f64; 3], &'static str> {
+        now(context, &row).map(|by| moved([0.0; 3], &by).map(|v| (v * 1e6).round() / 1e6))
+    }
+
+    #[test]
+    fn a_path_is_followed_through_every_occurrence_on_it() {
+        let within = |steps: &[&str]| json!({"kind": "occurrence", "value": path(steps)});
+        assert_eq!(origin(&within(&["outer"])), Ok([10.0, 0.0, 0.0]));
+        // The outer one is turned, so what lies along x inside it lies along y.
+        assert_eq!(
+            origin(&within(&["outer", "middle", "inner"])),
+            Ok([10.0, 7.0, 0.0])
+        );
+        assert_eq!(origin(&within(&["changed"])), Ok([1.0, 0.0, 0.0]));
+        for steps in [&["outer", "gone"][..], &["changed", "inner"]] {
+            assert_eq!(origin(&within(steps)), Err(NO_PLACE), "{steps:?}");
+        }
+        assert_eq!(origin(&within(&["scaled"])), Err(SCALED));
+        let native = json!({"kind": "occurrence", "value": [{"occurrence":
+            {"kind": "native", "value": {"codec": "f3d", "value": {"kind": "text", "value": "k"}}}}]});
+        assert_eq!(origin(&native), Err(NO_PLACE));
+        assert_eq!(
+            origin(&json!({"kind": "definition", "value": {}})),
+            Err(NO_PLACE)
+        );
+    }
+
+    #[test]
+    fn two_paths_from_one_assembly_give_the_place_of_one_component_in_the_other() {
+        let between = |own: Value, target: Value| {
+            json!({"kind": "in_context", "value": {"assembly": {"definition": "top"},
+                "own": own, "target": target}})
+        };
+        // Each of two occurrences of a component is a place of its own.
+        for (target, x) in [("middle", 3.0), ("again", 38.0)] {
+            let found = origin(&between(path(&["inner"]), path(&[target])));
+            assert_eq!(found, Ok([x, 0.0, 0.0]), "{target}");
+        }
+        // Seen from the turned component.
+        assert_eq!(
+            origin(&between(path(&["outer"]), path(&["again"]))),
+            Ok([0.0, -30.0, 0.0])
+        );
+        // The assembly itself.
+        assert_eq!(
+            origin(&between(path(&["middle"]), Value::Null)),
+            Ok([-5.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            origin(&between(Value::Null, path(&["middle"]))),
+            Err(NO_OWN_PLACE)
+        );
+    }
+}

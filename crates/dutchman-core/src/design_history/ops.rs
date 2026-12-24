@@ -2515,6 +2515,9 @@ pub(super) fn extrude(
             ("sheet_cut", "a sheet cut"),
         ],
     )?;
+    if let Some(why) = super::foreign_limits::refusal(operation) {
+        return Err(why.to_owned());
+    }
     refuse_surface_of_unnamed_curves(
         operation.get("profile"),
         operation.get("output").unwrap_or(&Value::Null),

@@ -851,6 +851,20 @@ component that only a motion link moves gets no note. When the position isn't ce
   and the report says that it isn't certain.
 - **For a sketch,** see [the rules for each component's history](#components).
 
+An extrude can also start or end at a face of another component. cadmpeg names the occurrence that
+holds the face and states its surface in that component's own coordinates. A flat face then moves
+into the part as a plane, so the step no longer follows the other component:
+
+- Where the file states how the two components lay when the face was picked, that position counts
+  (`f3d:StartFacePlacement`, `f3d:Side1TargetPlacement`, `f3d:Side2TargetPlacement`, only stated
+  where it differs from the current one).
+- Otherwise the current positions count, of the very occurrence the pick names. When cadmpeg
+  couldn't confirm them, or knows the face by its name alone, the step stays at that position and
+  the report names it (`history/foreign-plane-unsure`), unless the step left a cap there.
+- The history stops at the step when neither gives a position, when the face isn't flat, when the
+  step's own component is another than the part's, or when two ends state positions and nothing says
+  which is which. An offset from such a start face isn't supported yet.
+
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,
