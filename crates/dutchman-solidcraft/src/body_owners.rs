@@ -150,6 +150,16 @@ fn read(
                 .filter_map(move |name| Some((part, name.as_str()?)))
         })
         .collect();
+    // Parts that import bodies under names their import does not state.
+    let unstated: Vec<Option<u64>> = features
+        .iter()
+        .filter(|feature| {
+            feature.get("type").and_then(Value::as_str) == Some("import")
+                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && feature.get("body_names").is_none()
+        })
+        .map(component)
+        .collect();
     let finished: Vec<&str> = finished
         .get("bodies")
         .and_then(Value::as_array)
@@ -169,9 +179,12 @@ fn read(
         .zip(features.iter().take(end).skip(1))
         .filter(|(_, step)| {
             step.get("suppressed").and_then(Value::as_bool) != Some(true)
-                && worked_on(step)
-                    .into_iter()
-                    .any(|name| !certain(name, component(step), &stated, &finished))
+                && worked_on(step).into_iter().any(|name| {
+                    // Such an import can hold the name, while the part's own body is
+                    // renamed with no trace of it: SolidCraft 0.69 calls it "Body1".
+                    unstated.iter().any(|part| *part != component(step))
+                        || !certain(name, component(step), &stated, &finished)
+                })
         })
         .filter_map(|(before, step)| Some((id(before)?, step)))
         .collect();

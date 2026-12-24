@@ -185,9 +185,22 @@ impl History {
             }
             let makes = step.get("operation").and_then(Value::as_str) == Some("new_body")
                 || matches!(kind, Some("sheet_base" | "import"));
-            let names = step.get("body_names").and_then(Value::as_array);
-            for name in names.into_iter().flatten().filter_map(Value::as_str) {
-                if !live.insert(name.to_owned()) && makes {
+            let names: Vec<&str> = step
+                .get("body_names")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            // A step that makes a body can list every body there is so far before its own.
+            // Those are not made again, and SolidCraft versions number a repeat differently.
+            let restates = step.get("operation").and_then(Value::as_str) == Some("new_body")
+                && live
+                    .iter()
+                    .all(|name: &String| names.contains(&name.as_str()))
+                && names.iter().any(|name| !live.contains(*name));
+            for name in names {
+                if !live.insert(name.to_owned()) && makes && !restates {
                     doubled.insert(name.to_owned());
                 }
             }
@@ -589,5 +602,35 @@ mod tests {
             json!({"id": 3, "type": "fillet", "body": "Block"}),
         ]);
         assert!(!part.state_automatic_names(|_| panic!("nothing to settle")));
+    }
+}
+
+#[cfg(test)]
+mod doubled_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn made(names: &[&str]) -> Value {
+        json!({"type": "extrude", "operation": "new_body", "body_names": names})
+    }
+
+    fn fillet(name: &str) -> Value {
+        json!({"type": "fillet", "body": name})
+    }
+
+    #[test]
+    fn a_body_listed_again_is_not_a_second_body() {
+        let history = |features| History {
+            features,
+            ..History::default()
+        };
+        let restated = history(vec![
+            made(&["Main"]),
+            made(&["Main", "Flange"]),
+            fillet("Main"),
+        ]);
+        assert_eq!(restated.first_doubled_row(), None);
+        let doubled = history(vec![made(&["Main"]), made(&["Main"]), fillet("Main")]);
+        assert!(doubled.first_doubled_row().is_some());
     }
 }
