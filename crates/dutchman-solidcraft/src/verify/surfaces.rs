@@ -312,8 +312,8 @@ impl Shape {
     }
 }
 
-/// The kinds of surface SolidCraft names that are neither a plane nor a cylinder, nor free-form.
-const KINDS: [&str; 3] = ["cone", "sphere", "torus"];
+/// The kinds of surface SolidCraft names that are neither a plane nor free-form.
+const KINDS: [&str; 4] = ["cylinder", "cone", "sphere", "torus"];
 
 /// One face as SolidCraft lists it.
 #[derive(Clone, Debug)]
@@ -331,10 +331,7 @@ impl Face {
         let named = row.get("surface_type").and_then(Value::as_str);
         // SolidCraft 0.69 gives some rounded edges a plane normal as well, square to the middle
         // of the round. Such a face is no plane.
-        let curved = KINDS
-            .into_iter()
-            .chain(["cylinder"])
-            .any(|kind| named == Some(kind));
+        let curved = KINDS.into_iter().any(|kind| named == Some(kind));
         let shape = match (face.cylinder, face.normal) {
             (Some(cylinder), _) => Some(Shape::Cylinder(cylinder)),
             (None, Some(normal)) if !curved => Some(Shape::Plane {
@@ -951,6 +948,12 @@ mod tests {
         let torus = [face(None, Some("torus"), 50.0)];
         let said = compare(&torus, &torus, SURFACE_AREA.1);
         assert_eq!(said, Surfaces::Open("its torus faces".to_owned()));
+        // As is a cylinder, whatever normal comes with it.
+        let row = json!({"name": "round", "area": 50.0, "point": [1.0, 0.0, 0.0],
+            "plane_normal": [1.0, 0.0, 0.0], "surface_type": "cylinder"});
+        let bare = [Face::of(&row).expect("the face is read")];
+        let said = compare(&bare, &bare, SURFACE_AREA.1);
+        assert_eq!(said, Surfaces::Open("its cylinder faces".to_owned()));
     }
 
     #[test]
