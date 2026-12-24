@@ -6180,10 +6180,31 @@ impl SolidCraftWriter {
                         self.history_summary(history),
                     );
                     report.push(Severity::Degraded, HISTORY, &message);
-                    // The replay matched our own import; the source's volume is another witness.
-                    let opened = final_evaluator
-                        .as_ref()
-                        .and_then(|cli| verify::opened(cli.as_ref(), self.timeout, &written));
+                    // The replay matched our own import, which may itself lack geometry. The
+                    // source is another witness.
+                    let opened = if unverified.is_none() {
+                        // The written design shows the same bodies, and is opened anyway.
+                        let opened = final_evaluator
+                            .as_ref()
+                            .and_then(|cli| verify::opened(cli.as_ref(), self.timeout, &written));
+                        match &opened {
+                            Some(opened) => missing::opened(model, opened, report),
+                            None => missing::unchecked(model, report),
+                        }
+                        opened
+                    } else {
+                        // The hidden history's bodies would hide what the original lacks.
+                        let original =
+                            self.history_design(model, history, &step, Live::Original, false)?;
+                        self.check_import(
+                            model,
+                            &original,
+                            report,
+                            progress,
+                            final_evaluator.as_ref(),
+                        )
+                        .1
+                    };
                     self.compare_shape(model, opened.as_ref(), report);
                     let outcome = Outcome {
                         mode: Mode::PartialHistory,
