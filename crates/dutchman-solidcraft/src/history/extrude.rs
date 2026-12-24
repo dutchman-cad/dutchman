@@ -660,7 +660,9 @@ fn split_extent(definition: &Value, forward: bool) -> bool {
     let second = definition
         .pointer("/extent/second/termination/kind")
         .and_then(Value::as_str);
-    (first != Some("blind") && second != Some("blind"))
+    first == Some("through_next")
+        || second == Some("through_next")
+        || (first != Some("blind") && second != Some("blind"))
         || (if forward { second } else { first }) == Some("through_all")
 }
 
@@ -1523,7 +1525,13 @@ mod tests {
         let blind = blind(3.0);
         let all = json!({"termination":{"kind":"through_all"}});
         let object = json!({"termination":{"kind":"to_face"}});
+        let next = json!({"termination":{"kind":"through_next"}});
         for (first, second, positive, negative) in [
+            (&next, &next, true, true),
+            (&next, &blind, true, true),
+            (&blind, &next, true, true),
+            (&next, &all, true, true),
+            (&all, &next, true, true),
             (&blind, &blind, false, false),
             (&all, &blind, false, true),
             (&blind, &all, true, false),
