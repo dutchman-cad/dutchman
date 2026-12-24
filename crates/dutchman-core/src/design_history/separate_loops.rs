@@ -2,7 +2,8 @@
 //! curves. Nothing here is sampled, and the order of the loops, their names, and their sizes
 //! never decide anything: a boundary that is not proved is refused by name.
 use super::{
-    cross, dot, intersections, near, one_circle, sub, Corners, Curve, Ellipse, Loops, EPS, P,
+    cross, dot, intersections, near, one_circle, sub, within, Corners, Curve, Ellipse, Loops, EPS,
+    P,
 };
 use serde_json::{json, Value};
 use std::f64::consts::{PI, TAU};
@@ -351,6 +352,17 @@ fn meet_only_at(a: Curve, b: Curve, shared: &[P]) -> Option<bool> {
     }))
 }
 
+/// The point where a loop runs from one piece to the next: both ends, where they are farther
+/// apart than [`meet_only_at`] allows by itself because they were joined.
+fn joint(from: &Piece, to: &Piece) -> Vec<P> {
+    let (end, start) = (from.ends().1, to.ends().0);
+    if within(start, end, 4. * EPS) {
+        vec![start]
+    } else {
+        vec![start, end]
+    }
+}
+
 /// Prove that no two curves of the loops meet, except where one loop runs from one to the next.
 fn prove_separate(rings: &[Vec<Piece>]) -> Result<(), String> {
     prove_contacts(rings, false)
@@ -373,10 +385,10 @@ fn prove_contacts(rings: &[Vec<Piece>], touch: bool) -> Result<(), String> {
             let mut shared = Vec::new();
             if ring == other {
                 if *j == i + 1 {
-                    shared.push(b.ends().0);
+                    shared.extend(joint(a, b));
                 }
                 if *i == 0 && rings.get(*ring).map(Vec::len) == Some(j + 1) {
-                    shared.push(a.ends().0);
+                    shared.extend(joint(b, a));
                 }
             } else if touch {
                 let (start, end) = b.ends();

@@ -8659,6 +8659,86 @@ fn solidcraft_closes_an_outline_whose_line_ends_just_beside_a_curve() {
     }
 }
 
+/// A 10 mm square with a 4 mm square hole, picked as one design region of curve pieces and
+/// extruded by 4 mm or turned around the axis. The outline and the hole each miss closing at one
+/// corner by `gap`.
+fn nearly_closed_region(gap: f64, revolve: bool) -> Model {
+    with_design(&unstated_loops(&[], revolve), |wire| {
+        let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+        let sample = entities[0].clone();
+        let [outer, hole] = [
+            (1, [[5.0, 0.0], [15.0, 0.0], [15.0, -10.0], [5.0, -10.0]]),
+            (31, [[8.0, -3.0], [12.0, -3.0], [12.0, -7.0], [8.0, -7.0]]),
+        ]
+        .map(|(first, corners): (usize, [[f64; 2]; 4])| {
+            let edges: Vec<Value> = (0..4)
+                .map(|side| {
+                    let id = json!(format!("f3d:model:sketch-entity#{}", first + side));
+                    let (from, mut to) = (corners[side], corners[(side + 1) % 4]);
+                    if side == 3 {
+                        to[1] -= gap;
+                    }
+                    let mut row = sample.clone();
+                    row["id"] = id.clone();
+                    row["definition"] = json!({"kind": "free", "value": {"kind": "line", "value": {
+                        "start": {"u": from[0], "v": from[1]}, "end": {"u": to[0], "v": to[1]}}}});
+                    match entities.iter().position(|known| known["id"] == id) {
+                        Some(at) => entities[at] = row,
+                        None => entities.push(row),
+                    }
+                    json!({"entity": id, "fragment": {"index": 0, "count": 1}})
+                })
+                .collect();
+            json!(edges)
+        });
+        let kind = if revolve { "revolve" } else { "extrude" };
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["definition"]["operation"]["kind"] == kind)
+            .unwrap();
+        feature["definition"]["operation"]["value"]["profile"] = json!({
+            "at": {"kind": "input"}, "picks": {"kind": "named", "value": [{"target": {
+                "kind": "sketch_region",
+                "value": {"sketch": SKETCH, "region": {"outer": outer, "holes": [hole]}}}}]}});
+    })
+}
+
+#[test]
+fn a_design_region_that_nearly_closes_becomes_an_extrude_or_a_revolve() {
+    let _integration_test = crate::parallel_test();
+    let cli = solidcraft();
+    for (revolve, name, volume) in [
+        (false, "Block", 4.0 * 84.0),
+        (true, "Ring", 84.0 * 10.0 * std::f64::consts::TAU),
+    ] {
+        let kind = if revolve { "revolve" } else { "extrude" };
+        let writer = SolidCraftWriter::new().verification(Verification::Off);
+        let step = |document: &Value| {
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|feature| feature["type"] == kind)
+                .cloned()
+        };
+        let model = nearly_closed_region(3.5e-7, revolve);
+        let (document, report) = convert(&model, &writer);
+        let written = step(&document).unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(written["profiles"]["type"], "points", "{written}");
+        if let Some(cli) = &cli {
+            let got = volumes(cli, &written_with(&model, &writer).0);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!((got[0] - volume).abs() / volume < 1e-3, "{got:?}");
+        }
+        let (document, report) = convert(&nearly_closed_region(1.5e-6, revolve), &writer);
+        assert!(step(&document).is_none(), "{document}");
+        let (_, reason) = status_and_reason(&report, name);
+        assert!(reason.contains("not uniquely closed"), "{reason}");
+    }
+}
+
 /// The same square with a line that ends inside it and a circle on the end of that line, all
 /// stated as one boundary: it runs along the line both ways and around the circle once.
 fn bridged_hole_history() -> Model {

@@ -459,15 +459,33 @@ fn cut_points(
     Ok(cuts)
 }
 
+/// Whether ends that stop beside a curve may divide it.
+enum Beside {
+    Never,
+    /// They may, and this is the refusal without them, once one has.
+    Divide(Option<String>),
+}
+
 /// The ends of other curves that stop beside the inside of this one, up to `JOINED` off it, and
-/// so cut it although the two curves do not meet. Cuts already found nearby stand instead.
-fn ends_beside(id: &str, curves: &BTreeMap<String, Curve>, cuts: &[Cut]) -> Vec<Cut> {
+/// so cut it although the two curves do not meet. Cuts already found nearby stand instead. An
+/// exhausted budget finds none.
+fn ends_beside(
+    id: &str,
+    curves: &BTreeMap<String, Curve>,
+    cuts: &[Cut],
+    budget: &mut usize,
+) -> Vec<Cut> {
     let ends = |c: Curve| {
         let (a, b) = c.bounds();
         (!c.closed())
             .then(|| [c.at(a), c.at(b)])
             .into_iter()
             .flatten()
+    };
+    let mut spend = |work: usize| {
+        let left = budget.checked_sub(work);
+        *budget = left.unwrap_or(0);
+        left.is_some()
     };
     let Some(c) = curves
         .get(id)
@@ -476,17 +494,27 @@ fn ends_beside(id: &str, curves: &BTreeMap<String, Curve>, cuts: &[Cut]) -> Vec<
     else {
         return Vec::new();
     };
-    curves
+    let mut found = Vec::new();
+    for p in curves
         .iter()
         .filter(|(other, _)| *other != id)
         .flat_map(|(_, d)| ends(*d))
-        .filter(|p| {
-            !cuts.iter().any(|(q, _)| within(*q, *p, ALONE))
-                && !ends(c).any(|q| within(q, *p, ALONE))
-                && c.parameter(*p).is_some_and(|t| within(c.at(t), *p, JOINED))
-        })
-        .map(|p| (p, false))
-        .collect()
+    {
+        if !spend(1) {
+            return Vec::new();
+        }
+        let beside = c.parameter(p).is_some_and(|t| within(c.at(t), p, JOINED));
+        if !beside || ends(c).any(|q| within(q, p, ALONE)) {
+            continue;
+        }
+        if !spend(cuts.len()) {
+            return Vec::new();
+        }
+        if !cuts.iter().any(|(q, _)| within(*q, p, ALONE)) {
+            found.push((p, false));
+        }
+    }
+    found
 }
 
 /// A stated end moved to the one point where a spline meets the curve there. Without exactly
@@ -1018,7 +1046,7 @@ pub(super) fn loops(
         .map(|(index, id)| (id.clone(), format!("curve {}", index + 1)))
         .collect();
     let paths = paths(geometries);
-    let read = uses_named(boundary, geometries, &labels, &paths, Ends::Exact)?;
+    let read = uses_named(boundary, geometries, &labels, &paths, &mut Beside::Never)?;
     read_loops(&read).unwrap_or_else(Err)
 }
 
@@ -1036,7 +1064,8 @@ fn read_loops(read: &Uses) -> Result<Result<Loops, String>, String> {
 /// [`loops`] for the outer boundary of a stated region or for the boundary of one `hole`, which
 /// can also touch itself in single points, and whether it does. An outer boundary is then the
 /// outline and the holes that touch it, and a hole the several holes that touch each other.
-/// Only a boundary that is refused as stated is read again with its `Ends::Joined`.
+/// A boundary that stays open as stated is read again with its near ends joined. Any refusal is
+/// the one of the boundary as stated.
 pub(super) fn region_loops(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
@@ -1044,34 +1073,34 @@ pub(super) fn region_loops(
     hole: bool,
 ) -> Result<(Loops, bool), String> {
     let paths = paths(geometries);
-    let read = |ends| region_loops_at(boundary, geometries, labels, &paths, hole, ends);
-    read(Ends::Exact).or_else(|reason| read(Ends::Joined).map_err(|_| reason))
+    let mut beside = Beside::Divide(None);
+    uses_named(boundary, geometries, labels, &paths, &mut beside)
+        .and_then(|mut read| {
+            let reason = match read_region(&read, hole) {
+                Err(reason) => reason,
+                found => return found,
+            };
+            if !join_ends(&mut read.rows) {
+                return Err(reason);
+            }
+            match read_region(&read, hole) {
+                // Joining both ends of a gap can also close an outline no wider than the gap.
+                Ok((Loops::One(_), _)) if !separate::enclose(&read.rows, &read.spans) => {
+                    Err(reason)
+                }
+                found => found.map_err(|_| reason),
+            }
+        })
+        .map_err(|reason| match beside {
+            Beside::Divide(Some(first)) => first,
+            _ => reason,
+        })
 }
 
-/// How the ends of a boundary's pieces meet.
-#[derive(Clone, Copy, PartialEq)]
-enum Ends {
-    /// Within `EPS`.
-    Exact,
-    /// Also up to `JOINED` apart, where no other end is near.
-    Joined,
-}
-
-fn region_loops_at(
-    boundary: &Value,
-    geometries: &BTreeMap<String, Value>,
-    labels: &BTreeMap<String, String>,
-    paths: &Paths,
-    hole: bool,
-    ends: Ends,
-) -> Result<(Loops, bool), String> {
-    let mut read = uses_named(boundary, geometries, labels, paths, ends)?;
-    if ends == Ends::Joined {
-        join_ends(&mut read.rows);
-    }
-    let found = read_loops(&read);
+fn read_region(read: &Uses, hole: bool) -> Result<(Loops, bool), String> {
+    let found = read_loops(read);
     let touching = || separate::touching(&read.rows, &read.spans, hole);
-    let found = match found {
+    match found {
         // A walk with stated directions that starts where two loops touch closes as one loop, and
         // no choice along it shows the point it passes twice. Where the curves leave the
         // loops unproved, the stated walk stands.
@@ -1090,22 +1119,14 @@ fn region_loops_at(
             }
             None => Err(reason),
         },
-    }?;
-    // Joining both ends of a gap can also close an outline that is no wider than the gap.
-    if ends == Ends::Joined
-        && matches!(found, (Loops::One(_), _))
-        && !separate::enclose(&read.rows, &read.spans)
-    {
-        return Err("the joined fragment boundary does not enclose an area".into());
     }
-    Ok(found)
 }
 
 /// Makes one point of two ends that miss each other by up to `JOINED`. No other end of the
 /// boundary, the far ends of the same two pieces included, may lie within `ALONE` of either. An
 /// end that already meets another one has that one there, so it never moves. Only the points the
-/// ends are matched by change; the pieces keep their intervals.
-fn join_ends(rows: &mut [(Value, P, P)]) {
+/// ends are matched by change; the pieces keep their intervals. Returns whether any did.
+fn join_ends(rows: &mut [(Value, P, P)]) -> bool {
     let ends: Vec<P> = rows.iter().flat_map(|(_, a, b)| [*a, *b]).collect();
     let only = |i: usize, p: P| {
         let mut close = ends
@@ -1115,6 +1136,7 @@ fn join_ends(rows: &mut [(Value, P, P)]) {
         let (j, q) = close.next()?;
         close.next().is_none().then_some((j, *q))
     };
+    let mut joined = false;
     for (i, p) in ends.iter().enumerate() {
         let Some((j, q)) = only(i, *p) else {
             continue;
@@ -1125,8 +1147,10 @@ fn join_ends(rows: &mut [(Value, P, P)]) {
         }
         if let Some((_, start, end)) = rows.get_mut(j / 2) {
             *(if j % 2 == 0 { start } else { end }) = *p;
+            joined = true;
         }
     }
+    joined
 }
 
 /// The uses of a boundary, each with its ends in use direction.
@@ -1245,7 +1269,7 @@ fn uses<'a>(
         .enumerate()
         .map(|(index, id)| (id.clone(), format!("curve {}", index + 1)))
         .collect();
-    uses_named(boundary, geometries, &labels, paths, Ends::Exact)
+    uses_named(boundary, geometries, &labels, paths, &mut Beside::Never)
 }
 
 fn uses_named<'a>(
@@ -1253,7 +1277,7 @@ fn uses_named<'a>(
     geometries: &BTreeMap<String, Value>,
     labels: &BTreeMap<String, String>,
     paths: &'a Paths,
-    ends: Ends,
+    beside: &mut Beside,
 ) -> Result<Uses<'a>, String> {
     let label = |id: &str| {
         labels
@@ -1362,12 +1386,6 @@ fn uses_named<'a>(
                     cuts.push(a);
                 }
                 let expected = if c.closed() { n } else { n - 1 };
-                // The stated count is the proof that these ends divide the curve.
-                if ends == Ends::Joined && (cuts.len() as u64) < expected {
-                    let beside = ends_beside(id, &curves, &points);
-                    points.extend(beside);
-                    cuts = self::cuts(c, &points);
-                }
                 if cuts.len() as u64 != expected {
                     if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
                         eprintln!(
@@ -1390,10 +1408,22 @@ fn uses_named<'a>(
                         cuts.len()
                     ));
                     }
-                    return Err(format!(
+                    let refusal = format!(
                         "{}: the source divides this curve at {expected} points, but {} were found; this profile is not supported yet",
                         label(id), cuts.len()
-                    ));
+                    );
+                    let Beside::Divide(first) = &mut *beside else {
+                        return Err(refusal);
+                    };
+                    // The stated count is the proof that these ends divide the curve.
+                    let found = ends_beside(id, &curves, &points, &mut budget);
+                    points.extend(found);
+                    cuts = self::cuts(c, &points);
+                    if cuts.len() as u64 != expected {
+                        return Err(refusal);
+                    }
+                    first.get_or_insert(refusal);
+                    known.insert(id, Ok(points));
                 }
                 if c.closed() {
                     let first = *cuts.first().ok_or("a closed fragment has no cuts")?;
@@ -1929,6 +1959,87 @@ mod tests {
     }
 
     #[test]
+    fn a_boundary_with_a_near_end_keeps_its_directions_and_its_refusal() {
+        let boundary = |across: bool| {
+            let mut side = part("side", 0, 2, (21., 0.), (21., 9.));
+            side["reversed"] = json!(false);
+            json!([
+                {"entity":"bottom","reversed":false},
+                side,
+                {"entity":"across","reversed":across},
+                {"entity":"left","reversed":false}
+            ])
+        };
+        let curves = cut_side(21., 3.13e-7);
+        // The boundary of a hole is read the same way.
+        for hole in [false, true] {
+            let (loops, touched) =
+                region_loops(&boundary(true), &curves, &BTreeMap::new(), hole).unwrap();
+            let ring = one(Ok(loops));
+            assert!(!touched);
+            assert_intervals(&ring, &[(0., 1.), (0., 0.45), (0., 1.), (0., 1.)]);
+            assert_eq!(ring[2]["reversed"], true);
+        }
+        // A direction that contradicts the outline is refused in the words of the exact reading.
+        assert_eq!(
+            region(&boundary(false), &curves).unwrap_err(),
+            ring(&boundary(false), &curves).unwrap_err()
+        );
+    }
+
+    #[test]
+    fn an_outline_with_a_near_end_keeps_its_hole() {
+        for gap in [-9e-7, -3.13e-7, 3.13e-7, 9e-7] {
+            let mut curves = cut_side(21., gap);
+            curves.insert(
+                "hole".into(),
+                json!({"kind":"circle","center":{"u":10.,"v":4.},"radius":1.}),
+            );
+            let boundary = json!([
+                {"entity":"bottom"},
+                part("side", 0, 2, (21., 0.), (21., 9.)),
+                {"entity":"across"},
+                {"entity":"left"},
+                {"entity":"hole"}
+            ]);
+            let read = region(&boundary, &curves);
+            assert!(
+                matches!(&read, Ok(Loops::Holed { holes, .. }) if holes.len() == 1),
+                "{gap}: {read:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_end_beside_the_seam_of_a_circle_divides_it_there() {
+        use std::f64::consts::FRAC_PI_2;
+        let curves = sketch(&[
+            ("round", circle(0.)),
+            ("right", line((0., 0.), (1. - 3.13e-7, 0.))),
+            ("up", line((0., 0.), (0., 1.))),
+        ]);
+        for (piece, span) in [(0, (0., FRAC_PI_2)), (1, (FRAC_PI_2, TAU))] {
+            let boundary = json!([{"entity":"right"}, edge("round", piece, 2), {"entity":"up"}]);
+            assert!(ring(&boundary, &curves).is_err());
+            let ring = one(region(&boundary, &curves));
+            assert_intervals(&ring, &[(0., 1.), span, (0., 1.)]);
+        }
+    }
+
+    #[test]
+    fn looking_for_ends_beside_a_curve_has_a_work_limit() {
+        let curves = BTreeMap::from([
+            ("side".into(), Curve::Line((1., 0.), (1., 20.))),
+            ("across".into(), Curve::Line((0., 9.), (1. - 3.13e-7, 9.))),
+        ]);
+        let cuts = [((1., 5.), false)];
+        let found = |mut budget| ends_beside("side", &curves, &cuts, &mut budget).len();
+        assert_eq!(found(3), 1);
+        assert_eq!(found(2), 0);
+        assert_eq!(found(1), 0);
+    }
+
+    #[test]
     fn two_lines_that_end_just_beside_an_arc_close_the_outline_with_it() {
         let corner = (0., 10. - 3.49e-7);
         let curves = sketch(&[
@@ -1964,6 +2075,14 @@ mod tests {
             .contains("at 1 points, but 0 were found"));
         let ring = one(region(&boundary(2), &curves));
         assert_intervals(&ring, &[(0., 1.), (0., 0.45), (0., 1.), (0., 1.)]);
+        // An outline that stays open is refused for the count, as before.
+        let mut open = boundary(2);
+        open.as_array_mut().unwrap().pop();
+        assert_eq!(
+            region(&open, &curves).unwrap_err(),
+            "a selected curve: the source divides this curve at 1 points, but 0 were found; \
+             this profile is not supported yet"
+        );
         for (count, gap) in [(3, -3.13e-7), (2, -1.5e-6)] {
             let refusal = region(&boundary(count), &cut_side(1., gap)).unwrap_err();
             assert!(

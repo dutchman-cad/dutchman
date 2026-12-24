@@ -892,7 +892,10 @@ no other end of the outline lies within 0.00001 mm of either, and only when the 
 wider than the gaps. An end that stops this close beside a curve also divides it when the source
 counts the piece. The curves are not moved: SolidCraft joins curves this close itself. An outline
 that closes exactly is read as before, and one with a wider gap, a second end nearby, or a spline
-is still refused with "fragment boundary is not uniquely closed".
+is still refused with "fragment boundary is not uniquely closed". When the pieces have no stated
+ends and the count still doesn't fit, the refusal says "the source divides this curve at", and
+picks that run along each other keep their "coincident" refusal. The same reading applies to
+outlines of curve pieces from every format; the distances were measured on Fusion designs only.
 
 A hole that touches the region's outline in a point, such as a circle tangent to a side of its
 plate or a rectangle that meets a notch corner to corner, is stated by Fusion as part of the outer
