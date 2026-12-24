@@ -21216,6 +21216,69 @@ fn bounded_conics_and_weighted_beziers_preserve_their_shape() {
     }
 }
 
+/// The sketch states only its outer loop, a conic and its chord; the circle inside is a hole that
+/// the curves alone show.
+#[test]
+fn a_circle_inside_a_parabola_or_hyperbola_stays_a_hole() {
+    let _integration_test = crate::parallel_test();
+    let h = 0.5_f64;
+    let cases = [
+        (
+            json!({"kind": "parabola", "vertex": {"u": 0.0, "v": 0.0}, "axis_angle": 0.0,
+                "focal_length": 1.0, "bounds": [-2.0, 2.0]}),
+            ([1.0, -2.0], [1.0, 2.0]),
+            (0.6, 0.2),
+            80.0 / 3.0,
+        ),
+        (
+            json!({"kind": "hyperbola", "center": {"u": 0.0, "v": 0.0}, "major_angle": 0.0,
+                "major_radius": 4.0, "minor_radius": 2.0, "bounds": [-h, h]}),
+            (
+                [4.0 * h.cosh(), -2.0 * h.sinh()],
+                [4.0 * h.cosh(), 2.0 * h.sinh()],
+            ),
+            (4.3, 0.1),
+            80.0 * (h.sinh() * h.cosh() - h),
+        ),
+    ];
+    let cli = solidcraft();
+    for (geometry, (start, end), (center, radius), outer) in cases {
+        let mut model = bounded_conic_history(geometry.clone(), start, end);
+        let mut wire = unshared_value(&model.ir).unwrap();
+        wire["model"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(entity(
+                3,
+                json!({"kind": "circle", "center": {"u": center, "v": 0.0}, "radius": radius}),
+            ));
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let block = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["type"] == "extrude")
+            .unwrap_or_else(|| panic!("{geometry}: {}", history_line(&report)));
+        let profiles = block["profiles"]["profiles"].as_array().unwrap();
+        assert_eq!(profiles.len(), 1, "{block}");
+        assert_eq!(profiles[0]["holes"].as_array().unwrap().len(), 1, "{block}");
+        if let Some(cli) = &cli {
+            // The block is 10 mm high.
+            let expected = outer - 10.0 * std::f64::consts::PI * radius * radius;
+            let got = volumes(cli, &written(&model).0);
+            assert_eq!(got.len(), 1, "{geometry}: {got:?}");
+            assert!(
+                (got[0] - expected).abs() / expected < 1e-3,
+                "{geometry}: {got:?} vs {expected}"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "sketch pattern relations are not stated by cadmpeg's design layer yet; their geometry is kept"]
 fn static_pattern_and_projected_copy_relations_map_to_point_and_radius_associations() {
