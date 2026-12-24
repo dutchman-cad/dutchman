@@ -766,14 +766,17 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
                 .filter(|component| component["history_hidden"] == true)
                 .map(|component| component["id"].clone())
                 .collect();
-            // An unmeasurable source solid now refuses replacement. Checkpoint backoff
-            // may retain an earlier prefix, but must drop the unproven sweep.
+            // An original that opens as an empty shell disproves nothing: the steps stay
+            // as not checked, the body they make is removed, and the original is shown.
+            let features = document["features"].as_array().unwrap();
             assert!(
-                !document["features"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|feature| feature["type"] == "sweep"),
+                features.iter().any(|feature| feature["type"] == "sweep"),
+                "{document}\n{report:?}"
+            );
+            assert!(
+                features.iter().any(|feature| feature["type"] == "remove"
+                    && feature["suppressed"] == false
+                    && feature["bodies"] == json!(["unit cube"])),
                 "{document}\n{report:?}"
             );
             let original = document["features"]
@@ -819,13 +822,13 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
                 report
                     .losses()
                     .iter()
-                    .any(|loss| loss.detail.contains("keeping the original geometry")),
+                    .any(|loss| loss.detail.contains("every step is kept: not checked")),
                 "{report:?}"
             );
         }
     }
-    // Ordinary histories also refuse replacement when checking finds an unmeasurable
-    // source solid. Explicitly disabling verification keeps the existing opt-out.
+    // Ordinary histories also show the original when checking cannot open its solid.
+    // Explicitly disabling verification keeps the existing opt-out.
     for verification in [Verification::Auto, Verification::Off] {
         let mut wire = sketch_wire_path(true);
         wire["model"]["features"]
@@ -844,7 +847,7 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
             assert!(
                 matches!(
                     &report.outcome().unwrap().check,
-                    dutchman_core::Check::Flattened(why) if why.contains("keeping the original geometry")
+                    dutchman_core::Check::Partial(why) if why.contains("every step is kept: not checked")
                 ),
                 "{report:?}"
             );
