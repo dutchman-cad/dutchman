@@ -4566,7 +4566,8 @@ fn cleared(bounds: &Value) -> Option<Option<[[f64; 2]; 2]>> {
 
 /// Points around the region an open cut is closed to, from the record of its helper rectangle.
 fn enclosed_outline(bounds: &Value) -> Option<Vec<[f64; 3]>> {
-    let vector = |key: &str| v3(bounds.get(key));
+    let vector =
+        |key: &str| -> Option<[f64; 3]> { serde_json::from_value(bounds.get(key)?.clone()).ok() };
     let corner =
         |key: &str| -> Option<[f64; 2]> { serde_json::from_value(bounds.get(key)?.clone()).ok() };
     let [left, bottom] = corner("low")?;
@@ -5501,6 +5502,45 @@ mod open_cut_tests {
         let mut ctx = Context::testing(&model);
         let why = mapped_open_cut(&mut ctx, &model, to_slanted(1.5, 1.0)).unwrap_err();
         assert!(why.contains("closed to"), "{why}");
+    }
+
+    #[test]
+    fn the_outline_of_an_open_cut_lies_in_its_own_sketch_plane() {
+        // A sketch away from the origin, with its x axis turned and its y axis upright.
+        let (origin, x, y) = ([10.0, 20.0, 30.0], [0.6, 0.8, 0.0], [0.0, 0.0, 1.0]);
+        let line = json!({"id":"line","geometry":{"kind":"line",
+            "start":{"u":-1.0,"v":0.0},"end":{"u":1.0,"v":0.0}}});
+        let region = enclosed_in(
+            1,
+            (origin, x, y),
+            vec![line],
+            [[-3.0, -1.0], [5.0, -1.0], [5.0, 2.0], [-3.0, 2.0]],
+            0.01,
+            None,
+            Some((&json!("left"), Some([[-2.5, -0.5], [4.5, 1.5]]))),
+        )
+        .unwrap();
+        let points = enclosed_outline(&region[OUTSIDE_BOUNDS]).unwrap();
+        // The region left of the line is 8 along x, from -3 to 5, by 2 along y.
+        let range = |axis: [f64; 3]| {
+            points
+                .iter()
+                .map(|point| dot(std::array::from_fn(|i| point[i] - origin[i]), axis))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
+                    (low.min(at), high.max(at))
+                })
+        };
+        for (axis, (low, high)) in [
+            (x, (-3.0, 5.0)),
+            (y, (0.0, 2.0)),
+            ([0.8, -0.6, 0.0], (0.0, 0.0)),
+        ] {
+            let (from, to) = range(axis);
+            assert!(
+                (from - low).abs() < 1e-9 && (to - high).abs() < 1e-9,
+                "{points:?}"
+            );
+        }
     }
 
     #[test]

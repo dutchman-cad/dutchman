@@ -1315,9 +1315,10 @@ pub(super) fn split_face(
     let all = keeps_all(definition);
     let mut names: std::collections::BTreeSet<_> =
         ctx.named_bodies.iter().map(|(_, name)| name).collect();
-    if all {
-        // The split changes the faces of the body, so the extrude that made it can have named
-        // it as its own result only.
+    // The split changes the faces of the body, so the extrude that made it can have named it as
+    // its own result only. The second of two bodies with one identity is named there too, and
+    // the source does not say which of them is split.
+    if all || !ctx.shared_ids.is_empty() {
         names.extend(ctx.generated_bodies.iter().map(|(_, name)| name));
     }
     let body = match names.into_iter().collect::<Vec<_>>().as_slice() {
@@ -3416,25 +3417,15 @@ mod captured_tests {
     #[test]
     fn a_captured_result_that_can_mean_either_of_two_bodies_picks_neither() {
         let cube = crate::testing::cube();
-        let mut wire = dutchman_core::ir_wire::to_value(&cube.ir).unwrap();
-        let body = wire["geometry"]["bodies"][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        wire["model"]["feature_result_topologies"] = json!([{
-            "id": "synthetic:history-result:state#0", "output_of": "f3d:model:feature#3",
-            "members": [{"kind": "body", "id": body}]}]);
-        let model = Model {
-            ir: dutchman_core::ir_wire::from_str(&wire.to_string())
-                .unwrap()
-                .into(),
-            ..cube
-        };
+        let body = cube.ir.geometry.bodies[0].id.to_string();
         let bindings = json!([{"id": body, "name": "Block"}]).to_string();
         let rows = json!({"features": [{"id": "f3d:model:feature#3", "ordinal": 3,
-            "source_properties": {"historical_bodies": bindings}}]});
+            "source_properties": {"historical_bodies": bindings}}],
+            "feature_result_topologies": [{
+                "id": "synthetic:history-result:state#0", "output_of": "f3d:model:feature#3",
+                "members": [{"kind": "body", "id": body}]}]});
         let mut ctx = Context::testing(&rows);
-        ctx.source = Some(&model);
+        ctx.source = Some(&cube);
         ctx.feature_names
             .insert("f3d:model:feature#3".to_owned(), "Edit".to_owned());
         ctx.named_bodies.push((body.clone(), "Block".to_owned()));

@@ -301,6 +301,17 @@ pub trait Writer {
         self.write(model, out, report)
     }
 
+    /// Checks a finished file whose bytes are not the ones this writer gave out, as far as the
+    /// writer checks its files at all. No earlier answer counts for it.
+    fn check_again(
+        &self,
+        _model: &Model,
+        _written: &[u8],
+        _report: &mut Report,
+        _progress: Option<&Progress<'_>>,
+    ) {
+    }
+
     /// The file extension this writer produces, without the dot.
     fn extension(&self) -> &'static str;
 
@@ -1102,7 +1113,38 @@ fn convert_impl(
     let companions = writer.companion_files(&bytes)?;
     write_companions(output, companions)?;
     write_output(output, &bytes, replace)?;
+    confirm_written(output, &bytes, &model, writer, &mut report, progress);
     Ok(report)
+}
+
+/// Compares the file at `output` with the `given` bytes, which the writer has checked. A file
+/// that holds others is checked as it is.
+fn confirm_written(
+    output: &Path,
+    given: &[u8],
+    model: &Model,
+    writer: &dyn Writer,
+    report: &mut Report,
+    progress: Option<&Progress<'_>>,
+) {
+    match std::fs::read(output) {
+        Ok(written) if written == given => {}
+        Ok(written) => {
+            report.push_coded(
+                Severity::Info,
+                "verification",
+                "verification/file-changed",
+                "the file changed while it was being saved, so it was checked again",
+            );
+            writer.check_again(model, &written, report, progress);
+        }
+        Err(why) => report.push_coded(
+            Severity::Info,
+            "verification",
+            "verification/file-not-read",
+            format!("the saved file could not be read again to compare it: {why}"),
+        ),
+    }
 }
 
 /// Writes the files an output needs beside it, never over a file with other content.
@@ -1257,6 +1299,65 @@ pub use english::{join_list, Conjunction};
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Keeps the bytes it is asked to check again.
+    struct ChecksAgain(std::cell::RefCell<Vec<Vec<u8>>>);
+    impl Writer for ChecksAgain {
+        fn extension(&self) -> &'static str {
+            "sc"
+        }
+
+        fn check_again(&self, _: &Model, written: &[u8], _: &mut Report, _: Option<&Progress<'_>>) {
+            self.0.borrow_mut().push(written.to_vec());
+        }
+
+        fn write(
+            &self,
+            _: &Model,
+            _: &mut dyn std::io::Write,
+            _: &mut Report,
+        ) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_file_that_changed_while_it_was_saved_is_checked_again_as_it_is() {
+        let model = read(
+            Format::FusionArchive,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/generated_unit_cube.f3d"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("design.sc");
+        let codes = |report: &Report| -> Vec<String> {
+            report
+                .losses()
+                .iter()
+                .filter_map(|loss| loss.code.as_deref().map(str::to_owned))
+                .collect()
+        };
+        let writer = ChecksAgain(std::cell::RefCell::default());
+        let given = b"finished design";
+        for (held, code) in [
+            (Some(&b"finished design"[..]), None),
+            (
+                Some(&b"finished desigN"[..]),
+                Some("verification/file-changed"),
+            ),
+            (None, Some("verification/file-not-read")),
+        ] {
+            match held {
+                Some(held) => std::fs::write(&output, held).unwrap(),
+                None => std::fs::remove_file(&output).unwrap(),
+            }
+            let mut report = Report::default();
+            confirm_written(&output, given, &model, &writer, &mut report, None);
+            assert_eq!(codes(&report), Vec::from_iter(code.map(str::to_owned)));
+        }
+        assert_eq!(*writer.0.borrow(), [b"finished desigN".to_vec()]);
+    }
 
     #[test]
     fn unproven_positions_in_a_flattened_design_override_verified_replay() {
