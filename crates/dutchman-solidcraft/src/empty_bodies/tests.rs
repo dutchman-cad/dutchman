@@ -800,3 +800,70 @@ fn a_design_without_a_refused_solid_costs_no_further_opening() {
     let openings = &host.first_openings;
     assert_eq!(openings.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
+
+#[test]
+fn equal_imports_with_a_refused_solid_are_both_repaired() {
+    let text = three_solids();
+    let mut container = Container::empty();
+    let blob = container.add_step(text.as_bytes()).unwrap();
+    let import = |id: u64| {
+        json!({"id": id, "type": "import", "name": format!("Parts {id}"), "file": "parts.step",
+            "step": "", "step_blob": blob, "suppressed": false})
+    };
+    let design = container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "Parts", "units": "mm", "next_id": 3,
+            "params": [], "features": [import(1), import(2)]}),
+        )
+        .unwrap();
+    let rest = drop_refused(
+        Refuses::new(&["Shim"], true).as_ref(),
+        Duration::from_secs(60),
+        &design,
+    )
+    .unwrap();
+    assert!(rest.leaves_out());
+    let items = design_of(&rest.bytes.unwrap()).1;
+    assert_eq!(items.len(), 4);
+    assert!(items.iter().all(|item| item.name != "Shim"));
+}
+
+#[test]
+fn a_part_of_an_assembly_without_its_refused_solid_is_not_whole() {
+    // Its parts are measured afterwards, so nothing is recorded as missing here.
+    let writer = SolidCraftWriter::new().evaluator(Refuses::new(&["Shim"], true));
+    let mut report = Report::default();
+    writer
+        .check_opening_recording(design_importing(&three_solids()), &mut report, None, false)
+        .unwrap();
+    assert!(report.missing_geometry().next().is_none());
+    let said = report.incomplete_message().unwrap();
+    assert!(said.contains("SolidCraft refused it"), "{said}");
+}
+
+/// Stops in the middle of an opening.
+#[derive(Debug)]
+struct Stops;
+
+impl SolidCraftEvaluator for Stops {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(json!({"bodies": [], "timeline": [
+            {"id": 1, "error": "body `A`: refused"},
+            {"id": 2, "error": "out of memory"}]}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands expected".to_owned())
+    }
+}
+
+#[test]
+fn a_search_that_stops_leaves_nothing_out_and_says_so() {
+    let design = design_importing(&three_solids());
+    let rest = drop_refused(&Stops, Duration::from_secs(60), &design).unwrap();
+    assert!(rest.bytes.is_none() && !rest.leaves_out());
+    let mut report = Report::default();
+    rest.report(&mut report);
+    let said = coded(&report, "geometry/refused-body-search-stopped");
+    assert_eq!(said.len(), 1);
+}

@@ -120,9 +120,19 @@ impl SolidCraftWriter {
                 if record {
                     rest.record_missing(report);
                 }
+                if rest.leaves_out() {
+                    let why = "SolidCraft refuses a body, so it is left out; the report names it";
+                    report.revise_check(|check| match check {
+                        Check::Verified => Check::Partial(why.to_owned()),
+                        other => other.clone(),
+                    });
+                }
                 rest.bytes
             };
-            if failures.is_empty() && cli.saw_refusal() {
+            let import_failed = failures
+                .iter()
+                .any(|(row, _)| row.get("type").and_then(Value::as_str) == Some("BaseFeature"));
+            if !import_failed && cli.saw_refusal() {
                 if let Some(rewritten) = without_refused(report) {
                     bytes = rewritten;
                     continue;
@@ -239,10 +249,7 @@ impl SolidCraftWriter {
                 bytes = replace_document(archive, &doc, &blobs)?;
                 continue;
             }
-            if failures
-                .iter()
-                .any(|(row, _)| row.get("type").and_then(Value::as_str) == Some("BaseFeature"))
-            {
+            if import_failed {
                 if let Some(rewritten) = without_refused(report) {
                     drop(archive);
                     bytes = rewritten;

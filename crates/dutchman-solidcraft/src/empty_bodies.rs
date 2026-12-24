@@ -176,6 +176,8 @@ pub(crate) struct Filled {
     unsearched: usize,
     /// What it says when time stopped it.
     ran_out: Option<String>,
+    /// The search was for refused bodies, not for empty ones.
+    for_refused: bool,
 }
 
 impl Filled {
@@ -185,6 +187,11 @@ impl Filled {
             .iter()
             .filter(|body| body.solid && !body.left_out)
             .count()
+    }
+
+    /// Whether a body of the source is not in the design any more.
+    pub(crate) fn leaves_out(&self) -> bool {
+        self.bodies.iter().any(|body| body.left_out)
     }
 
     /// Says what became of each body, once: the same design is checked more than once.
@@ -255,7 +262,21 @@ impl Filled {
                 ),
             );
         }
-        if self.unsearched > 0 {
+        if self.unsearched > 0 && self.for_refused {
+            let why = self
+                .ran_out
+                .as_ref()
+                .map_or_else(String::new, |why| format!(" ({why})"));
+            say(
+                Severity::Degraded,
+                "geometry",
+                "geometry/refused-body-search-stopped",
+                format!(
+                    "SolidCraft refuses a body of this design, and the search for it left out {} imports{why}. A computer that never opened the design may show those without any body. To be sure, {EXPORT_STEP}",
+                    self.unsearched
+                ),
+            );
+        } else if self.unsearched > 0 {
             let why = self
                 .ran_out
                 .as_ref()
@@ -804,6 +825,7 @@ pub(crate) fn drop_bare(design: &[u8]) -> Option<Filled> {
         removed: removed_features,
         unsearched: 0,
         ran_out: None,
+        for_refused: false,
     })
 }
 
@@ -1051,6 +1073,7 @@ pub(crate) fn fill(
         removed: removed_features,
         unsearched,
         ran_out,
+        for_refused: false,
     })
 }
 
@@ -1069,10 +1092,30 @@ fn refusal(error: &str) -> String {
         .collect()
 }
 
+/// Whether an error of an import says that SolidCraft stopped, not that it refuses the body.
+fn stopped(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    ["memory", "timed out", "time limit", "cancel", "crash"]
+        .iter()
+        .any(|word| error.contains(word))
+}
+
+/// An import that is searched for refused bodies.
+struct Searched {
+    /// Where it is in the design's features.
+    at: usize,
+    text: String,
+    /// `text` is not what the design holds: its edges are split, without loss.
+    split: bool,
+    items: Vec<step::Item>,
+    /// The trial import of each item, by the name of its STEP; empty for a single body.
+    trials: Vec<String>,
+}
+
 /// `design` without the imported bodies that SolidCraft refuses, where an import holds others
 /// that it takes: one refused body makes SolidCraft give up the whole import. One opening of a
 /// design with an import per body, on a store that never saw them, finds them all. `None` when
-/// there is nothing to leave out, or no answer.
+/// there is nothing to leave out and nothing to say.
 pub(crate) fn drop_refused(
     cli: &dyn SolidCraftEvaluator,
     timeout: Duration,
@@ -1082,85 +1125,96 @@ pub(crate) fn drop_refused(
     let mut doc: Value = serde_json::from_reader(archive.by_name("document.json").ok()?).ok()?;
     let none = BTreeSet::new();
     let mut container = Container::empty();
-    let mut alone = Vec::new();
+    // Equal bodies are tried once: SolidCraft may answer for a second one from its store.
+    let mut alone: BTreeMap<String, u64> = BTreeMap::new();
     let mut searched = Vec::new();
+    let mut unsearched = 0usize;
     let mut bytes = 0usize;
     for (at, _, path) in imports(&doc) {
         let Some(text) = step_text(&mut archive, &path) else {
             continue;
         };
-        // One that a repair without loss may still open is not taken apart.
-        if step::split_sheet_edges(&text).is_some() {
-            continue;
-        }
-        let Some(items) = step::items(&text).filter(|items| items.len() > 1) else {
+        let (text, split) = match step::split_sheet_edges(&text) {
+            Some((text, _)) => (text, true),
+            None => (text, false),
+        };
+        let Some(items) = step::items(&text) else {
             continue;
         };
-        bytes = bytes.saturating_add(text.len().saturating_mul(items.len()));
-        if bytes > MAX_REFUSED_BYTES || alone.len().saturating_add(items.len()) > MAX_REFUSED_BODIES
-        {
-            break;
+        let mut trials = Vec::new();
+        if items.len() > 1 {
+            let more = text.len().saturating_mul(items.len());
+            if bytes.saturating_add(more) > MAX_REFUSED_BYTES
+                || alone.len().saturating_add(items.len()) > MAX_REFUSED_BODIES
+            {
+                unsearched = unsearched.saturating_add(1);
+                continue;
+            }
+            bytes = bytes.saturating_add(more);
+            for item in &items {
+                let others = items
+                    .iter()
+                    .map(|other| other.id)
+                    .filter(|other| *other != item.id)
+                    .collect();
+                let only = step::restate_items(&text, &none, &others, false)?;
+                let blob = container.add_step(only.as_bytes()).ok()?;
+                let next = alone.len().saturating_add(1) as u64;
+                alone.entry(blob.clone()).or_insert(next);
+                trials.push(blob);
+            }
+        } else if !split {
+            continue;
         }
-        for item in &items {
-            let others = items
-                .iter()
-                .map(|other| other.id)
-                .filter(|other| *other != item.id)
-                .collect();
-            let only = step::restate_items(&text, &none, &others, false)?;
-            let blob = container.add_step(only.as_bytes()).ok()?;
-            let id = alone.len().saturating_add(1);
-            alone.push(
-                json!({"id": id, "type": "import", "name": format!("Probe {id}"),
-                "file": "probe.step", "step": "", "step_blob": blob, "suppressed": false}),
-            );
+        searched.push(Searched {
+            at,
+            text,
+            split,
+            items,
+            trials,
+        });
+    }
+    let mut ran_out = None;
+    let mut errors = BTreeMap::new();
+    if !alone.is_empty() {
+        let started = dutchman_core::time::Instant::now();
+        match refusals(cli, timeout, &doc, container, &alone) {
+            Ok(found) => errors = found,
+            Err(why) => {
+                if crate::evaluator::out_of_time(&why) {
+                    ran_out = Some(crate::evaluator::ran_out(started.elapsed()));
+                }
+                let tried = searched.iter().filter(|one| !one.trials.is_empty()).count();
+                unsearched = unsearched.saturating_add(tried);
+            }
         }
-        searched.push((at, text, items));
     }
-    if alone.is_empty() {
-        return None;
-    }
-    let probe = container
-        .finish(&json!({
-            "format": doc.get("format"),
-            "name": "Probe",
-            "units": doc.get("units"),
-            "next_id": alone.len().saturating_add(1),
-            "params": [],
-            "features": alone,
-        }))
-        .ok()?;
-    let result = cli
-        .first_opening(&probe, timeout, "refused-body")
-        .ok()
-        .filter(|result| result.get("evaluation_failed").is_none())?;
-    let errors: BTreeMap<u64, String> = rows(&result, "timeline")
-        .filter_map(|row| {
-            let error = row
-                .get("error")?
-                .as_str()
-                .filter(|error| !error.is_empty())?;
-            Some((row.get("id")?.as_u64()?, refusal(error)))
-        })
-        .collect();
 
     let mut blobs = BTreeMap::new();
     let mut found = Vec::new();
-    let mut probed = 0u64;
-    for (at, text, items) in searched {
+    for one in searched {
+        let Searched {
+            at, text, items, ..
+        } = &one;
         let refused: BTreeMap<u64, &String> = items
             .iter()
-            .filter_map(|item| {
-                probed = probed.saturating_add(1);
-                Some((item.id, errors.get(&probed)?))
-            })
+            .zip(&one.trials)
+            .filter_map(|(item, trial)| Some((item.id, errors.get(alone.get(trial)?)?)))
             .collect();
         // An import without a good body stays: its failure is what the report has to say.
-        if refused.is_empty() || refused.len() == items.len() {
+        let remove: BTreeSet<u64> = if refused.len() == items.len() {
+            BTreeSet::new()
+        } else {
+            refused.keys().copied().collect()
+        };
+        if remove.is_empty() && !one.split {
             continue;
         }
-        let remove: BTreeSet<u64> = refused.keys().copied().collect();
-        let written = step::restate_items(&text, &none, &remove, false)?;
+        let written = if remove.is_empty() {
+            text.clone()
+        } else {
+            step::restate_items(text, &none, &remove, false)?
+        };
         let component = doc
             .pointer(&format!("/features/{at}/component"))
             .and_then(Value::as_u64);
@@ -1168,15 +1222,15 @@ pub(crate) fn drop_refused(
         let feature = doc
             .get_mut("features")?
             .as_array_mut()?
-            .get_mut(at)?
+            .get_mut(*at)?
             .as_object_mut()?;
         for (index, item) in items.iter().enumerate() {
-            let Some(why) = refused.get(&item.id) else {
+            let Some(why) = refused.get(&item.id).filter(|_| remove.contains(&item.id)) else {
                 continue;
             };
             found.push(Body {
-                name: body_name(feature, &items, index),
-                listed: is_listed(feature, &items, index),
+                name: body_name(feature, items, index),
+                listed: is_listed(feature, items, index),
                 faces: item.faces as u64,
                 shown: None,
                 left_out: true,
@@ -1186,23 +1240,74 @@ pub(crate) fn drop_refused(
                 parts: parts.clone(),
             });
         }
-        replace_step(feature, &items, &remove, written, &mut blobs);
+        replace_step(feature, items, &remove, written, &mut blobs);
     }
-    if found.is_empty() {
+    if blobs.is_empty() && unsearched == 0 {
         return None;
     }
     let mut removed = BTreeSet::new();
-    forget_bodies(&mut doc, &found, &mut removed);
-    drop_features(&mut doc, &removed)?;
+    let bytes = if blobs.is_empty() {
+        None
+    } else {
+        forget_bodies(&mut doc, &found, &mut removed);
+        drop_features(&mut doc, &removed)?;
+        Some(crate::opening::replace_document(archive, &doc, &blobs).ok()?)
+    };
     Some(Filled {
-        bytes: Some(crate::opening::replace_document(archive, &doc, &blobs).ok()?),
+        bytes,
         bodies: found,
         unmeasured: Vec::new(),
         shapeless: Vec::new(),
         removed,
-        unsearched: 0,
-        ran_out: None,
+        unsearched,
+        ran_out,
+        for_refused: true,
     })
+}
+
+/// What SolidCraft says of each import it refuses in a design of the imports `alone`, by their
+/// ids. An error when it didn't answer for all of them.
+fn refusals(
+    cli: &dyn SolidCraftEvaluator,
+    timeout: Duration,
+    doc: &Value,
+    container: Container,
+    alone: &BTreeMap<String, u64>,
+) -> Result<BTreeMap<u64, String>, String> {
+    let features: Vec<Value> = alone
+        .iter()
+        .map(|(blob, id)| {
+            json!({"id": id, "type": "import", "name": format!("Probe {id}"),
+                "file": "probe.step", "step": "", "step_blob": blob, "suppressed": false})
+        })
+        .collect();
+    let probe = container
+        .finish(&json!({
+            "format": doc.get("format"),
+            "name": "Probe",
+            "units": doc.get("units"),
+            "next_id": alone.len().saturating_add(1),
+            "params": [],
+            "features": features,
+        }))
+        .map_err(|why| why.to_string())?;
+    let result = cli.first_opening(&probe, timeout, "refused-body")?;
+    if let Some(why) = result.get("evaluation_failed").filter(|why| !why.is_null()) {
+        return Err(why.as_str().unwrap_or("no answer").to_owned());
+    }
+    let mut errors = BTreeMap::new();
+    for row in rows(&result, "timeline") {
+        let error = row.get("error").and_then(Value::as_str).unwrap_or_default();
+        if stopped(error) {
+            return Err(error.to_owned());
+        }
+        if let Some(id) = row.get("id").and_then(Value::as_u64) {
+            if !error.is_empty() {
+                errors.insert(id, refusal(error));
+            }
+        }
+    }
+    Ok(errors)
 }
 
 #[cfg(test)]

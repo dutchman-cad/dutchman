@@ -1842,7 +1842,10 @@ impl Report {
                 .iter()
                 .filter(|loss| {
                     loss.severity == Severity::Dropped
-                        && loss.code.as_deref() == Some("geometry/import-failed")
+                        && matches!(
+                            loss.code.as_deref(),
+                            Some("geometry/import-failed" | "geometry/refused-body-left-out")
+                        )
                 })
                 .count();
             match refused {

@@ -2987,7 +2987,9 @@ written instead as one open surface for each face, with how many of its faces sh
 SolidCraft says. It is not a solid, and the result stays incomplete. A Dropped loss
 `geometry/refused-body-left-out` names a body that SolidCraft's own check refuses, with the first
 line of its reason. SolidCraft gives up a whole import for one such body, so it is left out and the
-other bodies stay. An import without any good body is kept as it is, and its step fails.
+other bodies stay. An import without any good body is kept as it is, and its step fails. A Degraded
+loss `geometry/refused-body-search-stopped`, with the subject `geometry`, says how many imports the
+search for refused bodies left out, at its limit of bodies, size, or time.
 `geometry/empty-body-left-out` names a body that is left out: SolidCraft shows nothing of it, as
 written or as surfaces, or its STEP holds no face. A Degraded loss `geometry/body-not-measured` names a body SolidCraft
 can't measure, kept as written; nothing confirms that it matches the source. A Degraded loss
