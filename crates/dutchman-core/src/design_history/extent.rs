@@ -2166,6 +2166,29 @@ mod constructed_limit_tests {
         assert!(extrude_selected(&configured, &binder, |_| Ok(Value::Null)).is_err());
     }
 
+    /// How cadmpeg states a FreeCAD pad up to a datum plane with an offset (cadmpeg #4559): the
+    /// stated position already holds the offset, which must not count again.
+    #[test]
+    fn a_datum_plane_limit_with_an_offset_ends_at_its_stated_position() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_plane","value":{"inputs":[{
+                "role":{"subject":"whole","relation":{"kind":"offset"}},
+                "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{
+                    "kind":"named","value":[{"target":{"kind":"datum",
+                        "value":{"feature":"test:design:feature#1"}}}]}}},
+                "value":{"kind":"length","value":{"kind":"literal","value":2.0}}}],
+                "after":[],"resolved_in":{},"resolved":{"origin":{"x":0,"y":0,"z":12},
+                    "normal":{"x":0,"y":0,"z":1},"x_axis":{"x":1,"y":0,"z":0}}}}});
+        let (row, _) = extrude_selected(&span, &binder, |_| Err("no face".into())).unwrap();
+        let termination = &row["side"]["termination"];
+        assert_eq!(termination["kind"], "to_plane");
+        assert_eq!(termination["plane"]["origin"]["z"], 12);
+        assert!(termination.get("offset").is_none());
+        assert!(termination.get("source").is_none());
+    }
+
     #[test]
     fn unresolved_point_limits_reach_the_vertex_refusal() {
         let design = json!({});
