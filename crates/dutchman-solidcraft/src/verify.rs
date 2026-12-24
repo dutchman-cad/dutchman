@@ -10,6 +10,7 @@ mod evidence;
 pub(crate) mod finished;
 mod regions;
 pub(crate) mod states;
+mod surfaces;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
 #[cfg(not(target_family = "wasm"))]
@@ -1764,7 +1765,8 @@ fn compare_measurements(
         Ok(pair) => pair,
         Err(outcome) => return outcome,
     };
-    if let Some(evidence) = evidence {
+    let mut evidence = evidence;
+    if let Some(evidence) = evidence.as_deref_mut() {
         *evidence = evidence::measurements(&expected, &replayed);
         evidence::keep_split_faces(evidence, || crate::saved::splits_faces(history));
     }
@@ -1778,10 +1780,23 @@ fn compare_measurements(
             ),
         );
     }
-    if complete {
+    let outcome = if complete {
         match_complete_bodies(&replayed.bodies, &expected.bodies)
     } else {
         match_bodies(&replayed.bodies, &expected.bodies)
+    };
+    // The check of a finished history also looks at the surfaces of bodies whose measures match.
+    match evidence {
+        Some(evidence) if outcome == Outcome::Matches => surfaces::check(
+            cli,
+            timeout,
+            (history, original),
+            &expected,
+            &replayed,
+            evidence,
+        )
+        .map_or(outcome, Outcome::Differs),
+        _ => outcome,
     }
 }
 
