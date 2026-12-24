@@ -1487,6 +1487,19 @@ fn local_components_in_document(
     });
     let (joints, facing_assumed, mut left_out) =
         joints(&ordered, &frame_paths, &frame_worlds, &inserted);
+    let elsewhere: Vec<Joint> = joint_container_frames(
+        &own_joints_elsewhere(&source_joints, &occurrences, &tree.paths),
+        &aliases,
+        &frame_paths,
+        &frame_worlds,
+        &inserted,
+        &stated,
+    )
+    .iter()
+    // What such a joint can't carry over is noted where the file states it.
+    .filter_map(|row| joint(row, &frame_paths, &frame_worlds, &inserted).ok())
+    .map(|(joint, ..)| joint)
+    .collect();
 
     let own_part = if !loose.is_empty() {
         parts.push(tree.sliced(Slice::Loose, &loose, model.name.clone())?);
@@ -1564,6 +1577,19 @@ fn local_components_in_document(
         identities,
         definitions,
     };
+    for joint in elsewhere {
+        let joined = assembly.joints.iter().any(|other| {
+            (other.a == joint.a && other.b == joint.b) || (other.a == joint.b && other.b == joint.a)
+        });
+        // The file states one angle or distance, which isn't this placement's: the joint is
+        // written where its parts already meet, and never moves them.
+        let meets = world_at(&assembly, &joint.a)
+            .zip(world_at(&assembly, &joint.b))
+            .is_some_and(|(a, b)| as_built(&a, &b, &joint).is_some());
+        if !joined && meets {
+            assembly.joints.push(joint);
+        }
+    }
     // Owned bodies are excluded from the loose-body part. If their definition has
     // no occurrence, no slice writes them; account for that gap explicitly.
     fn written_bodies(assembly: &Assembly, kept: &mut BTreeSet<String>, depth: usize) {
@@ -3413,6 +3439,86 @@ fn per_instance_member_joints(joints: &[Value], occurrences: &[&Value]) -> Vec<V
                 }
             }
             out.push(copy);
+        }
+    }
+    out
+}
+
+/// A Fusion component's own joints, as rows for its other placements. The file states such a
+/// joint once, from inside the component, and it holds in every placement. Placements that hold
+/// their parts alike are one component in the output, which the stated row already joins, so
+/// this gives a row only for a placement written as a component of its own.
+fn own_joints_elsewhere(
+    joints: &[Value],
+    occurrences: &[&Value],
+    paths: &BTreeMap<&str, Located>,
+) -> Vec<Value> {
+    const SIDES: [&str; 2] = [
+        "/operands/value/connectors/0/operand/container/occurrence",
+        "/operands/value/connectors/1/operand/container/occurrence",
+    ];
+    let mut holder_of: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut held: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut component_of: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut placements: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for row in occurrences {
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(holder) = row.pointer("/parent/occurrence").and_then(Value::as_str) {
+            holder_of.insert(id, holder);
+            held.entry(holder).or_default().push(id);
+        }
+        if let Some(component) = row.pointer("/prototype/definition").and_then(Value::as_str) {
+            component_of.insert(id, component);
+            placements.entry(component).or_default().push(id);
+        }
+    }
+    let mut out = Vec::new();
+    for joint in joints {
+        let [Some(a), Some(b)] = SIDES.map(|side| joint.pointer(side).and_then(Value::as_str)) else {
+            continue;
+        };
+        // Both sides start inside one component, so it is that component's own joint.
+        let Some(holder) = holder_of
+            .get(a)
+            .filter(|holder| a.starts_with("f3d:") && holder_of.get(b) == Some(*holder))
+        else {
+            continue;
+        };
+        let others = component_of
+            .get(holder)
+            .and_then(|component| placements.get(component))
+            .into_iter()
+            .flatten()
+            .filter(|other| *other != holder);
+        for other in others {
+            let there = |id: &str| {
+                let uses = products::Uses::of(id);
+                let mut found = held.get(other).into_iter().flatten().filter(|child| {
+                    uses.include(child)
+                        && paths
+                            .get(*child)
+                            .is_some_and(|located| located.own == located.path)
+                });
+                match (found.next(), found.next()) {
+                    (Some(child), None) => Some(*child),
+                    _ => None,
+                }
+            };
+            let (Some(a), Some(b)) = (there(a), there(b)) else {
+                continue;
+            };
+            if out.len() >= MAX_PLACEMENTS {
+                return out;
+            }
+            let mut row = joint.clone();
+            for (side, id) in SIDES.into_iter().zip([a, b]) {
+                if let Some(named) = row.pointer_mut(side) {
+                    *named = Value::String(id.to_owned());
+                }
+            }
+            out.push(row);
         }
     }
     out
@@ -8631,9 +8737,9 @@ mod tests {
     }
 
     /// A frame placed at x = 0 and x = 1000, whose definition lists a base and an arm 10 mm
-    /// above it once for both, as a Fusion file's does. The second frame's arm is turned by
-    /// `turned`. Each frame has its own hinge between the two, which names them by their keys.
-    fn hinged_in_two_frames(turned: f64) -> Model {
+    /// above it once for both, as a Fusion file's does. The second frame's arm is at
+    /// `second_arm` in it.
+    fn two_frames_with_arms(second_arm: Placement3x4) -> Model {
         let id = |key: &str| format!("f3d:model:occurrence#{key}");
         let step = |key: &str| json!({"occurrence": {"kind": "occurrence", "value": id(key)}});
         let (part, mut wire) = nested_wire(false, None);
@@ -8649,20 +8755,27 @@ mod tests {
                 "transform": transform})
         };
         let mut second = row("two", "frame", at([1000.0, 0.0, 0.0], 0.0));
-        if turned != 0.0 {
-            second["overrides"] = json!([{"path": [step("arm")],
-                "transform": at([0.0, 0.0, 10.0], turned)}]);
+        let arm = at([0.0, 0.0, 10.0], 0.0);
+        if second_arm != arm {
+            second["overrides"] = json!([{"path": [step("arm")], "transform": second_arm}]);
         }
         wire["model"]["occurrences"] = json!([
             row("one", "frame", IDENTITY),
             second,
             row("base", "block", IDENTITY),
-            row("arm", "block", at([0.0, 0.0, 10.0], 0.0)),
+            row("arm", "block", arm),
         ]);
-        let model = Model {
+        Model {
             ir: crate::test_products::read(&wire),
             ..part
-        };
+        }
+    }
+
+    /// [`two_frames_with_arms`], the second arm turned by `turned`. Each frame has its own hinge
+    /// between its arm and its base, which names them by their keys.
+    fn hinged_in_two_frames(turned: f64) -> Model {
+        let id = |key: &str| format!("f3d:model:occurrence#{key}");
+        let model = two_frames_with_arms(at([0.0, 0.0, 10.0], turned));
         let side = |frame: &str, key: &str, at: Placement3x4| {
             json!({"operand": {"container": {"kind": "occurrence", "occurrence": id(frame),
                     "occurrence_path": [id(key)]}, "object": key, "subelements": []},
@@ -8713,10 +8826,7 @@ mod tests {
             .iter()
             .map(|joint| (joint.a.clone(), joint.b.clone()))
             .collect();
-        assert_eq!(
-            sides,
-            [(vec![0, 1], vec![0, 0]), (vec![1, 1], vec![1, 0])]
-        );
+        assert_eq!(sides, [(vec![0, 1], vec![0, 0]), (vec![1, 1], vec![1, 0])]);
         for (index, (x, turned)) in [(0.0, 0.0), (1000.0, 0.5)].into_iter().enumerate() {
             let arm = world_at(&assembly, &[index, 1]).unwrap();
             assert!(near(&arm, &at([x, 0.0, 10.0], turned)), "{arm:?}");
@@ -8733,6 +8843,62 @@ mod tests {
             );
             assert!(near(&compose(&a, &joint.meeting()), &b), "{joint:?}");
         }
+    }
+
+    /// What joins what, once the frame's own hinge between its arm and its base is stated from
+    /// inside it, and where the second frame's arm is.
+    fn hinged_by_the_frame(second_arm: Placement3x4) -> (Vec<Joint>, Placement3x4) {
+        let side = |key: &str, at: Placement3x4| {
+            json!({"operand": {"container": {"kind": "occurrence",
+                    "occurrence": format!("f3d:model:occurrence#{key}"), "occurrence_path": []},
+                    "object": key, "subelements": []},
+                "frame": at, "detached": false})
+        };
+        let hinge = joint(
+            1,
+            json!({"kind": "revolute", "angle": 0.0}),
+            side("arm", facing(IDENTITY)),
+            side("base", IDENTITY),
+        );
+        let model = with_joints(two_frames_with_arms(second_arm), json!([hinge]));
+        let (assembly, notes) = local_components(&model).unwrap().unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let arm = world_at(&assembly, &[1, 1]).unwrap();
+        (assembly.joints, arm)
+    }
+
+    #[test]
+    fn a_components_own_joint_holds_in_every_placement_at_its_own_angle() {
+        let (joints, arm) = hinged_by_the_frame(at([0.0, 0.0, 10.0], 0.5));
+        let turns: Vec<_> = joints
+            .iter()
+            .map(|joint| match joint.motion {
+                Motion::Revolute { angle, .. } => {
+                    (joint.a.clone(), joint.b.clone(), (angle * 1e6).round())
+                }
+                _ => panic!("{joint:?}"),
+            })
+            .collect();
+        assert_eq!(
+            turns,
+            [
+                (vec![0, 1], vec![0, 0], 0.0),
+                (vec![1, 1], vec![1, 0], 500_000.0)
+            ]
+        );
+        assert!(near(&arm, &at([1000.0, 0.0, 10.0], 0.5)), "{arm:?}");
+        // Placements that hold their parts alike are one component, with one joint.
+        let (joints, _) = hinged_by_the_frame(at([0.0, 0.0, 10.0], 0.0));
+        assert_eq!(joints.len(), 1);
+    }
+
+    #[test]
+    fn a_components_own_joint_never_moves_the_parts_of_another_placement() {
+        // The second arm stands 5 mm off the hinge's axis: the joint doesn't hold it there.
+        let (joints, arm) = hinged_by_the_frame(at([5.0, 0.0, 10.0], 0.0));
+        assert_eq!(joints.len(), 1);
+        assert_eq!(joints[0].a, [0, 1]);
+        assert!(near(&arm, &at([1005.0, 0.0, 10.0], 0.0)), "{arm:?}");
     }
 
     #[test]

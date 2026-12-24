@@ -963,11 +963,7 @@ fn joint_inside(holder: &str, key: &str, holders: &[&str], inside: &[(&str, &str
         ["value"] = json!([{"occurrence":{"kind":"occurrence","value":holder}}, native_step(key)]);
     let mut wire = document(vec![feature("inside", value)]);
     let mut occurrences = vec![json!({"id":"a","prototype":"part"})];
-    occurrences.extend(
-        holders
-            .iter()
-            .map(|id| json!({"id":id,"prototype":"unit"})),
-    );
+    occurrences.extend(holders.iter().map(|id| json!({"id":id,"prototype":"unit"})));
     occurrences.extend(
         inside
             .iter()
@@ -1004,8 +1000,8 @@ fn a_joint_to_a_part_inside_a_component_holds_that_part_in_the_placement_it_name
     ];
     for (holder, holders) in [
         ("one", &["one"][..]),
-        ("one", &["one", "two"]),
-        ("two", &["one", "two"]),
+        ("one", &["one", "two"][..]),
+        ("two", &["one", "two"][..]),
     ] {
         // By the placement record's key, in any case, or by the end of the occurrence's id.
         for key in ["ARM-KEY", "arm-key", "arm"] {

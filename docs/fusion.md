@@ -961,8 +961,11 @@ transform, and each component as a product definition.
   instead. A part inside a design inserted into a component, which Fusion names by its key
   alone, is found inside that component, also when the component is placed more than once: the
   joint holds the part in the placement it names. When no part there has that key, or more than
-  one has, the joint is left out and the report says which. A component empty in its source becomes an empty
-  SolidCraft component, so the joints to it are kept. A joint to a part inside a component that
+  one has, the joint is left out and the report says which. When the placements of a component
+  hold its parts in different positions, each is a component of its own in the SolidCraft design,
+  and the component's own joints are written in every one whose parts already meet there, each at
+  its own angle or distance. A component empty in its source becomes an empty SolidCraft
+  component, so the joints to it are kept. A joint to a part inside a component that
   isn't written, such as a linked design whose file is missing, holds the whole component where the
   part is, and the report says so. This needs the design to say where the part is; otherwise the
   joint is left out. A grounded part that isn't written, and a part named only by a key that
