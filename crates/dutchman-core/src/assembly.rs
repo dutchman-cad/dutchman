@@ -11330,18 +11330,23 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!({"id": "synthetic:model:body#root", "kind": "general"}));
-        let placements: Vec<Value> = wire["model"]["occurrences"]
+        // The file places Block twice. It stays beside the two components: listed under the root,
+        // those rows would make the root a component that holds others, and its body without
+        // faces would then take no step.
+        let file = wire["model"]["product_definitions"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|row| row["id"].clone())
-            .collect();
+            .find(|row| row["id"] == "synthetic:fixture:definition#file")
+            .unwrap()
+            .clone();
         wire["model"]["product_definitions"] = json!([
             {"id": block, "kind": "part", "bodies": body, "bom_properties": {},
                 "storage": {"kind": "embedded"}, "occurrences": [], "instance_bodies": []},
             {"id": root, "kind": "part", "bodies": ["synthetic:model:body#root"],
                 "bom_properties": {}, "storage": {"kind": "file", "document": {}},
-                "occurrences": placements, "instance_bodies": []}
+                "occurrences": [], "instance_bodies": []},
+            file
         ]);
         for feature in wire["design"]["features"].as_array_mut().unwrap() {
             feature["component"] = json!(block);
