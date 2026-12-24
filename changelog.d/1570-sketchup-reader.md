@@ -6,3 +6,5 @@
   read from its own arcs, and its drawn lines as sketches, so a drawing without faces converts too.
 - Join the pieces of a SketchUp model that are stored in groups of their own and meet along their
   edges, and make a solid of each room of a body with walls inside.
+- State how exact a SketchUp shape really is, to at most 0.001 inch, so SolidCraft has less to
+  repair where corners are slightly off their faces.
