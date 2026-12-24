@@ -473,6 +473,8 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            owner: None,
+            sides: None,
         };
         let design = json!({"features":[{"id":"test:design:blend#1","definition":{"operation":{"value":{
             "sets":[{"kind":"face","value":{"first":["test:design:front#1"],"second":["test:design:top#1"],

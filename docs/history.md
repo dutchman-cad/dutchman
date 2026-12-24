@@ -546,11 +546,19 @@ select every emitted part of the blend. Later blends replay the expanded
 history before their edges are proven. Without `solidcraft-cli`, or when the replay fails or runs out
 of time, blends are refused, saying why. SolidCraft reports each edge's ends, midpoint and
 length but no tangent. For an open line or circular arc, its midpoint must
-lie on exactly one rebuilt edge across every body, and that edge must have the same ends (in
-either order) and length; a straight one must lie along the input tangent. SolidCraft measures
+lie on a rebuilt edge with the same ends (in
+either order) and length; a straight one must lie along the input tangent. Where several rebuilt
+edges pass through the midpoint, as where two bodies touch, the edge is taken on the body the
+input topology has it on. If that body is not known, exactly one body may hold such an edge; when
+several do, SolidCraft's faces are replayed for that step, and the edge must join faces on the
+input edge's two planes (facing the same way) or cylinders. An edge crossed at its midpoint is
+picked at another point, more than 0.01 mm from every other edge. Selected edges that run on into
+each other on one line or circle, without a gap or an overlap, may together match one rebuilt
+edge or several split elsewhere, as when the source splits an edge that SolidCraft keeps whole.
+That is not done for a sweep path, a radius law, unequal setbacks or a later group of a blend. SolidCraft measures
 a curved edge along the polyline it draws, so a rebuilt arc's length must lie between its chord
-and the input arc's length. Arcs SolidCraft
-splits into pieces and curves other than ellipses and splines are refused. An open ellipse
+and the input arc's length. Curves
+other than ellipses and splines are refused. An open ellipse
 arc or spline edge (not a straight line or a circular arc) maps when its stored curve can be
 evaluated over the edge's parameter range and passes through the edge's ends and midpoint.
 An edge whose samples already pass the straight or circular-arc test is read as that, whatever
@@ -574,8 +582,10 @@ An overlapping candidate without carrier metadata on the selected body also bloc
 Picks use the proven pieces' midpoints, independently of the source seam. Other closed
 curves retain a named refusal; older targets keep the original geometry. A refusal says which part of the
 proof failed: no rebuilt edge through the midpoint (with how far the nearest rebuilt edge is, which
-tells a rebuilt body that differs from the source from a rounding gap), more than one, or one with
-other ends, another length, another kind of curve or another direction. Equal two-distance chamfers also map; distance-and-angle chamfers map at
+tells a rebuilt body that differs from the source from a rounding gap), more than one (with why
+the source's body and faces do not settle it), or one with other ends (saying whether the rebuilt
+edge runs on past the source's or is only part of it), another length, another kind of curve or
+another direction. Equal two-distance chamfers also map; distance-and-angle chamfers map at
 45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46.1 or
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve, or of one beside a curve,

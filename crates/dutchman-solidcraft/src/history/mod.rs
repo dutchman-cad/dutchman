@@ -5089,7 +5089,22 @@ fn prove_blend_inputs(
                     let at = bodies.get(step);
                     step = step.saturating_add(1);
                     match at {
-                    Some(Ok(before)) => match &pending.face {
+                    Some(Ok(before)) => {
+                    // Bodies that touch along an edge are told apart by its faces, which are
+                    // replayed only for such a step.
+                    let faced = if pending.face.is_none()
+                        && before.faces.iter().all(Vec::is_empty)
+                        && blend::wants_faces(pending, &before.bodies)
+                    {
+                        marker
+                            .and_then(|id| replay(history, &[id], true).ok())
+                            .and_then(|steps| steps.into_iter().next())
+                            .and_then(Result::ok)
+                    } else {
+                        None
+                    };
+                    let before = faced.as_ref().unwrap_or(before);
+                    match &pending.face {
                         None => blend::prove(pending, &before.bodies, &before.faces).map_err(|reason| {
                             let source = marker.and_then(|id| history.sources.get(&id)).and_then(|row| row.checked_add(1));
                             blend::at_rebuilt_feature(reason, source)
@@ -5192,7 +5207,8 @@ fn prove_blend_inputs(
                                 }
                             })
                         }
-                    },
+                    }
+                    }
                     Some(Err(why)) => Err(format!(
                         "SolidCraft cannot replay the history before it: {why}"
                     )),

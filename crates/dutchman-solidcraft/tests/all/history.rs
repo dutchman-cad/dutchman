@@ -24395,14 +24395,137 @@ fn blends_refuse_changed_input_ends() {
             .find(|row| row["id"] == end).unwrap()["point"].clone();
         records["points"].as_array_mut().unwrap().iter_mut()
             .find(|row| row["id"] == point).unwrap()["position"]["z"] = json!(9.0);
-    }, "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: the rebuilt edge through it has other ends", false);
+    }, "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: the rebuilt edge through it has other ends; it runs on past the source's edge, which is only part of it", false);
 }
 
 #[cfg(unix)]
 #[test]
 fn blends_refuse_two_bodies_sharing_an_input_edge() {
     blends_refuse_input_geometry(|_| {},
-        "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: more than one rebuilt edge passes through it", true);
+        "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: more than one rebuilt edge passes through it; several rebuilt bodies touch there, and what the source states about the edge's body and faces does not say which of them it is on", true);
+}
+
+/// [`input_blend`]'s fillet with its input state and its edge selection changed, the samples
+/// beside the stored carriers being the input edges.
+#[cfg(unix)]
+fn changed_input_fillet(change: impl Fn(&mut Value, &mut Value)) -> Model {
+    let base = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
+    let mut wire = unshared_value(&base.ir).unwrap();
+    let input = input_topology_index(&wire, "f3d:model:feature#3");
+    let mut state = wire["model"]["feature_input_topologies"][input].take();
+    for sample in state["edge_geometry"].as_array_mut().unwrap() {
+        sample.as_object_mut().unwrap().remove("carrier");
+    }
+    let fillet = feature_row(&mut wire, "f3d:model:feature#3");
+    change(
+        &mut state,
+        &mut fillet["definition"]["value"]["value"]["groups"][0]["edges"],
+    );
+    wire["model"]["feature_input_topologies"][input] = state;
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..base
+    }
+}
+
+/// The source splits the cube's edge at half its height; the rebuilt cube holds it whole.
+#[cfg(unix)]
+#[test]
+fn blends_on_both_halves_of_a_rebuilt_edge_pick_it_once() {
+    let _integration_test = crate::parallel_test();
+    let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
+    let halves = |state: &mut Value| {
+        for sample in state["edge_geometry"].as_array_mut().unwrap() {
+            let z = if sample["edge"] == "test:input:entity#near" {
+                0.0
+            } else {
+                5.0
+            };
+            for (key, z) in [("start", z), ("interior", z + 2.5), ("end", z + 5.0)] {
+                sample[key] = json!({"x": 0.0, "y": 0.0, "z": z});
+            }
+        }
+    };
+    let both = changed_input_fillet(|state, edges| {
+        halves(state);
+        edges["value"]["edges"] = json!(["test:input:entity#near", "test:input:entity#opposite"]);
+    });
+    let (document, report) = convert(&both, &replaying(&cli.path));
+    let blend = &document["features"][2];
+    assert_eq!(blend["type"], "fillet", "{report:?}");
+    assert_eq!(blend["body"], "unit cube");
+    assert_eq!(blend["edges"], json!([[0.0, 0.0, 5.0]]));
+    // One half alone would blend more than the source does.
+    let one = changed_input_fillet(|state, _| halves(state));
+    let (document, report) = convert(&one, &replaying(&cli.path));
+    assert!(
+        types(&document).iter().all(|(kind, _)| kind != "fillet"),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("it runs on past the source's edge")),
+        "{report:?}"
+    );
+}
+
+/// A second body touches the cube along the picked edge. The source's two faces of the edge
+/// say which of the two rebuilt edges it is.
+#[cfg(unix)]
+#[test]
+fn blends_between_touching_bodies_take_the_edge_with_the_sources_faces() {
+    let _integration_test = crate::parallel_test();
+    let named = |mut edges: Vec<Value>, name: &str| {
+        let edge = edges
+            .iter_mut()
+            .find(|edge| edge["mid"] == json!([0.0, 0.0, 5.0]))
+            .unwrap();
+        edge["name"] = json!(name);
+        edges
+    };
+    let beside = [[-10.0, 0.0], [0.0, 0.0], [0.0, 10.0], [-10.0, 10.0]];
+    let face = |name: &str, normal: [f64; 3]| json!({"name": name, "area": 100.0, "plane_normal": normal, "point": [0.0, 0.0, 5.0]});
+    let cli = fake_cli_with_faces(
+        &[
+            (
+                "neighbor",
+                named(prism_edges(&beside, 0.0, 10.0), "front|right"),
+            ),
+            (
+                "unit cube",
+                named(prism_edges(&SQUARE, 0.0, 10.0), "front|left"),
+            ),
+        ],
+        &[
+            vec![
+                face("front", [0.0, -1.0, 0.0]),
+                face("right", [1.0, 0.0, 0.0]),
+            ],
+            vec![
+                face("front", [0.0, -1.0, 0.0]),
+                face("left", [-1.0, 0.0, 0.0]),
+            ],
+        ],
+        0,
+    );
+    let plane = |face: &str, normal: [f64; 3], across: [f64; 3]| {
+        let xyz = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+        json!({"face": face, "reversed": false, "surface": {"kind": "plane",
+            "origin": xyz([0.0; 3]), "normal": xyz(normal), "u_axis": xyz(across)}})
+    };
+    let model = changed_input_fillet(|state, _| {
+        state["face_geometry"] = json!([
+            plane("front", [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+            plane("left", [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+        ]);
+    });
+    let (document, report) = convert(&model, &replaying(&cli.path));
+    let blend = &document["features"][2];
+    assert_eq!(blend["type"], "fillet", "{report:?}");
+    assert_eq!(blend["body"], "unit cube");
+    assert_eq!(blend["edges"], json!([[0.0, 0.0, 5.0]]));
 }
 
 #[cfg(unix)]

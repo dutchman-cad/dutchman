@@ -5,6 +5,7 @@
 
 use serde_json::Value;
 
+use super::locate::Body;
 use super::{add, circle_through, cross, dot, on_segment_tolerant, scale, sub, unit};
 use super::{
     closest_on, distance, halfway, measured_open_arc_point, near, number, on_segment,
@@ -12,7 +13,7 @@ use super::{
     INPUT_MANY, NEAR, TOLERANCE, V3,
 };
 use crate::history::spatial;
-use crate::verify::{ReplayedBodies, ReplayedEdge};
+use crate::verify::ReplayedEdge;
 
 /// How many points a curve is evaluated at to find the point halfway along it.
 const SAMPLES: usize = 16384;
@@ -152,7 +153,7 @@ fn is_arc(path: &[V3], point: V3, ends: Segment) -> bool {
 }
 
 /// Every rebuilt edge with its body and edge indices.
-fn every(bodies: &ReplayedBodies) -> impl Iterator<Item = (usize, usize, &ReplayedEdge)> {
+fn every(bodies: &[Body]) -> impl Iterator<Item = (usize, usize, &ReplayedEdge)> {
     bodies
         .iter()
         .enumerate()
@@ -163,7 +164,7 @@ fn every(bodies: &ReplayedBodies) -> impl Iterator<Item = (usize, usize, &Replay
 pub(super) fn select(
     input: &Input,
     curve: &Curve,
-    bodies: &ReplayedBodies,
+    bodies: &[Body],
 ) -> Result<(usize, usize), String> {
     let middles: Vec<_> = every(bodies)
         .filter(|(_, _, edge)| {

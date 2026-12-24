@@ -461,9 +461,17 @@ select every emitted part of the blend.
 Later blends replay the expanded history before their edges are proven. Without `solidcraft-cli`, or when the replay fails or runs out
 of time, blends are refused, saying why. SolidCraft reports each edge's ends, midpoint and
 length but no tangent. For an open line or circular arc, its midpoint must
-lie on exactly one rebuilt edge across every body, and that edge must have the same ends (in
-either order) and length; a straight one must lie along the input tangent. Arcs SolidCraft
-splits into pieces and curves other than ellipses and splines are refused. An open ellipse
+lie on a rebuilt edge with the same ends (in
+either order) and length; a straight one must lie along the input tangent. Where several rebuilt
+edges pass through the midpoint, as where two bodies touch, the edge is taken on the body the
+input topology has it on. If that body is not known, exactly one body may hold such an edge; when
+several do, SolidCraft's faces are replayed for that step, and the edge must join faces on the
+input edge's two planes (facing the same way) or cylinders. An edge crossed at its midpoint is
+picked at another point, more than 0.01 mm from every other edge. Selected edges that run on into
+each other on one line or circle, without a gap or an overlap, may together match one rebuilt
+edge or several split elsewhere, as when the source splits an edge that SolidCraft keeps whole.
+That is not done for a sweep path, a radius law, unequal setbacks or a later group of a blend. Curves
+other than ellipses and splines are refused. An open ellipse
 arc or spline edge (not a straight line or a circular arc) maps when its stored curve can be
 evaluated over the edge's parameter range and passes through the edge's ends and midpoint.
 Exactly one rebuilt edge must have those ends and a midpoint at the curve's middle parameter or
