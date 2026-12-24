@@ -1254,6 +1254,27 @@ fn a_rewrite_lists_the_changed_bodies_and_leaves_the_others_and_the_wires_out() 
 }
 
 #[test]
+fn a_rewritten_body_of_another_component_is_refused() {
+    let ir = history(|_, _| Vec::new());
+    let other = ir.model.product_definitions[0].id.as_str().to_owned();
+    for (owner, own) in [(None, true), (Some(other), false)] {
+        let ir = history(|earlier, _| {
+            let mut after = earlier.clone();
+            after["bodies"][0]["name"] = json!("Grid");
+            let mut second = state(2, 2, &after);
+            if let Some(owner) = &owner {
+                second["content"]["delta"]["owners"] = json!({"synthetic:earlier:body#0": owner});
+            }
+            vec![state(1, 1, earlier), second]
+        });
+        let index = super::StateIndex::new(&ir);
+        let change = index.rewritten(&feature_id(2)).unwrap();
+        let stays = index.stays_in_component(&feature_id(2), &change);
+        assert_eq!(stays.is_ok(), own, "{stays:?}");
+    }
+}
+
+#[test]
 fn a_rewrite_by_the_last_step_leaves_the_finished_design() {
     let ir = history(|_, _| Vec::new());
     let geometry = crate::ir_wire::to_value(&ir).unwrap()["geometry"].clone();

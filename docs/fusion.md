@@ -1841,7 +1841,8 @@ copies cannot be proven. The import replaces only the bodies that the stored sta
 pattern change, at that point in the timeline; the other bodies stay as the history built them,
 and later history continues on both. This requires SolidCraft 0.69 or newer, a complete stored
 state before the pattern, and one after it. When the pattern is the design's last step, the
-finished bodies are that second state. A rectangular pattern with
+finished bodies are that second state. A body that the states do not show to be this component's
+stops the history there. A rectangular pattern with
 only its original slot keeps the native pattern because it makes no adjusted copies.
 Patterns using identical compute keep their existing output.
 

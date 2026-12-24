@@ -1104,6 +1104,17 @@ fn unique_name(own: Option<&str>, ctx: &Context) -> String {
     Names::of(ctx).claim(base_name(own))
 }
 
+/// [`unique_name`], also apart from the bodies known only by the step that made them.
+fn free_name(own: Option<&str>, ctx: &Context) -> String {
+    let mut names = Names::of(ctx);
+    loop {
+        let name = names.claim(base_name(own));
+        if !ctx.body_name_taken(&name) {
+            return name;
+        }
+    }
+}
+
 fn import_produced(feature: &Value, nest: &StoredBody, ctx: &mut Context) -> Result<Value, String> {
     let id = ctx.id();
     let name = name(feature)
@@ -1710,10 +1721,9 @@ pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Val
         .get("id")
         .and_then(Value::as_str)
         .ok_or("its feature identity is missing")?;
-    let change = ctx
-        .states()
-        .ok_or("its stored states are missing")?
-        .rewritten(feature_id)?;
+    let states = ctx.states().ok_or("its stored states are missing")?;
+    let change = states.rewritten(feature_id)?;
+    states.stays_in_component(feature_id, &change)?;
     if change.results.is_empty() {
         return Err("its stored states show no body that it changes or adds".to_owned());
     }
@@ -1747,7 +1757,7 @@ pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Val
     let mut mapped = Vec::with_capacity(imports.len());
     for ((body, stated), text) in change.results.iter().zip(imports) {
         let id = ctx.id();
-        let known = unique_name(stated.as_deref(), ctx);
+        let known = free_name(stated.as_deref(), ctx);
         ctx.named_bodies.push((body.clone(), known.clone()));
         mapped.push(json!({"id":id,"name":title,"type":"import",
             "suppressed":false,"file":format!("Pattern{id}.step"),"step":"",STEP:text,"body_names":[known]}));
@@ -1977,75 +1987,54 @@ mod tests {
 
     #[test]
     fn adjust_pattern_import_replaces_only_the_bodies_it_changes() {
-        use crate::testing::{cube, design_feature, designed, native_operation};
-        let mut source = designed(
-            cube(),
-            vec![
-                design_feature(1, "Seed", native_operation()),
-                design_feature(2, "Grid", native_operation()),
-            ],
-            vec![],
-            vec![],
-        );
-        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
-        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        use crate::testing::{prism, renamed, stored_steps, together};
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let before = prism(&square, 10.0);
         // A second body, which the pattern leaves as it is.
-        let mut before = wire["geometry"].clone();
-        let other: Value = serde_json::from_str(
-            &before
-                .to_string()
-                .replace("synthetic:cube:", "synthetic:other:"),
-        )
-        .unwrap();
-        for (arena, rows) in other.as_object().unwrap() {
-            let rows = rows.as_array().unwrap().iter().cloned();
-            before[arena].as_array_mut().unwrap().extend(rows);
-        }
-        let mut after = before.clone();
-        after["bodies"][0]["name"] = json!("Grid body");
-        let state = |n: u32, records: &Value| {
-            json!({
-                "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
-                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
-                "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
-            })
-        };
-        let changed = json!([state(1, &before), state(2, &after)]);
-        let same = json!([state(1, &before), state(2, &before)]);
+        let other = renamed(&before, "synthetic:other:");
+        let mut longer = prism(&square, 30.0);
+        longer["bodies"][0]["name"] = json!("Grid body");
+        let (before, after) = (together(&before, &other), together(&longer, &other));
         let model = json!({});
-        let grid = json!({"id":"test:design:feature#2","name":"Grid"});
+        let grid = json!({"id": "f3d:design:feature#2", "name": "Grid"});
         let names = [
             ("synthetic:cube:body#0".to_owned(), "Seed body".to_owned()),
             ("synthetic:other:body#0".to_owned(), "Lid".to_owned()),
         ];
-        wire["design"]["evaluations"] = same;
-        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-        {
+
+        let same = stored_steps(&before, &before);
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&same);
+        ctx.named_bodies.extend(names.clone());
+        let unchanged = adjusted_pattern(&grid, &mut ctx).unwrap_err();
+        assert_eq!(
+            unchanged,
+            "its stored states show no body that it changes or adds"
+        );
+        assert_eq!(ctx.named_bodies, names);
+
+        let source = stored_steps(&before, &after);
+        for taken in [false, true] {
             let mut ctx = Context::testing(&model);
             ctx.set_source(&source);
             ctx.named_bodies.extend(names.clone());
-            let unchanged = adjusted_pattern(&grid, &mut ctx).unwrap_err();
-            assert_eq!(
-                unchanged,
-                "its stored states show no body that it changes or adds"
-            );
-            assert_eq!(ctx.named_bodies, names);
+            if taken {
+                // Another step's body already has the name the state gives the result.
+                ctx.generated_bodies
+                    .push((("post".into(), "local".into()), "Grid body".into()));
+            }
+            let mapped = adjusted_pattern(&grid, &mut ctx).unwrap();
+            let named = if taken { "Grid body (2)" } else { "Grid body" };
+            assert_eq!(ctx.extra.len(), 1);
+            assert_eq!(ctx.extra[0]["type"], "remove");
+            assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
+            assert_eq!(mapped["type"], "import");
+            assert_eq!(mapped["body_names"], json!([named]));
+            // The shape is the one after the pattern, 30 mm long.
+            assert!(mapped["_step"].as_str().unwrap().contains("30."));
+            let live: Vec<&str> = ctx.named_bodies.iter().map(|(_, name)| &**name).collect();
+            assert_eq!(live, ["Lid", named]);
         }
-
-        wire["design"]["evaluations"] = changed;
-        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-        let mut ctx = Context::testing(&model);
-        ctx.set_source(&source);
-        ctx.named_bodies.extend(names);
-        let mapped = adjusted_pattern(&grid, &mut ctx).unwrap();
-        assert_eq!(ctx.extra.len(), 1);
-        assert_eq!(ctx.extra[0]["type"], "remove");
-        assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
-        assert_eq!(mapped["type"], "import");
-        assert_eq!(mapped["body_names"], json!(["Grid body"]));
-        assert!(mapped["_step"].as_str().unwrap().contains("ISO-10303-21"));
-        let live: Vec<&str> = ctx.named_bodies.iter().map(|(_, name)| &**name).collect();
-        assert_eq!(live, ["Lid", "Grid body"]);
     }
 
     #[test]

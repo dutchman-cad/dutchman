@@ -186,6 +186,11 @@ pub(super) struct Touched {
     pub(super) made: Vec<String>,
 }
 
+/// The most bodies, faces and edges a state may hold for [`StateIndex::rewritten`].
+const REWRITTEN_BODIES: usize = 10_000;
+const REWRITTEN_FACES: usize = 100_000;
+const REWRITTEN_EDGES: usize = 1_000_000;
+
 /// The bodies a step replaces, see [`StateIndex::rewritten`].
 #[derive(Debug)]
 pub struct Rewritten {
@@ -1782,9 +1787,20 @@ impl<'a> StateIndex<'a> {
         if self.rests_on_assumed(feature) {
             return Err("a body in the stored states around it is only assumed there".into());
         }
-        let touched = self.touched_bodies(feature)?;
+        let before = self.step_state(place, false)?;
         let records = self.step_state(place, true)?.records().clone();
-        let wires_before = hole_change::wires(self.step_state(place, false)?.records());
+        // Counted before the two states are compared record by record.
+        if [before.records(), &records].into_iter().any(|held| {
+            held.bodies.len() > REWRITTEN_BODIES
+                || held.faces.len() > REWRITTEN_FACES
+                || held.edges.len() > REWRITTEN_EDGES
+        }) {
+            return Err(
+                "the states around it hold too many bodies, faces or edges to compare".into(),
+            );
+        }
+        let touched = self.touched_bodies(feature)?;
+        let wires_before = hole_change::wires(before.records());
         let wires_after = hole_change::wires(&records);
         let mut held = touched.held;
         held.retain(|id| !wires_before.contains(id));
@@ -1812,6 +1828,53 @@ impl<'a> StateIndex<'a> {
             results,
             records,
         })
+    }
+
+    /// Checks that every body of `change`, which `feature` made, is one of the component whose
+    /// history this is, so that its coordinates are that component's: a body of another one
+    /// stands where its occurrence does.
+    pub fn stays_in_component(&self, feature: &str, change: &Rewritten) -> Result<(), String> {
+        const ELSEWHERE: &str = "the stored states do not show for certain that the bodies it changes or adds belong to this component, which is not supported yet";
+        let place = self
+            .outputs
+            .places
+            .get(feature)
+            .ok_or("its input or output state is missing")?;
+        let results: Vec<&String> = change.results.iter().map(|(id, _)| id).collect();
+        if crate::assembly::is_slice(&self.ir.design) {
+            // The states of one part's slice name no owners. A body the part held before, or
+            // ends with, is its own.
+            let ends: BTreeSet<&str> = self
+                .ir
+                .geometry
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str())
+                .collect();
+            let own = |id: &&String| change.held.contains(id) || ends.contains(id.as_str());
+            return results
+                .iter()
+                .all(own)
+                .then_some(())
+                .ok_or(ELSEWHERE.into());
+        }
+        let scope = place.scope.definition.as_str();
+        for (after, ids) in [(false, change.replaced.iter().collect()), (true, results)] {
+            let state = self.step_state(place, after)?;
+            let of_instances: BTreeSet<&str> = state
+                .instance_bodies()
+                .values()
+                .flatten()
+                .map(|body| body.as_str())
+                .collect();
+            if ids.into_iter().any(|id| {
+                of_instances.contains(id.as_str())
+                    || self.owner_in(&state, id).as_deref() != Some(scope)
+            }) {
+                return Err(ELSEWHERE.into());
+            }
+        }
+        Ok(())
     }
 
     /// The bodies that exist right after `feature` and not right before it, final or not.
