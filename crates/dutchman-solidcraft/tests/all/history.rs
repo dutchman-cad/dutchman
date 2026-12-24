@@ -4620,7 +4620,15 @@ fn freecad_f13a_keeps_its_helix_and_replays_at_the_recipe_volume() {
 }
 
 fn written_with(model: &Model, writer: &SolidCraftWriter) -> (Vec<u8>, Report) {
-    let mut report = Report::default();
+    written_after(model, writer, Report::default())
+}
+
+/// As [`written_with`], after a decode that reported `report`.
+fn written_after(
+    model: &Model,
+    writer: &SolidCraftWriter,
+    mut report: Report,
+) -> (Vec<u8>, Report) {
     let mut bytes = Vec::new();
     writer.write(model, &mut bytes, &mut report).unwrap();
     let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
@@ -50253,12 +50261,21 @@ fn assert_same_bodies_in_every_release(
     model: &Model,
     case: &str,
 ) -> Vec<(Value, Vec<OpenedBody>, Report)> {
+    assert_same_bodies_after(model, &Report::default(), case)
+}
+
+/// As [`assert_same_bodies_in_every_release`], after a decode that reported `decoded`.
+fn assert_same_bodies_after(
+    model: &Model,
+    decoded: &Report,
+    case: &str,
+) -> Vec<(Value, Vec<OpenedBody>, Report)> {
     let releases = body_name_releases();
     let mut expected: Option<Vec<OpenedBody>> = None;
     let mut written = Vec::new();
     for checked_with in &releases {
         let writer = SolidCraftWriter::new().verification(Verification::With(checked_with.clone()));
-        let (bytes, report) = written_with(model, &writer);
+        let (bytes, report) = written_after(model, &writer, decoded.clone());
         let (original, _) = written_with(model, &writer.clone().import_only(true));
         let document: Value = serde_json::from_reader(
             ZipArchive::new(Cursor::new(&bytes))
@@ -50425,7 +50442,7 @@ fn chamfer_beside_a_part_of_the_same_name(
         // the chamfer after it acts on that import.
         let mut wire = unshared_value(&with_chamfer.ir).unwrap();
         wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({"kind": "planar", "value": {"kind": "unresolved", "value": "synthetic:external:profile#1"}});
-        let nests = unshared_value(&based_cube_changed_later(true).ir).unwrap();
+        let (_, nests) = based_cube_changed_later_fixture(true);
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
         with_chamfer.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
@@ -50450,8 +50467,18 @@ fn a_chamfer_stays_on_its_own_part_beside_a_body_of_the_same_name() {
                     "chamfer on part {chamfered}, its body {own:?}, the other part {neighbor:?}"
                 );
                 let model = chamfer_beside_a_part_of_the_same_name(chamfered, own, neighbor);
-                for (document, _, report) in assert_same_bodies_in_every_release(&model, &case) {
-                    let name = ["First", "Second"][chamfered];
+                let name = ["First", "Second"][chamfered];
+                let mut decoded = Report::default();
+                if own == Imported {
+                    // How the decode of a linked design says that a profile's sketch is absent.
+                    decoded.push_coded(
+                        Severity::Degraded,
+                        "source",
+                        "f3d/feature.extrude-profile-sketch-absent",
+                        format!("xref {name}: Profile sketch absent"),
+                    );
+                }
+                for (document, _, report) in assert_same_bodies_after(&model, &decoded, &case) {
                     let components = document["components"].as_array().unwrap();
                     let part = components.iter().find(|c| c["name"] == name).unwrap();
                     let features = document["features"].as_array().unwrap();
