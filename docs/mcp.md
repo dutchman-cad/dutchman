@@ -769,7 +769,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 | `inputs` | array of strings, at least one | Absolute paths of files, and of folders to search (with their subfolders) for files Dutchman knows. |
 | `out_dir` | string | Absolute path of the folder for the designs, keeping paths relative to each input folder. Linked design companions stay beside each design. Created if missing; repeated runs reuse the same paths. |
 | `jobs` | integer, at least 1 | How many files to convert at once. Default: the machine's cores, at most 8. |
-| `timeout` | integer, at least 1 | Seconds one file may take before it is stopped and reported as failed. Default 900. |
+| `timeout` | integer, at least 1 | Seconds one file may take before it is stopped and reported as failed. Default 1800. |
 | `max_memory_mb` | integer | Megabytes one file may hold before it is stopped and reported as failed. Default 0, no limit; a file also stops if the computer really runs low on memory. |
 | `journal` | path | A file recording each file's result as it finishes; files it already records, unchanged since, are not converted again. |
 | `report_anon` | path | Also write the anonymous report ([`dutchman.report-anon/1`](report-anon.md)) there. The result then carries `report_anon: {"path", "salt"}`; the salt stays private. |
