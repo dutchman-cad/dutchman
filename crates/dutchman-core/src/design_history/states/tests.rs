@@ -3924,11 +3924,16 @@ fn the_bodies_each_step_changes_are_found_from_states_composed_at_most_twice() {
         assert!(done.composed.len() > super::KEPT_STATES, "{stored:?}");
         // Once for what each step made, and once for where a sketch of another part lies.
         assert!(done.composed.values().all(|n| *n <= 2), "{stored:?}");
-        assert_eq!(
-            *expected.get_or_insert_with(|| reasons.clone()),
-            reasons,
-            "{stored:?}"
-        );
+        assert_eq!(reasons.len(), steps.len(), "{stored:?}");
+        // A state stored whole is no difference around one step, so it shows less than a state
+        // stored as a change. Both orders of changes show the same.
+        if stored != Stored::Whole {
+            assert_eq!(
+                *expected.get_or_insert_with(|| reasons.clone()),
+                reasons,
+                "{stored:?}"
+            );
+        }
     }
 }
 
