@@ -31,6 +31,7 @@ mod missing;
 mod opening;
 mod openscad;
 mod output_links;
+mod places;
 mod work;
 mod written_verification;
 #[cfg(not(target_family = "wasm"))]
@@ -5930,6 +5931,7 @@ impl SolidCraftWriter {
                 final_evaluator.as_ref(),
             );
             self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
+            self.check_places(model, assembly, &bytes, report, final_evaluator.as_ref());
             let bytes = self.with_thumbnail(bytes, report);
             if let Some(p) = progress {
                 // Keep the root design outstanding through final checks and output writing.
