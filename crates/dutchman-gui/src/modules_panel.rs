@@ -39,11 +39,14 @@ const MAX_QUERY: usize = 100;
 // ---------------------------------------------------------------------------------------------
 // What the work needs from outside
 
+/// Finds the programs installed in a folder.
+type Scan = dyn Fn(&Path) -> Vec<Seen> + Send + Sync;
+
 /// The network, the clock, the folders, and how installed programs are found. Tests give their
 /// own; [`Env::live`] is the real one.
 pub(crate) struct Env {
     world: Arc<dyn World + Send + Sync>,
-    scan: Arc<dyn Fn(&Path) -> Vec<Seen> + Send + Sync>,
+    scan: Arc<Scan>,
     folder: Option<PathBuf>,
     cache: Option<PathBuf>,
     platform: Option<&'static str>,
@@ -1518,8 +1521,8 @@ fn invented(
         "version": version,
         "files": files,
     });
-    if let Some(reason) = withdrawn {
-        entry["withdrawn"] = json!({ "reason": reason });
+    if let (Some(reason), Some(fields)) = (withdrawn, entry.as_object_mut()) {
+        fields.insert("withdrawn".to_owned(), json!({ "reason": reason }));
     }
     entry
 }
