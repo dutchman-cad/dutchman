@@ -378,6 +378,41 @@ pub(super) fn own_name(eval: &Eval, index: &Value) -> Option<String> {
     (!name.is_empty() && shared == 1).then(|| name.to_owned())
 }
 
+/// The names to ask for the faces of body `index` by: its own, or those of the pieces it is the
+/// sum of. `None` when one has no name or shares it.
+fn names(eval: &Eval, index: &Value) -> Option<Vec<String>> {
+    let at = usize::try_from(index.as_u64()?).ok()?;
+    let body = eval.raw.get("bodies")?.get(at)?;
+    let Some(pieces) = body.get("pieces").and_then(Value::as_array) else {
+        return own_name(eval, index).map(|name| vec![name]);
+    };
+    let names = pieces
+        .iter()
+        .map(|name| name.as_str().filter(|name| !name.is_empty()))
+        .collect::<Option<Vec<&str>>>()?;
+    let distinct: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+    (!names.is_empty() && distinct.len() == names.len())
+        .then(|| names.into_iter().map(str::to_owned).collect())
+}
+
+/// The faces of the next `names.len()` bodies listed, as one list; `Err` with the first body
+/// that couldn't be read, and why.
+fn together<'a>(
+    names: &'a [String],
+    listed: &mut impl Iterator<Item = Listed>,
+) -> Result<Vec<Face>, (&'a str, &'static str)> {
+    let mut faces = Ok(Vec::new());
+    for name in names {
+        let one = listed.next().unwrap_or(Err("the faces were not listed"));
+        match (&mut faces, one) {
+            (Ok(faces), Ok(one)) => faces.extend(one),
+            (Ok(_), Err(reason)) => faces = Err((name.as_str(), reason)),
+            (Err(_), _) => {}
+        }
+    }
+    faces
+}
+
 /// What to call body `index` of `eval` in a message.
 fn called(eval: &Eval, index: Option<&Value>) -> String {
     let index = index
@@ -385,13 +420,17 @@ fn called(eval: &Eval, index: Option<&Value>) -> String {
         .and_then(|index| usize::try_from(index).ok());
     index
         .and_then(|index| {
-            eval.raw
-                .get("bodies")?
-                .get(index)?
-                .get("name")?
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned)
+            let body = eval.raw.get("bodies")?.get(index)?;
+            let pieces = body.get("pieces").and_then(Value::as_array);
+            let names: Vec<&str> = match pieces {
+                Some(pieces) => pieces.iter().filter_map(Value::as_str).collect(),
+                None => body
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .into_iter()
+                    .collect(),
+            };
+            Some(names.join(" and ")).filter(|name| !name.is_empty())
         })
         .unwrap_or_else(|| {
             index.map_or_else(
@@ -416,12 +455,12 @@ pub(super) fn check(
     let mut pairs = Vec::new();
     let mut checks = Vec::new();
     for (at, body) in bodies.iter().enumerate() {
-        let names = body
+        let both = body
             .get("source_index")
-            .and_then(|index| own_name(source, index))
+            .and_then(|index| names(source, index))
             .zip(
                 body.get("written_index")
-                    .and_then(|index| own_name(written, index)),
+                    .and_then(|index| names(written, index)),
             );
         let relative = if body.get("measured").and_then(Value::as_str) == Some("exact") {
             SURFACE_AREA.1
@@ -429,26 +468,34 @@ pub(super) fn check(
             SURFACE_MESH_AREA_RELATIVE
         };
         let called = called(source, body.get("source_index"));
-        match names {
+        match both {
             None => checks.push((
                 at,
                 json!({"status": "not_checked", "body": called,
                     "reason": "the body has no name, or another has the same"}),
             )),
-            Some(names) => pairs.push((at, called, names, relative)),
+            Some(both) => pairs.push((at, called, both, relative)),
         }
     }
     let mut first = None;
     if !pairs.is_empty() {
         let (history, original) = designs;
-        let names: Vec<&str> = pairs.iter().map(|(_, _, (name, _), _)| &**name).collect();
-        let want = faces(cli, allowance, original, &names, "original-faces");
-        let names: Vec<&str> = pairs.iter().map(|(_, _, (_, name), _)| &**name).collect();
-        let got = faces(cli, allowance, history, &names, "history-faces");
-        for ((at, body, _, relative), (want, got)) in pairs.iter().zip(want.into_iter().zip(got)) {
+        let all: Vec<&str> = pairs
+            .iter()
+            .flat_map(|(_, _, (names, _), _)| names.iter().map(String::as_str))
+            .collect();
+        let mut want = faces(cli, allowance, original, &all, "original-faces").into_iter();
+        let all: Vec<&str> = pairs
+            .iter()
+            .flat_map(|(_, _, (_, names), _)| names.iter().map(String::as_str))
+            .collect();
+        let mut got = faces(cli, allowance, history, &all, "history-faces").into_iter();
+        for (at, body, (source_names, written_names), relative) in &pairs {
+            let want = together(source_names, &mut want);
+            let got = together(written_names, &mut got);
             let check = match (want, got) {
-                (Err(reason), _) | (_, Err(reason)) => {
-                    json!({"status": "not_checked", "body": body, "reason": reason})
+                (Err((piece, reason)), _) | (_, Err((piece, reason))) => {
+                    json!({"status": "not_checked", "body": piece, "reason": reason})
                 }
                 (Ok(want), Ok(got)) => match compare(&want, &got, *relative) {
                     Surfaces::Differ(source, written) => {
@@ -791,5 +838,155 @@ mod tests {
             *one = bore(1.5, 9_000.0, 1.0, 47.1);
         }
         assert!(differ(&holes, &moved));
+    }
+
+    /// Two imported blocks and the one body of the history that holds both, with faces and
+    /// measures SolidCraft would give. `hole` is where the history puts the first block's hole.
+    #[derive(Debug)]
+    struct Blocks {
+        hole: f64,
+        second: &'static str,
+        broken: Option<&'static str>,
+    }
+
+    impl Blocks {
+        fn faces(start: f64, hole: Option<f64>) -> Vec<Value> {
+            let end = if hole.is_some() { 87.434 } else { 100.0 };
+            let mut faces = vec![flat(0.0, end), flat(10.0, end)];
+            for x in [start, start + 10.0] {
+                faces.push(
+                    json!({"name": "side", "area": 100.0, "point": [x, 5.0, 5.0],
+                    "plane_normal": [1.0, 0.0, 0.0]}),
+                );
+            }
+            for y in [0.0, 10.0] {
+                faces.push(json!({"name": "end", "area": 100.0, "point": [5.0, y, 5.0],
+                    "plane_normal": [0.0, 1.0, 0.0]}));
+            }
+            faces.extend(hole.map(|x| hole_at(x)));
+            faces
+        }
+
+        fn body(name: &str, volume: f64, x: [f64; 2], center: f64) -> Value {
+            json!({"name": name, "volume_mm3": volume, "area_mm2": volume * 0.6,
+                "bbox": {"min": [x[0], 0, 0], "max": [x[1], 10, 10]},
+                "center_of_mass": [center, 5, 5], "measured_by": "smlib"})
+        }
+    }
+
+    fn hole_at(x: f64) -> Value {
+        hole(2.0, x, 125.664)
+    }
+
+    impl SolidCraftEvaluator for Blocks {
+        fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            let (first, second) = (874.336, 1000.0);
+            let bodies = if label == "original" {
+                vec![
+                    Self::body("Left", first, [0.0, 10.0], 5.0),
+                    Self::body(self.second, second, [30.0, 40.0], 35.0),
+                ]
+            } else {
+                let center = (first * 5.0 + second * 35.0) / (first + second);
+                vec![Self::body("Body1", first + second, [0.0, 40.0], center)]
+            };
+            Ok(json!({"bodies": bodies, "timeline": []}))
+        }
+
+        fn run(
+            &self,
+            _: &[u8],
+            commands: &[Value],
+            _: Duration,
+            _: &str,
+        ) -> Result<Vec<Value>, String> {
+            commands
+                .iter()
+                .map(|command| {
+                    let body = command.pointer("/params/body").and_then(Value::as_str);
+                    if self.broken.is_some() && body == self.broken {
+                        return Err("step failed".to_owned());
+                    }
+                    let faces = match body {
+                        Some("Left") => Self::faces(0.0, Some(5.0)),
+                        Some("Right") => Self::faces(30.0, None),
+                        _ => [Self::faces(0.0, Some(self.hole)), Self::faces(30.0, None)].concat(),
+                    };
+                    Ok(json!({"body": body, "faces": faces}))
+                })
+                .collect()
+        }
+    }
+
+    /// The outcome of the whole comparison, its evidence, and what that leaves unconfirmed.
+    fn blocks(cli: &Blocks) -> (Outcome, Value, Option<Result<String, String>>) {
+        let mut evidence = Value::Null;
+        let expected = Expected {
+            solids: 1,
+            single_body_regions: 2,
+            ..Expected::default()
+        };
+        let outcome = compare_measurements(
+            cli,
+            MINUTE,
+            b"history",
+            b"original",
+            expected,
+            None,
+            "part",
+            "",
+            false,
+            Some(&mut evidence),
+        );
+        let note = crate::verify::sizes::note(&json!({"geometry": evidence}));
+        (outcome, evidence, note)
+    }
+
+    #[test]
+    fn one_body_of_two_blocks_is_compared_with_the_faces_of_both() {
+        let cli = Blocks {
+            hole: 5.0,
+            second: "Right",
+            broken: None,
+        };
+        let (outcome, evidence, note) = blocks(&cli);
+        assert_eq!((outcome, note), (Outcome::Matches, None), "{evidence}");
+        assert_eq!(evidence["bodies"][0]["measured"], "exact");
+        assert_eq!(
+            evidence["bodies"][0]["checks"]["surfaces"]["status"],
+            "pass"
+        );
+
+        let moved = Blocks { hole: 6.0, ..cli };
+        let (outcome, evidence, _) = blocks(&moved);
+        assert!(matches!(outcome, Outcome::Differs(_)), "{evidence}");
+        assert_eq!(
+            evidence["bodies"][0]["checks"]["surfaces"]["status"],
+            "fail"
+        );
+    }
+
+    #[test]
+    fn a_piece_that_cant_be_read_or_told_apart_leaves_the_sum_not_confirmed() {
+        let unreadable = Blocks {
+            hole: 5.0,
+            second: "Right",
+            broken: Some("Right"),
+        };
+        let (_, _, note) = blocks(&unreadable);
+        assert!(
+            matches!(&note, Some(Err(why)) if why.contains("body Right")),
+            "{note:?}"
+        );
+        let shared = Blocks {
+            second: "Left",
+            broken: None,
+            ..unreadable
+        };
+        let (_, _, note) = blocks(&shared);
+        assert!(
+            matches!(&note, Some(Err(why)) if why.contains("another has the same")),
+            "{note:?}"
+        );
     }
 }
