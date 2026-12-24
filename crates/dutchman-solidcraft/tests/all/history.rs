@@ -434,6 +434,79 @@ fn a_spatial_sketch_becomes_a_3d_sketch_and_a_sweep_follows_its_curves() {
     );
 }
 
+/// Answers with the source's 10 mm cube, and with a box `swept` mm tall once the sweep is live.
+#[derive(Debug)]
+struct SweptBox {
+    swept: f64,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for SweptBox {
+    fn evaluate(&self, design: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let live = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "sweep" && feature["suppressed"] != true);
+        let height = if live { self.swept } else { 10.0 };
+        Ok(
+            json!({"bodies": [{"name": "unit cube", "volume_mm3": 100.0 * height,
+            "area_mm2": 200.0 + 40.0 * height, "faces": 6, "face_types": {"plane": 6},
+            "closed": true, "center_of_mass": [5.0, 5.0, height / 2.0],
+            "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, height]}}],
+            "timeline": [], "total": {"faces": 6}}),
+        )
+    }
+
+    fn run(
+        &self,
+        _: &[u8],
+        _: &[Value],
+        _: std::time::Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        Err("scripted host without commands".to_owned())
+    }
+}
+
+#[test]
+fn a_sweep_that_follows_a_3d_path_stays_only_where_the_finished_shape_confirms_it() {
+    let _integration_test = crate::parallel_test();
+    let model = spatial_sweep_history(|_, definition| {
+        definition["orientation"] = json!({"kind": "follow_path"});
+    });
+    let checked =
+        |swept| SolidCraftWriter::new().evaluator(std::sync::Arc::new(SweptBox { swept }));
+    let unchecked = SolidCraftWriter::new().verification(Verification::Off);
+    for (writer, kept) in [
+        (checked(10.0), true),
+        (checked(12.0), false),
+        (unchecked, false),
+    ] {
+        let (document, report) = convert(&model, &writer);
+        let sweep = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "sweep" && feature["suppressed"] != true);
+        assert_eq!(sweep, kept, "{report:?}");
+        let step = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|feature| feature.kind == "sweep")
+            .unwrap();
+        assert_eq!(step.status == dutchman_core::FeatureStatus::Mapped, kept);
+        if !kept {
+            let why = step.reason.as_deref().unwrap();
+            assert!(why.contains("how its profile turns along it"), "{why}");
+        }
+    }
+}
+
 /// A circle swept along two connected lines of a 3D sketch. The sketch holds the relations as
 /// cadmpeg states a SolidWorks one: a native along-Z relation on the first line, and a
 /// dimension from a point to that line.

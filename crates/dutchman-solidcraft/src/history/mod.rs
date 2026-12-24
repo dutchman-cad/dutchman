@@ -220,6 +220,9 @@ pub(crate) struct History {
     /// Why a feature of `unconfirmed` is there, when it took the only body of its part because
     /// the source doesn't settle which body it changes.
     pub(crate) only_bodies: BTreeMap<u64, &'static str>,
+    /// Why a sweep of `unconfirmed` is there, when nothing says how the source turns its profile
+    /// along the path. Without a check it is refused.
+    pub(crate) assumed_turns: BTreeMap<u64, &'static str>,
     /// Ids of flat sheets whose source does not state on which side of the sketch the
     /// thickness lies, each with that thickness (mm; zero when unread). Dutchman takes the
     /// sketch's normal. A partial history keeps one only when the replayed box proves the side
@@ -779,6 +782,14 @@ fn only_body(feature: &Value) -> Option<&'static str> {
     }
 }
 
+/// Why a sweep whose turn along its path is assumed can't stay unless the finished shape
+/// confirms it.
+fn assumed_turn(feature: &Value) -> Option<&'static str> {
+    (operation_kind(feature) == Some("sweep"))
+        .then(|| sweep::assumed_turn(feature, operation(feature)))
+        .flatten()
+}
+
 /// Whether `feature` is a flat sheet that states no side of its sketch for its thickness.
 fn unsided_sheet(feature: &Value) -> bool {
     operation_kind(feature) == Some("sheet_metal_base_flange")
@@ -1136,7 +1147,8 @@ impl History {
                 return None;
             }
             let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
-            let why = if let Some(why) = self.only_bodies.get(&id) {
+            let assumed = self.only_bodies.get(&id).or(self.assumed_turns.get(&id));
+            let why = if let Some(why) = assumed {
                 format!("feature \"{name}\": {why}")
             } else if self.unconfirmed.contains(&id) {
                 format!(
@@ -1153,6 +1165,21 @@ impl History {
                 )
             };
             Some((*self.sources.get(&id)?, why))
+        })
+    }
+
+    /// The source row of the first kept sweep whose turn is assumed, and why it cannot stay
+    /// without a check. `confirmed`: see [`Self::first_unconfirmed`].
+    pub(crate) fn first_assumed_turn(
+        &self,
+        confirmed: &BTreeSet<usize>,
+    ) -> Option<(usize, String)> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            let why = self.assumed_turns.get(&id)?;
+            let source = *self.sources.get(&id)?;
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            (!confirmed.contains(&source)).then(|| (source, format!("feature \"{name}\": {why}")))
         })
     }
 
@@ -4455,6 +4482,10 @@ fn map_into(
                 if let Some(why) = only_body(feature) {
                     history.unconfirmed.insert(id);
                     history.only_bodies.insert(id, why);
+                }
+                if let Some(why) = assumed_turn(feature).filter(|_| !imported_body) {
+                    history.unconfirmed.insert(id);
+                    history.assumed_turns.insert(id, why);
                 }
                 if !imported_body && !side_read && unsided_sheet(feature) {
                     let thickness = sketch::number(operation(feature).get("thickness"));

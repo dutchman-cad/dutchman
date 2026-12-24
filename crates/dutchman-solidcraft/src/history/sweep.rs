@@ -171,6 +171,9 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 super::path_corner::check(definition.get("path"), plane, ctx)?;
             }
         }
+        // How the source turns the section along any other path is not known. SolidCraft's own
+        // turn is written where the finished shape can confirm it ([`assumed_turn`]).
+        Some("follow_path") if assumed_turn(feature, definition).is_some() => {}
         Some("follow_path") => {
             return Err(
                 "sweeps that follow a path not drawn in one plane sketch are not \
@@ -475,6 +478,24 @@ fn order(ends: &[[[f64; 3]; 2]]) -> Option<Vec<usize>> {
         (curve, side) = (next, entered);
     }
     (order.len() == ends.len()).then_some(order)
+}
+
+/// Why a sweep that keeps its angle to a path outside one plane sketch can't stay unless the
+/// finished shape confirms it. `None` for any other sweep, and for an Onshape one, which is
+/// refused instead.
+pub(super) fn assumed_turn(feature: &Value, definition: &Value) -> Option<&'static str> {
+    let follows = definition
+        .pointer("/orientation/kind")
+        .and_then(Value::as_str)
+        == Some("follow_path");
+    let onshape = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("onshape:"));
+    (follows && !onshape && !planar_path(definition.get("path"))).then_some(
+        "its path is not drawn in one plane sketch, and the finished shape doesn't confirm how \
+         its profile turns along it",
+    )
 }
 
 /// Whether a path is curves of one plane sketch.
@@ -916,6 +937,18 @@ mod construction_tests {
             assert_eq!(planar_path(Some(&json!({"kind": kind}))), planar, "{kind}");
         }
         assert!(!planar_path(None));
+    }
+
+    #[test]
+    fn a_turn_is_assumed_only_for_a_3d_path_outside_onshape() {
+        let sweep = |orientation: &str, path: &str| json!({"orientation": {"kind": orientation}, "path": {"kind": path}});
+        let fusion = json!({"id": "f3d:design:feature#1"});
+        let along = sweep("follow_path", "spatial_sketch_curves");
+        assert!(assumed_turn(&fusion, &along).is_some());
+        assert!(assumed_turn(&fusion, &sweep("follow_path", "historical_edges")).is_some());
+        assert!(assumed_turn(&fusion, &sweep("follow_path", "sketch_curves")).is_none());
+        assert!(assumed_turn(&fusion, &sweep("fixed", "spatial_sketch_curves")).is_none());
+        assert!(assumed_turn(&json!({"id": "onshape:feature#1"}), &along).is_none());
     }
 
     #[test]
