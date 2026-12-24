@@ -480,7 +480,7 @@ fn a_step_after_a_base_feature_with_no_stored_state_binds_nothing() {
             feature(
                 1,
                 "Base",
-                crate::design_history::tests::native("BaseFeature"),
+                crate::design_history::tests::native("f3d:BaseFeature"),
             ),
             feature(2, "Block", extrude(1, Some(blind(5.0)), new_body())),
         ],
