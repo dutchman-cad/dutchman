@@ -194,11 +194,14 @@ fn curved(start: &Value, id: &str, plan: &Plan) -> bool {
 
 /// Whether every step of a projected layout moves within a plane square to `along`.
 fn keeps_plane(layout: &Value, along: [f64; 3]) -> bool {
+    // The direction of a single instance moves nothing.
     let square = |run: &Value| {
-        run.get("direction")
-            .and_then(vector)
-            .and_then(unit)
-            .is_some_and(|direction| dot(direction, along).abs() <= SQUARE)
+        run.get("count").and_then(Value::as_u64) == Some(1)
+            || run
+                .get("direction")
+                .and_then(vector)
+                .and_then(unit)
+                .is_some_and(|direction| dot(direction, along).abs() <= SQUARE)
     };
     match kind(layout) {
         Some("linear" | "linear_offsets") => {
@@ -401,7 +404,14 @@ pub(super) mod tests {
         let about = |v: [f64; 3]| json!({"kind": "circular", "axis_dir": xyz(v)});
         let mut grid = row([1.0, 0.0, 0.0]);
         grid["second"] = json!({"direction": xyz([0.6, 0.8, 0.0])});
-        for layout in [&grid, &row([0.0, 2.0, 0.0]), &about([0.0, 0.0, 1.0])] {
+        let mut single = grid.clone();
+        single["second"] = json!({"direction": xyz([0.0, 0.0, 1.0]), "count": 1});
+        for layout in [
+            &grid,
+            &single,
+            &row([0.0, 2.0, 0.0]),
+            &about([0.0, 0.0, 1.0]),
+        ] {
             assert_eq!(check(&hole, "plane", layout), Ok(()), "{layout}");
         }
         grid["second"] = json!({"direction": xyz([0.0, 0.0, 1.0])});

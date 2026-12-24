@@ -4,9 +4,10 @@
 //!
 //! A cut through everything stays one. An end at a plane, at a flat face, or at the next face
 //! becomes the distance to it from the copy's own sketch. A pattern that leaves out positions,
-//! which no SolidCraft pattern can, is written this way too when its seeds allow it. What a source means by building the
-//! copies one after another or all at once never matters for the copies written here: a tool
-//! that would see another copy's result is refused.
+//! which no SolidCraft pattern can, is written this way too when its seeds allow it.
+//!
+//! What a source means by building the copies one after another or all at once never matters
+//! for the copies written here: a tool that would see another copy's result is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
@@ -1325,7 +1326,8 @@ mod tests {
         let sketches = Sketches::new(&design);
         let binder = Binder::new(&design);
         let (id, consumer) = (feature_id(2), feature_id(3));
-        let mut seed = Seed::read(&id, &consumer, &[id.clone()], &plan, &sketches, &binder).unwrap();
+        let ids = std::slice::from_ref(&id);
+        let mut seed = Seed::read(&id, &consumer, ids, &plan, &sketches, &binder).unwrap();
         seed.extrude["extent"]["side"]["termination"] = json!({"kind": "to_shape",
             "target": {"kind": "historical",
                 "value": {"state": "synthetic", "faces": ["near"]}}});
