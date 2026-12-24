@@ -6,3 +6,5 @@
   read from its own arcs, and its drawn lines as sketches, so a drawing without faces converts too.
 - Join the pieces of a SketchUp model that are stored in groups of their own and meet along their
   edges, and make a solid of each room of a body with walls inside.
+- With the Full preset, give simple parts of a SketchUp model sketches and extrusions, worked out
+  from the shape, with the depth and the radius of each circle to change.
