@@ -3370,5 +3370,5 @@ A build with the `import-skp` feature reports these for SketchUp files:
 | `sketchup/scenes-not-written` | How many scenes the file has. Their cameras, and what only they hide, are not in the converted design, which has no place for them. |
 | `sketchup/spheres-and-tori` | Balls, domes, and rings are written as true spheres and tori, but only where SketchUp's own arcs state them both ways, around the axis and across it. Others stay flat. The message gives how many, and each part and each copy written counts. The volume differs slightly from SketchUp's faceted model. |
 | `sketchup/tag-folders-unread` | The tag folders of the file could not be read. What a hidden folder hides in SketchUp may show. |
-| `sketchup/tag-unnamed` | A face or a drawn line has a tag the file does not name, so it is untagged and shown. |
-| `sketchup/tags-not-written` | SketchUp tags have no place in a SolidCraft design. A placement they hide stays hidden, and so does a body when all its faces are hidden. |
+| `sketchup/tag-unnamed` | A placed component or group, a face, or a drawn line has a tag the file does not name, so it is untagged, and shows unless it is hidden itself. Each has a note of its own with its count. |
+| `sketchup/tags-not-written` | SketchUp tags have no place in a SolidCraft design. A placement they hide stays hidden, and so does a body when all its faces are hidden. A second note counts the faces, once per component, whose tag differs from that of others around the same body or cavity, as such a tag is not kept with the body. |

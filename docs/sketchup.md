@@ -146,7 +146,8 @@ SketchUp too. Measure an edge there, scale the model, save, and convert it again
 
 A SolidCraft design has no tags, so they are left out, and the report says how many there were.
 A group or component that a tag hides is hidden in the design. When a body has faces with several
-tags, it is hidden only when all its faces are.
+tags, it is hidden only when all its faces are, and the report counts those faces. When the file
+does not name a tag, what has that tag shows, and the report counts that too.
 
 If you use tags to tell parts apart, name the groups and components as well: those names come
 over. A sketch of drawn lines has their tag in its name.
