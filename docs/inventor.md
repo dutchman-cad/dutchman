@@ -94,6 +94,10 @@ for a corner whose stored relief form is proved to be a tear, since the style de
 stores for an untouched corner is not a decoded tear.
 What Inventor records about an unchanged corner's form and names sets nothing, since no
 feature is written for it; any other option on the corner stops history with its name.
+The same holds for the bend of a Face that made no face: its inside radius sets nothing. The Face's
+plate joins the sheet when the file stores one body after it; see
+[sheet metal](history.md#sheet-metal). The pinned Inventor reader does not state such a bend yet, so
+until it does the history still stops there.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind

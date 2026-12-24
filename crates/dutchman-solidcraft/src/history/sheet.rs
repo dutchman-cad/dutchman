@@ -163,27 +163,7 @@ pub(super) fn base_flange(
     definition: &Value,
     ctx: &mut Context,
 ) -> Result<Value, String> {
-    let (sketch, mut selection) = profile(definition.get("profile"), ctx)?;
-    let reference = definition.get("profile").map(super::profile::planar);
-    super::profile::keep_holes(reference, &sketch, &mut selection, ctx);
-    let sketch = ctx
-        .sketches
-        .get(&sketch)
-        .map(|mapped| mapped.feature)
-        .ok_or("its sketch is not an earlier mapped sketch")?;
-    let thickness = number(definition.get("thickness"))
-        .filter(|t| *t > 0.0)
-        .ok_or("its thickness is not given")?;
-    // SolidCraft grows the sheet along the sketch's normal, or against it when flipped.
-    let flip = match definition.get("side").and_then(Value::as_str) {
-        None | Some("forward") => false,
-        Some("reverse") => true,
-        Some(_) => {
-            return Err(
-                "a base flange thick on both sides of its sketch is not mapped yet".to_owned(),
-            )
-        }
-    };
+    let (sketch, selection, thickness, flip) = section(definition, ctx)?;
     let rule =
         if definition.get("bend_radius").is_none() && definition.get("neutral_factor").is_none() {
             ctx.sheet_rule(thickness)
@@ -215,6 +195,211 @@ pub(super) fn base_flange(
         }
     }
     Ok(out)
+}
+
+/// The sketch, regions, and thickness of a flat sheet, and whether it lies against the
+/// sketch's normal.
+fn section(definition: &Value, ctx: &mut Context) -> Result<(u64, Value, f64, bool), String> {
+    let (sketch, mut selection) = profile(definition.get("profile"), ctx)?;
+    let reference = definition.get("profile").map(super::profile::planar);
+    super::profile::keep_holes(reference, &sketch, &mut selection, ctx);
+    let sketch = ctx
+        .sketches
+        .get(&sketch)
+        .map(|mapped| mapped.feature)
+        .ok_or("its sketch is not an earlier mapped sketch")?;
+    let thickness = number(definition.get("thickness"))
+        .filter(|t| *t > 0.0)
+        .ok_or("its thickness is not given")?;
+    // SolidCraft grows the sheet along the sketch's normal, or against it when flipped.
+    let flip = match definition.get("side").and_then(Value::as_str) {
+        None | Some("forward") => false,
+        Some("reverse") => true,
+        Some(_) => {
+            return Err(
+                "a base flange thick on both sides of its sketch is not mapped yet".to_owned(),
+            )
+        }
+    };
+    Ok((sketch, selection, thickness, flip))
+}
+
+/// What a flat plate adds to the bodies before it.
+enum Adds {
+    /// A body of its own.
+    Body,
+    /// Material of the one sheet there is.
+    Sheet,
+    /// The plate lies in the layer of the sheet, and the source stores no body count to tell.
+    Unstated,
+}
+
+/// Maps a flat plate. The first one is a base flange. SolidCraft's base flange always makes a
+/// body of its own, so a plate the source adds to its one sheet is written as an extrusion
+/// joined to that sheet.
+pub(super) fn plate(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+    report: &mut Report,
+) -> Result<Value, String> {
+    match adds(feature, definition, ctx, preceding)? {
+        Adds::Body => base_flange(feature, definition, ctx),
+        Adds::Unstated => {
+            let mapped = base_flange(feature, definition, ctx)?;
+            report.push(
+                Severity::Info,
+                super::describe(feature),
+                "written as a sheet of its own: it lies in the layer of the earlier sheet, but the file stores no body count that says whether it joins it",
+            );
+            Ok(mapped)
+        }
+        Adds::Sheet => {
+            let mapped = joined_plate(feature, definition, ctx)?;
+            report.push(
+                Severity::Info,
+                super::describe(feature),
+                "written as an extrusion joined to the sheet: the file stores one body after it, and a SolidCraft base flange always makes a new body",
+            );
+            Ok(mapped)
+        }
+    }
+}
+
+/// Reads from the bodies the source stores around the step what a plate adds.
+fn adds(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    preceding: &[Value],
+) -> Result<Adds, String> {
+    if !ctx.builds {
+        return Ok(Adds::Body);
+    }
+    let Some((before, after)) = bodies_around(feature, ctx) else {
+        return Ok(match in_sheet_layer(definition, ctx, preceding) {
+            Ok(()) => Adds::Unstated,
+            Err(_) => Adds::Body,
+        });
+    };
+    // Without a count before the step, a second body after it can be this plate's own.
+    if before.map_or(after > 1, |before| after > before) {
+        return Ok(Adds::Body);
+    }
+    if after > 1 {
+        return Err("the file stores no new body after this plate, so it joins one of several bodies; which one is not stated, and this is not supported yet".to_owned());
+    }
+    in_sheet_layer(definition, ctx, preceding)?;
+    Ok(Adds::Sheet)
+}
+
+/// The number of bodies the source stores right before `feature`, where it does, and right
+/// after it.
+fn bodies_around(feature: &Value, ctx: &Context) -> Option<(Option<usize>, usize)> {
+    let counted = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states()?.body_counts(id))
+        .map(|(before, after)| (Some(before), after));
+    counted
+        .or_else(|| {
+            super::captured_centers(feature, ctx)
+                .or_else(|| super::stored_body_centers(feature))
+                .map(|bodies| (None, bodies.len()))
+        })
+        .filter(|(_, after)| *after > 0)
+}
+
+/// Proves that a plate fills the same layer as the one flat sheet before it: parallel to it,
+/// with both faces in the planes of the sheet's faces.
+fn in_sheet_layer(definition: &Value, ctx: &Context, preceding: &[Value]) -> Result<(), String> {
+    const TOL: f64 = 1e-6;
+    let base = sole_sheet(preceding).ok_or("the file stores one body after this plate, but the body before it is not one sheet that starts with a flat plate; adding a plate to it is not supported yet")?;
+    let sheet = ctx
+        .sketches
+        .values()
+        .find(|sketch| Some(sketch.feature) == base.get("sketch").and_then(Value::as_u64))
+        .ok_or("the sketch of the sheet it is added to is not known")?;
+    let sheet_thickness = base
+        .get("rule")
+        .and_then(Value::as_str)
+        .and_then(|name| ctx.sheet_rules.iter().find(|known| known.name == name))
+        .map(|rule| rule.thickness)
+        .ok_or("the thickness of the sheet it is added to is not known")?;
+    let (sketch, _) = profile(definition.get("profile"), ctx)?;
+    let sketch = ctx
+        .sketches
+        .get(&sketch)
+        .ok_or("its sketch is not an earlier mapped sketch")?;
+    let thickness = number(definition.get("thickness"))
+        .filter(|t| *t > 0.0)
+        .ok_or("its thickness is not given")?;
+    let side = match definition.get("side").and_then(Value::as_str) {
+        Some("forward") => 1.0,
+        Some("reverse") => -1.0,
+        Some(_) => return Err("adding a plate thick on both sides of its sketch to a sheet is not supported yet".to_owned()),
+        None => return Err("the file does not state on which side of its sketch the plate lies, so adding it to the sheet is not supported yet".to_owned()),
+    };
+    let turned = cross(sketch.normal, sheet.normal);
+    let along = dot(sketch.normal, sheet.normal).signum();
+    let sheet_side = if base.get("flip").and_then(Value::as_bool) == Some(true) {
+        -1.0
+    } else {
+        1.0
+    };
+    // Heights over the sheet's sketch plane, along its normal.
+    let start = dot(difference(sketch.origin, sheet.origin), sheet.normal);
+    let end = start + side * along * thickness;
+    let far = sheet_side * sheet_thickness;
+    let same = |a: f64, b: f64| (a - b).abs() <= TOL;
+    if dot(turned, turned) > 1e-14
+        || !same(start.min(end), far.min(0.0))
+        || !same(start.max(end), far.max(0.0))
+    {
+        return Err("the file stores one body after this plate, but the plate does not lie in the layer of the flat sheet before it; adding it there is not supported yet".to_owned());
+    }
+    Ok(())
+}
+
+/// The base flange of the one body there is, when every other step before only changed it.
+fn sole_sheet(preceding: &[Value]) -> Option<&Value> {
+    let mut base = None;
+    for step in preceding {
+        match step.get("type").and_then(Value::as_str)? {
+            _ if super::keeps_bodies(step)
+                || step.get("suppressed").and_then(Value::as_bool) == Some(true) => {}
+            "sheet_base" if base.is_none() => base = Some(step),
+            "sheet_flange" | "fillet" | "chamfer" | "hole" if base.is_some() => {}
+            "extrude" | "revolve"
+                if base.is_some()
+                    && matches!(
+                        step.get("operation").and_then(Value::as_str),
+                        Some("join" | "cut")
+                    ) => {}
+            _ => return None,
+        }
+    }
+    base
+}
+
+/// The plate as an extrusion over its thickness, joined to the sheet it touches.
+fn joined_plate(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let (sketch, selection, thickness, flip) = section(definition, ctx)?;
+    let id = ctx.id();
+    Ok(json!({
+        "id": id,
+        "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Plate{id}")),
+        "type": "extrude",
+        "suppressed": false,
+        "sketch": sketch,
+        "profiles": selection,
+        "extent": {
+            "direction": if flip { "negative" } else { "positive" },
+            "distance": format!("{} mm", super::helpers::clean(thickness)),
+        },
+        "operation": "join",
+    }))
 }
 
 /// Maps a contour flange: an open chain of sketch lines and arcs swept along the sketch's

@@ -1847,6 +1847,17 @@ impl SolidCraftWriter {
                  bodies could not be compared with the original"
             ),
         };
+        let message = match history::mark_unchecked_bends(mapping, &compared.confirmed) {
+            0 => message,
+            1 => format!(
+                "{message}; 1 sheet-metal bend was read as making no face, and its body could \
+                 not be compared with the original"
+            ),
+            n => format!(
+                "{message}; {n} sheet-metal bends were read as making no face, and their \
+                 bodies could not be compared with the original"
+            ),
+        };
         let message = compared.unsure.iter().fold(message, |message, why| {
             format!(
                 "{message}; {why}, but the state the source stores there can lack its last changes"

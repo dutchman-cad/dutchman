@@ -1004,7 +1004,21 @@ all of them. Any other plate, or a bend without its plate, keeps the geometry
 and reports the unsupported shape. Hems keep geometry: CADIR specifies developed length while SolidCraft requires length to the
 outer face, and rolled, teardrop, and unresolved hem forms are not supported yet. A sheet-metal
 corner that cadmpeg proves leaves its body unchanged (a single flange's corner, with nothing to
-relieve) needs no SolidCraft feature and is counted as not needed. Contour flanges map when
+relieve) needs no SolidCraft feature and is counted as not needed.
+
+An Inventor Face on an existing sheet is stored as a plate and a bend, also when nothing bends.
+When cadmpeg states that the bend made no face, the bend needs no SolidCraft feature and is counted
+as not needed; the report names that reading. The history stops there when the body stored after
+the bend differs from the one before it, or when the bend states anything but its inside radius.
+A plate that isn't attached to an edge is written as an extrusion joined to the sheet when the file
+stores one body after it and none was added, and when the plate lies in the same layer as the flat
+sheet the body started with: parallel to it, with both faces in the planes of the sheet's faces.
+When the file stores one body but the plate lies elsewhere, such as on a flange, or when it joins
+one of several bodies, the history stops with the reason. When the file stores no body count, the
+plate stays a sheet of its own, and the report says so if it lies in the layer of the earlier sheet.
+Edge flanges and folds after a joined plate are not supported yet.
+
+Contour flanges map when
 cadmpeg supplies one open chain of sketch lines and arcs (listed as curves, or as one whole
 sketch), blind distances along the sketch normal, and material on the left or right. For a whole
 sketch that side is relative to the first curve the sketch lists. Thickness,

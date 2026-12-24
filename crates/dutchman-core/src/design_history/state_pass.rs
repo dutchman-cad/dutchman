@@ -317,7 +317,7 @@ pub(super) fn read(
                         removed_bodies.insert(id.clone(), bodies);
                     }
                 }
-                if changes_a_corner(plan, id) && index.changes_topology(id) {
+                if keeps_the_shape(plan, id) && index.changes_topology(id) {
                     corner_changes.insert(at);
                 }
                 if construction_steps.contains(id) {
@@ -482,11 +482,16 @@ fn empty_input(index: &StateIndex<'_>, id: &str) -> Option<Value> {
     })
 }
 
-fn changes_a_corner(plan: &Plan<'_>, id: &str) -> bool {
-    operation(plan, id)
-        .and_then(|operation| operation.pointer("/value/kind/kind"))
-        .and_then(Value::as_str)
-        == Some("unchanged_corner")
+/// Whether a step is read as changing no shape: an unchanged corner, or a bend that made no face.
+fn keeps_the_shape(plan: &Plan<'_>, id: &str) -> bool {
+    let Some(sheet) = operation(plan, id)
+        .filter(|operation| kind(operation) == Some("sheet_metal"))
+        .and_then(|operation| operation.get("value"))
+    else {
+        return false;
+    };
+    sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("unchanged_corner")
+        || super::sheet::is_empty_bend(sheet)
 }
 
 /// The faces and edges a pick can only name in the state just before its feature.

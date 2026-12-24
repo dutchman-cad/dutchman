@@ -3645,7 +3645,7 @@ fn map_into(
                 history.not_needed += 1;
                 out.push(outcome(
                     FeatureStatus::NotNeeded,
-                    Some("mapped with its plate".to_owned()),
+                    Some(WITH_ITS_PLATE.to_owned()),
                 ));
             }
             Ok(Mapped::Feature(mut mapped)) => {
@@ -5783,7 +5783,8 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> us
     count
 }
 
-/// The source rows before the first stop that a corner read as changing no shape has.
+/// The source rows before the first stop that a corner, or a bend that made no face, read as
+/// changing no shape has. A bend written with its plate states that as its reason.
 pub(crate) fn unchanged_corners(mapping: &Mapping) -> Vec<usize> {
     mapping
         .features
@@ -5791,14 +5792,29 @@ pub(crate) fn unchanged_corners(mapping: &Mapping) -> Vec<usize> {
         .take_while(|feature| feature.status != FeatureStatus::Blocked)
         .enumerate()
         .filter(|(_, feature)| {
-            feature.kind == "sheet_metal_corner" && feature.status == FeatureStatus::NotNeeded
+            feature.status == FeatureStatus::NotNeeded
+                && (feature.kind == "sheet_metal_corner"
+                    || feature.kind == "sheet_metal_bend"
+                        && feature.reason.as_deref() != Some(WITH_ITS_PLATE))
         })
         .map(|(index, _)| index)
         .collect()
 }
 
+/// Why a bend that is part of its plate's flange has no feature of its own.
+const WITH_ITS_PLATE: &str = "mapped with its plate";
+
 /// Marks each corner of [`unchanged_corners`] whose body no check compared, and counts them.
 pub(crate) fn mark_unchecked_corners(mapping: &mut Mapping, confirmed: &Confirmed) -> usize {
+    mark_unchanged(mapping, confirmed, "sheet_metal_corner")
+}
+
+/// Does the same for the bends that made no face.
+pub(crate) fn mark_unchecked_bends(mapping: &mut Mapping, confirmed: &Confirmed) -> usize {
+    mark_unchanged(mapping, confirmed, "sheet_metal_bend")
+}
+
+fn mark_unchanged(mapping: &mut Mapping, confirmed: &Confirmed, kind: &str) -> usize {
     if mapping.result.is_err() {
         return 0;
     }
@@ -5807,7 +5823,11 @@ pub(crate) fn mark_unchecked_corners(mapping: &mut Mapping, confirmed: &Confirme
         if confirmed.contains(&index) {
             continue;
         }
-        if let Some(feature) = mapping.features.get_mut(index) {
+        if let Some(feature) = mapping
+            .features
+            .get_mut(index)
+            .filter(|feature| feature.kind == kind)
+        {
             feature.body_unchecked = true;
             feature.reason =
                 Some("read as changing no shape; its body was not compared".to_owned());
@@ -7032,8 +7052,9 @@ fn map_feature(
         // A raster image placed for reference (a Fusion Canvas): it builds no geometry.
         Some("reference_image") => Ok(Mapped::Nothing),
         // A corner the source proves leaves its body as it was (topology included) needs no
-        // SolidCraft feature: a corner of one flange, say, with nothing to relieve.
-        Some("sheet_metal_corner")
+        // SolidCraft feature: a corner of one flange, say, with nothing to relieve. Nor does a
+        // bend that made no face.
+        Some("sheet_metal_corner" | "sheet_metal_bend")
             if definition.get("effect").and_then(Value::as_str) == Some("unchanged") =>
         {
             Ok(Mapped::Nothing)
@@ -7124,7 +7145,7 @@ fn map_feature(
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding, report),
         Some("sheet_metal_base_flange") => {
-            sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
+            sheet::plate(feature, definition, ctx, preceding, report).map(Mapped::Feature)
         }
         Some("sheet_metal_contour_flange") => {
             sheet::contour_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
@@ -7221,7 +7242,7 @@ pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)
             | "reference_image"
             | "sketch_block_definition",
         ) => true,
-        Some("sheet_metal_corner") => {
+        Some("sheet_metal_corner" | "sheet_metal_bend") => {
             definition.get("effect").and_then(Value::as_str) == Some("unchanged")
         }
         Some("base_feature") => base::holds_none(definition),
