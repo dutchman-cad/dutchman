@@ -20,6 +20,9 @@ pub(crate) struct Source {
     name: String,
     faces: u64,
     unread_faces: u64,
+    /// Only the first of several features is there, rebuilt by the reader, so an unknown part of
+    /// the shape is missing.
+    first_feature_only: bool,
     unread_edges: u64,
     solids: u64,
     bodies: u64,
@@ -105,6 +108,7 @@ impl Source {
                 .count() as u64,
             solids: solids as u64,
             bodies: solids.saturating_add(sheets) as u64,
+            first_feature_only: false,
             volume: stated_volume(model),
         }
     }
@@ -113,8 +117,12 @@ impl Source {
     /// report doesn't say which part a loss belongs to, so its parts go by [`Self::of`].
     fn alone(model: &Model, report: &Report) -> Self {
         let source = Self::of(model);
-        let left_out = left_out_faces(report);
+        let named = left_out_faces(report);
+        // Faces of a feature that the reader rebuilt itself are there, though it names them.
+        let rebuilt = named > 0 && rebuilt_from_a_feature(model);
+        let left_out = if rebuilt { 0 } else { named };
         Self {
+            first_feature_only: rebuilt && !only_feature(model),
             faces: source.faces.saturating_add(left_out),
             unread_faces: source.unread_faces.saturating_add(left_out),
             ..source
@@ -131,6 +139,43 @@ impl Source {
             ..MissingGeometry::default()
         }
     }
+}
+
+/// Whether the reader built the shape of the part itself, from its first feature. It does so only
+/// when it gave the stored faces of that feature up, so these are no missing faces.
+fn rebuilt_from_a_feature(model: &Model) -> bool {
+    model.ir.geometry.bodies.iter().any(|body| {
+        ["creo:feature:extrusion#", "creo:feature:revolution#"]
+            .iter()
+            .any(|built| body.id.as_str().starts_with(built))
+    })
+}
+
+/// Whether the history in `rows` has exactly one feature that can shape the part. A suppressed
+/// one shapes nothing; one whose kind is not known counts.
+fn one_shaping_feature(rows: &[serde_json::Value]) -> bool {
+    use serde_json::Value;
+    let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+    let mut shaping = rows.iter().filter(|row| {
+        let kind = match text(row.pointer("/definition/kind")).as_deref() {
+            Some("operation") => text(row.pointer("/definition/value/kind")),
+            kind => kind.map(str::to_owned),
+        };
+        let shapes_nothing = kind.is_some_and(|kind| {
+            kind.starts_with("datum")
+                || matches!(kind.as_str(), "sketch" | "spatial_sketch" | "tree_node")
+        });
+        !shapes_nothing && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+    });
+    shaping.next().is_some() && shaping.next().is_none()
+}
+
+/// Whether the part's history has exactly one feature that can shape it.
+fn only_feature(model: &Model) -> bool {
+    serde_json::to_value(&model.ir.model.features)
+        .ok()
+        .and_then(|rows| rows.as_array().map(|rows| one_shaping_feature(rows)))
+        .unwrap_or(false)
 }
 
 /// The volume the source states for all its solids together. Any other statement (of some
@@ -305,7 +350,11 @@ fn record_unchecked(source: &Source, report: &mut Report) {
         .missing_geometry()
         .find(|known| known.same_part(&record))
         .cloned();
-    if known.is_none() && source.unread_faces == 0 && source.unread_edges == 0 {
+    if known.is_none()
+        && source.unread_faces == 0
+        && source.unread_edges == 0
+        && !source.first_feature_only
+    {
         return;
     }
     let known = known.unwrap_or(record);
@@ -313,6 +362,7 @@ fn record_unchecked(source: &Source, report: &mut Report) {
         faces: known.faces.max(source.faces),
         faces_missing: known.faces_missing.max(source.unread_faces),
         edges_unread: source.unread_edges,
+        first_feature_only: source.first_feature_only,
         unchecked: true,
         ..known
     });
@@ -372,13 +422,16 @@ fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
             // a surface.
             || (volume_matches.is_none() && source.unread_faces == 0 && !opened.omitted)
             || (opened.faces.is_some() && short == 0));
-    if complete {
+    // Nothing but a matching volume shows that later features changed nothing.
+    let first_feature_only = source.first_feature_only && volume_matches != Some(true);
+    if complete && !first_feature_only {
         return source.record();
     }
     MissingGeometry {
         faces_missing: short.max(source.unread_faces),
         open_solids: without_volume.saturating_sub(no_volume),
         no_volume,
+        first_feature_only,
         bodies_missing,
         ..source.record()
     }
@@ -721,6 +774,107 @@ mod tests {
             note_open_surfaces(opened, &mut report);
             assert!(report.losses().is_empty());
         }
+    }
+
+    /// The cube as the reader leaves it after it rebuilt the first feature of a Creo part itself,
+    /// with `features` as its history.
+    fn rebuilt_cube(features: serde_json::Value) -> Model {
+        let model = crate::testing::cube();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let body = wire["geometry"]["bodies"][0]["id"].clone();
+        let wire = wire
+            .to_string()
+            .replace(&body.to_string(), "\"creo:feature:extrusion#7:body\"");
+        let ir = dutchman_core::ir_wire::from_str(&wire).unwrap();
+        let mut model = crate::testing::with(
+            Model {
+                ir,
+                name: "Cover".to_owned(),
+                ..model
+            },
+            features,
+            serde_json::json!([]),
+        );
+        model.ir.model.declared_measures.clear();
+        model
+    }
+
+    #[test]
+    fn only_a_feature_that_can_shape_the_part_counts() {
+        use serde_json::json;
+        let row = |kind: &str, suppressed: bool| {
+            json!({"suppressed": suppressed,
+                "definition": {"kind": "operation", "value": {"kind": kind}}})
+        };
+        let (plane, sketch) = (row("datum_plane", false), row("sketch", false));
+        let (extrude, hole) = (row("extrude", false), row("hole", false));
+        assert!(one_shaping_feature(&[
+            plane.clone(),
+            sketch.clone(),
+            extrude.clone()
+        ]));
+        assert!(one_shaping_feature(&[extrude.clone(), row("hole", true)]));
+        assert!(!one_shaping_feature(&[extrude.clone(), hole]));
+        // What is not known may shape the part.
+        assert!(!one_shaping_feature(&[extrude.clone(), row("native", false)]));
+        assert!(!one_shaping_feature(&[extrude, json!({})]));
+        assert!(!one_shaping_feature(&[plane, sketch]));
+        assert!(!one_shaping_feature(&[]));
+    }
+
+    #[test]
+    fn later_features_that_were_not_read_make_a_rebuilt_part_incomplete() {
+        let source = Source {
+            first_feature_only: true,
+            ..source()
+        };
+        let expected = "only the first feature of \"Cover\" could be read, so later changes to its shape may be missing.";
+        assert_eq!(message(&source, &solid(27)).as_deref(), Some(expected));
+        // The stated volume of the finished part shows that nothing is missing.
+        let stated = |volume| Source {
+            volume: Some(volume),
+            ..source.clone()
+        };
+        assert_eq!(message(&stated(1000.0), &solid(27)), None);
+        assert!(message(&stated(900.0), &solid(27)).is_some());
+    }
+
+    #[test]
+    fn a_part_rebuilt_from_its_only_feature_misses_no_face() {
+        use crate::testing::feature;
+        let one = |key| {
+            feature(
+                key,
+                u64::from(key),
+                "Mesh",
+                serde_json::json!({"kind": "mesh_import", "value": {
+                    "tessellations": {"kind": "tessellations", "value": []}}}),
+            )
+        };
+        // The reader names two stored faces of the feature that it gave up.
+        let mut report = Report::default();
+        for face in [273, 274] {
+            report.push_coded_at(
+                Stage::Project,
+                Severity::Degraded,
+                GEOMETRY,
+                "decode/record.undecoded",
+                format!("record creo:visibgeom:face#{face} given up: no carrier"),
+            );
+        }
+        let single = rebuilt_cube(serde_json::json!([one(1)]));
+        let faces = single.ir.geometry.faces.len() as u64;
+        opened_alone(&single, &solid(faces), &mut report);
+        assert_eq!(report.missing_geometry_message(), None);
+        unchecked_alone(&single, &mut report);
+        assert_eq!(report.missing_geometry_message(), None);
+        // A second feature may have changed the shape.
+        let two = rebuilt_cube(serde_json::json!([one(1), one(2)]));
+        opened_alone(&two, &solid(faces), &mut report);
+        assert_eq!(
+            report.missing_geometry_message().as_deref(),
+            Some("only the first feature of \"Cover\" could be read, so later changes to its shape may be missing.")
+        );
     }
 
     #[test]
