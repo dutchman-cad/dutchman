@@ -4,3 +4,5 @@
   fault, the scenes, and what is not read, and say what a file without faces holds.
 - Write a SketchUp model's round holes, rods, countersinks, balls, and rings as true round surfaces,
   read from its own arcs, and its drawn lines as sketches, so a drawing without faces converts too.
+- Join the pieces of a SketchUp model that are stored in groups of their own and meet along their
+  edges, and make a solid of each room of a body with walls inside.

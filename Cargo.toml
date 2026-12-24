@@ -35,7 +35,7 @@ cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca23
 # The OpenSCAD language reader (clean-room, std and serde only), from SolidCraft's public repository.
 solidcraft-scad = { git = "https://github.com/raykholo/solidcraft", tag = "scad-2026-12-02" }
 # The SketchUp reader, in its own repository; built on OpenSKP's MIT Rust crate.
-dutchman-skp = { git = "https://github.com/dutchman-cad/skp", rev = "59aa5269ce39484a749e542c5c7a4762a9d832b2" }
+dutchman-skp = { git = "https://github.com/dutchman-cad/skp", rev = "4ccd2fa072951ca314decd15754089bc235b776e" }
 getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

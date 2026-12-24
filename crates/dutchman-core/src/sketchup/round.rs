@@ -290,13 +290,7 @@ impl Rounds {
 
     /// Adds the arcs along a run, but for the sides that already have one from the surface on their
     /// other side.
-    fn take_run(
-        &mut self,
-        run: &Run,
-        beside: &[Beside],
-        around: &Around,
-        gone: &HashSet<Side>,
-    ) {
+    fn take_run(&mut self, run: &Run, beside: &[Beside], around: &Around, gone: &HashSet<Side>) {
         let corners: Vec<Corner> = run.corners.iter().map(|&at| corner(at)).collect();
         let mut from = None;
         for (i, pair) in corners.windows(2).enumerate() {
@@ -426,7 +420,9 @@ impl Around {
             let strips: Option<Vec<usize>> = strips.collect();
             for &strip in strips.iter().flatten() {
                 let owner = around.owners.entry(strip);
-                owner.and_modify(|owner| *owner = None).or_insert(Some(number));
+                owner
+                    .and_modify(|owner| *owner = None)
+                    .or_insert(Some(number));
             }
             around.strips.push(strips);
         }
@@ -638,7 +634,10 @@ fn plan(number: usize, grid: &Grid, faces: &[Face], around: &Around) -> Option<P
             within.push(((corner(ends.0), corner(ends.1)), goes));
         }
     }
-    if !within.iter().all(|&(side, _)| around.is_within(number, side)) {
+    if !within
+        .iter()
+        .all(|&(side, _)| around.is_within(number, side))
+    {
         return None;
     }
     let gone = within.into_iter().filter(|(_, goes)| *goes);

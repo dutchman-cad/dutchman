@@ -3330,19 +3330,22 @@ A build with the `import-skp` feature reports these for SketchUp files:
 
 | Code | Meaning |
 |---|---|
+| `sketchup/bodies-divided` | A body with walls inside is one solid for each room, and one whose solids touch along edges only is several. The message also counts faces of walls that divide nothing, which are surfaces of their own, and faces that lie exactly on others, which are left out. |
 | `sketchup/color-limit` | A component placement shows the color of an earlier copy, as its own would take too many faces. |
 | `sketchup/cones` | Countersinks, chamfered rims, and tapered pins are written as true cones, read from SketchUp's own arcs. The message gives how many, and each copy written counts. The volume differs slightly from SketchUp's faceted model. |
 | `sketchup/copied-for-color` | A component placed in more than one color is written once per color. |
+| `sketchup/drawn-not-written` | Texts, dimensions, guides, and section planes, counted by kind, once per component and size, are not in the converted design. |
 | `sketchup/face-degenerate` | A face too thin to have a plane is left out. Each copy written counts, such as one for another size or color. |
 | `sketchup/face-faults` | Faces the reader found a fault in, counted by kind, once per component: too thin to have a plane and not counted by `sketchup/face-degenerate`, corners out of one plane, and outlines that cross or touch or have a hole outside. Faces it could not check for such outlines are counted too. A face can be in more than one count. |
 | `sketchup/faces-unread` | The reader did not reach all faces of a file from before SketchUp 2021. The message says how many of about how many were read, `missing_geometry` says the same, and the result is partial (exit code 3). |
 | `sketchup/hidden-faces-shown` | Hidden faces that show, counted once per component. A body or a cavity can only be hidden as a whole, so one with a face that shows is shown. |
 | `sketchup/hidden-lines` | Drawn lines that are hidden in SketchUp are in sketches of their own, with "hidden" in the name, as a sketch cannot be marked hidden. |
-| `sketchup/left-out` | What the file holds that is not read, counted by kind: edges that no face uses and that have no length or no usable end, guides, dimensions, texts, section planes, pictures, textures, scenes past the first 10,000, and components placed nowhere. A textured material keeps only its color. |
+| `sketchup/left-out` | What the file holds that is not read, counted by kind: edges that no face uses and that have no length or no usable end, guides, dimensions, texts, and section planes with no usable place, pictures, textures, scenes past the first 10,000, and components placed nowhere. A textured material keeps only its color. |
 | `sketchup/lines-in-sketches` | Drawn lines that no face uses are in sketches of their component, one for each plane and tag. The message gives how many lines and sketches. Edges that join end to end count as one line, and each copy written counts. A file with only such lines is converted too. |
 | `sketchup/lines-not-written` | Drawn lines that no face uses are left out, counted by reason: not in one plane, past the number of lines a design can take, or too short to draw. |
 | `sketchup/older-large` | A file from before SketchUp 2021 is over 20 MB, so reading it can take several minutes. |
 | `sketchup/open-bodies` | Bodies whose faces do not close stay surfaces. The message gives the count (a component counts once for each size it is placed at), the reasons (among them a face too thin to have a plane or not flat, and an edge that is too short), and a place to look in the first one. |
+| `sketchup/pieces-joined` | Pieces stored in groups or components of their own are one body, as their faces meet along the same edges. The message gives how many pieces and bodies. |
 | `sketchup/round-faces` | Round holes, rods, and rounded edges are written as true cylinders, read from SketchUp's own arcs. The message gives how many, and each copy written counts, such as one for another size or color. The volume differs slightly from SketchUp's faceted model. |
 | `sketchup/scenes-not-written` | How many scenes the file has. Their cameras, and what only they hide, are not in the converted design, which has no place for them. |
 | `sketchup/spheres-and-tori` | Balls, domes, and rings are written as true spheres and tori, but only where SketchUp's own arcs state them both ways, around the axis and across it. Others stay flat. The message gives how many, and each part and each copy written counts. The volume differs slightly from SketchUp's faceted model. |

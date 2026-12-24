@@ -21,7 +21,12 @@ fn outline(points: &[Point]) -> Wire {
 
 /// A square of 10 mm at this height.
 fn square(z: f64) -> Wire {
-    outline(&[[0.0, 0.0, z], [10.0, 0.0, z], [10.0, 10.0, z], [0.0, 10.0, z]])
+    outline(&[
+        [0.0, 0.0, z],
+        [10.0, 0.0, z],
+        [10.0, 10.0, z],
+        [0.0, 10.0, z],
+    ])
 }
 
 /// Corners on a level circle of 5 mm, and the arc they stand for. It turns clockwise as seen from
@@ -55,9 +60,8 @@ fn drawing(wires: Vec<Wire>) -> Document {
     Document {
         parts: vec![Part {
             name: "Plan".to_owned(),
-            guid: None,
-            bodies: Vec::new(),
             wires,
+            ..Default::default()
         }],
         root: Some(0),
         ..Default::default()
@@ -76,8 +80,7 @@ fn cube() -> Body {
     ];
     let faces = sides.map(|side| Face {
         outer: side.map(corner).to_vec(),
-        holes: Vec::new(),
-        color: None,
+        ..Default::default()
     });
     Body {
         faces: faces.to_vec(),
@@ -179,7 +182,10 @@ fn a_drawing_without_faces_is_one_sketch() {
 
 #[test]
 fn an_arc_runs_counterclockwise_whichever_way_it_is_drawn() {
-    for (sweep, wanted) in [(FRAC_PI_2, [0.0, FRAC_PI_2]), (-FRAC_PI_2, [-FRAC_PI_2, 0.0])] {
+    for (sweep, wanted) in [
+        (FRAC_PI_2, [0.0, FRAC_PI_2]),
+        (-FRAC_PI_2, [-FRAC_PI_2, 0.0]),
+    ] {
         let (ir, _) = written(&drawing(vec![round([0.0; 3], sweep, 6)]));
         let [curve] = curves(&ir).try_into().unwrap();
         let PlanarCurve::Arc { start, end, .. } = curve else {
@@ -276,9 +282,8 @@ fn bodies_beside_a_sketch_are_stored_in_their_own_scope() {
     document.parts[0].bodies.push(cube());
     document.parts.push(Part {
         name: "Block".to_owned(),
-        guid: None,
         bodies: vec![cube()],
-        wires: Vec::new(),
+        ..Default::default()
     });
     document.instances = vec![placement(1, [[1.0, 0.0], [0.0, 1.0]])];
     let (ir, _) = written(&document);
@@ -312,6 +317,8 @@ fn placement(part: usize, [[a, b], [c, d]]: [[f64; 2]; 2]) -> Instance {
         layer: None,
         hidden: false,
         color: None,
+        material: None,
+        attributes: Vec::new(),
     }
 }
 
@@ -351,9 +358,15 @@ fn tags_and_hidden_lines_have_sketches_of_their_own() {
         .map(|sketch| sketch.name.clone().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["Lines 1", "Lines 2 (Walls)", "Lines 3 (Walls, hidden)"]);
+    assert_eq!(
+        names,
+        ["Lines 1", "Lines 2 (Walls)", "Lines 3 (Walls, hidden)"]
+    );
     let said = note(&report, HIDDEN_LINES).unwrap();
-    assert!(said.starts_with("1 line hidden in SketchUp is in"), "{said}");
+    assert!(
+        said.starts_with("1 line hidden in SketchUp is in"),
+        "{said}"
+    );
 }
 
 #[test]

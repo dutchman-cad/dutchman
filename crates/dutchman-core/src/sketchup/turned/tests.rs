@@ -63,7 +63,11 @@ fn facets(turned: &Turned) -> Vec<Face> {
         let rim = &rims[row % rims.len()];
         rim[column % rim.len()]
     };
-    let columns = if turned.sweep == TAU { SIDES } else { SIDES / 4 };
+    let columns = if turned.sweep == TAU {
+        SIDES
+    } else {
+        SIDES / 4
+    };
     let cell = |i: usize| {
         let (row, column) = (i / columns, i % columns);
         let mut outer = vec![

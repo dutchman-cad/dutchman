@@ -18,6 +18,7 @@
 //! shows. It has the tag of its outside and those of its cavities.
 
 mod cones;
+mod contents;
 mod round;
 mod scenes;
 mod turned;
@@ -51,6 +52,7 @@ use cadmpeg_ir::{identity_key, identity_namespace, CadIr};
 use crate::{Error, Report, Severity, MAX_INPUT_BYTES};
 
 pub use cones::CONES;
+pub use contents::{BODIES_DIVIDED, DRAWN_NOT_WRITTEN, PIECES_JOINED};
 use round::{corner, Counts, Grid, RoundFace, Rounds};
 pub use scenes::SCENES_NOT_WRITTEN;
 pub use turned::SPHERES_AND_TORI;
@@ -112,6 +114,9 @@ pub(crate) fn read(bytes: &[u8], name: &str, report: &mut Report) -> Result<CadI
     let options = dutchman_skp::Options {
         cylinders: true,
         wires: true,
+        sew: true,
+        cells: true,
+        ..Default::default()
     };
     let document = dutchman_skp::read_with(bytes, &limits, &options)
         .and_then(|document| with_rigid_placements(&document, &limits))
@@ -299,6 +304,7 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
     report_open(document, report);
     report_faults(document, report);
     scenes::report(&document.scenes, report);
+    contents::report(document, report);
     report_left_out(&document.left_out, report);
     ir.finalize();
     Ok(ir)
@@ -1348,8 +1354,7 @@ mod tests {
         ]
         .map(|side| dutchman_skp::Face {
             outer: side.map(corner).to_vec(),
-            holes: Vec::new(),
-            color: None,
+            ..Default::default()
         })
         .to_vec()
     }
@@ -1357,19 +1362,12 @@ mod tests {
     fn part(faces: Vec<dutchman_skp::Face>) -> dutchman_skp::Part {
         dutchman_skp::Part {
             name: "Block".to_owned(),
-            guid: None,
             bodies: vec![dutchman_skp::Body {
                 faces,
-                cavities: Vec::new(),
-                cylinders: Vec::new(),
-                cones: Vec::new(),
-                turned: Vec::new(),
                 closed: true,
-                open: None,
-                layer: None,
-                hidden: false,
+                ..Default::default()
             }],
-            wires: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -1382,6 +1380,8 @@ mod tests {
             layer: None,
             hidden: false,
             color,
+            material: None,
+            attributes: Vec::new(),
         }
     }
 
@@ -1403,9 +1403,7 @@ mod tests {
             parts: vec![
                 dutchman_skp::Part {
                     name: "Group".to_owned(),
-                    guid: None,
-                    bodies: Vec::new(),
-                    wires: Vec::new(),
+                    ..Default::default()
                 },
                 part(faces),
             ],

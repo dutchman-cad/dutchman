@@ -27,7 +27,10 @@ pub(super) fn grids(turned: &[Turned]) -> Vec<Grid<'_>> {
         let own = grid(surface).filter(|_| surface.profile_from_file);
         let beside = surface.beside.iter();
         let beside = beside.map(|beside| cylinder(beside, Some(surface.set)));
-        match std::iter::once(own).chain(beside).collect::<Option<Vec<_>>>() {
+        match std::iter::once(own)
+            .chain(beside)
+            .collect::<Option<Vec<_>>>()
+        {
             Some(found) => grids.extend(found),
             None => {
                 refused.insert(Some(surface.set));
@@ -46,9 +49,7 @@ fn grid(turned: &Turned) -> Option<Grid<'_>> {
     let surface = if ring == 0.0 {
         SolvedSurfaceGeometry::Sphere(SphereSurface::try_new(center, axis, start, radius).ok()?)
     } else if ring - radius > OFF {
-        SolvedSurfaceGeometry::Torus(
-            TorusSurface::try_new(center, axis, start, ring, radius).ok()?,
-        )
+        SolvedSurfaceGeometry::Torus(TorusSurface::try_new(center, axis, start, ring, radius).ok()?)
     } else {
         // A torus that crosses itself at its axis. This part of it may be sound, but not every
         // program takes such a surface.

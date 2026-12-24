@@ -23,7 +23,7 @@ pub(in crate::sketchup) fn flat(outer: Vec<Point>, holes: Vec<Vec<Point>>) -> Fa
     Face {
         outer,
         holes,
-        color: None,
+        ..Default::default()
     }
 }
 
@@ -160,9 +160,8 @@ pub(in crate::sketchup) fn document(body: Body) -> Document {
     Document {
         parts: vec![Part {
             name: "Part".to_owned(),
-            guid: None,
             bodies: vec![body],
-            wires: Vec::new(),
+            ..Default::default()
         }],
         root: Some(0),
         ..Default::default()
@@ -182,6 +181,8 @@ pub(in crate::sketchup) fn placed([x, y, z]: [Point; 3], body: Body) -> Document
         layer: None,
         hidden: false,
         color: None,
+        material: None,
+        attributes: Vec::new(),
     }];
     with_rigid_placements(&document, &Limits::default()).unwrap()
 }
