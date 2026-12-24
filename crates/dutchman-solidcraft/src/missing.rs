@@ -780,7 +780,7 @@ mod tests {
     /// with `features` as its history.
     fn rebuilt_cube(features: serde_json::Value) -> Model {
         let model = crate::testing::cube();
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let body = wire["geometry"]["bodies"][0]["id"].clone();
         let wire = wire
             .to_string()
@@ -816,7 +816,10 @@ mod tests {
         assert!(one_shaping_feature(&[extrude.clone(), row("hole", true)]));
         assert!(!one_shaping_feature(&[extrude.clone(), hole]));
         // What is not known may shape the part.
-        assert!(!one_shaping_feature(&[extrude.clone(), row("native", false)]));
+        assert!(!one_shaping_feature(&[
+            extrude.clone(),
+            row("native", false)
+        ]));
         assert!(!one_shaping_feature(&[extrude, json!({})]));
         assert!(!one_shaping_feature(&[plane, sketch]));
         assert!(!one_shaping_feature(&[]));
@@ -846,9 +849,8 @@ mod tests {
             feature(
                 key,
                 u64::from(key),
-                "Mesh",
-                serde_json::json!({"kind": "mesh_import", "value": {
-                    "tessellations": {"kind": "tessellations", "value": []}}}),
+                "Mystery",
+                serde_json::json!({"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}),
             )
         };
         // The reader names two stored faces of the feature that it gave up.
