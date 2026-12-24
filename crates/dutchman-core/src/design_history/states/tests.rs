@@ -4187,7 +4187,10 @@ fn a_missing_or_unchanged_result_shows_no_pieces() {
 #[test]
 fn a_paste_of_an_input_body_projects_as_a_copying_move_with_the_copy_as_its_output() {
     let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &both(earlier))]);
+    let geometry = both(&elsewhere(&ir));
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    // The finished model holds the body and its copy.
+    wire["geometry"] = geometry;
     wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"extract","value":{
         "source":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
             {"target":{"kind":"native","value":{}},
