@@ -2675,48 +2675,42 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod second_id_tests {
-    use dutchman_core::Model;
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     use super::super::Context;
     use super::import_consumed;
+    use crate::testing::{cube, design_feature, designed, native_operation};
 
     #[test]
     fn a_split_target_naming_a_consumed_body_is_a_second_id_of_it() {
-        let cube = crate::testing::cube();
-        let mut wire = dutchman_core::ir_wire::to_value(&cube.ir).unwrap();
-        let mut topology = serde_json::Map::new();
-        for arena in [
-            "regions", "shells", "faces", "loops", "coedges", "edges", "vertices", "surfaces",
-            "curves", "pcurves", "points",
-        ] {
-            if !wire["geometry"][arena].is_null() {
-                topology.insert(arena.to_owned(), wire["geometry"][arena].clone());
-            }
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Block", native_operation()),
+                design_feature(2, "Split", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let held = wire["geometry"].clone();
+        let mut nothing = held.clone();
+        for arena in nothing.as_object_mut().unwrap().values_mut() {
+            *arena = json!([]);
         }
-        topology.insert("body".to_owned(), wire["geometry"]["bodies"][0].clone());
-        // Ids of its own, with the references between them kept.
-        let topology: Value =
-            serde_json::from_str(&serde_json::to_string(&topology).unwrap().replace('#', "#9"))
-                .unwrap();
-        let held = topology["body"]["id"].as_str().unwrap().to_owned();
-        wire["model"]["history_bodies"] = json!([{
-            "id": "synthetic:history-body:nest#h0",
-            "consumed_by": "f3d:model:feature#4",
-            "produced_by": "f3d:model:feature#1",
-            "state": {"ordinal": 3, "identifier": 7},
-            "topology": topology,
-        }]);
-        let model = Model {
-            ir: dutchman_core::ir_wire::from_str(&wire.to_string())
-                .unwrap()
-                .into(),
-            ..cube
-        };
-        let split = json!({"id": "f3d:model:feature#4", "ordinal": 4});
+        // The state before the split holds the body, and the one after it does not.
+        wire["design"]["evaluations"] = json!([(1, held), (2, nothing)].map(|(n, records)| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let held = source.ir.geometry.bodies[0].id.to_string();
+        let split = json!({"id": "test:design:feature#2", "ordinal": 2});
         let rows = json!({});
         let mut ctx = Context::testing(&rows);
-        ctx.source = Some(&model);
+        ctx.set_source(&source);
         ctx.named_bodies.push((held.clone(), "Block".to_owned()));
         assert_eq!(
             import_consumed(&split, "target", &mut ctx),
