@@ -10,6 +10,7 @@
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
+use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::{CurveGeometry, SolvedCurveGeometry};
 use cadmpeg_ir::topology::{BodyKind, Face, Sense};
 use cadmpeg_ir::CadIr;
@@ -18,9 +19,11 @@ use serde_json::{json, Value};
 use super::json::{kind, payload, text, vector};
 use super::parameters::Binder;
 use super::sketch::Sketches;
+use super::states::StateIndex;
 use super::Plan;
 
 mod flat_end;
+mod input;
 
 /// Why an end at a body cannot be rebuilt from an offset step.
 const NO_MAKER: &str =
@@ -28,6 +31,8 @@ const NO_MAKER: &str =
 
 const FIXED_COPY: &str = "the surface body it ends at is a flat offset copy; the extrusion ends at the stored plane of that body and no longer follows the offset";
 const FIXED_FACE: &str = "the profile lies over one flat face of the surface body it ends at; the extrusion ends at the stored plane of that face and no longer follows the surface";
+
+const UNSETTLED_OFFSET: &str = "it ends at an offset from a surface body, and the file does not say to which side the offset runs; this end is not supported yet";
 
 /// Distance in millimeters below which two heights are the same.
 const SAME: f64 = 1e-6;
@@ -311,36 +316,33 @@ fn offset_copy(set: &Value, binder: &Binder<'_>) -> Option<OffsetCopy> {
     })
 }
 
-/// The faces of the sheet body `id`.
-fn sheet_faces(ir: &CadIr, id: &str) -> Option<Result<Vec<EndFace>, &'static str>> {
-    let body = ir.geometry.bodies.iter().find(|b| b.id.as_str() == id)?;
+/// The faces of the sheet body `id` of `geometry`.
+fn sheet_faces(geometry: &Topology, id: &str) -> Option<Result<Vec<EndFace>, &'static str>> {
+    let body = geometry.bodies.iter().find(|b| b.id.as_str() == id)?;
     if body.kind != BodyKind::Sheet || body.transform.is_some() {
         return Some(Err("it ends at a whole body, which is not supported yet: SolidCraft ends an extrude on one face"));
     }
-    let held = super::states::faces(&ir.geometry, id);
-    Some(Ok(ir
-        .geometry
+    let held = super::states::faces(geometry, id);
+    Some(Ok(geometry
         .faces
         .iter()
         .filter(|face| held.contains(face.id.as_str()))
         .map(|face| EndFace {
             id: face.id.as_str().to_owned(),
-            carrier: ir
-                .geometry
+            carrier: geometry
                 .surfaces
                 .iter()
                 .find(|surface| surface.id == face.surface)
                 .and_then(|surface| serde_json::to_value(&surface.geometry).ok())
                 .as_ref()
                 .and_then(carrier),
-            corners: corners(ir, face),
+            corners: corners(geometry, face),
         })
         .collect()))
 }
 
 /// The corners of `face` in loop order, when one loop of straight edges bounds it.
-fn corners(ir: &CadIr, face: &Face) -> Option<Vec<[f64; 3]>> {
-    let geometry = &ir.geometry;
+fn corners(geometry: &Topology, face: &Face) -> Option<Vec<[f64; 3]>> {
     let mut loops = face.loops.boundary()?.iter();
     let (Some(only), None) = (loops.next(), loops.next()) else {
         return None;
@@ -425,7 +427,7 @@ pub(super) fn offset_bodies(ir: &CadIr, plan: &Plan<'_>) -> BTreeMap<String, Val
         .iter()
         .filter(|body| body.kind == BodyKind::Sheet)
         .filter_map(|body| {
-            let faces = sheet_faces(ir, body.id.as_str())?.ok()?;
+            let faces = sheet_faces(&ir.geometry, body.id.as_str())?.ok()?;
             Some((body.id.as_str(), body.visible == Some(false), faces))
         })
         .collect();
@@ -511,6 +513,7 @@ fn by_profile(faces: &[EndFace], made: &Result<End, &str>) -> bool {
 pub(super) fn resolve<'a>(
     ir: &CadIr,
     plan: &mut Plan<'a>,
+    states: &StateIndex<'_>,
     rewritten: &'a OnceCell<BTreeMap<String, Value>>,
 ) -> Vec<(String, &'static str)> {
     let binder = Binder::new(plan.design);
@@ -528,16 +531,19 @@ pub(super) fn resolve<'a>(
             continue;
         };
         for side in ["start", "end"] {
-            let Some(body) = payload(operation)
-                .pointer(&format!("/span/{side}"))
-                .and_then(picked_body)
-            else {
+            let Some(limit) = payload(operation).pointer(&format!("/span/{side}")) else {
                 continue;
             };
-            let Some(faces) = sheet_faces(ir, body) else {
+            let Some(body) = picked_body(limit) else {
                 continue;
             };
-            let end = faces.map_err(str::to_owned).and_then(|faces| {
+            let Some(faces) = input::faces(ir, plan, states, id, limit, body) else {
+                continue;
+            };
+            let end = faces.and_then(|faces| {
+                if super::extent::unsettled_offset(payload(operation), side, &binder)?.is_some() {
+                    return Err(UNSETTLED_OFFSET.to_owned());
+                }
                 let made = end_of(&faces, &copies(plan, *position, &binder));
                 if !by_profile(&faces, &made) {
                     return made.map_err(str::to_owned);
@@ -602,5 +608,7 @@ pub(super) fn resolve<'a>(
     names
 }
 
+#[cfg(test)]
+mod design_tests;
 #[cfg(test)]
 mod tests;

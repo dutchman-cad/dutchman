@@ -1156,22 +1156,42 @@ impl<'a> StateIndex<'a> {
         bodies(self, place.scope, &earlier)
     }
 
+    /// The bodies of the state at `position`, when it is the only one stored there and builds on
+    /// current states alone. Any other state proves nothing about the model at that step.
+    fn proven_bodies(&self, scope: &DesignScope, position: &Position) -> Option<StateBodies> {
+        let mut stored = self
+            .evaluations
+            .states_at(scope, position)
+            .filter(|evaluation| evaluation.content.is_some());
+        let evaluation = stored.next()?;
+        if stored.next().is_some()
+            || self.evaluations.repeated.contains(evaluation.id.as_str())
+            || !self.current(evaluation)
+        {
+            return None;
+        }
+        bodies(self, scope, position)
+    }
+
     /// The bodies `feature` took out of the model, when the states stored around it show that it
     /// did nothing else to the list of bodies.
     pub(super) fn removed_bodies(&self, feature: &str) -> Option<Vec<String>> {
         let place = self.outputs.places.get(feature)?;
         let before = self.held_before(place)?;
         // The last step of a part has no stored state after it: the current model is that state.
-        let after: BTreeSet<String> = match bodies(self, place.scope, &place.after) {
+        let after: BTreeSet<String> = match self.proven_bodies(place.scope, &place.after) {
             Some((_, after, _)) => after.into_keys().collect(),
-            None if !self.evaluations.any_stale(place.scope) => self
-                .step_state(place, true)
-                .ok()?
-                .records()
-                .bodies
-                .iter()
-                .map(|body| body.id.as_str().to_owned())
-                .collect(),
+            None if self.evaluations.at(place.scope, &place.after).is_none()
+                && !self.evaluations.any_stale(place.scope) =>
+            {
+                self.step_state(place, true)
+                    .ok()?
+                    .records()
+                    .bodies
+                    .iter()
+                    .map(|body| body.id.as_str().to_owned())
+                    .collect()
+            }
             None => return None,
         };
         if !after.iter().all(|id| before.contains(id)) {
@@ -1184,7 +1204,8 @@ impl<'a> StateIndex<'a> {
         (!removed.is_empty()).then_some(removed)
     }
 
-    /// The bodies the model holds right before `feature`, or `None` when no stored state says.
+    /// The bodies the model holds right before `feature`, or `None` when no stored state says,
+    /// or the one there is out of date or not the only one.
     /// Sketches and datums before the step store no state of their own and change no body, so the
     /// state after the step before them is the input.
     fn held_before(&self, place: &Place<'_>) -> Option<BTreeSet<String>> {
@@ -1192,14 +1213,19 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         let held = |position: &Position| {
-            bodies(self, place.scope, position)
+            self.proven_bodies(place.scope, position)
                 .map(|(_, bodies, _)| bodies.into_keys().collect::<BTreeSet<_>>())
         };
         if self.evaluations.at(place.scope, &place.before).is_some() {
             return held(&place.before);
         }
         if let Some(earlier) = &place.input_after {
-            return held(&Position::After(Member::Feature(earlier.clone())));
+            let earlier = Position::After(Member::Feature(earlier.clone()));
+            // A body that state leaves out is not a new one.
+            if self.omits_at(place.scope, &earlier) {
+                return None;
+            }
+            return held(&earlier);
         }
         if !self.opens_history(place) {
             return None;
@@ -1271,14 +1297,18 @@ impl<'a> StateIndex<'a> {
 
     /// Whether each body of `ids` stood right after `feature` exactly as the final geometry holds
     /// it, with every record it reaches. A later step that lists such a body as its result left
-    /// it, in the end, as this feature made it. `false` when no state says.
+    /// it, in the end, as this feature made it. `false` when no state says, or the one there is
+    /// out of date or not the only one.
     pub fn stands_as_final(&self, feature: &str, ids: &[&str]) -> bool {
         if ids.is_empty() || self.omits_bodies(feature) {
             return false;
         }
         let Some((then, last)) = self
-            .records_after(feature)
-            .and_then(|then| body_records(&then))
+            .outputs
+            .places
+            .get(feature)
+            .and_then(|place| self.proven_bodies(place.scope, &place.after))
+            .and_then(|(_, _, state)| body_records(state.state.records()))
             .zip(body_records(&self.ir.geometry))
         else {
             return false;
@@ -1294,13 +1324,14 @@ impl<'a> StateIndex<'a> {
     /// The bodies `ids` as they stood right after `feature`, when a later step moved them or
     /// faces of them: the state holds the faces of the final geometry, some on another surface,
     /// or a body at another place. A step that moves faces keeps their identities, so the identities alone show no change. `None`
-    /// when the state doesn't hold every one of the bodies that way.
+    /// when the state doesn't hold every one of the bodies that way, is out of date, or is not
+    /// the only one there.
     pub fn stood_elsewhere(&self, feature: &str, ids: &[&str]) -> Option<Vec<StateBody>> {
         if self.omits_bodies(feature) {
             return None;
         }
         let place = self.outputs.places.get(feature)?;
-        let (evaluation, after, records) = bodies(self, place.scope, &place.after)?;
+        let (evaluation, after, records) = self.proven_bodies(place.scope, &place.after)?;
         let mut held = BTreeSet::new();
         let mut found = Vec::new();
         for id in ids {
@@ -1695,6 +1726,16 @@ impl<'a> StateIndex<'a> {
         };
         touched.before = shapes(false);
         touched.after = shapes(true);
+    }
+
+    /// The state `feature` starts from, when the design stores exactly one there, no stored state
+    /// of its component is out of date, and it leaves no body out.
+    pub(super) fn input_state(&self, feature: &str) -> Option<Rc<ResolvedState>> {
+        let place = self.outputs.places.get(feature)?;
+        if self.evaluations.any_stale(place.scope) {
+            return None;
+        }
+        self.step_state(place, false).ok()
     }
 
     /// The state just before a step, or just after it. Only steps that never change a body
@@ -3160,7 +3201,7 @@ pub(super) fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
 }
 
 /// Adds the ids of the faces and edges of `body` in `topology`.
-fn add_entities(topology: &Topology, body: &str, out: &mut BTreeSet<String>) {
+pub(super) fn add_entities(topology: &Topology, body: &str, out: &mut BTreeSet<String>) {
     let faces = faces(topology, body);
     let loops: BTreeSet<&str> = topology
         .loops
