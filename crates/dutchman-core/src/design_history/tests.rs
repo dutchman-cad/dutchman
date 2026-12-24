@@ -7274,7 +7274,7 @@ fn extrude_face_rules_read_their_stated_result_from_face_to_face() {
             .find(|surface| surface["id"] == face["surface"])
             .unwrap()["geometry"]["value"]
             .clone();
-        let pick = json!({"target":{"kind":"native"},"witness":{"surface":surface}});
+        let pick = json!({"target":{"kind":"native"},"witness":{"curves":[],"surface":surface}});
         let selection = json!({"at":{"kind":"pinned","value":{"kind":"after",
                 "value":{"kind":"feature","value":feature_id(1)}}},
             "picks":{"kind":"rule","value":{
