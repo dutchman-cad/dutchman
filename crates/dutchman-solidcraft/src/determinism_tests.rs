@@ -453,6 +453,9 @@ impl SolidCraftEvaluator for NotesOpenings {
     }
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         self.asked.lock().unwrap().push(label.to_owned());
+        if design == b"changed" {
+            return Err("no design".to_owned());
+        }
         historical_profiles::tests::Measurement {
             tie: true,
             unavailable: false,
