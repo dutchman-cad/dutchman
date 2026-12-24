@@ -2564,14 +2564,17 @@ fn a_split_that_states_its_method_still_keeps_every_piece() {
     let operation = json!({"kind":"split","value":{"native_options":{},"source_settings":{},
         "mode":{"kind":"by_tools","targets":native_picks("body", &["test:model:body#1"]),
             "tools":{"kind":"geometry","tools":{"at":{"kind":"input"},"picks":{"kind":"named",
-                "value":[{"target":{"kind":"feature_result","value":"plane"}}]}},
+                "value":[{"target":{"kind":"feature_result","value":"test:design:feature#plane"}}]}},
                 "extend":{"kind":"off"}},
             "method":{"kind":"intersect"}}}});
     assert!(!leaves_result_unstated(payload(&operation)));
     assert!(!projects_a_sketch(payload(&operation)));
     let row = normalize(&operation).unwrap();
     assert!(row["value"].get("kept").is_none());
-    assert_eq!(row["value"]["tool"]["value"]["plane"], "plane");
+    assert_eq!(
+        row["value"]["tool"]["value"]["plane"],
+        "test:design:feature#plane"
+    );
 }
 
 #[test]
