@@ -22,13 +22,16 @@ const UNPROVEN: &str = "the stored states of the whole design do not prove which
 const UNPROVEN_CUT: &str = "the stored states of the whole design do not prove which body it moves, or into which component; this is not supported yet";
 /// Why the part a body leaves stops at the step that takes it, when the stored states do not
 /// show which of its bodies go.
-pub(super) const LEAVES: &str =
+const LEAVES: &str =
     "it moves a body of this part into another component, which is not supported yet";
 const USES_PASTED: &str = "it uses a face, an edge or a body of a pasted component that lies elsewhere than this part, which is not supported yet";
 
 const USES_DEPARTED: &str = "it uses a face, an edge or a body that an earlier step moved from this part into another component, which is not supported yet";
-/// Why a body put back with the same coordinates is refused.
-const OPEN_PLACE: &str = "it cuts and pastes a body that earlier steps of this part work on, and the components it leaves and enters are not proven to lie in the same place; this is not supported yet";
+/// Why a body put back with the same coordinates is refused. Those are the coordinates of the
+/// component it was in, and where that one lay at the cut is not stored.
+const OPEN_PLACE: &str = "it cuts and pastes a body that earlier steps of this part work on, and that body is not proven to have been in this part's component before; this is not supported yet";
+/// Why a part stops at a step that may take one of its bodies.
+const MAY_LEAVE: &str = "it takes a body out of a component, and the file does not show whether that body is of this part; this is not supported yet";
 
 /// The part whose steps [`Pastes::follow_cuts`] looks at, and its place in the design.
 pub(super) struct Around<'b> {
@@ -42,8 +45,6 @@ pub(super) struct Around<'b> {
     pub step_owner: &'b dyn Fn(&str) -> Option<String>,
     /// Whether a component is the part's own.
     pub own: &'b dyn Fn(&str) -> bool,
-    /// Whether a component has the part's own coordinates.
-    pub same_frame: &'b dyn Fn(&str) -> bool,
 }
 
 /// The pastes of a design, as one part of it sees them.
@@ -58,11 +59,14 @@ pub(super) struct Pastes<'a> {
     pub refused: BTreeMap<String, &'static str>,
     /// Those that made a body of this part and one of another.
     pub shared: BTreeSet<&'a str>,
-    /// Steps of other parts that take away a body this part's steps work on, where the stored
-    /// states do not show it.
-    pub leaving: BTreeSet<&'a str>,
-    /// Such steps where they do, with the bodies that leave this part.
+    /// Steps of other parts that take away a body this part's steps work on, or may, where the
+    /// stored states do not show it, and why the part stops there.
+    pub leaving: BTreeMap<&'a str, &'static str>,
+    /// Such steps where the states show it, with the bodies that leave this part.
     pub removed: BTreeMap<&'a str, Vec<String>>,
+    /// Steps of other parts that take out a body of another component, when a step of this part
+    /// may have made it.
+    pub open: BTreeSet<&'a str>,
     /// The bodies the steps in `removed` made in other parts.
     pub departed: BTreeSet<String>,
     /// The part's own steps that put a body it works on back where it was: that body, and the one
@@ -253,7 +257,7 @@ impl<'a> Pastes<'a> {
             }
             // The bodies that go of which a step of the part is known to work on.
             let mut gone: BTreeSet<String> = BTreeSet::new();
-            let (mut missed, mut unsure) = (false, false);
+            let (mut missed, mut unsure, mut foreign) = (false, false, false);
             for (body, owner) in taken {
                 let mut lines = index.holders(&body);
                 if lines.iter().any(|body| bodies.contains(&body.as_str())) {
@@ -275,13 +279,20 @@ impl<'a> Pastes<'a> {
                 }
                 if worked_on {
                     gone.insert(body);
-                } else if let Some(owner) = owner {
-                    missed |= (part.own)(&owner) || (!elsewhere && open.contains(&owner));
-                } else {
+                } else if owner.as_deref().is_some_and(part.own) {
+                    missed = true;
+                } else if !elsewhere && owner.is_none_or(|owner| open.contains(&owner)) {
                     unsure = true;
+                } else {
+                    foreign = true;
                 }
             }
-            missed |= unsure && !(gone.is_empty() && open.is_empty());
+            // A body the part is known to hold goes, or one of its own.
+            let certain = missed || !gone.is_empty();
+            missed |= unsure && (certain || !open.is_empty());
+            if foreign && !missed && !open.is_empty() && !keep.contains_key(id.as_str()) {
+                self.open.insert(id);
+            }
             if gone.is_empty() && !missed {
                 continue;
             }
@@ -292,7 +303,7 @@ impl<'a> Pastes<'a> {
                     let in_place = back
                         .owners
                         .as_ref()
-                        .is_some_and(|(from, to)| (part.same_frame)(from) && (part.same_frame)(to));
+                        .is_some_and(|(from, to)| (part.own)(from) && (part.own)(to));
                     let ends = index.holders(&back.made);
                     // A body that a later step uses up or takes out ends in no part.
                     let stays = ends.iter().all(|body| {
@@ -307,8 +318,10 @@ impl<'a> Pastes<'a> {
                 } else {
                     let why = if back.is_some() {
                         OPEN_PLACE
-                    } else {
+                    } else if certain {
                         CUT_WITHIN
+                    } else {
+                        MAY_LEAVE
                     };
                     self.refused.entry(id.clone()).or_insert(why);
                 }
@@ -326,7 +339,8 @@ impl<'a> Pastes<'a> {
                 self.departed.extend(brought.into_iter().flatten().cloned());
                 self.removed.insert(id, gone.into_iter().collect());
             } else {
-                self.leaving.insert(id);
+                let why = if certain { LEAVES } else { MAY_LEAVE };
+                self.leaving.insert(id, why);
             }
         }
         self.refuse_departed(design, index, keep)

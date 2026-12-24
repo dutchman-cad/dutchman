@@ -163,7 +163,7 @@ impl StateIndex<'_> {
 
     /// The body `feature` took out of the design and the one it put in, when the stored states
     /// prove that they are one shape with the same coordinates, and that the step did nothing
-    /// else. Whether the two lie in one place is for the caller to know, by their owners.
+    /// else. The two lie in one place only when one component owns both.
     pub(crate) fn put_back(&self, feature: &str) -> Option<PutBack> {
         if self.rests_on_assumed(feature) {
             return None;
