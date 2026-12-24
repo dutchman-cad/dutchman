@@ -1494,6 +1494,14 @@ unresolved selections remain named stops. CADIR's current shape termination has 
 or flip fields; face offsets continue to use `to_face`, and sweep reversal follows the
 source's explicit extrude direction.
 
+Some sources state which place an end stops at when the profile meets its target several
+times: the nearest or the farthest. A plane is met once, so both are the same there, and a hole
+ends only at a flat face. At a curved face either choice is kept only when SolidCraft's result
+matches the source's stored or finished body; on a whole cylinder the pick goes on the half
+that was asked for. SolidCraft has no option for the farthest place, so any other end that asks
+for it (another curved face, a target of several faces, a surface body that is not flat, a
+revolve) stops with that reason. A thin extrude maps the nearest place only.
+
 An extrude's end can be moved by an offset from its end face. Both kinds of offset are positive
 farther along that side's own travel, whichever way the face looks, so a negative one ends short
 of the face. They differ in what the length is measured along:

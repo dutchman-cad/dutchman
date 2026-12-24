@@ -1279,6 +1279,21 @@ pub(super) fn extrude_selected(
     extrude_between(span, binder, resolve, |_| None)
 }
 
+/// Which of the places where the profile meets its target an end stops at, when the source states
+/// it: `true` for the farthest, `false` for the nearest.
+pub(super) fn far_end(limit: &Value) -> Result<Option<bool>, String> {
+    let Some(far) = limit.get("far") else {
+        return Ok(None);
+    };
+    super::json::literal(far)
+        .and_then(Value::as_bool)
+        .map(Some)
+        .ok_or_else(|| {
+            "whether it ends at the nearest or the farthest place of its target is not resolved"
+                .to_owned()
+        })
+}
+
 /// Object limits retain historical face identities for the existing mapper's geometry proof, as
 /// `resolve` reads them. An end that runs on past the bounds of its face
 /// needs only the face's surface, so `extended` may answer for a face `resolve` refuses.
@@ -1306,8 +1321,13 @@ pub(super) fn extrude_between(
     let side = |limit: &Value| -> Result<Value, String> {
         if kind(limit) == Some("to_offset_surface") {
             let value = payload(limit);
-            return Ok(json!({"termination": {"kind": "to_offset_surface",
-                "faces": value.get("faces"), "distance": value.get("distance")}}));
+            let mut termination = json!({"kind": "to_offset_surface",
+                "faces": value.get("faces"), "distance": value.get("distance")});
+            // `end_body` rebuilt this limit and states the choice as a plain flag.
+            if let (Some(far), Some(fields)) = (value.get("far"), termination.as_object_mut()) {
+                fields.insert("far".into(), far.clone());
+            }
+            return Ok(json!({"termination": termination}));
         }
         if matches!(kind(limit), Some("to_plane" | "to_point")) {
             let construction = payload(limit);
@@ -1407,7 +1427,9 @@ pub(super) fn extrude_between(
             };
         }
         let body = payload(limit);
-        super::ops::refuse_stated(body, &["target", "offset", "extend"], &[])?;
+        super::ops::refuse_stated(body, &["target", "offset", "extend", "far"], &[])?;
+        // A plane is met at one place, so only an end at a face keeps the choice.
+        let far = far_end(body)?;
         let extend = match body.get("extend") {
             None => false,
             Some(value) => super::json::literal(value)
@@ -1453,7 +1475,11 @@ pub(super) fn extrude_between(
             return Ok(json!({"termination":termination}));
         }
         if body.get("offset").is_none() && !extend {
-            Ok(json!({"termination":{"kind":"to_shape","target":face}}))
+            let mut termination = json!({"kind":"to_shape","target":face});
+            if let (Some(far), Some(fields)) = (far, termination.as_object_mut()) {
+                fields.insert("far".into(), json!(far));
+            }
+            Ok(json!({"termination":termination}))
         } else {
             // The writer needs to know what the length is measured along.
             let mut termination = json!({"kind":"to_face","face":face,"offset":offset});
@@ -1466,6 +1492,9 @@ pub(super) fn extrude_between(
                 if let Some(fields) = termination.as_object_mut() {
                     fields.insert("extend".into(), json!(true));
                 }
+            }
+            if let (Some(far), Some(fields)) = (far, termination.as_object_mut()) {
+                fields.insert("far".into(), json!(far));
             }
             Ok(json!({"termination":termination}))
         }
@@ -1525,7 +1554,16 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
                 )),
             },
             Some("to_geometry") => {
-                super::ops::refuse_stated(payload(limit), &["target", "offset"], &[])?;
+                super::ops::refuse_stated(payload(limit), &["target", "offset", "far"], &[])?;
+                // A full turn can meet even a plane twice. No revolve to a face is written yet,
+                // so the nearest place needs nothing here.
+                if far_end(payload(limit))? == Some(true) {
+                    return Err(
+                        "a revolve ending at the farthest place of its target is not \
+                         supported yet: SolidCraft is not given which place to stop at"
+                            .to_owned(),
+                    );
+                }
                 let offset = match payload(limit).get("offset") {
                     None => 0.0,
                     Some(offset) if kind(offset) == Some("translated") => {
@@ -1562,6 +1600,24 @@ mod extended_limit_tests {
             "end":{"kind":"to_geometry","value":body}});
         extrude_selected(&span, &binder, |v| Ok(v.clone()))
             .map(|(row, _)| row["side"]["termination"].clone())
+    }
+
+    #[test]
+    fn the_nearest_and_the_farthest_place_reach_the_mapper() {
+        let flag = |value: bool| json!({"kind":"literal","value":value});
+        let offset = json!({"kind":"translated","value":{"kind":"literal","value":2.0}});
+        for far in [false, true] {
+            let shape = row(&[("far", flag(far))]).unwrap();
+            assert_eq!(shape["kind"], "to_shape");
+            assert_eq!(shape["far"], far);
+            let face = row(&[("far", flag(far)), ("offset", offset.clone())]).unwrap();
+            assert_eq!(face["kind"], "to_face");
+            assert_eq!(face["far"], far);
+        }
+        let unresolved = json!({"kind":"parameter","value":"test:design:parameter#1"});
+        assert!(row(&[("far", unresolved)])
+            .unwrap_err()
+            .contains("farthest"));
     }
 
     #[test]
@@ -1939,6 +1995,23 @@ mod object_tests {
         assert!(extrude_selected(&span, &binder, |v| Ok(v.clone()))
             .unwrap_err()
             .contains("far"));
+    }
+
+    #[test]
+    fn a_revolve_to_the_farthest_place_is_refused_by_name() {
+        let d = json!({});
+        let binder = Binder::new(&d);
+        let span = |far: bool| {
+            json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"to_geometry",
+                "value":{"target":{},"far":{"kind":"literal","value":far}}}})
+        };
+        assert_eq!(
+            revolve(&span(false), &binder).unwrap()["termination"]["kind"],
+            "to_face"
+        );
+        assert!(revolve(&span(true), &binder)
+            .unwrap_err()
+            .contains("farthest place"));
     }
 }
 

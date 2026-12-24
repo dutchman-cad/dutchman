@@ -504,6 +504,39 @@ fn by_profile(faces: &[EndFace], made: &Result<End, &str>) -> bool {
     }
 }
 
+/// The limit that stands for `end`, with the note that says why when it is a fixed plane. `far` is the choice of place
+/// the source states for its end at the body.
+fn rebuilt(end: End, far: Option<bool>) -> Result<(Value, Option<&'static str>), &'static str> {
+    let fixed = |plane: Flat| {
+        let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+        json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
+            "resolved": {"origin": xyz(plane.origin), "normal": xyz(plane.normal),
+                "x_axis": xyz(plane.x_axis)}}})
+    };
+    Ok(match end {
+        // A plane is met at one place.
+        End::Plane(plane) => (fixed(plane), Some(FIXED_COPY)),
+        End::Face(plane) => (fixed(plane), Some(FIXED_FACE)),
+        End::Offset { faces, distance } => {
+            if far == Some(true) {
+                return Err("it ends at the farthest place of a surface body that is not flat, which is not supported yet: SolidCraft is not given which place to stop at");
+            }
+            let faces: Vec<Value> = faces
+                .into_iter()
+                .map(|(face, source)| json!({"face": face, "source": source}))
+                .collect();
+            let mut limit = json!({"kind": "to_offset_surface",
+                "value": {"faces": faces, "distance": distance}});
+            if let (Some(far), Some(fields)) =
+                (far, limit.get_mut("value").and_then(Value::as_object_mut))
+            {
+                fields.insert("far".to_owned(), json!(far));
+            }
+            (limit, None)
+        }
+    })
+}
+
 /// Replaces each extrusion end at an offset copy by the plane of the copy or by its offset from the
 /// copied faces, and each end at another body by the plane of the one face the profile lies over,
 /// and refuses the rest. Returns the names of the extrusions that now end at a fixed plane, each
@@ -528,14 +561,21 @@ pub(super) fn resolve<'a>(
             continue;
         };
         for side in ["start", "end"] {
-            let Some(body) = payload(operation)
-                .pointer(&format!("/span/{side}"))
-                .and_then(picked_body)
-            else {
+            let Some(limit) = payload(operation).pointer(&format!("/span/{side}")) else {
+                continue;
+            };
+            let Some(body) = picked_body(limit) else {
                 continue;
             };
             let Some(faces) = sheet_faces(ir, body) else {
                 continue;
+            };
+            let far = match super::extent::far_end(payload(limit)) {
+                Ok(far) => far,
+                Err(reason) => {
+                    refusals.push((id.clone(), reason));
+                    continue;
+                }
             };
             let end = faces.map_err(str::to_owned).and_then(|faces| {
                 let made = end_of(&faces, &copies(plan, *position, &binder));
@@ -548,7 +588,7 @@ pub(super) fn resolve<'a>(
                 let sweep = flat_end::sweep(operation, side, id, plan, sketches)?;
                 flat_end::met(&faces, &sweep).map(End::Face)
             });
-            match end {
+            match end.and_then(|end| rebuilt(end, far).map_err(str::to_owned)) {
                 Ok(end) => changes.push((id.clone(), side, end)),
                 Err(reason) => refusals.push((id.clone(), reason)),
             }
@@ -559,7 +599,7 @@ pub(super) fn resolve<'a>(
     }
     let mut names = Vec::new();
     let mut records = BTreeMap::new();
-    for (id, side, end) in changes {
+    for (id, side, (end_limit, note)) in changes {
         let Some(original) = plan.features.get(&id) else {
             continue;
         };
@@ -571,30 +611,10 @@ pub(super) fn resolve<'a>(
         let Some(limit) = feature.pointer_mut(&pointer) else {
             continue;
         };
-        let fixed = |plane: Flat| {
-            let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
-            json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
-                    "resolved": {"origin": xyz(plane.origin), "normal": xyz(plane.normal),
-                        "x_axis": xyz(plane.x_axis)}}})
-        };
-        *limit = match end {
-            End::Plane(plane) => {
-                names.push((name, FIXED_COPY));
-                fixed(plane)
-            }
-            End::Face(plane) => {
-                names.push((name, FIXED_FACE));
-                fixed(plane)
-            }
-            End::Offset { faces, distance } => {
-                let faces: Vec<Value> = faces
-                    .into_iter()
-                    .map(|(face, source)| json!({"face": face, "source": source}))
-                    .collect();
-                json!({"kind": "to_offset_surface",
-                    "value": {"faces": faces, "distance": distance}})
-            }
-        };
+        if let Some(note) = note {
+            names.push((name, note));
+        }
+        *limit = end_limit;
     }
     for (id, record) in rewritten.get_or_init(|| records) {
         plan.features.insert(id.clone(), record);
