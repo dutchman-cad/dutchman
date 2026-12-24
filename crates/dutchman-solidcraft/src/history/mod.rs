@@ -229,6 +229,9 @@ pub(crate) struct History {
     /// would fill them, so each is kept only when the source's bodies prove the result
     /// ([`History::first_unproven_holes`]).
     pub(crate) holes_unknown: BTreeSet<u64>,
+    /// Ids of solid features that take loops sharing area, where the selection can miss a part
+    /// of it. Each is kept only when the source's bodies prove the result, like `holes_unknown`.
+    pub(crate) overlap_unknown: BTreeSet<u64>,
     /// Ids of patterns written although the source's compute option isn't known, each with its
     /// source feature. Each is kept only when the source's bodies prove its copies
     /// ([`History::unproven_copies`]).
@@ -1055,6 +1058,8 @@ impl History {
             let row = *self.sources.get(&id)?;
             let why = if self.holes_unknown.contains(&id) {
                 "its sketch doesn't say which of its loops are holes"
+            } else if self.overlap_unknown.contains(&id) {
+                profile::OVERLAPPING
             } else if self.wall_sides_unknown.contains(&id) {
                 "the source doesn't say which side of each boundary its thin wall takes \
                  around a hole"
@@ -1913,6 +1918,9 @@ pub(crate) struct Context<'a> {
     /// Set by the feature being mapped: it takes a whole sketch that may hold a hole nothing
     /// states.
     holes_unknown: bool,
+    /// Set by the feature being mapped: it takes loops sharing area that its selection may not
+    /// take whole.
+    overlap_unknown: bool,
     /// Whether the caller compares the copies of the pattern being mapped with the original
     /// ([`infer::Host::copies`]).
     copies: infer::Copies,
@@ -2079,6 +2087,7 @@ impl<'a> Context<'a> {
             cap_results: Default::default(),
             profile_mismatch: false,
             holes_unknown: false,
+            overlap_unknown: false,
             copies: infer::Copies::default(),
             copies_unknown: None,
             wall_sides_unknown: false,
@@ -4185,6 +4194,7 @@ fn map_into(
         }
         let measured = ctx.measured.take();
         let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
+        let overlap_unknown = std::mem::take(&mut ctx.overlap_unknown);
         let copies_unknown = ctx.copies_unknown.take();
         let wall_sides_unknown = std::mem::take(&mut ctx.wall_sides_unknown);
         let profiles_measured = std::mem::take(&mut ctx.profiles_measured);
@@ -4202,13 +4212,16 @@ fn map_into(
                 if let Some(kind) = measured {
                     history.measured.insert(id, kind);
                 }
-                if holes_unknown
-                    && matches!(
-                        emitted.get("type").and_then(Value::as_str),
-                        Some("extrude" | "revolve" | "sweep" | "coil" | "sheet_base")
-                    )
-                {
-                    history.holes_unknown.insert(id);
+                if matches!(
+                    emitted.get("type").and_then(Value::as_str),
+                    Some("extrude" | "revolve" | "sweep" | "coil" | "sheet_base")
+                ) {
+                    if holes_unknown {
+                        history.holes_unknown.insert(id);
+                    }
+                    if overlap_unknown {
+                        history.overlap_unknown.insert(id);
+                    }
                 }
                 if wall_sides_unknown
                     && emitted.get("type").and_then(Value::as_str) == Some("extrude")

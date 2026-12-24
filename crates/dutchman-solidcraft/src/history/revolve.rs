@@ -109,13 +109,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         (None, None) => {
             let (sketch, mut selection) = profile(construction.get("profile"), ctx)?;
-            if !surface {
-                super::profile::keep_holes(
-                    construction.get("profile").map(super::profile::planar),
-                    &sketch,
-                    &mut selection,
-                    ctx,
-                );
+            let reference = construction.get("profile").map(super::profile::planar);
+            if surface {
+                super::profile::settled(reference, &selection, ctx)?;
+            } else {
+                super::profile::keep_holes(reference, &sketch, &mut selection, ctx);
             }
             (sketch, selection)
         }

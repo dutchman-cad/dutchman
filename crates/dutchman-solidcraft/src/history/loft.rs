@@ -251,7 +251,9 @@ pub(crate) fn map(
                     Some(index),
                 )?
             } else {
-                profile(Some(section), ctx)?
+                let picked = profile(Some(section), ctx)?;
+                super::profile::settled(Some(section), &picked.1, ctx)?;
+                picked
             };
         let sketch = ctx
             .sketches

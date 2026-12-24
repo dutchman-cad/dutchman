@@ -1852,12 +1852,92 @@ pub(super) fn inside(p: P2, polygon: &[P2]) -> bool {
         == 1
 }
 
-/// Whether two straight-sided closed outlines share some area while neither holds the other:
-/// one of them, cut where the other meets it, runs both inside and outside it. Outlines that
-/// only touch, and one within another, do not.
-pub(super) fn areas_overlap(a: &[P2], b: &[P2]) -> bool {
+/// A source loop as a polygon, with how far its exact curves can lie from it.
+pub(super) fn outline(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, f64)> {
+    let (ring, error) = sampled_loop_ring(members, entities, true).or_else(|| {
+        let (ring, error, _) = nesting_boundary(members, entities)?;
+        Some((ring, error))
+    })?;
+    // The samples of an ellipse carry no error of their own.
+    let widest = members
+        .iter()
+        .filter_map(|member| entity_named(entities, member.get("entity")?.as_str()?))
+        .filter_map(|entity| number(entity.pointer("/geometry/major_radius")))
+        .fold(0.0, f64::max);
+    let chord = widest * (1.0 - (std::f64::consts::PI / CIRCLE_SAMPLES as f64).cos());
+    Some((ring, error + chord))
+}
+
+/// How many separate places the closed outline `inner` touches `outer` from inside: 0 for one
+/// strictly inside. From two on, it divides what is left of `outer` into parts. `error` is how
+/// far the exact curves can lie from the two polygons. `None` when `inner` is not inside.
+pub(super) fn contacts(inner: &[P2], outer: &[P2], error: f64) -> Option<usize> {
+    let near = tolerance(outer) + error;
+    if disjoint(inner, outer, near) {
+        return None;
+    }
+    // Two places are apart only where the outlines are clear of each other between them, so
+    // the samples of one slow departure don't count twice.
+    let clear = 4.0 * near;
+    let mut touches = Vec::new();
+    for (p, q) in edges(inner) {
+        let span = subtract(q, p);
+        let square = span[0] * span[0] + span[1] * span[1];
+        let mut cuts = vec![0.0, 1.0];
+        cuts.extend(
+            edges(outer).filter_map(|(r, s)| Some(intersection(p, q, r, s).ok().flatten()?.0)),
+        );
+        if square > 0.0 {
+            cuts.extend(
+                outer
+                    .iter()
+                    .filter(|corner| distance_to_edge(**corner, p, q) <= near)
+                    .map(|corner| {
+                        let to = subtract(*corner, p);
+                        ((to[0] * span[0] + to[1] * span[1]) / square).clamp(0.0, 1.0)
+                    }),
+            );
+        }
+        cuts.sort_by(f64::total_cmp);
+        for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
+            if to - from <= EPS {
+                continue;
+            }
+            for at in [*from, (from + to) / 2.0] {
+                let at = along(p, q, at);
+                if on_boundary(at, outer, near) {
+                    touches.push(true);
+                } else if !on_boundary(at, outer, clear) {
+                    if !inside(at, outer) {
+                        return None;
+                    }
+                    touches.push(false);
+                }
+            }
+        }
+    }
+    // An outline that is nowhere clear inside is the other one again.
+    if !touches.contains(&false) {
+        return None;
+    }
+    Some(
+        touches
+            .iter()
+            .zip(touches.iter().cycle().skip(1))
+            .filter(|(now, next)| !**now && **next)
+            .count(),
+    )
+}
+
+/// Whether two closed outlines share some area while neither holds the other: one of them, cut
+/// where the other meets it, runs both inside and outside it. Outlines that only touch, and one
+/// within another, do not. `error` is how far the exact curves can lie from the two polygons.
+pub(super) fn areas_overlap(a: &[P2], b: &[P2], error: f64) -> bool {
+    if disjoint(a, b, 0.0) {
+        return false;
+    }
     let straddles = |a: &[P2], b: &[P2]| {
-        let tolerance = tolerance(b);
+        let tolerance = tolerance(b) + error;
         let (mut within, mut outside) = (false, false);
         for (p, q) in edges(a) {
             let mut cuts = vec![0.0, 1.0];
@@ -4119,6 +4199,58 @@ mod tests {
     }
 
     use super::*;
+
+    /// The rectangle from `low` to `high`.
+    fn rectangle(low: P2, high: P2) -> Vec<P2> {
+        vec![low, [high[0], low[1]], high, [low[0], high[1]]]
+    }
+
+    #[test]
+    fn a_loop_inside_another_counts_the_places_it_touches() {
+        let plate = rectangle([0.0, 0.0], [10.0, 4.0]);
+        for (inner, expected) in [
+            (rectangle([2.0, 1.0], [5.0, 3.0]), Some(0)),
+            // In a corner, and along one side.
+            (rectangle([0.0, 0.0], [3.0, 2.0]), Some(1)),
+            (rectangle([2.0, 0.0], [5.0, 2.0]), Some(1)),
+            // From side to side: a strip is left on each side of it.
+            (rectangle([3.0, 0.0], [6.0, 4.0]), Some(2)),
+            // By two of its corners only.
+            (
+                vec![[4.0, 0.0], [5.0, 2.0], [4.0, 4.0], [3.0, 2.0]],
+                Some(2),
+            ),
+            // The same loop, one across its side, and one beside it.
+            (plate.clone(), None),
+            (rectangle([8.0, 1.0], [12.0, 3.0]), None),
+            (rectangle([10.0, 0.0], [12.0, 4.0]), None),
+        ] {
+            assert_eq!(contacts(&inner, &plate, 0.0), expected, "{inner:?}");
+        }
+    }
+
+    #[test]
+    fn round_loops_overlap_only_where_they_share_area() {
+        let disc = |center: P2, radius: f64| {
+            let entity = json!({"id":"c","geometry":{"kind":"circle",
+                "center":{"u":center[0],"v":center[1]},"radius":radius}});
+            outline(&[json!({"entity":"c","reversed":false})], &[&entity]).unwrap()
+        };
+        let (large, error) = disc([0.0, 0.0], 5.0);
+        for (center, radius, overlap, touching) in [
+            ([6.0, 0.0], 3.0, true, None),
+            // Beside it, touching from outside, touching from inside, and inside.
+            ([9.0, 0.0], 3.0, false, None),
+            ([8.0, 0.0], 3.0, false, None),
+            ([1.0, 0.0], 4.0, false, Some(1)),
+            ([1.0, 0.0], 2.0, false, Some(0)),
+        ] {
+            let (small, more) = disc(center, radius);
+            let error = error + more;
+            assert_eq!(areas_overlap(&large, &small, error), overlap, "{center:?}");
+            assert_eq!(contacts(&small, &large, error), touching, "{center:?}");
+        }
+    }
 
     /// The holes of closed polylines and circles (center, radius) taken as one sketch, after
     /// `change` to its curves: `None` when unknown, else each material loop's number of holes.

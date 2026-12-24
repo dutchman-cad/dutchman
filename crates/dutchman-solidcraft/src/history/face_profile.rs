@@ -2589,22 +2589,41 @@ fn coincide(a: &Edge, b: &Edge) -> bool {
             else {
                 return false;
             };
-            let middle = |edge: &Edge| match edge {
-                Edge::Arc { mid, .. } => Some(*mid),
-                _ => None,
-            };
             norm(sub(center, other)) <= NEAR
                 && (radius - size).abs() <= NEAR
                 && norm(cross(axis, turned)) <= ANGLE
-                && match (middle(a), middle(b)) {
-                    (Some(first), Some(second)) => {
-                        within_turn(a, center, axis, second) || within_turn(b, other, turned, first)
+                && match (turn_from(a, axis), turn_from(b, axis)) {
+                    (Some((first, width)), Some((second, other_width))) => {
+                        let to = signed_angle(sub(first, center), sub(second, center), axis);
+                        // The second arc's start, seen from the first's, and a turn earlier.
+                        let to = to.rem_euclid(TAU);
+                        [to, to - TAU].into_iter().any(|from| {
+                            let shared = width.min(from + other_width) - from.max(0.0);
+                            shared * radius > NEAR
+                        })
                     }
                     // A whole circle runs along every arc of it.
                     _ => true,
                 }
         }
     }
+}
+
+/// The end of an arc from which it runs counterclockwise about `axis`, and how far it turns, in
+/// radians. `None` for another edge.
+fn turn_from(edge: &Edge, axis: V3) -> Option<(V3, f64)> {
+    let Edge::Arc {
+        start,
+        end,
+        axis: own,
+        ..
+    } = edge
+    else {
+        return None;
+    };
+    let turn = edge_sweep(edge);
+    let forward = (turn >= 0.0) == (dot(*own, axis) >= 0.0);
+    Some((if forward { *start } else { *end }, turn.abs()))
 }
 
 const BAD: &str = "a boundary edge of its face is malformed";
@@ -4850,6 +4869,49 @@ mod tests {
             alone.is_none_or(|why| !why.starts_with("its selected faces meet")),
             "one half ring was refused for meeting another"
         );
+    }
+
+    #[test]
+    fn arcs_of_one_circle_meet_where_their_turns_overlap() {
+        // An arc about (2, 1) between two angles in degrees, seen from either side of its plane.
+        let arc = |from: f64, to: f64, radius: f64, up: f64| {
+            let at = |degrees: f64| {
+                let angle = degrees.to_radians();
+                [2.0 + radius * angle.cos(), 1.0 + radius * angle.sin(), 0.0]
+            };
+            let (start, end) = if up > 0.0 { (from, to) } else { (to, from) };
+            Edge::Arc {
+                start: at(start),
+                mid: at((from + to) / 2.0),
+                end: at(end),
+                center: [2.0, 1.0, 0.0],
+                radius,
+                axis: [0.0, 0.0, up],
+            }
+        };
+        for (first, second, meet) in [
+            // Neither holds the middle of the other.
+            ((0.0, 100.0), (60.0, 200.0), true),
+            ((300.0, 400.0), (20.0, 140.0), true),
+            // One inside the other, and the same one again.
+            ((0.0, 200.0), (90.0, 120.0), true),
+            ((10.0, 80.0), (10.0, 80.0), true),
+            // Two long ones that share both ends of their turns.
+            ((0.0, 200.0), (180.0, 380.0), true),
+            // End to end, and apart.
+            ((0.0, 90.0), (90.0, 180.0), false),
+            ((0.0, 180.0), (180.0, 360.0), false),
+            ((0.0, 60.0), (100.0, 200.0), false),
+        ] {
+            for (up, down) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                let a = arc(first.0, first.1, 5.0, up);
+                let b = arc(second.0, second.1, 5.0, down);
+                assert_eq!(coincide(&a, &b), meet, "{first:?} {second:?} {up} {down}");
+                assert_eq!(coincide(&b, &a), meet, "{second:?} {first:?} {down} {up}");
+            }
+        }
+        let other = arc(60.0, 200.0, 6.0, 1.0);
+        assert!(!coincide(&arc(0.0, 100.0, 5.0, 1.0), &other));
     }
 
     fn row(start: (f64, f64), mid: (f64, f64), end: (f64, f64), tangent: (f64, f64)) -> Value {

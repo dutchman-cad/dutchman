@@ -33,6 +33,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .filter(|depth| *depth > 0.0)
         .ok_or("its depth is not resolved")?;
     let (sketch_id, profiles) = super::profile::profile(definition.get("profile"), ctx)?;
+    super::profile::settled(definition.get("profile"), &profiles, ctx)?;
     let (sketch, origin, normal) = ctx
         .sketches
         .get(&sketch_id)

@@ -979,6 +979,8 @@ pub(super) fn outside_loops(
     let refs: Vec<&Value> = entities.iter().collect();
     let regions = match selection.get("type").and_then(Value::as_str) {
         Some("points") => {
+            // The points are picked in the written sketch, and the loops are the source's.
+            let stored = mapped_to_sketch(source, mapped);
             let points = selection
                 .get("points")
                 .and_then(Value::as_array)
@@ -988,7 +990,10 @@ pub(super) fn outside_loops(
                         .iter()
                         .map(|point| {
                             let values = point.as_array()?;
-                            Some([values.first()?.as_f64()?, values.get(1)?.as_f64()?])
+                            Some(stored([
+                                values.first()?.as_f64()?,
+                                values.get(1)?.as_f64()?,
+                            ]))
                         })
                         .collect::<Option<Vec<_>>>()
                 })
@@ -1198,13 +1203,25 @@ fn whole_boundaries(
 
 /// An extrude or revolve that takes every region of `sketch` fills the loops inside loops.
 /// Where the sketch's curves show which loops are holes, `selection` states them; where the
-/// sketch can hold a hole that they don't settle, the step needs the source's bodies to prove it.
+/// sketch can hold a hole that they don't settle, the step needs the source's bodies to prove it,
+/// as it does where picked loops share area that the selection doesn't settle.
 pub(super) fn keep_holes(
     reference: Option<&Value>,
     sketch: &str,
     selection: &mut Value,
     ctx: &mut Context,
 ) {
+    match doubt(reference, selection, ctx) {
+        Some(Doubt::Holes) => {
+            ctx.holes_unknown = true;
+            return;
+        }
+        Some(Doubt::Overlap) => {
+            ctx.overlap_unknown = true;
+            return;
+        }
+        None => {}
+    }
     let kind = reference
         .and_then(|reference| reference.get("kind"))
         .and_then(Value::as_str);
@@ -1827,18 +1844,7 @@ fn regions(
             return Ok(json!({"type": "all"}));
         }
     }
-    let whole_outers: Option<Vec<Value>> = regions
-        .iter()
-        .map(|region| {
-            (region.get("kind").and_then(Value::as_str) == Some("loops")
-                && region
-                    .get("holes")
-                    .and_then(Value::as_array)
-                    .is_none_or(Vec::is_empty))
-            .then(|| region.get("outer").cloned())?
-        })
-        .collect();
-    if let Some(indices) = whole_outers {
+    if let Some(indices) = whole_outers(regions) {
         if let Some(selection) = overlapped(&indices, ctx, sketch, mapped)? {
             return Ok(selection);
         }
@@ -1950,18 +1956,53 @@ fn regions(
     }
 }
 
-/// Selected whole loops whose areas partly overlap cover their union. Neither the loops
-/// themselves nor one point for each states it (the shared area is a region of its own), so
-/// every region of every loop is taken once; SolidCraft makes those that share edges one
-/// body. `None` when no two selected straight-sided loops overlap.
-fn overlapped(
-    indices: &[Value],
-    ctx: &Context,
-    sketch: &str,
-    mapped: &Mapped,
-) -> Result<Option<Value>, String> {
+/// The loops of a selection of whole regions, when none of them states a hole.
+fn whole_outers(regions: &[Value]) -> Option<Vec<Value>> {
+    regions
+        .iter()
+        .map(|region| {
+            (region.get("kind").and_then(Value::as_str) == Some("loops")
+                && region
+                    .get("holes")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty))
+            .then(|| region.get("outer").cloned())?
+        })
+        .collect()
+}
+
+/// A picked source loop as a polygon.
+struct Picked {
+    ring: Vec<P2>,
+    /// How far the loop's exact curves can lie from the polygon.
+    error: f64,
+    /// Whether it has only straight sides, so that its area can be split where lines cross it.
+    straight: bool,
+}
+
+impl Picked {
+    /// Whether the two loops share area while neither holds the other.
+    fn overlaps(&self, other: &Self) -> bool {
+        super::crossing::areas_overlap(&self.ring, &other.ring, self.error + other.error)
+    }
+
+    /// How many separate places `inner` touches this loop from inside; `None` when it is not
+    /// inside.
+    fn touched_by(&self, inner: &Self) -> Option<usize> {
+        super::crossing::contacts(&inner.ring, &self.ring, self.error + inner.error)
+    }
+
+    /// Whether one of the loops lies inside the other and divides what is left of it.
+    fn divides(&self, other: &Self) -> bool {
+        let several = |places: Option<usize>| places.is_some_and(|places| places > 1);
+        several(self.touched_by(other)) || several(other.touched_by(self))
+    }
+}
+
+/// The picked source loops `indices`, `None` for one that can't be followed.
+fn picked_loops(indices: &[Value], ctx: &Context, sketch: &str) -> Vec<Option<Picked>> {
     let entities = sketch_entities(ctx, sketch);
-    let rings: Vec<Option<Vec<P2>>> = indices
+    indices
         .iter()
         .map(|index| {
             let members = source_members(ctx, sketch, index).ok()?;
@@ -1971,32 +2012,148 @@ fn overlapped(
                         && entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("line")
                 })
             });
-            straight.then(|| super::crossing::loop_ring(members, &entities))?
+            let (ring, error) = if straight {
+                (super::crossing::loop_ring(members, &entities)?, 0.0)
+            } else {
+                super::crossing::outline(members, &entities)?
+            };
+            Some(Picked {
+                ring,
+                error,
+                straight,
+            })
         })
-        .collect();
-    let overlap = rings.iter().enumerate().any(|(i, a)| {
-        rings
+        .collect()
+}
+
+/// Whether `test` holds for two of the `loops`.
+fn any_pair(loops: &[Option<Picked>], test: impl Fn(&Picked, &Picked) -> bool) -> bool {
+    loops.iter().enumerate().any(|(i, a)| {
+        loops
             .iter()
             .skip(i + 1)
-            .any(|b| matches!((a, b), (Some(a), Some(b)) if super::crossing::areas_overlap(a, b)))
-    });
-    if !overlap {
+            .any(|b| matches!((a, b), (Some(a), Some(b)) if test(a, b)))
+    })
+}
+
+/// What a selection of whole loops leaves open. The step is right only if a stored body of the
+/// source proves it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Doubt {
+    /// A picked loop lies inside another one: a hole of it, or material.
+    Holes,
+    /// Picked loops share area, and not every region they divide each other into is taken.
+    Overlap,
+}
+
+/// Why a step that takes overlapping loops needs a proof.
+pub(super) const OVERLAPPING: &str = "its selected profile loops overlap each other, and it isn't \
+     known that every area they cover together is taken";
+
+/// The sketch and the loops a selection of whole loops picks, and whether it says of each that
+/// it has no hole: a region does, a list of loops doesn't.
+fn whole_loops(reference: Option<&Value>) -> Option<(&str, Vec<Value>, bool)> {
+    let reference = planar(reference?);
+    let value = reference.get("value")?;
+    let list = |key: &str| value.get(key).and_then(Value::as_array);
+    let (indices, says_holes) = match reference.get("kind")?.as_str()? {
+        "sketch_profiles" => (list("profiles")?.clone(), false),
+        "sketch_regions" => (whole_outers(list("regions")?)?, true),
+        _ => return None,
+    };
+    Some((value.get("sketch")?.as_str()?, indices, says_holes))
+}
+
+/// Whether two picked whole loops share area so that their regions are not the loops themselves.
+pub(super) fn picks_overlap(reference: Option<&Value>, ctx: &Context) -> bool {
+    whole_loops(reference).is_some_and(|(sketch, indices, _)| {
+        any_pair(&picked_loops(&indices, ctx, sketch), |a, b| {
+            a.overlaps(b) || a.divides(b)
+        })
+    })
+}
+
+/// What the `selection` made of `reference` leaves open.
+fn doubt(reference: Option<&Value>, selection: &Value, ctx: &Context) -> Option<Doubt> {
+    // Every region of the sketch: none that the loops cover is missing.
+    if selection.get("type").and_then(Value::as_str) == Some("all") {
+        return None;
+    }
+    let (sketch, indices, says_holes) = whole_loops(reference)?;
+    if indices.len() < 2 {
+        return None;
+    }
+    let mapped = ctx.sketches.get(sketch)?;
+    let loops = picked_loops(&indices, ctx, sketch);
+    // Straight-sided loops are split into all their regions, or none are.
+    let split = matches!(overlapped(&indices, ctx, sketch, mapped), Ok(Some(_)));
+    if any_pair(&loops, |a, b| {
+        !(split && a.straight && b.straight) && (a.overlaps(b) || a.divides(b))
+    }) {
+        return Some(Doubt::Overlap);
+    }
+    // Loops that touch or cross no other one were already read as outlines and holes.
+    let inside = |a: &Picked, b: &Picked| a.touched_by(b) == Some(0) || b.touched_by(a) == Some(0);
+    (split && !says_holes && any_pair(&loops, inside)).then_some(Doubt::Holes)
+}
+
+/// Refuses a selection that only a stored body could prove, for a step that is not kept or
+/// left out by such a proof.
+pub(super) fn settled(
+    reference: Option<&Value>,
+    selection: &Value,
+    ctx: &Context,
+) -> Result<(), String> {
+    match doubt(reference, selection, ctx) {
+        None => Ok(()),
+        Some(Doubt::Holes) => Err(
+            "one of its selected profile loops lies inside another, and its sketch doesn't say \
+             whether it is a hole; this is not supported yet"
+                .to_owned(),
+        ),
+        Some(Doubt::Overlap) => Err(format!("{OVERLAPPING}; this is not supported yet")),
+    }
+}
+
+/// Selected whole loops whose areas partly overlap cover their union. Neither the loops
+/// themselves nor one point for each states it (the shared area is a region of its own), so
+/// every region of every loop is taken once; SolidCraft makes those that share edges one
+/// body. The same goes for a loop that lies across another from side to side. `None` when no
+/// two selected straight-sided loops lie so.
+fn overlapped(
+    indices: &[Value],
+    ctx: &Context,
+    sketch: &str,
+    mapped: &Mapped,
+) -> Result<Option<Value>, String> {
+    let loops = picked_loops(indices, ctx, sketch);
+    let straight = |a: &Picked, b: &Picked| a.straight && b.straight;
+    let overlap = any_pair(&loops, |a, b| straight(a, b) && a.overlaps(b));
+    if !overlap && !any_pair(&loops, |a, b| straight(a, b) && a.divides(b)) {
         return Ok(None);
     }
     let mut taken = BTreeSet::new();
     let mut atoms = Vec::new();
-    for (index, ring) in indices.iter().zip(&rings) {
-        let regions = match ring {
-            Some(_) => split_loop(ctx, sketch, index, mapped).ok(),
-            None => source_loop(ctx, sketch, index, mapped)
+    for (index, picked) in indices.iter().zip(&loops) {
+        let regions = if picked.as_ref().is_some_and(|picked| picked.straight) {
+            split_loop(ctx, sketch, index, mapped).ok()
+        } else {
+            source_loop(ctx, sketch, index, mapped)
                 .ok()
                 .filter(|ring| !needs_split(ctx, sketch, index, ring))
-                .map(|ring| vec![ring]),
-        }
-        .ok_or(
-            "its selected profile loops overlap each other, and the area they cover together \
-             cannot be picked yet",
-        )?;
+                .map(|ring| vec![ring])
+        };
+        let Some(regions) = regions else {
+            // Without a crossing, [`doubt`] asks for a proof instead.
+            if !overlap {
+                return Ok(None);
+            }
+            return Err(
+                "its selected profile loops overlap each other, and the area they cover together \
+                 cannot be picked yet"
+                    .to_owned(),
+            );
+        };
         for region in regions {
             if taken.insert(region.iter().cloned().collect::<BTreeSet<String>>()) {
                 atoms.push(region);
@@ -2482,9 +2639,8 @@ pub(super) fn trimmed_bounds(
     (low.is_finite() && high.is_finite()).then_some((low, high))
 }
 
-/// Sketch coordinates as the source stores them, in the written sketch's coordinates: the same,
-/// unless the written sketch's plane was turned or moved. Without a stored frame, the same.
-fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2) -> P2 + 'a> {
+/// The origin and the two axes a source sketch's coordinates are stored in.
+fn stored_frame(sketch: &Value) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
     let frame = sketch.pointer("/placement/frame");
     let v3 = |name: &str| {
         let row = frame?.get(name)?;
@@ -2495,7 +2651,7 @@ fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2
         ])
     };
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let source = match (v3("origin"), v3("normal"), v3("u_axis")) {
+    match (v3("origin"), v3("normal"), v3("u_axis")) {
         (Some(origin), Some(n), Some(u)) => {
             let length = dot(u, u).sqrt();
             let u = [u[0] / length, u[1] / length, u[2] / length];
@@ -2509,7 +2665,33 @@ fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2
             Some((origin, u, v))
         }
         _ => None,
-    };
+    }
+}
+
+/// Written sketch coordinates as the source stores them: [`sketch_to_mapped`] turned back.
+fn mapped_to_sketch<'a>(sketch: &Value, mapped: &'a Mapped) -> impl Fn(P2) -> P2 + 'a {
+    let source = stored_frame(sketch);
+    move |point: P2| {
+        let Some((origin, u, v)) = source else {
+            return point;
+        };
+        let world = mapped.world(point);
+        let from = [
+            world[0] - origin[0],
+            world[1] - origin[1],
+            world[2] - origin[2],
+        ];
+        [
+            from[0] * u[0] + from[1] * u[1] + from[2] * u[2],
+            from[0] * v[0] + from[1] * v[1] + from[2] * v[2],
+        ]
+    }
+}
+
+/// Sketch coordinates as the source stores them, in the written sketch's coordinates: the same,
+/// unless the written sketch's plane was turned or moved. Without a stored frame, the same.
+fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2) -> P2 + 'a> {
+    let source = stored_frame(sketch);
     Some(move |point: P2| {
         let Some((origin, u, v)) = source else {
             return point;
@@ -3098,6 +3280,169 @@ mod tests {
 
     fn round(center: P2, radius: f64) -> Value {
         json!({"kind": "circle", "center": {"u": center[0], "v": center[1]}, "radius": radius})
+    }
+
+    /// The closed outline through `corners`, with sides named `name` and their number.
+    fn outline(name: &str, corners: &[P2]) -> Vec<(String, Value)> {
+        corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(i, (a, b))| (format!("{name}{i}"), straight(*a, *b)))
+            .collect()
+    }
+
+    /// The four corners of the rectangle from `low` to `high`.
+    fn rectangle(low: P2, high: P2) -> [P2; 4] {
+        [low, [high[0], low[1]], high, [low[0], high[1]]]
+    }
+
+    /// How the picked whole loops of a sketch are written, as a list of loops or as regions:
+    /// the selection, whether a hole or shared area then needs a proof, and the refusal of a
+    /// step that has none.
+    fn whole_picks(
+        curves: &[(String, Value)],
+        loops: &[&[&str]],
+        regions: bool,
+    ) -> (Value, (bool, bool), Result<(), String>) {
+        let curves: Vec<(&str, Value)> = curves
+            .iter()
+            .map(|(id, geometry)| (id.as_str(), geometry.clone()))
+            .collect();
+        let (mut model, mapped) = drawing(&curves);
+        model["sketches"][0]["profiles"] = loops
+            .iter()
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| {
+                        let (id, reversed) = match id.strip_prefix('-') {
+                            Some(id) => (id, true),
+                            None => (*id, false),
+                        };
+                        json!({"entity": id, "reversed": reversed})
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let reference = if regions {
+            let picked: Vec<Value> = (0..loops.len())
+                .map(|index| json!({"kind": "loops", "outer": index, "holes": []}))
+                .collect();
+            json!({"kind": "sketch_regions", "value": {"sketch": "s", "regions": picked}})
+        } else {
+            let picked: Vec<usize> = (0..loops.len()).collect();
+            json!({"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": picked}})
+        };
+        let mut ctx = Context::testing(&model);
+        ctx.sketches.insert("s".to_owned(), mapped);
+        let (_, mut selection) = super::profile(Some(&reference), &ctx).unwrap();
+        let refusal = settled(Some(&reference), &selection, &ctx);
+        keep_holes(Some(&reference), "s", &mut selection, &mut ctx);
+        (selection, (ctx.holes_unknown, ctx.overlap_unknown), refusal)
+    }
+
+    #[test]
+    fn overlapping_round_picks_need_a_proof() {
+        for (other, needed) in [
+            // Crossing, beside it, and touching it from outside.
+            (round([6.0, 0.0], 4.0), true),
+            (round([20.0, 0.0], 4.0), false),
+            (round([9.0, 0.0], 4.0), false),
+        ] {
+            let curves = [
+                ("a".to_owned(), round([0.0, 0.0], 5.0)),
+                ("b".to_owned(), other),
+            ];
+            for regions in [false, true] {
+                let (_, unknown, refusal) = whole_picks(&curves, &[&["a"], &["b"]], regions);
+                assert_eq!(unknown, (false, needed), "{curves:?}");
+                assert_eq!(refusal.is_err(), needed, "{refusal:?}");
+            }
+        }
+        // One of them with straight sides.
+        let mut curves = outline("a", &rectangle([0.0, 0.0], [10.0, 6.0]));
+        curves.push(("b".to_owned(), round([10.0, 3.0], 2.0)));
+        for regions in [false, true] {
+            let (_, unknown, refusal) =
+                whole_picks(&curves, &[&["a0", "a1", "a2", "a3"], &["b"]], regions);
+            assert_eq!(unknown, (false, true));
+            assert!(refusal.unwrap_err().starts_with(OVERLAPPING));
+        }
+    }
+
+    #[test]
+    fn a_pick_across_another_takes_both_strips_beside_it() {
+        // The long sides are drawn in three parts, and the middle ones are the inner loop's too.
+        let mut curves = outline(
+            "a",
+            &[
+                [0.0, 0.0],
+                [3.0, 0.0],
+                [6.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 4.0],
+                [6.0, 4.0],
+                [3.0, 4.0],
+                [0.0, 4.0],
+            ],
+        );
+        curves.push(("right".to_owned(), straight([6.0, 0.0], [6.0, 4.0])));
+        curves.push(("left".to_owned(), straight([3.0, 4.0], [3.0, 0.0])));
+        let outer: &[&str] = &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"];
+        for regions in [false, true] {
+            let (selection, unknown, refusal) =
+                whole_picks(&curves, &[outer, &["a1", "right", "a5", "left"]], regions);
+            assert_eq!(selection["type"], "curves", "{selection}");
+            assert_eq!(selection["loops"].as_array().unwrap().len(), 3);
+            assert_eq!(unknown, (false, false));
+            assert!(refusal.is_ok());
+        }
+        // Long sides drawn whole can't be split yet, so the strips are not known to be taken.
+        let mut curves = outline("a", &rectangle([0.0, 0.0], [10.0, 4.0]));
+        curves.extend(outline("b", &rectangle([3.0, 0.0], [6.0, 4.0])));
+        for regions in [false, true] {
+            let (_, unknown, refusal) = whole_picks(
+                &curves,
+                &[&["a0", "a1", "a2", "a3"], &["b0", "b1", "b2", "b3"]],
+                regions,
+            );
+            assert_eq!(unknown, (false, true));
+            assert!(refusal.is_err());
+        }
+    }
+
+    #[test]
+    fn a_listed_loop_inside_two_crossing_ones_needs_a_proof() {
+        let mut curves = outline("a", &rectangle([0.0, 0.0], [8.0, 6.0]));
+        curves.extend(outline("b", &rectangle([6.0, 3.0], [14.0, 9.0])));
+        let crossing: [&[&str]; 2] = [&["a0", "a1", "a2", "a3"], &["b0", "b1", "b2", "b3"]];
+        let (_, unknown, refusal) = whole_picks(&curves, &crossing, false);
+        assert_eq!(unknown, (false, false));
+        assert!(refusal.is_ok());
+        curves.extend(outline("c", &rectangle([1.0, 1.0], [3.0, 2.0])));
+        let loops: [&[&str]; 3] = [crossing[0], crossing[1], &["c0", "c1", "c2", "c3"]];
+        let (_, unknown, refusal) = whole_picks(&curves, &loops, false);
+        assert_eq!(unknown, (true, false));
+        assert!(refusal.unwrap_err().contains("whether it is a hole"));
+        // Regions say that they have no hole, so the inner one is material.
+        let (_, unknown, refusal) = whole_picks(&curves, &loops, true);
+        assert_eq!(unknown, (false, false));
+        assert!(refusal.is_ok());
+    }
+
+    #[test]
+    fn a_step_with_overlapping_picks_is_kept_only_where_it_is_proven() {
+        let history = crate::history::History {
+            features: vec![json!({"id": 3, "name": "Boss", "type": "extrude"})],
+            sources: [(3, 1)].into(),
+            overlap_unknown: [3].into(),
+            ..Default::default()
+        };
+        let (row, why) = history.first_unproven_holes(&Default::default()).unwrap();
+        assert_eq!(row, 1);
+        assert!(why.contains(OVERLAPPING), "{why}");
+        assert!(history.first_unproven_holes(&[1].into()).is_none());
     }
 
     fn along_line(id: &str) -> Value {
