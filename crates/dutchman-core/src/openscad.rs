@@ -208,7 +208,7 @@ fn evaluate(text: String, root: PathBuf) -> Result<Evaluated, Error> {
 fn run(text: &str, root: PathBuf) -> Evaluated {
     let mut includes = Includes::new(root);
     includes.sources.insert(None, text.to_owned());
-    let result = solidcraft_scad::read(text, limits(), &mut includes);
+    let result = read_as_openscad(text, &mut includes);
     let skipped = includes
         .skipped
         .iter()
@@ -233,6 +233,850 @@ fn run(text: &str, root: PathBuf) -> Evaluated {
         })
         .collect();
     (result, skipped)
+}
+
+/// Reads a script in the words of [`words`], and points at the script itself when that fails.
+fn read_as_openscad(text: &str, includes: &mut Includes) -> solidcraft_scad::Result<ir::Document> {
+    // What the reader cannot parse at all, it explains itself.
+    solidcraft_scad::parser::parse(text, &limits())?;
+    let reworded =
+        words::reworded(text, false, includes).map_err(|message| solidcraft_scad::Error {
+            span: solidcraft_scad::Span {
+                line: 1,
+                column: 1,
+                ..Default::default()
+            },
+            message,
+        })?;
+    let mut error = match solidcraft_scad::read(&reworded, limits(), includes) {
+        Ok(mut document) => {
+            words::unmarked(&mut document);
+            return Ok(document);
+        }
+        Err(error) if reworded == text => return Err(error),
+        Err(error) => error,
+    };
+    let line = text
+        .lines()
+        .nth(error.span.line.saturating_sub(1))
+        .unwrap_or_default();
+    if let Some((column, message)) =
+        words::without_value(&error.message).map(|(name, message)| (column_of(line, name), message))
+    {
+        error.span.column = column;
+        error.message = message;
+        return Err(error);
+    }
+    includes.resolved = 0;
+    if let Err(first) = solidcraft_scad::read(text, limits(), includes) {
+        // Its place in the script as it was written.
+        return Err(first);
+    }
+    Err(error)
+}
+
+/// The column of a name in a line, or the first one.
+fn column_of(line: &str, name: &str) -> usize {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    line.match_indices(name)
+        .find(|(at, _)| {
+            let (before, after) = (line.get(..*at), line.get(at.saturating_add(name.len())..));
+            !before.is_some_and(|s| s.ends_with(word))
+                && !after.is_some_and(|s| s.starts_with(word))
+        })
+        .and_then(|(at, _)| line.get(..at))
+        .map_or(1, |before| before.chars().count().saturating_add(1))
+}
+
+/// The script in words the reader takes the way OpenSCAD does.
+///
+/// The reader hands over what a statement builds solid by solid, while OpenSCAD counts a module,
+/// a loop, a `let`, a condition, and `children()` as one part each. It also gives a name without
+/// a value no value and says nothing, and a shape then takes its default size. The changes here
+/// say in the script itself what OpenSCAD does, and each keeps its line:
+///
+/// - A part of a `difference` or an `intersection` that can build several solids is put into a
+///   `union()`. A part that builds nothing stays an empty part, except for an `if` whose
+///   condition does not hold, an `echo`, and an `assert`: those are no part at all.
+/// - `children(i)` and `$children` count the statements of the caller.
+/// - An `include` that sets variables, or reads the script's, stands in the script itself.
+/// - A variable set twice has its last value from the start, and a function that a variable
+///   calls stands in front of it.
+/// - `PI` is its number, and any other name without a value stops the reading where it is used.
+///
+/// A script that needs none of this stays as it is.
+mod words {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use solidcraft_scad::ir::{BooleanOp, Document, Node, Value};
+    use solidcraft_scad::lexer::{lex, Kind};
+    use solidcraft_scad::parser::{
+        parse, Argument, Expr, Expression as E, Statement, StatementKind as S,
+    };
+
+    use super::{limits, Includes, MAX_SOURCE_BYTES};
+
+    /// Stands in front of the path of a file read with `use`: only its modules and functions
+    /// come along, and they do not see the script's variables.
+    pub(super) const USED: &str = "dutchman_use/";
+    /// A function that does not exist, so that the reader stops where it is called.
+    const NO_VALUE: &str = "dutchman_no_value_";
+    /// The same for a variable of a file read with `use`.
+    const APART: &str = "dutchman_apart_";
+    /// A module that does not exist: what can be no part at all, as a child of a module.
+    const MAYBE: &str = "dutchman_maybe_part";
+    const PI: &str = "3.141592653589793";
+    /// The reader's own modules. Each builds one part.
+    const SHAPES: [&str; 25] = [
+        "circle",
+        "color",
+        "cube",
+        "cylinder",
+        "difference",
+        "group",
+        "hull",
+        "import",
+        "intersection",
+        "linear_extrude",
+        "minkowski",
+        "mirror",
+        "multmatrix",
+        "offset",
+        "polygon",
+        "polyhedron",
+        "projection",
+        "render",
+        "resize",
+        "rotate",
+        "rotate_extrude",
+        "scale",
+        "sphere",
+        "square",
+        "surface",
+    ];
+    const MORE_SHAPES: [&str; 3] = ["text", "translate", "union"];
+
+    type Words<T> = Result<T, String>;
+
+    fn too_large() -> String {
+        "the script is too long once its included files are in place".to_owned()
+    }
+
+    fn tree(text: &str) -> Words<Vec<Statement>> {
+        parse(text, &limits()).map_err(|error| error.message)
+    }
+
+    /// Changes to a text: what stands from the first to the second byte becomes the string.
+    #[derive(Default)]
+    struct Edits(Vec<(usize, usize, String)>);
+
+    impl Edits {
+        fn replace(&mut self, start: usize, end: usize, with: impl Into<String>) {
+            self.0.push((start, end, with.into()));
+        }
+
+        fn insert(&mut self, at: usize, with: impl Into<String>) {
+            self.replace(at, at, with);
+        }
+
+        /// The text with every change made. Of two insertions at one place the first one noted
+        /// stands first.
+        fn apply(mut self, text: &str) -> Words<String> {
+            self.0.sort_by_key(|(start, end, _)| (*start, *end));
+            let mut out = String::with_capacity(text.len());
+            let mut at = 0;
+            for (start, end, with) in self.0 {
+                out.push_str(text.get(at..start).ok_or_else(too_large)?);
+                out.push_str(&with);
+                at = end;
+            }
+            out.push_str(text.get(at..).ok_or_else(too_large)?);
+            if out.len() > MAX_SOURCE_BYTES {
+                return Err(too_large());
+            }
+            Ok(out)
+        }
+    }
+
+    fn slice(text: &str, start: usize, end: usize) -> Words<&str> {
+        text.get(start..end).ok_or_else(too_large)
+    }
+
+    /// A text on one line without its comments, so what follows it keeps its line number.
+    fn one_line(text: &str) -> Words<String> {
+        let tokens = lex(text, &limits()).map_err(|error| error.message)?;
+        let mut out = String::with_capacity(text.len());
+        for token in tokens {
+            if !matches!(token.kind, Kind::Comment(_) | Kind::Eof) {
+                out.push_str(slice(text, token.span.start, token.span.end)?);
+                out.push(' ');
+            }
+        }
+        Ok(out)
+    }
+
+    /// The expressions directly inside an expression.
+    fn inside(e: &Expr) -> Vec<&Expr> {
+        match &e.kind {
+            E::Literal(_) | E::Name(_) => Vec::new(),
+            E::Vector(items) => items.iter().collect(),
+            E::Range(a, step, b) => {
+                let mut all: Vec<&Expr> = vec![&**a];
+                all.extend(step.as_deref());
+                all.push(b);
+                all
+            }
+            E::Unary(_, a) | E::Member(a, _) => vec![&**a],
+            E::Binary(_, a, b) | E::Index(a, b) => vec![&**a, &**b],
+            E::Ternary(a, b, c) => vec![&**a, &**b, &**c],
+            E::Call(f, args) => {
+                let mut all: Vec<&Expr> = vec![&**f];
+                all.extend(args.iter().map(|a| &a.value));
+                all
+            }
+            E::Function(args, body) | E::Comprehension(_, args, body) => {
+                let mut all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
+                all.push(body);
+                all
+            }
+        }
+    }
+
+    /// The expressions a statement holds itself.
+    fn expressions(s: &Statement) -> Vec<&Expr> {
+        match &s.kind {
+            S::Assignment(_, e) | S::If(e, _, _) => vec![e],
+            S::Call(_, args, _) | S::Loop(_, args, _) | S::Definition { params: args, .. } => {
+                args.iter().map(|a| &a.value).collect()
+            }
+            S::Function { params, body, .. } => {
+                let mut all: Vec<&Expr> = params.iter().map(|a| &a.value).collect();
+                all.push(body);
+                all
+            }
+            S::Empty | S::Block(_) | S::Modifier(..) | S::Include { .. } => Vec::new(),
+        }
+    }
+
+    /// The statements directly inside a statement.
+    fn within(s: &Statement) -> Vec<&Statement> {
+        match &s.kind {
+            S::Block(list) => list.iter().collect(),
+            S::Call(_, _, body)
+            | S::Loop(_, _, body)
+            | S::Modifier(_, body)
+            | S::Definition { body, .. } => vec![&**body],
+            S::If(_, yes, no) => {
+                let mut all: Vec<&Statement> = vec![&**yes];
+                all.extend(no.as_deref());
+                all
+            }
+            S::Empty | S::Assignment(..) | S::Function { .. } | S::Include { .. } => Vec::new(),
+        }
+    }
+
+    /// Every statement of a list, with everything nested in it.
+    fn everywhere(list: &[Statement]) -> Vec<&Statement> {
+        let mut all = Vec::new();
+        let mut open: Vec<&Statement> = list.iter().rev().collect();
+        while let Some(s) = open.pop() {
+            all.push(s);
+            open.extend(within(s).into_iter().rev());
+        }
+        all
+    }
+
+    /// Every list of statements that is a scope of its own.
+    fn scopes(list: &[Statement]) -> Vec<&[Statement]> {
+        let mut all = vec![list];
+        all.extend(everywhere(list).into_iter().filter_map(|s| match &s.kind {
+            S::Block(inner) => Some(inner.as_slice()),
+            _ => None,
+        }));
+        all
+    }
+
+    /// The names an expression reads, those of the functions it calls included.
+    fn reads(e: &Expr, out: &mut BTreeSet<String>) {
+        if let E::Name(name) = &e.kind {
+            out.insert(name.clone());
+        }
+        for part in inside(e) {
+            reads(part, out);
+        }
+    }
+
+    /// The variables a list of statements sets in its own scope.
+    fn assigned(list: &[Statement]) -> BTreeSet<String> {
+        list.iter()
+            .filter_map(|s| match &s.kind {
+                S::Assignment(name, _) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The statements a call has as its children.
+    fn parts(body: &Statement) -> &[Statement] {
+        match &body.kind {
+            S::Block(list) => list,
+            _ => std::slice::from_ref(body),
+        }
+    }
+
+    /// `text` as the reader gets it: the script itself, or a file it reads with `use`.
+    pub(super) fn reworded(text: &str, used: bool, files: &mut Includes) -> Words<String> {
+        let text = in_place(text, used, files, &mut Vec::new())?;
+        let text = settled(&text)?;
+        let text = defined(&text)?;
+        let text = valued(&text, used)?;
+        grouped(&text)
+    }
+
+    /// The text with each included file that shares variables put where it is included. The
+    /// reader keeps the variables of the two apart.
+    fn in_place(
+        text: &str,
+        used: bool,
+        files: &mut Includes,
+        open: &mut Vec<String>,
+    ) -> Words<String> {
+        let list = tree(text)?;
+        let mut edits = Edits::default();
+        for s in everywhere(&list) {
+            let S::Include { path, use_only } = &s.kind else {
+                continue;
+            };
+            if *use_only {
+                edits.replace(s.span.start, s.span.end, format!("use <{USED}{path}>"));
+                continue;
+            }
+            // A file that includes itself stays, for the reader to refuse.
+            if open.contains(path) || open.len() >= limits().include_depth {
+                continue;
+            }
+            files.count_placed()?;
+            let inner = files.load(path)?;
+            open.push(path.clone());
+            let inner = in_place(&inner, used, files, open)?;
+            open.pop();
+            let own = tree(&inner)?;
+            let mut unknown = Edits::default();
+            Scope::script(&inner).names(&own, &BTreeSet::new(), false, &mut unknown)?;
+            // Of a file read with `use` the reader takes only what stands in it directly.
+            if used || !assigned(&own).is_empty() || !unknown.0.is_empty() {
+                edits.replace(s.span.start, s.span.end, one_line(&inner)?);
+            }
+        }
+        edits.apply(text)
+    }
+
+    /// The text with the last value of a variable where it is first set, as OpenSCAD has it.
+    fn settled(text: &str) -> Words<String> {
+        let list = tree(text)?;
+        let mut edits = Edits::default();
+        for scope in scopes(&list) {
+            let mut sets: BTreeMap<&str, Vec<(&Statement, &Expr)>> = BTreeMap::new();
+            for s in scope {
+                if let S::Assignment(name, e) = &s.kind {
+                    sets.entry(name).or_default().push((s, e));
+                }
+            }
+            for sets in sets.values() {
+                let ([(_, first), later @ ..], Some((_, last))) = (sets.as_slice(), sets.last())
+                else {
+                    continue;
+                };
+                if later.is_empty() {
+                    continue;
+                }
+                let lines = |taken: &str| "\n".repeat(taken.matches('\n').count());
+                let mut value = one_line(slice(text, last.span.start, last.span.end)?)?;
+                value.push_str(&lines(slice(text, first.span.start, first.span.end)?));
+                edits.replace(first.span.start, first.span.end, value);
+                for (s, _) in later {
+                    let taken = slice(text, s.span.start, s.span.end)?;
+                    edits.replace(s.span.start, s.span.end, lines(taken));
+                }
+            }
+        }
+        edits.apply(text)
+    }
+
+    /// The text with the functions of a scope given again in front of a variable that calls
+    /// them, where the reader's own function is not there yet or does not see a variable yet.
+    fn defined(text: &str) -> Words<String> {
+        let list = tree(text)?;
+        let mut edits = Edits::default();
+        for scope in scopes(&list) {
+            let mut functions: BTreeMap<&str, (usize, &Statement, BTreeSet<String>)> =
+                BTreeMap::new();
+            for (at, s) in scope.iter().enumerate() {
+                if let S::Function { name, .. } = &s.kind {
+                    let mut read = BTreeSet::new();
+                    expressions(s).into_iter().for_each(|e| reads(e, &mut read));
+                    functions.insert(name, (at, s, read));
+                }
+            }
+            for (at, s) in scope.iter().enumerate() {
+                let S::Assignment(_, e) = &s.kind else {
+                    continue;
+                };
+                let mut open = BTreeSet::new();
+                reads(e, &mut open);
+                let mut open: Vec<String> = open.into_iter().collect();
+                let mut called = BTreeMap::new();
+                while let Some(name) = open.pop() {
+                    if let Some((name, function)) = functions.get_key_value(name.as_str()) {
+                        if called.insert(*name, function).is_none() {
+                            open.extend(function.2.iter().cloned());
+                        }
+                    }
+                }
+                let early = |(from, _, read): &(usize, &Statement, BTreeSet<String>)| {
+                    *from > at
+                        || scope.get(*from..at).is_some_and(|between| {
+                            assigned(between).iter().any(|name| read.contains(name))
+                        })
+                };
+                if called.values().any(|function| early(function)) {
+                    for (_, function, _) in called.values() {
+                        let (start, end) = (function.span.start, function.span.end);
+                        edits.insert(s.span.start, one_line(slice(text, start, end)?)?);
+                    }
+                }
+            }
+        }
+        edits.apply(text)
+    }
+
+    /// The text with `PI` as its number, and with a call that stops the reader for every other
+    /// name that has no value where it is read.
+    fn valued(text: &str, used: bool) -> Words<String> {
+        let list = tree(text)?;
+        let mut edits = Edits::default();
+        let mut scope = Scope::script(text);
+        if used {
+            scope.apart = assigned(&list);
+        }
+        scope.names(&list, &BTreeSet::new(), used, &mut edits)?;
+        edits.apply(text)
+    }
+
+    /// Looks for the names without a value.
+    struct Scope<'a> {
+        text: &'a str,
+        /// The variables of a file read with `use`. OpenSCAD's modules see those of their own
+        /// file; the reader does not hand them over.
+        apart: BTreeSet<String>,
+    }
+
+    impl<'a> Scope<'a> {
+        fn script(text: &'a str) -> Self {
+            Self {
+                text,
+                apart: BTreeSet::new(),
+            }
+        }
+
+        /// The statements of one scope, in which the names `outer` have a value. The variables
+        /// that a file read with `use` sets itself (`apart`) have none.
+        fn names(
+            &self,
+            list: &[Statement],
+            outer: &BTreeSet<String>,
+            apart: bool,
+            edits: &mut Edits,
+        ) -> Words<()> {
+            let mut all = outer.clone();
+            if !apart {
+                all.extend(assigned(list));
+            }
+            // A function given again further down is there for the variables in between.
+            let mut last: BTreeMap<&str, usize> = BTreeMap::new();
+            for (at, s) in list.iter().enumerate() {
+                if let S::Function { name, .. } = &s.kind {
+                    last.insert(name, at);
+                }
+            }
+            let mut so_far = outer.clone();
+            for (at, s) in list.iter().enumerate() {
+                match &s.kind {
+                    // The reader does not even look at these.
+                    S::Assignment(..) if apart => {}
+                    S::Assignment(name, e) => {
+                        self.expression(e, &so_far, edits)?;
+                        so_far.insert(name.clone());
+                    }
+                    S::Function { name, params, body } => {
+                        let known = match last.get(name.as_str()) {
+                            Some(last) if *last > at => &so_far,
+                            _ => &all,
+                        };
+                        let local = self.arguments(params, known, edits)?;
+                        self.expression(body, &local, edits)?;
+                    }
+                    _ => self.statement(s, &all, edits)?,
+                }
+            }
+            Ok(())
+        }
+
+        fn statement(
+            &self,
+            s: &Statement,
+            known: &BTreeSet<String>,
+            edits: &mut Edits,
+        ) -> Words<()> {
+            match &s.kind {
+                S::Block(list) => return self.names(list, known, false, edits),
+                S::Definition { params, body, .. } => {
+                    let local = self.arguments(params, known, edits)?;
+                    return self.statement(body, &local, edits);
+                }
+                S::Loop(_, args, body) => {
+                    let local = self.arguments(args, known, edits)?;
+                    return self.statement(body, &local, edits);
+                }
+                S::Call(name, args, _) if name == "echo" => {
+                    for a in args {
+                        self.asked(&a.value, known, edits)?;
+                    }
+                }
+                _ => {
+                    for e in expressions(s) {
+                        self.expression(e, known, edits)?;
+                    }
+                }
+            }
+            for inner in within(s) {
+                self.statement(inner, known, edits)?;
+            }
+            Ok(())
+        }
+
+        /// Checks the values of `args`, each with the names in front of it, and gives the names
+        /// known behind them.
+        fn arguments(
+            &self,
+            args: &[Argument],
+            known: &BTreeSet<String>,
+            edits: &mut Edits,
+        ) -> Words<BTreeSet<String>> {
+            let mut local = known.clone();
+            for a in args {
+                self.expression(&a.value, &local, edits)?;
+                local.extend(a.name.clone());
+            }
+            Ok(local)
+        }
+
+        fn expression(&self, e: &Expr, known: &BTreeSet<String>, edits: &mut Edits) -> Words<()> {
+            match &e.kind {
+                E::Name(name) => return self.name(e, name, known, false, edits),
+                E::Function(args, body) | E::Comprehension(_, args, body) => {
+                    let local = self.arguments(args, known, edits)?;
+                    return self.expression(body, &local, edits);
+                }
+                E::Call(f, args) => {
+                    let asks = matches!(&f.kind, E::Name(name) if name.starts_with("is_"));
+                    // The name of a function that is not there stops the reader by itself.
+                    if !matches!(f.kind, E::Name(_)) {
+                        self.expression(f, known, edits)?;
+                    }
+                    for a in args {
+                        if asks {
+                            self.asked(&a.value, known, edits)?;
+                        } else {
+                            self.expression(&a.value, known, edits)?;
+                        }
+                    }
+                    return Ok(());
+                }
+                E::Binary(op, a, b) if op == "==" || op == "!=" => {
+                    self.asked(a, known, edits)?;
+                    return self.asked(b, known, edits);
+                }
+                _ => {}
+            }
+            for part in inside(e) {
+                self.expression(part, known, edits)?;
+            }
+            Ok(())
+        }
+
+        /// An expression that may have no value: the script asks for that, or only prints it.
+        fn asked(&self, e: &Expr, known: &BTreeSet<String>, edits: &mut Edits) -> Words<()> {
+            match &e.kind {
+                E::Name(name) => self.name(e, name, known, true, edits),
+                _ => self.expression(e, known, edits),
+            }
+        }
+
+        fn name(
+            &self,
+            e: &Expr,
+            name: &str,
+            known: &BTreeSet<String>,
+            asked: bool,
+            edits: &mut Edits,
+        ) -> Words<()> {
+            if known.contains(name) || matches!(name, "$fn" | "$fa" | "$fs" | "$children") {
+                return Ok(());
+            }
+            let with = match name {
+                _ if self.apart.contains(name) => format!("{APART}{name}()"),
+                "PI" => PI.to_owned(),
+                // As in a render of the finished shape.
+                "$t" => format!("(is_undef({name}) ? 0 : {name})"),
+                "$preview" => format!("(is_undef({name}) ? false : {name})"),
+                // A module sees those of its caller, so this shows only while reading.
+                _ if name.starts_with('$') && asked => return Ok(()),
+                _ if name.starts_with('$') => {
+                    format!("(is_undef({name}) ? {NO_VALUE}{name}() : {name})")
+                }
+                _ if asked => "undef".to_owned(),
+                _ => format!("{NO_VALUE}{name}()"),
+            };
+            // The parentheses around a name belong to its text.
+            let own = slice(self.text, e.span.start, e.span.end)?;
+            let with = if own.starts_with('(') {
+                format!("({with})")
+            } else {
+                with
+            };
+            edits.replace(e.span.start, e.span.end, with);
+            Ok(())
+        }
+    }
+
+    /// What the reader's message means when it stopped at a name without a value: the name, and
+    /// what to say.
+    pub(super) fn without_value(message: &str) -> Option<(&str, String)> {
+        if let Some((_, name)) = message.split_once(NO_VALUE) {
+            return Some((name, format!("`{name}` has no value here, so the size of what uses it is not known. Set it above that line, or copy the file that sets it next to the script")));
+        }
+        let (_, name) = message.split_once(APART)?;
+        Some((name, format!("`{name}` is a variable of a file read with `use`, and Dutchman does not read those. Read the file with `include` instead")))
+    }
+
+    /// The text with each part of a shape as one part.
+    fn grouped(text: &str) -> Words<String> {
+        let list = tree(text)?;
+        let all = everywhere(&list);
+        let modules: BTreeSet<&str> = all
+            .iter()
+            .filter_map(|s| match &s.kind {
+                S::Definition { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut parts_of = Parts {
+            modules,
+            edits: Edits::default(),
+        };
+        for s in all {
+            let S::Call(name, args, body) = &s.kind else {
+                if let S::Loop(kind, _, body) = &s.kind {
+                    if kind == "intersection_for" {
+                        parts(body).iter().for_each(|s| parts_of.part(s));
+                    }
+                }
+                continue;
+            };
+            if name == "children" {
+                parts_of.picked(s, args, text)?;
+            } else if name == "echo" || name == "assert" {
+                // Their children stand for themselves.
+            } else if !parts_of.builds_one(name) {
+                parts(body).iter().for_each(|s| parts_of.counted(s));
+            } else if name == "intersection" {
+                parts(body).iter().for_each(|s| parts_of.part(s));
+            } else if name == "difference" {
+                parts_of.first(parts(body));
+            }
+        }
+        parts_of.edits.apply(text)
+    }
+
+    struct Parts<'a> {
+        modules: BTreeSet<&'a str>,
+        edits: Edits,
+    }
+
+    impl Parts<'_> {
+        fn builds_one(&self, name: &str) -> bool {
+            (SHAPES.contains(&name) || MORE_SHAPES.contains(&name)) && !self.modules.contains(name)
+        }
+
+        /// Groups the first part of a `difference`, and says whether `list` holds it for sure.
+        fn first(&mut self, list: &[Statement]) -> bool {
+            for s in list {
+                let found = match &s.kind {
+                    S::Block(inner) => self.first(inner),
+                    S::Modifier(sign, inner) if sign == "#" || sign == "!" => {
+                        self.first(std::slice::from_ref(inner))
+                    }
+                    _ => {
+                        self.part(s);
+                        match &s.kind {
+                            S::Loop(..) | S::If(_, _, Some(_)) => true,
+                            S::Call(name, args, _) => match name.as_str() {
+                                "children" => args.is_empty(),
+                                "echo" | "assert" => false,
+                                _ => true,
+                            },
+                            _ => false,
+                        }
+                    }
+                };
+                if found {
+                    return true;
+                }
+            }
+            false
+        }
+
+        /// Makes `s` one part, where it can build several solids or none.
+        fn part(&mut self, s: &Statement) {
+            match &s.kind {
+                S::Block(list) => list.iter().for_each(|s| self.part(s)),
+                S::Modifier(sign, inner) if sign == "#" || sign == "!" => self.part(inner),
+                S::If(_, yes, no) => {
+                    self.group(yes);
+                    if let Some(no) = no {
+                        self.group(no);
+                    }
+                }
+                S::Loop(kind, _, _) if kind != "intersection_for" => self.group(s),
+                S::Call(name, args, body) => match name.as_str() {
+                    "children" if args.is_empty() => self.group(s),
+                    "children" => {}
+                    "echo" | "assert" => {
+                        if !matches!(body.kind, S::Empty) {
+                            self.group(s);
+                        }
+                    }
+                    _ if !self.builds_one(name) => self.group(s),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+
+        fn group(&mut self, s: &Statement) {
+            self.edits.insert(s.span.start, "union() ");
+        }
+
+        /// Makes `s` one child of a module, also when it builds nothing.
+        fn counted(&mut self, s: &Statement) {
+            match &s.kind {
+                S::Block(list) => list.iter().for_each(|s| self.counted(s)),
+                S::Modifier(sign, inner) if sign == "#" || sign == "!" => self.counted(inner),
+                S::Modifier(sign, _) if sign == "%" => self.maybe(s),
+                S::If(_, yes, no) => {
+                    self.maybe(s);
+                    self.group(yes);
+                    if let Some(no) = no {
+                        self.group(no);
+                    }
+                }
+                S::Loop(kind, _, _) if kind != "intersection_for" => self.group(s),
+                S::Call(name, args, body) => match name.as_str() {
+                    "children" if args.is_empty() => self.group(s),
+                    "children" => self.maybe(s),
+                    "echo" | "assert" if matches!(body.kind, S::Empty) => self.maybe(s),
+                    _ if !self.builds_one(name) => self.group(s),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+
+        fn maybe(&mut self, s: &Statement) {
+            self.edits.insert(s.span.start, format!("{MAYBE}() "));
+        }
+
+        /// `children` with an argument: the reader takes a single number only, and a negative
+        /// one as the first child.
+        fn picked(&mut self, s: &Statement, args: &[Argument], text: &str) -> Words<()> {
+            let Some(which) = args.first().map(|a| &a.value) else {
+                return Ok(());
+            };
+            if matches!(which.kind, E::Literal(Value::Number(_))) {
+                return Ok(());
+            }
+            let (start, end) = (which.span.start, which.span.end);
+            let own = one_line(slice(text, start, end)?)?;
+            self.edits.insert(
+                s.span.start,
+                format!("{{ if (is_list({own}) || ({own} >= 0 && {own} < $children)) union() for (dutchman_child = concat({own})) if (dutchman_child >= 0 && dutchman_child < $children) "),
+            );
+            self.edits.replace(start, end, "dutchman_child");
+            // Instead of the last character: an insertion behind it would also be in front of what
+            // comes next.
+            let last = s.span.end.saturating_sub(1);
+            let end = slice(text, last, s.span.end)?;
+            self.edits.replace(last, s.span.end, format!("{end} }}"));
+            Ok(())
+        }
+    }
+
+    /// Takes the marks for what can be no part out of the tree again.
+    pub(super) fn unmarked(document: &mut Document) {
+        document.losses.retain(|loss| loss.kind != MAYBE);
+        unmark(&mut document.tree);
+    }
+
+    fn unmark(nodes: &mut Vec<Node>) {
+        let mut kept = Vec::with_capacity(nodes.len());
+        for mut node in nodes.drain(..) {
+            match &mut node {
+                Node::Transform { child, .. }
+                | Node::Color { child, .. }
+                | Node::Projection { child, .. }
+                | Node::Pattern { child, .. }
+                | Node::LinearExtrude { child2d: child, .. }
+                | Node::RotateExtrude { child2d: child, .. } => unmark_one(child),
+                Node::Boolean { children, .. } => unmark(children),
+                Node::Unsupported { kind, children, .. } => {
+                    unmark(children);
+                    if kind == MAYBE {
+                        kept.append(children);
+                        continue;
+                    }
+                }
+                Node::Primitive3 { .. } | Node::Primitive2 { .. } => {}
+            }
+            kept.push(node);
+        }
+        *nodes = kept;
+    }
+
+    fn unmark_one(node: &mut Node) {
+        let mut one = vec![std::mem::replace(node, none())];
+        unmark(&mut one);
+        *node = match (one.pop(), one.is_empty()) {
+            (Some(only), true) => only,
+            (Some(last), false) => {
+                one.push(last);
+                Node::Boolean {
+                    sources: BTreeMap::new(),
+                    op: BooleanOp::Union,
+                    children: one,
+                }
+            }
+            (None, _) => none(),
+        };
+    }
+
+    fn none() -> Node {
+        Node::Boolean {
+            sources: BTreeMap::new(),
+            op: BooleanOp::Union,
+            children: Vec::new(),
+        }
+    }
 }
 
 /// Locate literal directives for diagnostics only; evaluation remains with the reader.
@@ -327,10 +1171,18 @@ fn include_lines(source: &str, name: &str) -> Vec<usize> {
     matches
 }
 
+fn too_many_includes() -> String {
+    format!("more than {MAX_INCLUDES} included files; Dutchman reads at most that many")
+}
+
 /// Reads included files, only from inside the script's folder.
 struct Includes {
     root: Option<PathBuf>,
     reads: usize,
+    /// How often the reader asked for a file, and how often one was put in place.
+    resolved: usize,
+    placed: usize,
+    loaded: BTreeMap<String, String>,
     total: u64,
     /// Includes that were not read, each with its code and a plain sentence.
     skipped: Vec<(String, &'static str, String)>,
@@ -347,10 +1199,22 @@ impl Includes {
         Self {
             root: std::fs::canonicalize(root).ok(),
             reads: 0,
+            resolved: 0,
+            placed: 0,
+            loaded: BTreeMap::new(),
             total: 0,
             skipped: Vec::new(),
             sources: BTreeMap::new(),
         }
+    }
+
+    /// Files that include each other several times add up faster than their number shows.
+    fn count_placed(&mut self) -> Result<(), String> {
+        self.placed += 1;
+        if self.placed > 16 * MAX_INCLUDES {
+            return Err(too_many_includes());
+        }
+        Ok(())
     }
 
     fn skip(&mut self, name: &str, code: &'static str, detail: String) -> Result<String, String> {
@@ -387,10 +1251,11 @@ impl Includes {
                 format!("`{name}` was not read: the script's folder cannot be opened"),
             );
         };
+        if let Some(text) = self.loaded.get(name) {
+            return Ok(text.clone());
+        }
         if self.reads >= MAX_INCLUDES {
-            return Err(format!(
-                "more than {MAX_INCLUDES} included files; Dutchman reads at most that many"
-            ));
+            return Err(too_many_includes());
         }
         let missing = |this: &mut Self| {
             this.skip(
@@ -449,13 +1314,24 @@ impl Includes {
             found.strip_prefix(&root).ok().map(Path::to_path_buf),
             text.clone(),
         );
+        self.loaded.insert(name.to_owned(), text.clone());
         Ok(text)
     }
 }
 
 impl Resolver for Includes {
     fn resolve(&mut self, path: &str) -> Result<String, String> {
-        self.load(path)
+        if self.resolved >= MAX_INCLUDES {
+            return Err(too_many_includes());
+        }
+        self.resolved += 1;
+        let own = path.strip_prefix(words::USED);
+        let text = self.load(own.unwrap_or(path))?;
+        // A file that does not parse is left for the reader to refuse.
+        if solidcraft_scad::parser::parse(&text, &limits()).is_err() {
+            return Ok(text);
+        }
+        words::reworded(&text, own.is_some(), self)
     }
 }
 
@@ -619,6 +1495,412 @@ mod tests {
                 .losses()
                 .iter()
                 .any(|loss| loss.code.as_deref() == Some(INCLUDE_REFUSED)));
+        }
+    }
+
+    /// Whether the solid of a node made of cubes, squares, moves, and patterns covers a point.
+    fn covers(node: &ir::Node, [x, y, z]: [f64; 3]) -> bool {
+        use ir::{BooleanOp, Node, Primitive2, Primitive3};
+        // Where the point stood before the move `m`, a turn or a mirror of the axes included.
+        let back = |m: &ir::Matrix, p: [f64; 3]| {
+            let d = [p[0] - m[0][3], p[1] - m[1][3], p[2] - m[2][3]];
+            [0, 1, 2].map(|j| (0..3).map(|i| m[i][j] * d[i]).sum::<f64>())
+        };
+        let within = |size: &[f64], at: &[f64], center: bool| {
+            size.iter().zip(at).all(|(size, at)| {
+                let at = if center { at + size / 2.0 } else { *at };
+                at > 0.0 && at < *size
+            })
+        };
+        let any = |nodes: &[Node], p| nodes.iter().any(|node| covers(node, p));
+        let p = [x, y, z];
+        match node {
+            Node::Primitive3 {
+                shape: Primitive3::Cube { size, center },
+                ..
+            } => within(size, &p, *center),
+            Node::Primitive2 {
+                shape: Primitive2::Square { size, center },
+                ..
+            } => within(size, &[x, y], *center),
+            Node::LinearExtrude {
+                height, child2d, ..
+            } => z > 0.0 && z < *height && covers(child2d, p),
+            Node::Transform { matrix, child, .. } => covers(child, back(matrix, p)),
+            Node::Color { child, .. } => covers(child, p),
+            Node::Pattern {
+                count, step, child, ..
+            } => {
+                let mut p = p;
+                (0..*count).any(|_| {
+                    let found = covers(child, p);
+                    p = back(step, p);
+                    found
+                })
+            }
+            Node::Boolean { op, children, .. } => match (op, children.split_first()) {
+                (_, None) => false,
+                (BooleanOp::Union, _) => any(children, p),
+                (BooleanOp::Intersection, _) => children.iter().all(|node| covers(node, p)),
+                (BooleanOp::Difference, Some((first, rest))) => covers(first, p) && !any(rest, p),
+            },
+            Node::Unsupported { children, .. } => any(children, p),
+            other => panic!("not a node of these tests: {other:?}"),
+        }
+    }
+
+    /// The volume a script builds, counted in cubes of 1 mm. All sizes in it are whole numbers.
+    fn volume(files: &[(&str, &str)], text: &str) -> usize {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            script(dir.path(), name, text);
+        }
+        let (result, _) = run(text, dir.path().to_path_buf());
+        let tree = result
+            .unwrap_or_else(|error| panic!("{text}: {}", error.message))
+            .tree;
+        let mut cells = 0;
+        for x in -2..72 {
+            for y in -2..24 {
+                for z in -2..24 {
+                    let p = [x, y, z].map(|v| f64::from(v) + 0.5);
+                    cells += usize::from(tree.iter().any(|node| covers(node, p)));
+                }
+            }
+        }
+        cells
+    }
+
+    /// Two cubes of 10 mm, 10 mm apart.
+    const TWO: &str = "module two() { cube(10); translate([20, 0, 0]) cube(10); }\n";
+    /// Two cubes for a module to take as they are.
+    const PAIR: &str = "{ cube(10); translate([20, 0, 0]) cube(10); }";
+    /// A bar of 2 x 2 mm along X through every cube of 10 mm. It takes 40 mm3 out of each.
+    const BAR: &str = "translate([-1, 4, 4]) cube([80, 2, 2]);";
+
+    /// The volumes here are worked out by hand, and OpenSCAD 2021.01 builds the same.
+    #[test]
+    fn a_difference_takes_from_everything_its_first_part_builds() {
+        for (first, expected) in [
+            ("two();", 1920),
+            ("#two();", 1920),
+            ("translate([5, 0, 0]) two();", 1920),
+            ("color(\"red\") two();", 1920),
+            ("render() two();", 1920),
+            ("for (x = [0, 20, 50]) translate([x, 0, 0]) cube(10);", 2880),
+            ("for (x = [0, 20]) translate([x, 0, 0]) cube(10);", 1920),
+            (&format!("let (a = 10) {PAIR}"), 1920),
+            (&format!("if (true) {PAIR}"), 1920),
+            (&format!("if (false) cube(3); else {PAIR}"), 1920),
+            // A block without a name is no part of its own: the second cube is taken away.
+            (PAIR, 960),
+        ] {
+            let text = format!("{TWO}difference() {{ {first} {BAR} }}");
+            assert_eq!(volume(&[], &text), expected, "{first}");
+        }
+        let text = format!(
+            "{TWO}module four() {{ two(); translate([40, 0, 0]) two(); }}\ndifference() {{ four(); {BAR} }}"
+        );
+        assert_eq!(volume(&[], &text), 3840);
+        let nested = format!(
+            "{TWO}difference() {{ difference() {{ two(); {BAR} }} translate([-1, -1, 8]) cube([60, 20, 5]); }}"
+        );
+        assert_eq!(volume(&[], &nested), 2 * (800 - 40));
+        let flat = "module r() { square(10); translate([20, 0]) square(10); }\nlinear_extrude(5) difference() { r(); translate([-1, 4]) square([60, 2]); }";
+        assert_eq!(volume(&[], flat), 2 * 5 * 80);
+        let library = [("lib.scad", TWO)];
+        let used = format!("use <lib.scad>\ndifference() {{ two(); {BAR} }}");
+        assert_eq!(volume(&library, &used), 1920);
+    }
+
+    #[test]
+    fn a_first_part_that_builds_nothing_leaves_nothing_unless_it_is_no_part() {
+        for (first, expected) in [
+            // The next one is the first part.
+            ("if (false) cube(20);", 875),
+            ("#if (false) cube(20);", 875),
+            ("echo(\"x\");", 875),
+            ("assert(true);", 875),
+            ("*cube(20);", 875),
+            ("%cube(20);", 875),
+            (";", 875),
+            ("{}", 875),
+            // An empty part, from which nothing can be taken.
+            ("union() {}", 0),
+            ("for (x = []) cube(20);", 0),
+            ("if (true) {}", 0),
+            ("if (false) cube(20); else {}", 0),
+            ("if (false) cube(20); else if (false) cube(20);", 0),
+            ("if (true) if (false) cube(20);", 0),
+            ("none();", 0),
+        ] {
+            let text = format!(
+                "module none() {{ if (false) cube(5); }}\ndifference() {{ {first} cube(10); cube(5); }}"
+            );
+            assert_eq!(volume(&[], &text), expected, "{first}");
+        }
+    }
+
+    #[test]
+    fn an_intersection_takes_each_part_whole() {
+        for (parts, expected) in [
+            (format!("two(); {BAR}"), 80),
+            (format!("{BAR} two();"), 80),
+            (
+                format!("for (x = [0, 20, 50]) translate([x, 0, 0]) cube(10); {BAR}"),
+                120,
+            ),
+            ("cube(10); if (false) cube(5);".to_owned(), 1000),
+            ("cube(10); none();".to_owned(), 0),
+            ("echo(1); cube(10); cube(5);".to_owned(), 125),
+        ] {
+            let text = format!(
+                "{TWO}module none() {{ if (false) cube(5); }}\nintersection() {{ {parts} }}"
+            );
+            assert_eq!(volume(&[], &text), expected, "{parts}");
+        }
+        for (rounds, expected) in [
+            ("translate([x, 0, 0]) cube(10);", 5 * 10 * 10),
+            ("translate([x, 0, 0]) two();", 2 * 5 * 10 * 10),
+            // Every cube of every round.
+            (
+                "{ translate([x, 0, 0]) cube(4); translate([x + 20, 0, 0]) cube(4); }",
+                0,
+            ),
+        ] {
+            let text = format!("{TWO}intersection_for (x = [0, 2, 5]) {rounds}");
+            assert_eq!(volume(&[], &text), expected, "{rounds}");
+        }
+    }
+
+    #[test]
+    fn children_are_the_statements_of_the_caller() {
+        let count = "module n() { cube($children); }\n";
+        for (children, expected) in [
+            (
+                "{ cube(1); if (false) cube(1); for (x = [0, 5, 9]) cube(x + 1); echo(1); }",
+                4,
+            ),
+            ("{ two(); }", 1),
+            ("{ { cube(1); cube(2); } cube(3); }", 3),
+            ("{ *cube(1); %cube(2); cube(3); #cube(4); }", 3),
+            ("{ a = 3; cube(a); ; }", 1),
+            ("for (i = [0:2]) cube(i + 1);", 1),
+        ] {
+            let text = format!("{TWO}{count}n() {children}");
+            assert_eq!(
+                volume(&[], &text),
+                expected * expected * expected,
+                "{children}"
+            );
+        }
+        for (which, expected) in [
+            ("0", 1000),
+            ("1", 2000),
+            ("2", 27),
+            ("$children - 1", 27),
+            ("[1:2]", 2027),
+            ("[0, 2]", 1027),
+            ("[0, 9, -1]", 1000),
+            // Neither is there, and neither stands for another one.
+            ("9", 0),
+            ("-1", 0),
+        ] {
+            let text = format!(
+                "{TWO}module pick() {{ children({which}); }}\npick() {{ translate([40, 0, 0]) cube(10); two(); translate([55, 0, 0]) cube(3); }}"
+            );
+            assert_eq!(volume(&[], &text), expected, "{which}");
+        }
+        for (body, kids, expected) in [
+            ("children();", format!("{PAIR} "), 1920),
+            ("children(0);", "two();".to_owned(), 1920),
+            ("children([0:1]);", PAIR.to_owned(), 1920),
+            ("children(9); cube(10);", ";".to_owned(), 960),
+            ("children(-1); cube(10);", "cube(3);".to_owned(), 960),
+            ("children(); cube(10);", ";".to_owned(), 0),
+            (
+                "children(0); cube(10);",
+                "if (false) cube(3);".to_owned(),
+                960,
+            ),
+            ("children(0); cube(10);", "if (true) {}".to_owned(), 0),
+        ] {
+            let text =
+                format!("{TWO}module cut() {{ difference() {{ {body} {BAR} }} }}\ncut() {kids}");
+            assert_eq!(volume(&[], &text), expected, "{body} {kids}");
+        }
+        // What follows without a space, and an `else`, stay where they are.
+        let text = format!(
+            "module m(i) {{ if (i > 1) children(i);else children(0);children(i-1);}}\nm(1) {PAIR}"
+        );
+        assert_eq!(volume(&[], &text), 1000);
+        let text =
+            format!("module m(i) {{ if (i > 1) children(i-1);else children(i);}}\nm(1) {PAIR}");
+        assert_eq!(volume(&[], &text), 1000);
+        // Each child at its own height.
+        let text = format!("{TWO}module stack() {{ for (i = [0:$children - 1]) translate([0, 0, i * 10]) children(i); }}\nstack() {{ cube(10); two(); }}");
+        assert_eq!(volume(&[], &text), 3000);
+    }
+
+    /// The edge of the only cube a script builds.
+    fn edge(text: &str) -> f64 {
+        fn cube(node: &ir::Node) -> Option<f64> {
+            match node {
+                ir::Node::Primitive3 {
+                    shape: ir::Primitive3::Cube { size, .. },
+                    ..
+                } => Some(size[0]),
+                ir::Node::Boolean { children, .. } => children.iter().find_map(cube),
+                _ => None,
+            }
+        }
+        let (result, _) = run(text, PathBuf::new());
+        result.unwrap().tree.iter().find_map(cube).unwrap()
+    }
+
+    #[test]
+    fn pi_is_its_number_unless_the_script_sets_it() {
+        let pi = std::f64::consts::PI;
+        for (text, expected) in [
+            ("cube(PI);", pi),
+            ("cube((PI));", pi),
+            ("side = 2 * PI;\ncube(side);", 2.0 * pi),
+            (
+                "function round_it(r) = 2 * PI * r;\ncube(round_it(3));",
+                6.0 * pi,
+            ),
+            ("module m(a = PI) { cube(a); }\nm();", pi),
+            ("cube([PI, 1][0]);", pi),
+            ("PI = 4;\ncube(PI);", 4.0),
+            ("module m(PI) { cube(PI); }\nm(6);", 6.0),
+            ("module m(PI = 3) { cube(PI); }\nm(PI = 7);", 7.0),
+            ("function f(PI) = PI;\ncube(f(2));", 2.0),
+            ("cube(let (PI = 2) PI);", 2.0),
+            ("cube(len(\"PI\")); // PI", 2.0),
+        ] {
+            assert!((edge(text) - expected).abs() < 1e-12, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_without_a_value_stops_the_reading_where_it_is_used() {
+        for text in [
+            "cube(widht);",
+            "cube((widht));",
+            "cube([10, widht, 10]);",
+            "cube(10 + widht);",
+            "translate([widht, 0, 0]) cube(10);",
+            "linear_extrude(widht) square(5);",
+            "cylinder(h = 5, r = widht);",
+            "a = widht;\ncube(a);",
+            "a = widht;\nwidht = 3;\ncube(a);",
+            "module m(a = widht) { cube(a); }\nm();",
+            "module m() { widht = 3; }\nm();\ncube(widht);",
+            "function f(x) = x * widht;\ncube(f(2));",
+            "for (x = [0:widht]) cube(5);",
+            "cube(widht ? 5 : 8);",
+            "module m() { cube($widht); }\nm();",
+            "module m() { cube($widht); }\nm($widht = 4);",
+        ] {
+            let name = if text.contains('$') {
+                "`$widht`"
+            } else {
+                "`widht`"
+            };
+            let error = run(text, PathBuf::new()).0.unwrap_err();
+            assert!(error.message.starts_with(name), "{text}: {}", error.message);
+            assert!(error.message.contains("has no value"), "{text}");
+        }
+        let error = run("cube(5);\n  cube([1, widht, 1]);", PathBuf::new())
+            .0
+            .unwrap_err();
+        assert_eq!((error.span.line, error.span.column), (2, 12));
+        let unknown = run("cube(nope(3));", PathBuf::new()).0.unwrap_err();
+        assert_eq!(unknown.message, "unknown function nope");
+        // The script asks whether there is a value, or never comes to that line.
+        for (text, expected) in [
+            ("cube(is_undef(widht) ? 5 : 8);", 5.0),
+            ("cube(widht == undef ? 4 : 6);", 4.0),
+            ("echo(widht);\ncube(2);", 2.0),
+            ("cube(true ? 7 : widht);", 7.0),
+            ("module never() { cube(widht); }\ncube(3);", 3.0),
+            ("module m() { cube(q); }\nq = 4;\nm();", 4.0),
+            ("module m() { cube(z); z = 6; }\nm();", 6.0),
+            ("$size = 4;\nmodule m() { cube($size); }\nm();", 4.0),
+            ("cube($t + 2);", 2.0),
+            ("cube($preview ? 2 : 3);", 3.0),
+        ] {
+            assert!((edge(text) - expected).abs() < 1e-12, "{text}");
+        }
+    }
+
+    #[test]
+    fn variables_have_the_values_openscad_gives_them() {
+        let files = [
+            ("sizes.scad", "wide = 4; // [1:9]\ntall = wide + 2;\n"),
+            ("plate.scad", "module plate() { cube([wide, 2, 1]); }\n"),
+            (
+                "own.scad",
+                "wide = 7;\nmodule plate() { cube([wide, 2, 1]); }\nmodule block() { side = 3; cube(side); }\n",
+            ),
+            ("ask.scad", "module ask() { cube(is_undef(wide) ? 2 : wide); }\n"),
+            ("both.scad", "include <sizes.scad>\ninclude <plate.scad>\n"),
+        ];
+        for (text, expected) in [
+            ("a = 1;\nb = a + 1;\na = 5;\ncube([a, b, 1]);", 5 * 6),
+            ("function f(x) = x * k;\nk = 3;\nw = f(2);\ncube(w);", 216),
+            ("k = 3;\nw = f(2);\nfunction f(x) = x * k;\ncube(w);", 216),
+            ("include <sizes.scad>\ncube([wide, 2, 3]);", 24),
+            (
+                "include <sizes.scad>\nwide = 9;\ncube([wide, tall, 1]);",
+                9 * 11,
+            ),
+            ("wide = 5;\ninclude <plate.scad>\nplate();", 10),
+            ("include <both.scad>\nplate();", 8),
+            // Only the modules of this file come along, not its variables.
+            ("wide = 3;\nuse <ask.scad>\nask();", 8),
+            ("use <own.scad>\nblock();", 27),
+        ] {
+            assert_eq!(volume(&files, text), expected, "{text}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        script(dir.path(), files[2].0, files[2].1);
+        let error = run(
+            "wide = 3;\nuse <own.scad>\nplate();",
+            dir.path().to_path_buf(),
+        )
+        .0
+        .unwrap_err();
+        assert!(error
+            .message
+            .starts_with("`wide` is a variable of a file read with `use`"));
+    }
+
+    #[test]
+    fn files_that_include_each_other_come_to_an_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..15 {
+            let next = format!("include <{}.scad>\n", i + 1).repeat(3);
+            script(dir.path(), &format!("{i}.scad"), &next);
+        }
+        script(dir.path(), "15.scad", "a = 1;\n");
+        script(dir.path(), "self.scad", "include <self.scad>\nb = 1;\n");
+        for name in ["0", "self"] {
+            let text = format!("include <{name}.scad>\ncube(1);");
+            assert!(run(&text, dir.path().to_path_buf()).0.is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_script_that_needs_no_other_words_keeps_its_own() {
+        for text in [
+            "w = 12; // [5:20]\ncube([w, 4, 5]);\n",
+            "difference() { cube(10); cylinder(h = 5, r = 2); }",
+            "difference() { union() { cube(3); cube(4); } for (i = [0:2]) cube(i + 1); }",
+            "module m(a) { translate([a, 0, 0]) children(0); }\nm(3) cube(2);",
+        ] {
+            let mut files = Includes::new(PathBuf::new());
+            assert_eq!(words::reworded(text, false, &mut files).unwrap(), text);
         }
     }
 
