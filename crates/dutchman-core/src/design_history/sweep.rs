@@ -396,6 +396,7 @@ impl Selections<'_> {
         let mut several = false;
         let mut spatial = false;
         let mut any_spatial = false;
+        let mut spaces = Vec::new();
         for pick in picks {
             if !super::pick::states_only(pick, super::pick::WITH_RESOLVED) {
                 return Err(format!(
@@ -423,6 +424,7 @@ impl Selections<'_> {
                     let sketch = text(entity, "sketch").ok_or("a sweep curve has no sketch")?;
                     curves.push(id);
                     owners.push(sketch);
+                    spaces.push(spatial);
                     sketch
                 }
                 _ => return Err(format!("its {what} selection is not supported yet")),
@@ -439,14 +441,27 @@ impl Selections<'_> {
                     "its {what} spans several sketches, which is not mapped yet"
                 ));
             }
-            if any_spatial || owners.len() != picks.len() {
+            if owners.len() != picks.len() {
                 return Err(
-                    "its path spans several sketches and is not made of planar sketch curves alone, which is not mapped yet"
+                    "its path spans several sketches and is not made of sketch curves alone, which is not mapped yet"
                         .into(),
                 );
             }
             for sketch in &owners {
                 self.available(sketch, what)?;
+            }
+            // Curves of a 3D sketch joined with those of another sketch: the writer draws the
+            // whole path in one 3D sketch of its own.
+            if any_spatial {
+                let entries: Vec<Value> = owners
+                    .iter()
+                    .zip(&curves)
+                    .zip(&spaces)
+                    .map(|((sketch, curve), spatial)| {
+                        json!({"sketch":sketch,"curve":curve,"spatial":spatial})
+                    })
+                    .collect();
+                return Ok(json!({"kind":"mixed_chain","value":entries}));
             }
             let entries: Vec<Value> = owners
                 .iter()

@@ -1164,6 +1164,30 @@ fn a_circular_section_is_drawn_square_to_the_start_of_its_path() {
 }
 
 #[test]
+fn a_circular_section_is_drawn_square_to_the_end_of_a_spline() {
+    let _integration_test = crate::parallel_test();
+    // The spline starts at (20, 0, 50), along the first leg of its polygon: +X.
+    let model = spatial_sweep_history(|_, definition| {
+        definition["path"]["value"]["curves"] = json!([spatial_id(3)]);
+        definition["shape"] = round_section(3.0);
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let features = document["features"].as_array().unwrap();
+    let section = features
+        .iter()
+        .find(|f| f["name"] == "Block section")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    let plane = &section["plane"]["plane"];
+    assert_eq!(plane["origin"], json!([20.0, 0.0, 50.0]));
+    for axis in ["x_dir", "y_dir"] {
+        assert!(plane[axis][0].as_f64().unwrap().abs() < 1e-12);
+    }
+}
+
+#[test]
 fn a_circular_section_needs_one_open_path_of_sketch_curves() {
     let _integration_test = crate::parallel_test();
     let ring = [BENT[0], BENT[1], BENT[2], BENT[0]];
@@ -1176,7 +1200,14 @@ fn a_circular_section_needs_one_open_path_of_sketch_curves() {
         definition["path"]["value"]["curves"] = json!([spatial_id(1)]);
         definition["shape"] = round_section(3.0);
     });
-    let spline = spatial_sweep_history(|_, definition| {
+    // A spline whose polygon has no length at either end states no direction there.
+    let spline = spatial_sweep_history(|entities, definition| {
+        entities[2]["geometry"]["curve"]["poles"]["points"] = json!([
+            xyz([20.0, 0.0, 50.0]),
+            xyz([20.0, 0.0, 50.0]),
+            xyz([50.0, 10.0, 60.0]),
+            xyz([50.0, 10.0, 60.0])
+        ]);
         definition["path"]["value"]["curves"] = json!([spatial_id(3)]);
         definition["shape"] = round_section(3.0);
     });
@@ -1187,7 +1218,7 @@ fn a_circular_section_needs_one_open_path_of_sketch_curves() {
     for (model, reason) in [
         (round_polyline(&ring), "along a closed path"),
         (circle, "along a closed path"),
-        (spline, "no line or arc at either end"),
+        (spline, "no stated direction at either end"),
         (apart, "not one open chain of curves"),
     ] {
         let (document, report) = convert(
@@ -13657,8 +13688,46 @@ fn solved_ellipse() -> Value {
         "major_direction":xyz([1.0, 0.0, 0.0]),"major_radius":8.0,"minor_radius":5.0}}}})
 }
 
+/// A solved curve no 3D sketch holds yet.
+fn solved_parabola() -> Value {
+    json!({"kind":"free","value":{"kind":"bounded","value":{"carrier":{"kind":"parabola",
+        "vertex":xyz([0.0, 0.0, 0.0]),"axis":xyz([0.0, 1.0, 0.0]),
+        "major_direction":xyz([1.0, 0.0, 0.0]),"focal_distance":2.0},"range":[0.0, 3.0]}}})
+}
+
 #[test]
-fn a_fusion_ellipse_in_a_3d_sketch_is_left_out_alone() {
+fn a_fusion_ellipse_in_a_3d_sketch_is_drawn_with_its_distance_stated() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.44.0".parse().unwrap()));
+    let model = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        let entities = wire["design"]["spatial_sketch_entities"]
+            .as_array_mut()
+            .unwrap();
+        let mut ellipse = entities[0].clone();
+        ellipse["id"] = json!(spatial_id(9));
+        ellipse["definition"] = solved_ellipse();
+        entities.push(ellipse);
+    });
+    let (document, report) = convert(&model, &writer);
+    let features = document["features"].as_array().unwrap();
+    assert!(features.iter().any(|f| f["type"] == "sweep"));
+    let sketch = features
+        .iter()
+        .find(|f| f["name"] == "Rail sketch")
+        .unwrap();
+    // Three curves, and the ellipse in two halves.
+    assert_eq!(sketch["sketch"]["wires"].as_array().unwrap().len(), 5);
+    assert!(!says(&report, "left out"), "{report:?}");
+    assert!(
+        says(&report, "1 ellipse or elliptical arc written as a dense curve within"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_fusion_parabola_in_a_3d_sketch_is_left_out_alone() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
@@ -13668,14 +13737,14 @@ fn a_fusion_ellipse_in_a_3d_sketch_is_left_out_alone() {
         let entities = wire["design"]["spatial_sketch_entities"]
             .as_array_mut()
             .unwrap();
-        let mut ellipse = entities[0].clone();
-        ellipse["id"] = json!(spatial_id(9));
-        ellipse["definition"] = solved_ellipse();
-        entities.push(ellipse);
+        let mut parabola = entities[0].clone();
+        parabola["id"] = json!(spatial_id(9));
+        parabola["definition"] = solved_parabola();
+        entities.push(parabola);
     });
     // One the path does use stops the sweep and keeps the rest of the sketch.
     let used = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
-        wire["design"]["spatial_sketch_entities"][0]["definition"] = solved_ellipse();
+        wire["design"]["spatial_sketch_entities"][0]["definition"] = solved_parabola();
     });
     for (model, sweeps, wires) in [(spare, true, 3), (used, false, 2)] {
         let (document, report) = convert(&model, &writer);
@@ -13687,8 +13756,8 @@ fn a_fusion_ellipse_in_a_3d_sketch_is_left_out_alone() {
             .unwrap();
         assert_eq!(sketch["sketch"]["wires"].as_array().unwrap().len(), wires);
         assert!(report.losses().iter().any(|loss| loss.detail
-            == "1 curve left out: ellipses and elliptical arcs in a 3D sketch are not supported \
-                yet"));
+            == "1 curve left out: a spatial parabola curve with a bounded interval is not \
+                supported yet"));
         assert_eq!(
             report.losses().iter().any(|loss| loss
                 .detail
@@ -13710,7 +13779,7 @@ fn a_3d_sketch_whose_curves_cannot_be_written_says_so() {
             .as_array_mut()
             .unwrap()
         {
-            entity["definition"] = solved_ellipse();
+            entity["definition"] = solved_parabola();
         }
     });
     for (model, placeholder) in [(spatial_sweep_history(|_, _| {}), false), (left_out, true)] {
@@ -13727,7 +13796,7 @@ fn a_3d_sketch_whose_curves_cannot_be_written_says_so() {
 #[test]
 fn a_3d_sketch_left_out_by_choice_says_nothing_about_its_curves_staying() {
     let _integration_test = crate::parallel_test();
-    // The first curve comes from model geometry; the ellipse stops the only sweep that uses
+    // The first curve comes from model geometry; the parabola stops the only sweep that uses
     // the sketch.
     let model = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
         let entities = &mut wire["design"]["spatial_sketch_entities"];
@@ -13735,7 +13804,7 @@ fn a_3d_sketch_left_out_by_choice_says_nothing_about_its_curves_staying() {
         entities[0]["definition"] = json!({"kind":"defined","value":{"solved":solved,"form":{
             "kind":"derived","value":{"mode":{"kind":"project"},
                 "source":{"at":{"kind":"input"},"picks":{"kind":"unread"}}}}}});
-        entities[1]["definition"] = solved_ellipse();
+        entities[1]["definition"] = solved_parabola();
     });
     for keep in [true, false] {
         let (document, report) = convert(

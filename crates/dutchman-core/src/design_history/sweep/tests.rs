@@ -368,6 +368,48 @@ fn a_path_across_sketches_keeps_each_curve_with_its_sketch() {
 }
 
 #[test]
+fn a_path_of_flat_and_3d_curves_names_the_space_of_each() {
+    let rows = [
+        json!({"id":"s1","owner":"f1"}),
+        json!({"id":"s2","owner":"f2"}),
+    ];
+    let curves = [
+        json!({"id":"e1","sketch":"s1"}),
+        json!({"id":"e2","sketch":"s2"}),
+    ];
+    let sketches = index(&rows).unwrap();
+    let entities = index(&curves).unwrap();
+    let mut positions = BTreeMap::from([("f1", 0), ("f2", 1), ("sweep", 2)]);
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"spatial_sketch_entity","value":"e1"}},
+        {"target":{"kind":"sketch_entity","value":"e2"}}]}});
+    let read = |positions: &BTreeMap<&str, usize>, what: &str| {
+        Selections {
+            curves: &BTreeSet::new(),
+            sketches: &sketches,
+            entities: &entities,
+            positions,
+            consumer: "sweep",
+            topologies: &[],
+        }
+        .read(&selection, what)
+    };
+    assert_eq!(
+        read(&positions, "path").unwrap(),
+        json!({"kind":"mixed_chain","value":[
+            {"sketch":"s1","curve":"e1","spatial":true},
+            {"sketch":"s2","curve":"e2","spatial":false}]})
+    );
+    assert!(read(&positions, "guide rail")
+        .unwrap_err()
+        .contains("spans several sketches"));
+    positions.insert("f2", 3);
+    assert!(read(&positions, "path")
+        .unwrap_err()
+        .contains("not available at input"));
+}
+
+#[test]
 fn a_sweep_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
     let mut doc = document();
     doc["design"]["features"][1] = json!({"id":"sk","definition":{"operation":{"kind":"sketch"}}});

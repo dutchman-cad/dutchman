@@ -6755,7 +6755,18 @@ fn map_feature(
             Ok(Mapped::Feature(mapped))
         }
         Some("loft") => loft::map(feature, definition, ctx, preceding).map(Mapped::Feature),
-        Some("sweep") => sweep::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("sweep") => {
+            let mapped = sweep::map(feature, definition, ctx)?;
+            if let Some(note) = sweep::path_note(definition) {
+                report.push_coded(
+                    Severity::Info,
+                    describe(feature),
+                    "history/sweep-path-redrawn",
+                    note,
+                );
+            }
+            Ok(Mapped::Feature(mapped))
+        }
         Some("sphere") => primitive::sphere(feature, definition, ctx).map(Mapped::Feature),
         Some("torus") => primitive::torus(feature, definition, ctx).map(Mapped::Feature),
         Some("coil") => primitive::coil(feature, definition, ctx).map(Mapped::Feature),

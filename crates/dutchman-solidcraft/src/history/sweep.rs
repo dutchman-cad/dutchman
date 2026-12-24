@@ -4,7 +4,9 @@
 //! rotation-minimizing, fixed or fixed-binormal orientation, optional twist and end scale,
 //! or one guide rail. A circular section stated by its diameter is drawn in a helper sketch
 //! at an end of its open path. A whole-sketch path or rail maps when it has one curve. A solid
-//! sweep's path may join the curves of several planar sketches into one open chain. Taper, explicit
+//! sweep's path may join the curves of several planar sketches into one open chain. A path that
+//! joins curves of a 3D sketch with those of other sketches is drawn in a 3D sketch of its own.
+//! Taper, explicit
 //! corner transitions, several sections, partial paths, tangent extension, simplification
 //! and other orientation or profile interpolation laws are not mapped.
 
@@ -12,7 +14,7 @@ use serde_json::{json, Map, Value};
 
 use super::extrude::{body_names, first_body, operation};
 use super::profile::profile;
-use super::sketch::number;
+use super::sketch::{cross, minus, number, p2, unit, v3, V3};
 use super::{name, Context};
 
 /// How far from the whole path (as a fraction of it) a sweep's extent may be and still be it.
@@ -75,18 +77,23 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 .to_owned(),
         );
     }
-    // Edges that a construction curve's picks state become a 3D sketch of their own.
-    let wire_edges =
+    // Edges that a construction curve's picks state become a 3D sketch of their own, and so do
+    // curves picked in a 3D sketch and in other sketches together.
+    let joined = (definition.pointer("/path/kind").and_then(Value::as_str) == Some("mixed_chain"))
+        .then(|| mixed_path(definition.pointer("/path/value"), ctx))
+        .transpose()?;
+    let wire_edges: Option<&[Value]> =
         if definition.pointer("/path/kind").and_then(Value::as_str) == Some("wire_edges") {
             Some(
                 definition
                     .pointer("/path/value/edges")
                     .and_then(Value::as_array)
+                    .map(Vec::as_slice)
                     .filter(|edges| !edges.is_empty())
                     .ok_or("its path is malformed")?,
             )
         } else {
-            None
+            joined.as_deref()
         };
     let (path_sketch, path, edges) = if topological {
         if !crate::VersionGate::TopologicalEdges.supported(ctx.target_version) {
@@ -124,7 +131,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let placed = generated
         .then(|| {
             let path = definition.get("path").unwrap_or(&Value::Null);
-            super::circular_section::place(section, path, ctx)
+            super::circular_section::place(section, path, wire_edges, ctx)
         })
         .transpose()?;
 
@@ -384,17 +391,173 @@ fn chain(entries: Option<&Value>, ctx: &Context) -> Result<(u64, Vec<Value>), St
     Ok((sketch.ok_or_else(malformed)?, path))
 }
 
-/// The order in which curves with these end points form one open chain without a branch, from
-/// the free end of the curve picked first; `None` when they form no such chain.
-fn order(ends: &[[[f64; 3]; 2]]) -> Option<Vec<usize>> {
-    let meet = |a: &[f64; 3], b: &[f64; 3]| {
-        a.iter()
-            .zip(b)
-            .map(|(a, b)| (a - b) * (a - b))
-            .sum::<f64>()
-            .sqrt()
-            <= JOINT
+/// How far apart (mm) the ends of two curves of a 3D sketch may be and still meet, as
+/// SolidCraft joins the curves of such a path.
+const SPATIAL_JOINT: f64 = 1e-3;
+
+/// Whether two points are within `tolerance` of each other.
+fn meet(a: &V3, b: &V3, tolerance: f64) -> bool {
+    let along = minus(*a, *b);
+    super::sketch::dot(along, along).sqrt() <= tolerance
+}
+
+/// The report's note on a sweep whose path is drawn in a 3D sketch of its own because it joins
+/// curves of several sketches.
+pub(super) fn path_note(definition: &Value) -> Option<&'static str> {
+    (definition.pointer("/path/kind").and_then(Value::as_str) == Some("mixed_chain")).then_some(
+        "its path joins curves of a 3D sketch and of other sketches, so it is drawn at the \
+         solved positions in a 3D sketch of its own; it does not follow changes to those sketches",
+    )
+}
+
+/// The curves of a path picked in a 3D sketch and in other sketches, as 3D sketch geometry in
+/// chain order, from the free end of the curve picked first that has one.
+fn mixed_path(entries: Option<&Value>, ctx: &Context) -> Result<Vec<Value>, String> {
+    let malformed = || "its path is malformed".to_owned();
+    let entries = entries
+        .and_then(Value::as_array)
+        .filter(|entries| !entries.is_empty())
+        .ok_or_else(malformed)?;
+    if entries.len() > MAX_CHAIN {
+        return Err("its path has more curves than are put in order".to_owned());
+    }
+    let mut curves = Vec::with_capacity(entries.len());
+    let mut ends = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let text = |key| entry.get(key).and_then(Value::as_str);
+        let (sketch, curve) = text("sketch").zip(text("curve")).ok_or_else(malformed)?;
+        let geometry = if entry.get("spatial").and_then(Value::as_bool) == Some(true) {
+            ctx.spatial
+                .get(sketch)
+                .ok_or("its path sketch is not an earlier mapped 3D sketch")?
+                .wires
+                .get(curve)
+                .ok_or("its path uses a curve the 3D sketch does not carry")?;
+            ctx.row("spatial_sketch_entities", curve)
+                .and_then(|row| row.get("geometry"))
+                .cloned()
+                .ok_or("its path uses a missing 3D sketch curve")?
+        } else {
+            lifted(sketch, curve, ctx)?
+        };
+        let [start, end] = super::spatial::ends(&geometry)?
+            .ok_or("its path joins a closed curve to other curves")?;
+        ends.push([start.at, end.at]);
+        curves.push(Some(geometry));
+    }
+    let order = order_within(&ends, SPATIAL_JOINT, false)
+        .ok_or("its path curves in several sketches do not meet end to end as one open chain")?;
+    order
+        .into_iter()
+        .map(|index| {
+            curves
+                .get_mut(index)
+                .and_then(Option::take)
+                .ok_or_else(malformed)
+        })
+        .collect()
+}
+
+/// The curve `curve` of the planar sketch `sketch` as 3D sketch geometry in model space. Its
+/// ends must be those of the curve the mapped sketch holds, which proves the sketch's plane.
+fn lifted(sketch: &str, curve: &str, ctx: &Context) -> Result<Value, String> {
+    let mapped = ctx
+        .sketches
+        .get(sketch)
+        .ok_or("its path sketch is not an earlier mapped sketch")?;
+    let drawn = mapped
+        .curve(curve)
+        .ok_or("its path uses a curve the sketch does not carry")?;
+    let geometry = ctx
+        .row("sketch_entities", curve)
+        .and_then(|row| row.get("geometry"))
+        .ok_or("its path uses a curve the sketch does not carry")?;
+    let at = |index: Option<usize>| {
+        index
+            .and_then(|index| mapped.points.get(index))
+            .map(|(_, point)| mapped.world(*point))
     };
+    let (start, end) = at(drawn.start)
+        .zip(at(drawn.end))
+        .ok_or("its path across several sketches has a curve without two end points")?;
+    let xyz = |[x, y, z]: V3| json!({"x": x, "y": y, "z": z});
+    let malformed = || "its path uses a malformed sketch curve".to_owned();
+    let field = |key: &str| number(geometry.get(key)).ok_or_else(malformed);
+    let out = match geometry.get("kind").and_then(Value::as_str) {
+        Some("line") => json!({"kind": "line", "start": xyz(start), "end": xyz(end)}),
+        Some("arc") => {
+            // The mapped sketch can use other axes for the same plane, so the arc is placed by
+            // its own points, and turns about the normal its angles are stated about.
+            let center = at(drawn.center).ok_or_else(malformed)?;
+            let normal = ctx
+                .row("sketches", sketch)
+                .and_then(|row| v3(row.pointer("/placement/frame/normal")))
+                .unwrap_or(mapped.normal);
+            let spoke = minus(start, center);
+            json!({"kind": "arc", "center": xyz(center), "normal": xyz(normal),
+                "reference_direction": xyz(unit(spoke).ok_or_else(malformed)?),
+                "radius": super::sketch::dot(spoke, spoke).sqrt(), "start_angle": 0.0,
+                "end_angle": field("end_angle")? - field("start_angle")?})
+        }
+        Some("ellipse") => {
+            let center = p2(geometry.get("center")).ok_or_else(malformed)?;
+            let (sin, cos) = field("major_angle")?.sin_cos();
+            let axis = super::sketch::along(mapped.x_dir.map(|v| v * cos), sin, mapped.y_dir);
+            let bound = |index: usize| {
+                number(geometry.get("bounds").and_then(|bounds| bounds.get(index)))
+                    .ok_or_else(malformed)
+            };
+            json!({"kind": "ellipse", "center": xyz(mapped.world(center)),
+                "normal": xyz(cross(mapped.x_dir, mapped.y_dir)), "major_direction": xyz(axis),
+                "major_radius": field("major_radius")?, "minor_radius": field("minor_radius")?,
+                "start_angle": bound(0)?, "end_angle": bound(1)?})
+        }
+        Some("nurbs") => {
+            let mut spline = geometry.get("curve").cloned().ok_or_else(malformed)?;
+            let rational =
+                spline.pointer("/poles/kind").and_then(Value::as_str) == Some("rational");
+            let poles = spline
+                .pointer_mut("/poles/points")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(malformed)?;
+            for pole in poles {
+                let place = if rational {
+                    pole.get_mut("point").ok_or_else(malformed)?
+                } else {
+                    pole
+                };
+                *place = xyz(mapped.world(p2(Some(&*place)).ok_or_else(malformed)?));
+            }
+            json!({"kind": "nurbs", "curve": spline})
+        }
+        other => {
+            return Err(format!(
+                "a path that joins a 3D sketch to a flat {} curve is not mapped yet",
+                other.unwrap_or("unknown").replace('_', " ")
+            ))
+        }
+    };
+    let placed = super::spatial::ends(&out)?.is_some_and(|[a, b]| {
+        meet(&a.at, &start, JOINT) && meet(&b.at, &end, JOINT)
+    });
+    if !placed {
+        return Err(
+            "a flat curve of its path could not be placed next to its 3D sketch".to_owned(),
+        );
+    }
+    Ok(out)
+}
+
+/// The order in which curves with these end points form one open chain without a branch, from
+/// the free end of the first listed curve that has one; `None` when they form no such chain.
+fn order(ends: &[[V3; 2]]) -> Option<Vec<usize>> {
+    order_within(ends, JOINT, false)
+}
+
+/// [`order`], for ends that meet within `tolerance`. With `ring`, curves that form one closed
+/// ring are ordered too, from the first listed.
+fn order_within(ends: &[[V3; 2]], tolerance: f64, ring: bool) -> Option<Vec<usize>> {
+    let meet = |a: &V3, b: &V3| meet(a, b, tolerance);
     // The curve ends that meet each curve end.
     let mut joined = Vec::with_capacity(ends.len());
     for (index, curve) in ends.iter().enumerate() {
@@ -414,13 +577,18 @@ fn order(ends: &[[[f64; 3]; 2]]) -> Option<Vec<usize>> {
         }
         joined.push(both);
     }
-    let (mut curve, mut side) = joined.iter().enumerate().find_map(|(index, both)| {
+    let free = joined.iter().enumerate().find_map(|(index, both)| {
         let side = both.iter().position(Option::is_none)?;
         Some((index, side))
-    })?;
+    });
+    let closed = free.is_none();
+    let (mut curve, mut side) = free.or_else(|| (ring && !ends.is_empty()).then_some((0, 0)))?;
     let mut order = vec![curve];
     // Enter each curve at one end and leave it at the other.
     while let Some((next, entered)) = *joined.get(curve)?.get(usize::from(side == 0))? {
+        if closed && next == 0 {
+            break;
+        }
         if order.len() >= ends.len() {
             return None;
         }
@@ -573,13 +741,18 @@ fn spatial_curves(
     if unstated {
         unstated_chain(&rows, what)?;
     }
+    if selected.is_empty() {
+        return Err(format!("its {what} is malformed"));
+    }
+    let picked: Vec<&Value> = match traversal(&rows, what)? {
+        Some(order) => order
+            .into_iter()
+            .filter_map(|index| selected.get(index))
+            .collect(),
+        None => selected.iter().collect(),
+    };
     let mut ids = Vec::new();
-    for entity in value
-        .get("curves")
-        .and_then(Value::as_array)
-        .filter(|curves| !curves.is_empty())
-        .ok_or_else(|| format!("its {what} is malformed"))?
-    {
+    for entity in picked {
         let wires = entity
             .as_str()
             .and_then(|entity| mapped.wires.get(entity))
@@ -587,6 +760,44 @@ fn spatial_curves(
         ids.extend(wires.iter().cloned());
     }
     Ok((mapped.feature, ids))
+}
+
+/// The order that walks picked 3D sketch curves end to end, when the order they are picked in
+/// does not; `None` when it does, or when a curve does not state two ends. SolidCraft follows
+/// the curves in the order written.
+fn traversal(rows: &[&Value], what: &str) -> Result<Option<Vec<usize>>, String> {
+    if rows.len() < 2 {
+        return Ok(None);
+    }
+    let mut ends: Vec<[V3; 2]> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let two = row
+            .get("geometry")
+            .and_then(|geometry| super::spatial::ends(geometry).ok().flatten());
+        let Some([start, end]) = two else {
+            return Ok(None);
+        };
+        ends.push([start.at, end.at]);
+    }
+    let walks = |leave: usize| {
+        let mut at = ends.first().and_then(|first| first.get(leave));
+        for [start, end] in ends.iter().skip(1) {
+            at = match at {
+                Some(from) if meet(from, start, SPATIAL_JOINT) => Some(end),
+                Some(from) if meet(from, end, SPATIAL_JOINT) => Some(start),
+                _ => return false,
+            };
+        }
+        at.is_some()
+    };
+    if walks(1) || walks(0) {
+        return Ok(None);
+    }
+    (ends.len() <= MAX_CHAIN)
+        .then(|| order_within(&ends, SPATIAL_JOINT, true))
+        .flatten()
+        .map(Some)
+        .ok_or_else(|| format!("its {what} is not one open chain of curves"))
 }
 
 /// Without construction provenance, never choose a branch or omit extra curves.
@@ -734,6 +945,153 @@ mod construction_tests {
         // One chain beside a ring is not one chain.
         let (e, f, g) = (p(5.0, 0.0), p(6.0, 0.0), p(6.0, 1.0));
         assert_eq!(order(&[[a, b], [e, f], [f, g], [g, e]]), None);
+    }
+
+    #[test]
+    fn a_ring_is_ordered_only_where_a_ring_is_allowed() {
+        let (a, b, c) = ([0.0; 3], [5.0, 0.0, 0.0], [5.0, 5.0, 0.0]);
+        let ring = [[a, b], [c, a], [b, c]];
+        assert_eq!(order_within(&ring, 1e-3, false), None);
+        assert_eq!(order_within(&ring, 1e-3, true), Some(vec![0, 2, 1]));
+        // A chain beside a ring stays refused.
+        let far = [[9.0; 3], [8.0; 3]];
+        let with_extra = [ring[0], ring[1], ring[2], far];
+        assert_eq!(order_within(&with_extra, 1e-3, true), None);
+    }
+
+    #[test]
+    fn picked_3d_curves_are_put_in_traversal_order() {
+        let xyz = |p: V3| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let line = |a: V3, b: V3| json!({"geometry": {"kind": "line", "start": xyz(a), "end": xyz(b)}});
+        let (a, b, c, d) = ([0.0; 3], [5.0, 0.0, 0.0], [5.0, 5.0, 0.0], [5.0, 5.0, 5.0]);
+        let (ab, cb, cd) = (line(a, b), line(c, b), line(c, d));
+        // Already end to end, whichever way each curve runs.
+        assert_eq!(traversal(&[&ab, &cb, &cd], "path"), Ok(None));
+        assert_eq!(traversal(&[&cd, &cb, &ab], "path"), Ok(None));
+        assert_eq!(traversal(&[&ab, &cd, &cb], "path"), Ok(Some(vec![0, 2, 1])));
+        assert!(traversal(&[&ab, &cd], "path")
+            .unwrap_err()
+            .contains("not one open chain"));
+        // A curve that states no ends leaves the picked order.
+        let unread = json!({"geometry": {"kind": "native", "native_kind": "x"}});
+        assert_eq!(traversal(&[&ab, &unread], "path"), Ok(None));
+    }
+
+    /// A flat sketch in the plane Y = 0 with one curve from (0, 0, 0) to (10, 0, 0) or, for the
+    /// arc, to (10, 0, 10), and a 3D sketch with a line and a curve that go on from there.
+    fn mixed(flat: Value, corner: V3) -> Value {
+        let xyz = |p: V3| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let next = [corner[0], corner[1] + 7.0, corner[2]];
+        json!({
+            "sketches": [{"id": "flat", "placement": {"kind": "resolved", "frame": {
+                "origin": xyz([0.0; 3]), "normal": xyz([0.0, -1.0, 0.0]),
+                "u_axis": xyz([1.0, 0.0, 0.0])}}}],
+            "sketch_entities": [{"id": "e1", "sketch": "flat", "geometry": flat}],
+            "spatial_sketches": [{"id": "space"}],
+            "spatial_sketch_entities": [
+                {"id": "s1", "sketch": "space", "geometry":
+                    {"kind": "line", "start": xyz(next), "end": xyz(corner)}},
+                {"id": "s2", "sketch": "space", "geometry":
+                    {"kind": "line", "start": xyz(next), "end": xyz([20.0, 20.0, 20.0])}}
+            ]})
+    }
+
+    fn mixed_context(source: &Value, end: [f64; 2], kind: &'static str) -> Context<'_> {
+        use super::super::sketch::{Curve, Mapped, Shape};
+        let mut ctx = Context::testing(source);
+        ctx.sketches.insert(
+            "flat".into(),
+            Mapped {
+                feature: 1,
+                normal: [0.0, -1.0, 0.0],
+                origin: [0.0; 3],
+                x_dir: [1.0, 0.0, 0.0],
+                y_dir: [0.0, 0.0, 1.0],
+                points: vec![
+                    ("p1".into(), [0.0, 0.0]),
+                    ("p2".into(), end),
+                    ("p3".into(), [0.0, 10.0]),
+                ],
+                point_displacement: 0.0,
+                shapes: std::collections::BTreeMap::from([(
+                    "e1".to_owned(),
+                    Shape::Curve(Curve {
+                        pieces: Vec::new(),
+                        index: 0,
+                        id: "c1".into(),
+                        kind,
+                        start: Some(0),
+                        end: Some(1),
+                        center: Some(2),
+                    }),
+                )]),
+            },
+        );
+        ctx.spatial.insert(
+            "space".into(),
+            super::super::spatial::Mapped {
+                feature: 2,
+                wires: std::collections::BTreeMap::from([
+                    ("s1".into(), vec!["w1".into()]),
+                    ("s2".into(), vec!["w2".into()]),
+                ]),
+            },
+        );
+        ctx
+    }
+
+    fn mixed_entries() -> Value {
+        json!([{"sketch": "space", "curve": "s2", "spatial": true},
+            {"sketch": "flat", "curve": "e1", "spatial": false},
+            {"sketch": "space", "curve": "s1", "spatial": true}])
+    }
+
+    #[test]
+    fn a_path_of_flat_and_3d_curves_is_drawn_whole_in_chain_order() {
+        let line = json!({"kind": "line", "start": {"u": 0.0, "v": 0.0},
+            "end": {"u": 10.0, "v": 0.0}});
+        // A quarter circle about (0, 0, 10) from the origin to (10, 0, 10).
+        let quarter = json!({"kind": "arc", "center": {"u": 0.0, "v": 10.0}, "radius": 10.0,
+            "start_angle": -std::f64::consts::FRAC_PI_2, "end_angle": 0.0});
+        for (flat, end, corner, kind) in [
+            (line, [10.0, 0.0], [10.0, 0.0, 0.0], "line"),
+            (quarter, [10.0, 10.0], [10.0, 0.0, 10.0], "arc"),
+        ] {
+            let source = mixed(flat, corner);
+            let ctx = mixed_context(&source, end, kind);
+            let path = mixed_path(Some(&mixed_entries()), &ctx).unwrap();
+            // From the free end of the curve picked first: s2, s1, then the flat curve.
+            assert_eq!(path.len(), 3, "{kind}");
+            assert_eq!(path[0]["end"]["x"], 20.0, "{kind}");
+            assert_eq!(path[1]["end"]["x"], corner[0], "{kind}");
+            assert_eq!(path[2]["kind"], kind);
+            let [from, to] = super::super::spatial::ends(&path[2]).unwrap().unwrap();
+            assert!(meet(&from.at, &[0.0; 3], 1e-9), "{kind}: {from:?}");
+            assert!(meet(&to.at, &corner, 1e-9), "{kind}: {to:?}");
+            let (sketch, wires) = super::super::spatial::path_sketch(9, &path).unwrap();
+            assert_eq!(wires, ["w1", "w2", "w3"]);
+            assert_eq!(sketch["sketch"]["view"]["three_d"], true);
+        }
+    }
+
+    #[test]
+    fn a_mixed_path_with_a_gap_or_a_moved_plane_is_refused() {
+        let line = json!({"kind": "line", "start": {"u": 0.0, "v": 0.0},
+            "end": {"u": 10.0, "v": 0.0}});
+        let source = mixed(line, [10.0, 1.0, 0.0]);
+        let ctx = mixed_context(&source, [10.0, 0.0], "line");
+        assert!(mixed_path(Some(&mixed_entries()), &ctx)
+            .unwrap_err()
+            .contains("do not meet end to end"));
+        // A spline whose stated poles do not reach the mapped curve's end.
+        let spline = json!({"kind": "nurbs", "curve": {"degree": 1, "knots": [0.0, 0.0, 1.0, 1.0],
+            "poles": {"kind": "polynomial",
+                "points": [{"u": 0.0, "v": 0.0}, {"u": 9.0, "v": 0.0}]}}});
+        let source = mixed(spline, [10.0, 0.0, 0.0]);
+        let ctx = mixed_context(&source, [10.0, 0.0], "spline");
+        assert!(mixed_path(Some(&mixed_entries()), &ctx)
+            .unwrap_err()
+            .contains("could not be placed"));
     }
 
     #[test]
