@@ -13508,7 +13508,8 @@ fn based_cube_with_records_after(change: impl FnOnce(&mut Value)) -> Model {
 }
 
 /// `model` with a state right after its step `feature`: the bodies as the design ends, changed by
-/// `change`. A step of an unknown kind, which stores no state, comes first.
+/// `change`. A step without a name, of a kind the reader does not know, comes first. It stores no
+/// state, so the history skips it and goes on, and nothing says which bodies stood after it.
 fn after_an_unknown_past(model: &Model, feature: &str, change: impl FnOnce(&mut Value)) -> Model {
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     let scope = wire["design"]["scopes"][0]["definition"].clone();
@@ -13537,7 +13538,7 @@ fn after_an_unknown_past(model: &Model, feature: &str, change: impl FnOnce(&mut 
     let first = "f3d:model:feature#0";
     let features = wire["design"]["features"].as_array_mut().unwrap();
     features.push(
-        json!({"id": first, "name": "Earlier", "definition": {"operation":
+        json!({"id": first, "name": "", "definition": {"operation":
         {"kind": "native", "value": {"kind": "f3d:Unknown", "native_options": {},
             "source_settings": {}}}}}),
     );
@@ -13633,6 +13634,7 @@ fn a_base_after_an_unknown_past_imports_what_the_state_after_it_shows_or_nothing
     for model in [other, twice] {
         let (_, report) = convert(&model, &writer);
         let steps = &report.outcome().unwrap().features;
+        assert_eq!(steps[0].status, dutchman_core::FeatureStatus::LeftOut);
         let step = steps
             .iter()
             .find(|step| step.name.as_deref() == Some("Base Feature 1"))
@@ -13681,6 +13683,7 @@ fn a_missing_recipe_after_an_unknown_past_does_not_import_the_body_as_the_design
     );
     let (_, report) = convert_absent_profile(&model, &writer);
     let steps = &report.outcome().unwrap().features;
+    assert_eq!(steps[0].status, dutchman_core::FeatureStatus::LeftOut);
     let step = steps
         .iter()
         .find(|step| step.name.as_deref() == Some("Block"))
