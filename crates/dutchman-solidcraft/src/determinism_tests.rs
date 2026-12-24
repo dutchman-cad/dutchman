@@ -429,7 +429,7 @@ if [ -e "$store/body" ]; then
 fi
 : > "$store/body"
 {first}
-answer="{{\"bodies\":[$bodies],\"timeline\":[{{\"name\":\"Body\",\"error\":$error}}]}}"
+answer="{{\"bodies\":[$bodies],\"timeline\":[{{\"name\":\"Body\",\"type\":\"BaseFeature\",\"error\":$error}}]}}"
 case "$1" in
     run) echo "[$answer]" ;;
     *) echo "$answer" ;;
@@ -462,15 +462,16 @@ esac > "$last"
     }
 }
 
-/// A conversion that saw SolidCraft take every imported body doesn't compute them once more; one
-/// that saw a body refused, or got no answer for it, still opens the design as for the first time.
+/// A conversion that saw SolidCraft take every imported body doesn't compute them once more, also
+/// when a run before gave no answer; one that saw a body refused still opens the design as for the
+/// first time.
 #[cfg(unix)]
 #[test]
 fn a_last_look_computes_imports_again_only_after_a_refusal() {
     use std::os::unix::fs::PermissionsExt;
     const DESIGN: &[u8] = b"blobs/body.step";
     let _turn = crate::testing::scripts();
-    for (refuses, answers, computed) in [(false, true, 1), (true, true, 2), (false, false, 3)] {
+    for (refuses, answers, computed) in [(false, true, 1), (true, true, 2), (false, false, 2)] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("solidcraft-cli");
         let count = dir.path().join("count");
@@ -488,14 +489,14 @@ fn a_last_look_computes_imports_again_only_after_a_refusal() {
 for last; do :; done
 error=null
 new=0
-if [ ! -e "$SOLIDCRAFT_IMPORT_CACHE_DIR/body" ]; then
+if [ ! -e "$SOLIDCRAFT_IMPORT_CACHE_DIR/body.step-import" ]; then
     new=1
     error={error}
     echo import >> "{count}"
-    : > "$SOLIDCRAFT_IMPORT_CACHE_DIR/body"
+    : > "$SOLIDCRAFT_IMPORT_CACHE_DIR/body.step-import"
 fi
 {lost}
-answer="{{\"bodies\":[{{\"name\":\"Body\",\"volume_mm3\":1000,\"area_mm2\":600,\"bbox\":{{\"min\":[0,0,0],\"max\":[10,10,10]}}}}],\"timeline\":[{{\"name\":\"Body\",\"error\":$error}}]}}"
+answer="{{\"bodies\":[{{\"name\":\"Body\",\"volume_mm3\":1000,\"area_mm2\":600,\"bbox\":{{\"min\":[0,0,0],\"max\":[10,10,10]}}}}],\"timeline\":[{{\"name\":\"Body\",\"type\":\"BaseFeature\",\"error\":$error}}]}}"
 case "$1" in
     run) echo "[$answer]" ;;
     *) echo "$answer" ;;
@@ -513,7 +514,7 @@ esac > "$last"
         cli.own_store = Some(store);
         let limit = Duration::from_secs(60);
         let _ = cli.measure(DESIGN, limit, "build");
-        assert_eq!(cli.knows_first_opening(DESIGN), computed == 1);
+        assert_eq!(cli.knows_first_opening(DESIGN), !refuses);
         let last = cli.first_opening(DESIGN, limit, "last").unwrap();
         assert_eq!(last["timeline"][0]["error"].is_string(), refuses, "{last}");
         let computations = std::fs::read_to_string(&count).unwrap().lines().count();

@@ -7,7 +7,7 @@
 //!
 //! That one more opening computes every imported body again, which can take as long as the rest
 //! of the conversion. It is only needed where SolidCraft refused a body: since the store starts
-//! empty, the conversion itself sees the first answer for each of them ([`Watch`]).
+//! empty, the conversion itself sees the first answer for each of them ([`Shelf`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -22,8 +22,14 @@ pub(crate) const VARIABLE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
 /// How the name of a conversion's own store starts.
 const OWN: &str = "dutchman-imports-";
 
-/// The store of this conversion, when the process that supervises it gave it one.
-pub(crate) fn own() -> Option<PathBuf> {
+/// The store of this conversion, when the process that supervises it gave it one that `cli` can
+/// see. A Flatpak can't ([`show_to_flatpak`]).
+pub(crate) fn own(cli: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if crate::verify::flatpak_app_of(cli).is_some() {
+        return None;
+    }
+    let _ = cli;
     let store = PathBuf::from(std::env::var_os(VARIABLE)?);
     store
         .file_name()
@@ -32,22 +38,28 @@ pub(crate) fn own() -> Option<PathBuf> {
         .then_some(store)
 }
 
-/// What is known of one store.
-#[derive(Debug, Default)]
-struct Account {
-    /// The files of bodies that SolidCraft took without an error when it stored them.
-    taken: BTreeSet<OsString>,
-    /// How many runs have started, and how many of them have not ended.
-    started: u64,
-    running: u64,
-}
+/// The files of bodies that SolidCraft took without an error when it first saw them, for each
+/// conversion's own store.
+static TAKEN: Mutex<BTreeMap<PathBuf, BTreeSet<OsString>>> = Mutex::new(BTreeMap::new());
 
-static ACCOUNTS: Mutex<BTreeMap<PathBuf, Account>> = Mutex::new(BTreeMap::new());
+/// The folder in a conversion's own store that holds the views of its runs, so that they go
+/// with it when the conversion is stopped.
+const RUNS: &str = "runs";
 
+/// The stored bodies in `store`, or `None` when it holds anything else: then its files don't
+/// say which bodies SolidCraft has seen.
 fn files(store: &Path) -> Option<BTreeSet<OsString>> {
     std::fs::read_dir(store)
         .ok()?
-        .map(|entry| entry.map(|entry| entry.file_name()).ok())
+        .filter(|entry| !entry.as_ref().is_ok_and(|entry| entry.file_name() == RUNS))
+        .map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let body = Path::new(&name)
+                .extension()
+                .is_some_and(|extension| extension == "step-import");
+            (body && entry.file_type().ok()?.is_file()).then_some(name)
+        })
         .collect()
 }
 
@@ -62,75 +74,87 @@ pub(crate) fn all_taken(store: &Path, design: &[u8]) -> bool {
     let Some(files) = files(store) else {
         return false;
     };
-    // An empty store says that nothing was imported yet, or that SolidCraft keeps its bodies
-    // elsewhere, as an old version or a Flatpak does.
+    // An empty store says that nothing was imported yet, or that this SolidCraft keeps its
+    // bodies elsewhere, as an old version does.
     !files.is_empty()
-        && ACCOUNTS.lock().is_ok_and(|accounts| {
-            accounts
-                .get(store)
-                .is_some_and(|account| files.is_subset(&account.taken))
-        })
+        && TAKEN
+            .lock()
+            .is_ok_and(|taken| taken.get(store).is_some_and(|taken| files.is_subset(taken)))
 }
 
-/// Watches one run of SolidCraft with a conversion's own store. A run that ends without an
-/// answer, or beside another one, leaves its bodies unknown.
+/// One run's view of a conversion's own store. What the run adds to it is its own first look at
+/// those bodies, also when other runs work beside it.
 #[derive(Debug)]
-pub(crate) struct Watch {
+pub(crate) struct Shelf {
     store: PathBuf,
+    /// Removed with the run, or with the store when the conversion is stopped.
+    view: tempfile::TempDir,
     before: BTreeSet<OsString>,
-    /// Which run this is, when no other one was running at its start.
-    alone: Option<u64>,
 }
 
-impl Watch {
-    pub(crate) fn start(store: PathBuf) -> Option<Self> {
-        let mut accounts = ACCOUNTS.lock().ok()?;
-        let before = files(&store)?;
-        let account = accounts.entry(store.clone()).or_default();
-        account.started = account.started.saturating_add(1);
-        let alone = (account.running == 0).then_some(account.started);
-        account.running = account.running.saturating_add(1);
-        Some(Self {
+impl Shelf {
+    pub(crate) fn new(store: PathBuf) -> std::io::Result<Self> {
+        let runs = store.join(RUNS);
+        std::fs::create_dir_all(&runs)?;
+        let view = tempfile::tempdir_in(runs)?;
+        // A body that can't be shown is only computed once more.
+        for name in files(&store).unwrap_or_default() {
+            let _ = share(&store.join(&name), &view.path().join(&name));
+        }
+        let before = files(view.path()).unwrap_or_default();
+        Ok(Self {
             store,
+            view,
             before,
-            alone,
         })
     }
 
-    /// Takes the answers of the run that has just ended.
+    pub(crate) fn folder(&self) -> &Path {
+        self.view.path()
+    }
+
+    /// Keeps the bodies of a run that ended with `answers`. One that ended without any may have
+    /// left a body unfinished, so nothing of it is kept. A body that SolidCraft refused is kept
+    /// as the build has always found it, but not as taken.
     pub(crate) fn answered(self, answers: &[Value]) {
-        if !clean(answers) {
-            return;
-        }
-        let (Some(after), Ok(mut accounts)) = (files(&self.store), ACCOUNTS.lock()) else {
+        let Some(after) = files(self.view.path()) else {
             return;
         };
-        if let Some(account) = accounts.get_mut(&self.store) {
-            if self.alone == Some(account.started) {
-                account
-                    .taken
-                    .extend(after.difference(&self.before).cloned());
+        let new: BTreeSet<OsString> = after.difference(&self.before).cloned().collect();
+        if new.is_empty() {
+            return;
+        }
+        if imports_taken(answers).is_some_and(|imports| new.len() <= imports) {
+            if let Ok(mut taken) = TAKEN.lock() {
+                taken
+                    .entry(self.store.clone())
+                    .or_default()
+                    .extend(new.iter().cloned());
             }
+        }
+        for name in &new {
+            let _ = share(&self.view.path().join(name), &self.store.join(name));
         }
     }
 }
 
-impl Drop for Watch {
-    fn drop(&mut self) {
-        if let Ok(mut accounts) = ACCOUNTS.lock() {
-            if let Some(account) = accounts.get_mut(&self.store) {
-                account.running = account.running.saturating_sub(1);
-            }
-        }
+/// Gives the finished file `from` the second name `to`, or copies it where the file system has no
+/// second names. A file of that name stays. SolidCraft writes a stored body only once.
+fn share(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.exists() || std::fs::hard_link(from, to).is_ok() || to.exists() {
+        return Ok(());
     }
+    let mut copy = tempfile::NamedTempFile::new_in(from.parent().unwrap_or(from))?;
+    std::io::copy(&mut std::fs::File::open(from)?, &mut copy)?;
+    copy.persist_noclobber(to)
+        .map(drop)
+        .map_err(|err| err.error)
 }
 
-/// Whether `answers` show the whole design with every step rebuilt and at least one body. A
-/// step that is rolled back or suppressed can hide its error.
-fn clean(answers: &[Value]) -> bool {
-    let rows = |answer: &Value| -> Option<Vec<Value>> {
-        Some(answer.get("timeline")?.as_array()?.clone())
-    };
+/// How many imports `answers` show as rebuilt, when no step failed and one answer shows the
+/// design to its end with a body. `None` otherwise, and when an import is suppressed, since that
+/// hides its error. Other steps may be suppressed: they import nothing.
+fn imports_taken(answers: &[Value]) -> Option<usize> {
     let set = |value: &Value, key: &str| {
         value
             .get(key)
@@ -141,21 +165,31 @@ fn clean(answers: &[Value]) -> bool {
             || set(value, "evaluation_failed")
             || value.get("ok") == Some(&Value::Bool(false))
     };
-    let whole = |answer: &Value| {
-        rows(answer).is_some_and(|rows| {
-            !rows.is_empty()
-                && !rows
-                    .iter()
-                    .any(|row| set(row, "rolled_back") || set(row, "suppressed"))
-        }) && answer
-            .get("bodies")
+    let list = |answer: &Value, key: &str| -> Vec<Value> {
+        answer
+            .get(key)
             .and_then(Value::as_array)
-            .is_some_and(|bodies| !bodies.is_empty() && !bodies.iter().any(refused))
+            .cloned()
+            .unwrap_or_default()
     };
-    answers.iter().any(whole)
-        && !answers.iter().any(|answer| {
-            refused(answer) || rows(answer).is_some_and(|rows| rows.iter().any(refused))
-        })
+    if answers.iter().any(|answer| {
+        refused(answer)
+            || list(answer, "timeline").iter().any(refused)
+            || list(answer, "bodies").iter().any(refused)
+    }) {
+        return None;
+    }
+    answers.iter().find_map(|answer| {
+        let rows = list(answer, "timeline");
+        let imports: Vec<&Value> = rows
+            .iter()
+            .filter(|row| row.get("type").and_then(Value::as_str) == Some("BaseFeature"))
+            .collect();
+        let shown = !list(answer, "bodies").is_empty()
+            && !rows.iter().any(|row| set(row, "rolled_back"))
+            && !imports.iter().any(|row| set(row, "suppressed"));
+        shown.then_some(imports.len())
+    })
 }
 
 /// The store of one conversion, removed with it. The process that supervises the conversion
@@ -235,77 +269,147 @@ mod tests {
     const DESIGN: &[u8] = b"blobs/body.step";
 
     fn answer(error: Value) -> Value {
-        json!({"bodies": [{"name": "Body"}], "timeline": [{"name": "Body", "error": error}]})
+        json!({
+            "bodies": [{"name": "Body"}],
+            "timeline": [{"name": "Body", "type": "BaseFeature", "error": error}],
+        })
+    }
+
+    /// A conversion's own store, and a run with its copy of it.
+    struct Conversion(tempfile::TempDir);
+
+    impl Conversion {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join("store")).unwrap();
+            Self(dir)
+        }
+
+        fn store(&self) -> PathBuf {
+            self.0.path().join("store")
+        }
+
+        fn run(&self) -> Shelf {
+            Shelf::new(self.store()).unwrap()
+        }
+
+        fn all_taken(&self) -> bool {
+            all_taken(&self.store(), DESIGN)
+        }
+    }
+
+    fn import(run: &Shelf, body: &str) {
+        std::fs::write(run.folder().join(format!("{body}.step-import")), "stored").unwrap();
     }
 
     #[test]
     fn only_bodies_whose_first_answer_was_seen_count_as_taken() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().to_path_buf();
-        let body = |name: &str| std::fs::write(store.join(name), "stored").unwrap();
-        let watch = || Watch::start(store.clone()).unwrap();
-        // Nothing stored yet: SolidCraft may keep its bodies elsewhere.
-        assert!(!all_taken(&store, DESIGN));
-        assert!(all_taken(&store, b"a design without imported bodies"));
+        let conversion = Conversion::new();
+        // Nothing stored yet: this SolidCraft may keep its bodies elsewhere.
+        assert!(!conversion.all_taken());
+        assert!(all_taken(
+            &conversion.store(),
+            b"a design without imported bodies"
+        ));
 
-        let run = watch();
-        body("a");
+        let run = conversion.run();
+        import(&run, "a");
         run.answered(&[answer(Value::Null)]);
-        assert!(all_taken(&store, DESIGN));
-        // The next run stores a body and SolidCraft refuses it.
-        let run = watch();
-        body("b");
+        assert!(conversion.all_taken());
+        // The next run finds that body, stores another one, and SolidCraft refuses it.
+        let run = conversion.run();
+        assert!(run.folder().join("a.step-import").exists());
+        import(&run, "b");
         run.answered(&[answer(json!("refused"))]);
-        assert!(!all_taken(&store, DESIGN));
+        assert!(!conversion.all_taken());
         // Later it takes the body from the store, which says nothing of the first time.
-        watch().answered(&[answer(Value::Null)]);
-        assert!(!all_taken(&store, DESIGN));
+        let run = conversion.run();
+        assert!(run.folder().join("b.step-import").exists());
+        run.answered(&[answer(Value::Null)]);
+        assert!(!conversion.all_taken());
     }
 
     #[test]
-    fn a_run_without_an_answer_or_beside_another_leaves_its_bodies_unknown() {
-        for beside in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            let store = dir.path().to_path_buf();
-            let run = Watch::start(store.clone()).unwrap();
-            let other = beside.then(|| Watch::start(store.clone()).unwrap());
-            std::fs::write(store.join("body"), "stored").unwrap();
-            if beside {
-                run.answered(&[answer(Value::Null)]);
-                other.unwrap().answered(&[answer(Value::Null)]);
-            } else {
-                drop(run);
-            }
-            assert!(!all_taken(&store, DESIGN), "{beside}");
-        }
+    fn runs_beside_each_other_each_answer_for_their_own_bodies() {
+        let conversion = Conversion::new();
+        let (taken, refused) = (conversion.run(), conversion.run());
+        import(&taken, "a");
+        import(&refused, "b");
+        taken.answered(&[answer(Value::Null)]);
+        assert!(conversion.all_taken());
+        refused.answered(&[answer(json!("refused"))]);
+        assert!(!conversion.all_taken());
     }
 
     #[test]
-    fn an_answer_is_clean_only_when_it_shows_every_step_rebuilt() {
-        assert!(clean(&[answer(Value::Null)]));
+    fn a_run_without_an_answer_leaves_nothing_in_the_store() {
+        let conversion = Conversion::new();
+        let run = conversion.run();
+        import(&run, "a");
+        drop(run);
+        assert!(!conversion.run().folder().join("a.step-import").exists());
+    }
+
+    #[test]
+    fn more_new_bodies_than_shown_imports_or_other_files_stay_unknown() {
+        let conversion = Conversion::new();
+        let run = conversion.run();
+        import(&run, "a");
+        import(&run, "b");
+        run.answered(&[answer(Value::Null)]);
+        assert!(!conversion.all_taken());
+
+        let conversion = Conversion::new();
+        let run = conversion.run();
+        import(&run, "a");
+        run.answered(&[answer(Value::Null)]);
+        assert!(conversion.all_taken());
+        std::fs::create_dir(conversion.store().join("folder")).unwrap();
+        assert!(!conversion.all_taken());
+    }
+
+    #[test]
+    fn an_import_counts_only_where_every_error_would_show() {
+        let row = |kind: &str, key: &str| json!({"name": "Step", "type": kind, key: true});
+        let with = |row: Value| {
+            let mut answer = answer(Value::Null);
+            answer["timeline"].as_array_mut().unwrap().push(row);
+            answer
+        };
+        assert_eq!(imports_taken(&[answer(Value::Null)]), Some(1));
+        // The original beside its suppressed history steps.
+        let original = with(row("Extrude", "suppressed"));
+        assert_eq!(imports_taken(&[original]), Some(1));
         // One result of a script shows the whole design, another one a part of it.
-        let mut rolled = answer(Value::Null);
-        rolled["timeline"][0]["rolled_back"] = json!(true);
-        assert!(clean(&[answer(Value::Null), rolled.clone()]));
-        let mut suppressed = answer(Value::Null);
-        suppressed["timeline"][0]["suppressed"] = json!(true);
+        let rolled = with(row("Extrude", "rolled_back"));
+        assert_eq!(
+            imports_taken(&[answer(Value::Null), rolled.clone()]),
+            Some(1)
+        );
         let mut empty = answer(Value::Null);
         empty["bodies"] = json!([]);
         let mut unmeasured = answer(Value::Null);
         unmeasured["bodies"][0]["error"] = json!("no volume");
         for hidden in [
             rolled,
-            suppressed,
+            with(row("BaseFeature", "suppressed")),
             empty,
             unmeasured,
             answer(json!("refused")),
             json!({"evaluation_failed": "exited with 1"}),
             json!({"edges": []}),
         ] {
-            assert!(!clean(std::slice::from_ref(&hidden)), "{hidden}");
+            assert_eq!(
+                imports_taken(std::slice::from_ref(&hidden)),
+                None,
+                "{hidden}"
+            );
         }
-        assert!(!clean(&[answer(Value::Null), json!({"ok": false})]));
-        assert!(!clean(&[]));
+        assert_eq!(
+            imports_taken(&[answer(Value::Null), json!({"ok": false})]),
+            None
+        );
+        assert_eq!(imports_taken(&[]), None);
     }
 
     #[test]
