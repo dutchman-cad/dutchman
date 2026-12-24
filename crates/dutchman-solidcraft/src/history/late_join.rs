@@ -229,7 +229,8 @@ pub(super) fn prove(
         return;
     }
     let ids: Vec<u64> = history.features.iter().filter_map(id_of).collect();
-    let (read, waiting): (Vec<(u64, Late)>, Vec<(u64, Late)>) = ids
+    type Steps = Vec<(u64, Late)>;
+    let (read, waiting): (Steps, Steps) = ids
         .iter()
         .filter_map(|id| Some((*id, joins.get(id)?.clone())))
         .partition(|(_, late)| late.only_read);

@@ -76,7 +76,7 @@ fn a_reading_that_was_always_given_changes_nothing() {
     };
     let cylinder = "feature.cylinder-local-frame-assumed";
     let word = "feature.extrude-opaque-distance-word-assumed";
-    let reads = format!("Extrude f3d:model:feature#1 reads the stored blind distance with an unspecified word at offset 90 (DR-819).");
+    let reads = "Extrude f3d:model:feature#1 reads the stored blind distance with an unspecified word at offset 90 (DR-819).".to_owned();
     let kept = [
         (cylinder, &whole, format!("CylinderPrimitive {RECORD} uses the referenced support frame as its base frame (DR-813).")),
         (cylinder, &whole, format!("CylinderPrimitive {RECORD} composes its scope-local matrix after the referenced support (DR-813).")),
