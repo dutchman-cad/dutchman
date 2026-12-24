@@ -281,19 +281,15 @@ fn an_assembly_with_all_linked_files_missing_still_reports_each_omission() {
     assert!(completeness.left_out.iter().all(|left| left.count == 1));
 }
 
-/// Where each part of a file in `freecad-own-links` is along X, and how long it is.
+/// Where each part of a file in `freecad-own-links` is along X, and how long it is, and whether
+/// the report says that a Body is placed once.
 fn own_links(file: &str) -> (Vec<(f64, f64)>, bool) {
+    own_links_at(&fixtures().with_file_name("freecad-own-links").join(file))
+}
+
+fn own_links_at(file: &Path) -> (Vec<(f64, f64)>, bool) {
     let mut report = Report::default();
-    let model = read(
-        Format::FreeCadDocument,
-        &fixtures()
-            .parent()
-            .unwrap()
-            .join("freecad-own-links")
-            .join(file),
-        &mut report,
-    )
-    .unwrap();
+    let model = read(Format::FreeCadDocument, file, &mut report).unwrap();
     let mut parts = Vec::new();
     leaves(&model, 0.0, &mut parts);
     let mut placed: Vec<(f64, f64)> = parts
@@ -311,7 +307,7 @@ fn own_links(file: &str) -> (Vec<(f64, f64)>, bool) {
             (*x, high - low)
         })
         .collect();
-    placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let said = report.losses().iter().any(|loss| {
         loss.to_string()
             .contains("placed once, through their links")
@@ -339,4 +335,40 @@ fn a_link_to_another_file_takes_no_body_of_this_file_away() {
         own_links("linked_body_other_file.FCStd"),
         (vec![(0.0, 5.0), (60.0, 20.0)], false)
     );
+}
+
+/// A visible Body stays where it is when the link to it can't be seen, because the link itself
+/// or the Assembly around it is hidden.
+#[test]
+fn a_hidden_link_or_assembly_leaves_the_original_body() {
+    use std::io::Write;
+    for hidden in ["BlockLink", "Assembly"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hidden.FCStd");
+        std::fs::copy(
+            fixtures()
+                .with_file_name("freecad-own-links")
+                .join("linked_body_own_file.FCStd"),
+            &path,
+        )
+        .unwrap();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut writer = zip::ZipWriter::new_append(file).unwrap();
+        writer
+            .start_file("GuiDocument.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            writer,
+            r#"<Document SchemaVersion="1"><ViewProviderData Count="1"><ViewProvider name="{hidden}"><Properties Count="1"><Property name="Visibility" type="App::PropertyBool"><Bool value="false"/></Property></Properties></ViewProvider></ViewProviderData><Camera settings=""/></Document>"#
+        )
+        .unwrap();
+        writer.finish().unwrap();
+        let (placed, said) = own_links_at(&path);
+        assert!(placed.contains(&(0.0, 20.0)), "{hidden}: {placed:?}");
+        assert!(!said, "{hidden}");
+    }
 }

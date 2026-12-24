@@ -574,8 +574,8 @@ mod tests {
 /// Takes the document's own copy of each Body out of the root when a link in a FreeCAD Assembly
 /// places that Body, so it is placed once. Returns how many it took out.
 ///
-/// The original stays when its link is suppressed, hidden or can't be placed, and when the Body
-/// holds placed children of its own.
+/// The original stays when its link, or an assembly around the link, is suppressed, hidden or
+/// can't be placed, and when the Body holds placed children of its own.
 fn place_linked_bodies_once(
     model: &mut cadmpeg_ir::document::Model,
     types: &BTreeMap<&str, &str>,
@@ -594,14 +594,48 @@ fn place_linked_bodies_once(
         .filter(|(_, object)| is(Some(object), "PartDesign::Body"))
         .collect();
     let rows: BTreeMap<_, _> = model.occurrences.iter().map(|row| (&row.id, row)).collect();
+    let definitions: BTreeMap<_, _> = model
+        .product_definitions
+        .iter()
+        .map(|definition| (&definition.id, definition))
+        .collect();
+    let shows = |row: &cadmpeg_ir::products::Occurrence| {
+        row.suppressed != Some(true)
+            && row.visible != Some(false)
+            // An override can hide what the row holds, so its links prove nothing.
+            && row.overrides.is_empty()
+            && row
+                .transform
+                .is_some_and(|at| crate::placement::rigid(&at.affine_rows()).is_ok())
+    };
+    // The definitions a person sees: placed from the root through rows that are all shown.
+    let mut shown: BTreeSet<&ProductDefinitionId> = BTreeSet::new();
+    let mut open: Vec<_> = model
+        .product_definitions
+        .iter()
+        .filter(|definition| matches!(definition.storage, Storage::File { .. }))
+        .collect();
+    while let Some(definition) = open.pop() {
+        if shown.insert(&definition.id) {
+            open.extend(
+                definition
+                    .occurrences
+                    .iter()
+                    .filter_map(|id| rows.get(id))
+                    .filter(|row| shows(row))
+                    .filter_map(|row| definitions.get(&row.prototype)),
+            );
+        }
+    }
     let placed: BTreeSet<&ProductDefinitionId> = model
         .product_definitions
         .iter()
         .filter(|definition| {
-            is(
-                definition.native_ref.as_ref().map(|object| object.as_str()),
-                "Assembly::AssemblyObject",
-            )
+            shown.contains(&definition.id)
+                && is(
+                    definition.native_ref.as_ref().map(|object| object.as_str()),
+                    "Assembly::AssemblyObject",
+                )
         })
         .flat_map(|definition| &definition.occurrences)
         .filter_map(|id| rows.get(id))
@@ -609,11 +643,7 @@ fn place_linked_bodies_once(
             is(
                 row.native_ref.as_ref().map(|object| object.as_str()),
                 "App::Link",
-            ) && row.suppressed != Some(true)
-                && row.visible != Some(false)
-                && row
-                    .transform
-                    .is_some_and(|at| crate::placement::rigid(&at.affine_rows()).is_ok())
+            ) && shows(row)
         })
         .map(|row| &row.prototype)
         .filter(|prototype| bodies.contains_key(prototype))
