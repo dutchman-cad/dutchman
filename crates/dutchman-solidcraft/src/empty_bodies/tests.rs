@@ -759,6 +759,36 @@ fn a_refused_solid_is_left_out_and_the_others_of_its_import_stay() {
 }
 
 #[test]
+fn a_part_lacks_only_the_solid_that_was_refused() {
+    let model = crate::testing::cubes(3);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let names = ["Cube", "Shim", "Peg"];
+    for (body, name) in wire["geometry"]["bodies"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(names)
+    {
+        body["name"] = json!(name);
+    }
+    let ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let model = Model {
+        ir: ir.into(),
+        ..model
+    };
+    let host = Refuses::new(&["Shim"], false);
+    let writer = SolidCraftWriter::new().evaluator(host);
+    let (mut written, mut report) = (Vec::new(), Report::default());
+    writer.write(&model, &mut written, &mut report).unwrap();
+    assert_eq!(design_of(&written).1.len(), 2);
+    let missing: Vec<_> = report.missing_geometry().collect();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!((missing[0].bodies, missing[0].bodies_missing), (3, 1));
+    assert_eq!((missing[0].faces, missing[0].faces_missing), (18, 6));
+    assert_eq!(missing[0].missing_bodies[0].name, "Shim");
+}
+
+#[test]
 fn several_refused_solids_are_found_in_one_opening() {
     let host = Refuses::new(&["Shim", "Peg"], true);
     let writer = SolidCraftWriter::new().evaluator(host.clone());

@@ -964,6 +964,7 @@ pub(crate) fn listed_items(step: &str) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::cubes;
 
     #[test]
     fn component_restatements_keep_the_existing_import_name() {
@@ -1029,45 +1030,6 @@ mod tests {
 
     fn two_cubes() -> Model {
         cubes(2)
-    }
-
-    fn cubes(count: u64) -> Model {
-        fn renumber(value: &mut serde_json::Value, by: u64) {
-            match value {
-                serde_json::Value::String(text) => {
-                    if let Some((prefix, number)) = text.rsplit_once('#') {
-                        if let Ok(number) = number.parse::<u64>() {
-                            *text = format!("{prefix}#{}", number + by);
-                        }
-                    }
-                }
-                serde_json::Value::Array(values) => {
-                    values.iter_mut().for_each(|value| renumber(value, by))
-                }
-                serde_json::Value::Object(values) => {
-                    values.values_mut().for_each(|value| renumber(value, by))
-                }
-                _ => {}
-            }
-        }
-        let mut model = crate::testing::cube();
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let first = wire["geometry"].clone();
-        for copy in 1..count {
-            let mut next = first.clone();
-            renumber(&mut next, copy * 100000);
-            for (key, values) in next.as_object().unwrap() {
-                if let (Some(target), Some(extra)) =
-                    (wire["geometry"][key].as_array_mut(), values.as_array())
-                {
-                    target.extend(extra.iter().cloned());
-                    // cadmpeg requires every arena in id order.
-                    target.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-                }
-            }
-        }
-        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-        model
     }
 
     #[test]

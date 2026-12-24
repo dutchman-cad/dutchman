@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::time::Duration;
 
-use dutchman_core::{Error, FeatureStatus, MissingGeometry, OutputMatch, Report, Severity, Stage};
+use dutchman_core::{
+    Error, FeatureStatus, MissingBody, MissingGeometry, OutputMatch, Report, Severity, Stage,
+};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -367,6 +369,19 @@ impl Filled {
             });
         }
     }
+}
+
+/// The bodies the report says are left out because SolidCraft refuses them.
+pub(crate) fn refused(report: &Report) -> Vec<MissingBody> {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(REFUSED))
+        .map(|loss| MissingBody {
+            name: loss.subject.clone(),
+            reason: None,
+        })
+        .collect()
 }
 
 /// The bodies the report says are written as surfaces.

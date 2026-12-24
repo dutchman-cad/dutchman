@@ -256,8 +256,9 @@ impl SolidCraftWriter {
                     eprintln!("{notice}");
                 }
             }
+            let store = self.imports.store(&path);
             let mut cli = CliEvaluator::new(path);
-            cli.own_store = self.imports.store(&cli.path);
+            cli.own_store = store;
             Ok(self.guard_evaluator(std::sync::Arc::new(cli)))
         }
         #[cfg(target_family = "wasm")]
@@ -5612,6 +5613,30 @@ impl SolidCraftWriter {
         (filled.and_then(|filled| filled.bytes), opened)
     }
 
+    /// Measures an imported part again when refused bodies were left out of it: until then the
+    /// failed import counted as all of its bodies.
+    fn count_after_refusals(
+        &self,
+        model: &Model,
+        design: &[u8],
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) {
+        let left_out = empty_bodies::refused(report);
+        let imported = report
+            .outcome()
+            .is_some_and(|outcome| outcome.mode == Mode::Import);
+        if left_out.is_empty() || !imported {
+            return;
+        }
+        if let Some(mut opened) =
+            evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
+        {
+            opened.refused = left_out;
+            missing::opened(model, &opened, report);
+        }
+    }
+
     /// Judges a part's history that SolidCraft verified. It matches the original, and the
     /// original itself may be incomplete.
     fn check_verified(
@@ -6493,6 +6518,9 @@ impl SolidCraftWriter {
             mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
         };
         let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+        if meshes.is_empty() {
+            self.count_after_refusals(model, &bytes, report, final_evaluator.as_ref());
+        }
         let bytes = self.with_thumbnail(bytes, report);
         Ok(bytes)
     }
