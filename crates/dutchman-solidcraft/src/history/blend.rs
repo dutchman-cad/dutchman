@@ -41,8 +41,10 @@
 //!   proven the same way ([`chain_square`]).
 //! - A chamfer measured by offsetting the faces by `d` sets each back `d × cot(θ/2)` where the
 //!   faces meet at `θ`, while SolidCraft's distances are measured along the faces. The two cut
-//!   the same only where the faces meet square, so such a chamfer needs the same proof. Its two
-//!   distances then trade faces, which the order proof below settles from the source's body.
+//!   the same only where the faces meet square, so such a chamfer needs the same proof. There,
+//!   offsetting one face by `d` sets the other back by `d`. CADIR does not say whether a named
+//!   reference face is the one offset or the one set back, so its two distances take the order
+//!   that the source's body shows, as if no face were named.
 //!
 //! A chamfer with unequal setbacks also needs the face its distance runs along. The source
 //! does not say which; [`cuts`] takes the order that puts the chamfer where the source's final
@@ -1250,7 +1252,7 @@ fn group(
             let reference = group.get("reference").filter(|v| !v.is_null());
             let unnamed = reference
                 .is_some_and(|r| r.get("kind").and_then(Value::as_str) == Some("unread"));
-            let firsts = match reference.filter(|_| !unnamed) {
+            let firsts = match reference.filter(|_| !unnamed && !offset_chamfer) {
                 Some(reference) => {
                     first_planes(feature, group, reference, selection, &inputs, ctx)?
                 }
@@ -7649,6 +7651,51 @@ mod tests {
             assert!(error.starts_with(super::REFERENCE), "{error}");
             assert!(error.contains(why), "{error}");
         }
+    }
+
+    /// Offsetting a square face sets the other one back, so a named reference face leaves the
+    /// order of two offset distances to the source's body, whichever way round it shows them.
+    #[test]
+    fn a_reference_face_does_not_order_the_distances_that_offset_faces() {
+        let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+        let front = json!({"kind": "plane", "origin": p([0.0; 3]), "normal": p([0.0, 1.0, 0.0])});
+        let model = two_faced_model(front);
+        let mapped = |measure: Value| {
+            let (_, pending) = super::group(
+                &json!({"id": "f"}),
+                "chamfer",
+                &json!({"edges": picks(&["a"]), "measure": measure,
+                    "reference": {"kind": "historical", "value": {"state": "st", "faces": ["top"]}},
+                    "spec": {"kind": "two_distances", "first": 1.0, "second": 3.0}}),
+                &mut Context::testing(&model),
+                &mut dutchman_core::Report::default(),
+                false,
+            )
+            .unwrap();
+            pending
+        };
+        let cuts = |pending: &super::Pending, faces| {
+            let mut unequal = unequal(super::Second::Distance(3.0), faces);
+            unequal.firsts = pending.unequal.as_ref().unwrap().firsts.clone();
+            super::cuts(&unequal, &pending.edges, &vec![cube("A", 0.0)], &[])
+        };
+        let offset = mapped(json!("offset_faces"));
+        assert!(offset.offset_chamfer);
+        let along = mapped(Value::Null);
+        for (faces, on_top) in [(top_first(0.0), true), (front_first(0.0), false)] {
+            let found = cuts(&offset, vec![faces.clone()]).unwrap();
+            let first = if on_top {
+                [5.0, 1.0, 10.0]
+            } else {
+                [5.0, 0.0, 9.0]
+            };
+            assert!(super::near(found[0].points[0], first), "{found:?}");
+            // Distances along the faces start on the reference face.
+            assert_eq!(cuts(&along, vec![faces]).is_ok(), on_top);
+        }
+        // A body that shows both orders settles nothing.
+        let error = cuts(&offset, vec![top_first(0.0), front_first(0.0)]).unwrap_err();
+        assert!(error.contains("both ways round"), "{error}");
     }
 
     /// Two cubes whose top front edges lie on one line, chamfered the opposite way round: A with
