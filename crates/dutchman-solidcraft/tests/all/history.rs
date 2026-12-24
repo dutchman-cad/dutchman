@@ -49439,6 +49439,16 @@ fn cut_cube_with(
     tool: Option<Value>,
     edit: impl FnOnce(&mut Value, f64),
 ) -> Model {
+    cut_cube_along(0, pieces, tool, edit)
+}
+
+/// `cut_cube_with`, with the stored pieces moved along `axis` (0 to 2 for X to Z).
+fn cut_cube_along(
+    axis: usize,
+    pieces: Option<&[Piece]>,
+    tool: Option<Value>,
+    edit: impl FnOnce(&mut Value, f64),
+) -> Model {
     let right = cube_right(&split_cube(0.0, false, None));
     let left = right - 10.0;
     let at = left + 4.0;
@@ -49467,15 +49477,16 @@ fn cut_cube_with(
                 .to_string()
                 .replace("synthetic:cube:", &format!("synthetic:piece{n}:"));
             let mut copy: Value = serde_json::from_str(&text).unwrap();
-            let x = match piece {
+            let mut moved = [0.0; 3];
+            moved[axis] = match piece {
                 Piece::Front => at - left,
                 Piece::Behind => at - right,
                 Piece::Away => 100.0,
             };
             copy["bodies"][0]["transform"] = json!([
-                [1.0, 0.0, 0.0, x],
-                [0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0]
+                [1.0, 0.0, 0.0, moved[0]],
+                [0.0, 1.0, 0.0, moved[1]],
+                [0.0, 0.0, 1.0, moved[2]]
             ]);
             for (arena, rows) in copy.as_object().unwrap() {
                 let held = after[arena].as_array_mut().unwrap();
@@ -49629,9 +49640,8 @@ fn cut_writer() -> SolidCraftWriter {
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0))
 }
 
-/// The volumes SolidCraft builds from the written design, smallest first; `None` without a
-/// SolidCraft that takes this mapping.
-fn cut_volumes(model: &Model) -> Option<Vec<f64>> {
+/// The SolidCraft the tests run, when it takes a split with a stored result.
+fn cut_solidcraft() -> Option<PathBuf> {
     let cli = solidcraft()?;
     if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
         < dutchman_solidcraft::SolidCraftVersion::V0_69_0
@@ -49639,6 +49649,13 @@ fn cut_volumes(model: &Model) -> Option<Vec<f64>> {
         eprintln!("skipped: stored-result splits need SolidCraft 0.69 or newer");
         return None;
     }
+    Some(cli)
+}
+
+/// The volumes SolidCraft builds from the written design, smallest first; `None` without a
+/// SolidCraft that takes this mapping.
+fn cut_volumes(model: &Model) -> Option<Vec<f64>> {
+    let cli = cut_solidcraft()?;
     let mut found = volumes(&cli, &written_with(model, &cut_writer()).0);
     found.sort_by(f64::total_cmp);
     Some(found)
@@ -49671,6 +49688,104 @@ fn a_split_with_an_unstated_result_keeps_both_stored_pieces() {
         .iter()
         .any(|f| f["type"] == "import" && f["suppressed"] == false));
     assert_volumes(&model, &[400.0, 600.0]);
+}
+
+/// Moves everything `value` places, by its `origin` or `position`, by `distance` along `axis`.
+fn shift_places(value: &mut Value, axis: &str, distance: f64) {
+    match value {
+        Value::Array(rows) => {
+            for row in rows {
+                shift_places(row, axis, distance);
+            }
+        }
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                match field.get(axis).and_then(Value::as_f64) {
+                    Some(at) if key == "origin" || key == "position" => {
+                        field[axis] = json!(at + distance);
+                    }
+                    _ => shift_places(field, axis, distance),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The cube from -4 to 6 mm along the normal of the origin plane `entity`, split by a datum
+/// that names that plane and stores no position, as SolidWorks states Front, Top and Right.
+fn cube_split_by_an_origin_plane(entity: &str, axis: usize) -> Model {
+    let name = ["x", "y", "z"][axis];
+    let model = cut_cube_along(
+        axis,
+        Some(&[Piece::Behind, Piece::Front]),
+        None,
+        |wire, _| {
+            for arena in ["points", "curves", "surfaces"] {
+                shift_places(&mut wire["geometry"][arena], name, -4.0);
+            }
+            shift_places(&mut wire["model"]["sketches"], name, -4.0);
+        },
+    );
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let datum = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#3")
+        .unwrap();
+    datum["definition"]["operation"]["value"]["element"]["value"] = json!({
+        "after": [], "resolved_in": {}, "inputs": [{
+            "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [{"target": {"kind": "principal",
+                    "value": {"entity": entity}}}]}}}}]});
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    }
+}
+
+#[test]
+fn a_split_by_an_origin_plane_leaves_both_halves_in_place() {
+    let _integration_test = crate::parallel_test();
+    for (entity, axis) in [("yz_plane", 0), ("xz_plane", 1), ("xy_plane", 2)] {
+        let model = cube_split_by_an_origin_plane(entity, axis);
+        let (document, report) = convert(&model, &cut_writer());
+        let split = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "split")
+            .unwrap_or_else(|| panic!("{entity}: {}", history_line(&report)));
+        let (origin, normal) = split_plane(split);
+        assert!(origin[axis].abs() < 1e-9, "{entity}: {origin:?}");
+        assert!(
+            (normal[axis].abs() - 1.0).abs() < 1e-9,
+            "{entity}: {normal:?}"
+        );
+        let Some(cli) = cut_solidcraft() else {
+            continue;
+        };
+        // Both halves have the same volumes when the cube is cut across a wrong axis, so
+        // their places are compared.
+        let mut halves = bounds(&cli, &written_with(&model, &cut_writer()).0);
+        halves.sort_by(|a, b| a.0[axis].total_cmp(&b.0[axis]));
+        assert_eq!(halves.len(), 2, "{entity}: {halves:?}");
+        for ((min, max), (from, to)) in halves.iter().zip([(-4.0, 0.0), (0.0, 6.0)]) {
+            for side in 0..3 {
+                let (low, high) = if side == axis {
+                    (from, to)
+                } else {
+                    (0.0, 10.0)
+                };
+                assert!(
+                    (min[side] - low).abs() < 1e-6 && (max[side] - high).abs() < 1e-6,
+                    "{entity}: {halves:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
