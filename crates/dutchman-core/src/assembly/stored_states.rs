@@ -298,24 +298,12 @@ impl Index {
             .map(|f| f.id.as_str())
             .collect();
         let stored = crate::design_history::states::StateIndex::new(ir);
-        let mut record_bodies: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut shared = super::shared_bodies::SharedBodies::default();
         let mut observe = |topology: &Topology| {
-            let parents: BTreeMap<&str, &str> = owners(topology).into_iter().collect();
-            let bodies: BTreeSet<&str> = topology.bodies.iter().map(|b| b.id.as_str()).collect();
-            for &record in parents.keys().chain(bodies.iter()) {
-                let mut at = record;
-                for _ in 0..super::MAX_DEPTH {
-                    if bodies.contains(at) {
-                        record_bodies
-                            .entry(record.to_owned())
-                            .or_default()
-                            .insert(at.to_owned());
-                        break;
-                    }
-                    let Some(parent) = parents.get(at) else { break };
-                    at = parent;
-                }
-            }
+            shared.read(
+                topology.bodies.iter().map(|body| body.id.as_str()),
+                owners(topology).into_iter(),
+            );
         };
         observe(&ir.geometry);
         // A state is a copy of the whole model, composed from the one it is stored as a change
@@ -358,38 +346,13 @@ impl Index {
                 Read::Step(feature) => made.push((feature, stored.proven_made_by(feature))),
             }
         }
-        let mut links: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        for bodies in record_bodies.values() {
-            let Some(first) = bodies.first() else {
-                continue;
-            };
-            for body in bodies {
-                links
-                    .entry(first.as_str())
-                    .or_default()
-                    .insert(body.as_str());
-                links
-                    .entry(body.as_str())
-                    .or_default()
-                    .insert(first.as_str());
-            }
-        }
+        let shared = shared.finals(&finals);
         let mut descendants: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
         for (body, &number) in &self.ids {
             if !self.reach.contains_key(&number) {
                 continue;
             }
-            let mut pending = vec![body.as_str()];
-            let mut seen = BTreeSet::new();
-            while let Some(body) = pending.pop() {
-                if seen.insert(body) {
-                    pending.extend(links.get(body).into_iter().flatten().copied());
-                }
-            }
-            let targets: BTreeSet<String> = seen
-                .intersection(&finals)
-                .map(|id| (*id).to_owned())
-                .collect();
+            let targets = shared.of(body);
             // An unresolved historical body must prevent adoption, rather than disappear
             // from a feature that also changes a known body.
             descendants.insert(
