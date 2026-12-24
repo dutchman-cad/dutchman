@@ -825,3 +825,109 @@ fn an_unread_target_stops_when_another_component_builds_a_body() {
         .iter()
         .any(|loss| loss.subject == "Hole" && loss.detail.contains("a body of another component")));
 }
+
+/// The projected hole with an unread target and its report, for a design whose state before the
+/// hole holds a solid and a second body that `second` makes from another cube.
+fn unread_target_beside(second: impl FnOnce(&mut Value)) -> (Value, Report) {
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature(
+                2,
+                "Hole",
+                hole(bore(4.0), |hole| {
+                    hole["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
+                        "picks": {"kind": "unread"}});
+                }),
+            ),
+        ],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let cube = serde_json::to_string(&ir.geometry).unwrap();
+    let copy = |name: &str| -> Value {
+        serde_json::from_str(&cube.replace("synthetic:cube:", &format!("synthetic:{name}:")))
+            .unwrap()
+    };
+    let (mut records, mut other) = (copy("block"), copy("other"));
+    second(&mut other);
+    for (arena, rows) in other.as_object().unwrap() {
+        records[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(rows.as_array().unwrap().clone());
+    }
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([{"id": "test:design:evaluation#1",
+        "scope": "test:design:product-definition#1", "status": "current",
+        "of": {"kind": "state", "value": {"kind": "after",
+            "value": {"kind": "feature", "value": feature_id(1)}}},
+        "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+            "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}}]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = Report::default();
+    let rows = super::super::project(&ir, &mut report).unwrap().0;
+    let row = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Hole")
+        .unwrap()["definition"]["value"]
+        .clone();
+    (row, report)
+}
+
+/// Takes every face off the records of a cube, which leaves a body without topology.
+fn without_faces(records: &mut Value) {
+    for arena in ["faces", "loops", "coedges", "surfaces"] {
+        records[arena] = json!([]);
+    }
+    records["bodies"][0]["kind"] = json!("wire");
+}
+
+/// Turns the records of a cube into a body of its free edges, as Fusion stores sketch edges.
+fn free_edges(records: &mut Value) {
+    without_faces(records);
+    let edges: Vec<Value> = records["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| json!({"kind": "wire_edge", "id": edge["id"]}))
+        .collect();
+    records["shells"][0]["members"] = json!(edges);
+}
+
+#[test]
+fn an_unread_target_is_the_only_solid_beside_free_sketch_edges() {
+    let (row, report) = unread_target_beside(free_edges);
+    assert_eq!(row["kind"], "hole", "{:?}", report.losses());
+    assert_eq!(row["value"]["infer_target_body"], true);
+}
+
+#[test]
+fn an_unread_target_stays_unread_beside_a_body_that_can_be_a_solid() {
+    let stops = |second: fn(&mut Value)| {
+        let (row, report) = unread_target_beside(second);
+        assert_ne!(row["kind"], "hole");
+        assert!(
+            format!("{:?}", report.losses()).contains("exactly one body must exist"),
+            "{:?}",
+            report.losses()
+        );
+    };
+    // Another solid.
+    stops(|_| {});
+    // A body without any stated face or edge: its faces may only be unread.
+    stops(without_faces);
+    // Free edges, but the source says that it holds more than was read.
+    stops(|records| {
+        free_edges(records);
+        records["shells"][0]["unstated"] = json!("members");
+    });
+    // Free edges beside a face.
+    stops(|records| {
+        records["shells"][0]["members"] =
+            json!([{"kind": "wire_edge", "id": records["edges"][0]["id"]}]);
+        records["bodies"][0]["kind"] = json!("general");
+    });
+}

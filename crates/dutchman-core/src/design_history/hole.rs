@@ -1036,7 +1036,7 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
 mod tests;
 
 /// An unread body operand may use only the one body before the hole. A stored input state
-/// decides; without one, the timeline must prove it.
+/// decides, without its wire bodies; without a state, the timeline must prove it.
 fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<bool, String> {
     let Some(targets) = targets else {
         return Ok(false);
@@ -1056,8 +1056,15 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
             "its target body is not stated in the file; its input body state is ambiguous".into(),
         );
     }
-    match state.get("bodies").and_then(Value::as_array).map(Vec::as_slice) {
-        Some([body]) if body.is_string() => Ok(true),
+    // A hole changes a solid, never the free sketch edges that a source stores as a body.
+    let mut held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|body| !plan.is_wire_input(feature, body));
+    match (held.next(), held.next()) {
+        (Some(body), None) if body.is_string() => Ok(true),
         _ => Err("its target body is not stated in the file; exactly one body must exist before the hole".into()),
     }
 }

@@ -23,6 +23,7 @@ use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::topology::{BodyKind, Shell, ShellMember};
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -758,6 +759,15 @@ impl<'a> StateIndex<'a> {
             "faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_owners":[],"face_geometry":[],"body_writers":[]}),
         )
     }
+    /// The bodies of `feature`'s input state that hold only wire edges, such as the free edges
+    /// of a sketch that Fusion stores beside the solids. No solid step can change one.
+    pub(super) fn wire_input_bodies(&self, feature: &str) -> BTreeSet<String> {
+        input_evaluation(self, feature, None)
+            .and_then(|evaluation| self.resolve(evaluation))
+            .map(|state| wire_bodies(state.state.records()))
+            .unwrap_or_default()
+    }
+
     pub(super) fn has_current_input(&self, feature: &str) -> bool {
         let Some(place) = self.outputs.places.get(feature) else {
             return false;
@@ -836,6 +846,58 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
         })
         .clone();
     Some((evaluation.id.as_str().to_owned(), named, state))
+}
+
+/// The bodies `topology` proves to hold wire edges and nothing else. A reader also calls a body
+/// a wire when it found no face of it, so the kind alone is no proof: every part of the body has
+/// to be stated, and it has to own a wire edge.
+fn wire_bodies(topology: &Topology) -> BTreeSet<String> {
+    let mut wires: BTreeMap<&str, bool> = topology
+        .bodies
+        .iter()
+        .filter(|body| body.kind == BodyKind::Wire && body.unstated.is_none())
+        .map(|body| (body.id.as_str(), false))
+        .collect();
+    if wires.is_empty() {
+        return BTreeSet::new();
+    }
+    let faced: BTreeSet<&str> = topology
+        .faces
+        .iter()
+        .map(|face| face.shell.as_str())
+        .collect();
+    let mut shells: BTreeMap<&str, Vec<&Shell>> = BTreeMap::new();
+    for shell in &topology.shells {
+        shells.entry(shell.region.as_str()).or_default().push(shell);
+    }
+    for region in &topology.regions {
+        let body = region.body.as_str();
+        let own = shells
+            .get(region.id.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let only_wire = region.unstated.is_none()
+            && own.iter().all(|shell| {
+                shell.unstated.is_none()
+                    && !faced.contains(shell.id.as_str())
+                    && shell
+                        .members
+                        .iter()
+                        .all(|member| !matches!(member, ShellMember::Subd { .. }))
+            });
+        if !only_wire {
+            wires.remove(body);
+        } else if own.iter().any(|shell| shell.wire_edges().next().is_some()) {
+            if let Some(has_edge) = wires.get_mut(body) {
+                *has_edge = true;
+            }
+        }
+    }
+    wires
+        .into_iter()
+        .filter(|(_, has_edge)| *has_edge)
+        .map(|(id, _)| id.to_owned())
+        .collect()
 }
 
 /// The ids of the faces of `body` in `topology`.

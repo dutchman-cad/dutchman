@@ -416,6 +416,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         })
         .collect();
+    plan.collect_wire_inputs(&outputs_index);
     // Blends may pin their picks to a specific historical input position. Keep those
     // separate from the implicit input so a missing pin cannot use a nearby state.
     for id in &plan.order.members {
@@ -702,6 +703,8 @@ struct Plan {
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    /// The bodies of each feature's input state that hold only wire edges, by feature.
+    wire_inputs: BTreeMap<String, BTreeSet<String>>,
     proven_joins: BTreeMap<String, String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
@@ -747,6 +750,32 @@ impl Plan {
             })
             .filter_map(|id| index.unique_join(id).map(|body| (id.clone(), body)))
             .collect();
+    }
+
+    /// Finds the wire bodies of every input state that holds several bodies. A state with one
+    /// body leaves no choice to make.
+    fn collect_wire_inputs(&mut self, index: &states::StateIndex<'_>) {
+        self.wire_inputs = self
+            .input_topologies
+            .iter()
+            .filter(|state| {
+                state
+                    .get("bodies")
+                    .and_then(Value::as_array)
+                    .is_some_and(|bodies| bodies.len() > 1)
+            })
+            .filter_map(|state| text(state, "input_of"))
+            .map(|id| (id.to_owned(), index.wire_input_bodies(id)))
+            .filter(|(_, wires)| !wires.is_empty())
+            .collect();
+    }
+
+    /// Whether `body` of the input state of `feature` holds only wire edges.
+    fn is_wire_input(&self, feature: &str, body: &Value) -> bool {
+        self.wire_inputs
+            .get(feature)
+            .zip(body.as_str())
+            .is_some_and(|(wires, body)| wires.contains(body))
     }
 
     /// Reads the stored result of every feature that a Boolean or hole target names.
@@ -865,6 +894,7 @@ impl Plan {
             design: design.clone(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            wire_inputs: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),

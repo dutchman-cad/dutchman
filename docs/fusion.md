@@ -417,6 +417,11 @@ replay before the hole contains exactly that face.
 Later features rebuild when the hole maps. A refused hole still stops body-building
 history; independently resolved reference sketches remain available.
 
+Fusion can store the free edges of a sketch as a body beside the solids. Dutchman doesn't count
+such a body when it checks that a hole has only one body to drill, or that a cut or join names
+every body it can change. A body counts as free edges only when the file states all of it, and
+it holds edges and no face. With two solids, a hole whose target isn't stated still stops.
+
 Closed-edge blends need an exact historical curve carrier in addition to their
 sample positions and adjacent face identities. When that carrier is missing, the
 conversion reports `its closed input edge has no resolved historical curve carrier, which is not supported yet`.

@@ -619,6 +619,14 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
         .get("bodies")
         .and_then(Value::as_array)
         .ok_or("its Boolean input bodies are missing")?;
+    // A body of free sketch edges is no Boolean operand, so a target list may leave it out.
+    let held: Vec<&Value> = held
+        .iter()
+        .filter(|body| {
+            !plan.is_wire_input(feature, body)
+                || selected.iter().any(|id| body.as_str() == Some(id.as_str()))
+        })
+        .collect();
     // The mapper applies to every input body. This is equivalent only when
     // the explicit selection names exactly that set, never a subset.
     if held.len() != selected.len()
@@ -3424,6 +3432,39 @@ mod boolean_target_tests {
                 assert_eq!(required_op(&output).unwrap(), op);
             }
         }
+    }
+
+    #[test]
+    fn named_targets_may_leave_out_only_bodies_of_free_edges() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        plan.input_topologies = vec![json!({"input_of":"consumer",
+            "bodies":["test:geometry:body#1", "test:geometry:body#2"]})];
+        let targets = |ids: &[&str]| {
+            let picks: Vec<_> = ids
+                .iter()
+                .map(|id| json!({"target":{"kind":"body","value":id}}))
+                .collect();
+            json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+        };
+        let one = targets(&["test:geometry:body#1"]);
+        let both = targets(&["test:geometry:body#1", "test:geometry:body#2"]);
+        assert!(all_input_bodies(&one, "consumer", &plan)
+            .unwrap_err()
+            .contains("only some input bodies"));
+        assert!(all_input_bodies(&both, "consumer", &plan).is_ok());
+        let wires = |body: &str| {
+            std::collections::BTreeMap::from([(
+                "consumer".to_owned(),
+                std::collections::BTreeSet::from([body.to_owned()]),
+            )])
+        };
+        plan.wire_inputs = wires("test:geometry:body#2");
+        assert!(all_input_bodies(&one, "consumer", &plan).is_ok());
+        assert!(all_input_bodies(&both, "consumer", &plan).is_ok());
+        // The solid that the list leaves out still counts.
+        plan.wire_inputs = wires("test:geometry:body#1");
+        assert!(all_input_bodies(&one, "consumer", &plan).is_err());
     }
 
     #[test]
