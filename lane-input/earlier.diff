@@ -1,0 +1,2262 @@
+diff --git a/crates/dutchman-core/src/decode.rs b/crates/dutchman-core/src/decode.rs
+index cd1e5cb75f..caf903fc1b 100644
+--- a/crates/dutchman-core/src/decode.rs
++++ b/crates/dutchman-core/src/decode.rs
+@@ -852,6 +852,43 @@ fn with_fallback(
+     }
+ }
+ 
++/// The checks for a model whose history was worked out from its shape. That is no reason to refuse
++/// the shape, or to lose any of it: when the checks fail, or would leave anything out to pass, the
++/// model is checked again as it was without one.
++#[cfg(feature = "import-skp")]
++pub(crate) fn check_worked_out(
++    ir: &mut cadmpeg_ir::CadIr,
++    report: &mut Report,
++    policy: &DecodePolicy,
++    input_bytes: u64,
++) -> Result<(), Error> {
++    let mut plain = ir.clone();
++    plain.design = Default::default();
++    let before = report.clone();
++    let count = |ir: &cadmpeg_ir::CadIr| (ir.geometry.bodies.len(), ir.design.features.len());
++    let all = count(ir);
++    let checked = validate_decoded_whole(ir, DecodeDepth::Design, policy, input_bytes, report);
++    let why = match checked {
++        Ok(()) if count(ir) == all => return Ok(()),
++        Ok(()) => "the model passes its checks only without some of them".to_owned(),
++        Err(Error::Checks { message, .. }) => message,
++        // When the shape itself is at fault, the checks without the history say so.
++        Err(error) => error.to_string(),
++    };
++    *ir = plain;
++    *report = before;
++    report.withdraw_code(crate::sketchup::HISTORY_WORKED_OUT);
++    validate_decoded(ir, DecodeDepth::Design, policy, input_bytes, report)?;
++    report.push_coded_at(
++        Stage::Project,
++        Severity::Info,
++        "history",
++        crate::sketchup::HISTORY_LEFT_OUT,
++        format!("the sketches and extrusions worked out from the shape are left out, and the shape is as it is without them: {why}"),
++    );
++    Ok(())
++}
++
+ /// How a failure of cadmpeg's checks begins.
+ const CHECKS: &str = "cadmpeg's model of it fails its checks ";
+ 
+@@ -1314,7 +1351,12 @@ fn decode_native(
+         if ir.geometry.bodies.is_empty() {
+             return Err(Error::Decode(no_geometry_message(format)));
+         }
+-        validate_decoded(&mut ir, depth, &policy, bytes.len() as u64, report)?;
++        let size = bytes.len() as u64;
++        if depth == DecodeDepth::Design && !ir.design.features.is_empty() {
++            check_worked_out(&mut ir, report, &policy, size)?;
++        } else {
++            validate_decoded(&mut ir, depth, &policy, size, report)?;
++        }
+         return Ok(Model {
+             ir: ir.into(),
+             fidelity: None,
+diff --git a/crates/dutchman-core/src/lib.rs b/crates/dutchman-core/src/lib.rs
+index 91695f623e..7c1929ffa5 100644
+--- a/crates/dutchman-core/src/lib.rs
++++ b/crates/dutchman-core/src/lib.rs
+@@ -517,6 +517,9 @@ pub fn read_with_progress(
+     let finder = locate::Finder::new(search);
+     let decode_design =
+         |format: Format, path: &Path, report: &mut Report| -> Result<Model, Error> {
++            if search.worked_out_history {
++                report.ask_for_worked_out_history();
++            }
+             let model = decode_file(
+                 format,
+                 path,
+diff --git a/crates/dutchman-core/src/locate.rs b/crates/dutchman-core/src/locate.rs
+index 97c08a613f..a45981f3ed 100644
+--- a/crates/dutchman-core/src/locate.rs
++++ b/crates/dutchman-core/src/locate.rs
+@@ -47,6 +47,9 @@ pub struct PartSearch {
+     pub board_mask: crate::module::BoardMask,
+     pub board_variant: Option<String>,
+     pub models_dir: Option<std::path::PathBuf>,
++    /// Whether sketches and extrusions are worked out from the shape of a file that holds no
++    /// history. Only SketchUp files are read this way.
++    pub worked_out_history: bool,
+ }
+ 
+ impl PartSearch {
+@@ -63,6 +66,7 @@ impl PartSearch {
+             board_mask: Default::default(),
+             board_variant: None,
+             models_dir: None,
++            worked_out_history: false,
+         }
+     }
+ }
+@@ -1139,6 +1143,7 @@ pub(crate) mod tests {
+             board_mask: Default::default(),
+             board_variant: None,
+             models_dir: None,
++            worked_out_history: false,
+         });
+         let screw = finder.locate(r"C:\Lib\Screw.ipt", &arm(&dir)).unwrap();
+         assert!(
+diff --git a/crates/dutchman-core/src/report.rs b/crates/dutchman-core/src/report.rs
+index 895a54c77a..e3783d0e8b 100644
+--- a/crates/dutchman-core/src/report.rs
++++ b/crates/dutchman-core/src/report.rs
+@@ -274,6 +274,9 @@ pub struct Report {
+     /// The writer was asked for no history (`--import-only`): a history the decoder left out
+     /// is then not a stop.
+     history_not_asked: bool,
++    /// The reader was asked to work sketches and extrusions out from the shape of a file that
++    /// holds no history.
++    worked_out_history: bool,
+     /// What to tell the person about the result, when it is not a failure and not a loss: a
+     /// part that holds only sketches.
+     result_note: Option<String>,
+@@ -1232,6 +1235,13 @@ impl Report {
+         }
+     }
+ 
++    /// Takes back every loss with this code, for something that turned out not to be written.
++    #[cfg(feature = "import-skp")]
++    pub(crate) fn withdraw_code(&mut self, code: &str) {
++        self.losses
++            .retain(|loss| loss.code.as_deref() != Some(code));
++    }
++
+     /// Keeps, of what was recorded since this report was `before`, only the losses `keep`
+     /// accepts and no missing geometry.
+     #[cfg(feature = "onshape")]
+@@ -1295,6 +1305,17 @@ impl Report {
+         self.result_note.get_or_insert_with(|| note.to_owned());
+     }
+ 
++    /// Asks the reader to work sketches and extrusions out from the shape of a file that holds no
++    /// history. Only SketchUp files are read this way.
++    pub fn ask_for_worked_out_history(&mut self) {
++        self.worked_out_history = true;
++    }
++
++    /// Whether [`Self::ask_for_worked_out_history`] was called.
++    pub fn asks_for_worked_out_history(&self) -> bool {
++        self.worked_out_history
++    }
++
+     /// Records that the writer was asked for no history (`--import-only`).
+     pub fn mark_history_not_asked(&mut self) {
+         self.history_not_asked = true;
+diff --git a/crates/dutchman-core/src/sketchup.rs b/crates/dutchman-core/src/sketchup.rs
+index 4efac1efdf..07b119e048 100644
+--- a/crates/dutchman-core/src/sketchup.rs
++++ b/crates/dutchman-core/src/sketchup.rs
+@@ -16,6 +16,7 @@
+ //! agree. A body here is hidden when its outside and all its cavities are, so a single hidden face
+ //! shows. It has the tag of its outside and those of its cavities.
+ 
++mod history;
+ mod round;
+ 
+ use std::collections::{BTreeMap, BTreeSet, HashMap};
+@@ -76,6 +77,10 @@ pub const COPIED_FOR_COLOR: &str = "sketchup/copied-for-color";
+ pub const COLOR_LIMIT: &str = "sketchup/color-limit";
+ /// Code for round holes, rods, and rounded edges written as true cylinders.
+ pub const ROUND_FACES: &str = "sketchup/round-faces";
++/// Code for sketches and extrusions that are worked out from the shape and are not in the file.
++pub const HISTORY_WORKED_OUT: &str = "sketchup/history-worked-out";
++/// Code for parts that keep their shape without such a history, though it was asked for.
++pub const HISTORY_LEFT_OUT: &str = "sketchup/history-left-out";
+ 
+ /// Faces that copies made for their colors may add, as painted copies multiply a small file.
+ const MOST_REPAINTED_FACES: usize = 1_000_000;
+@@ -187,6 +192,15 @@ fn no_faces(left_out: &dutchman_skp::LeftOut) -> String {
+ }
+ 
+ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr, Error> {
++    build_with(document, history::FINDER, report)
++}
++
++/// Builds the model, with a history when it is asked for and `find` can tell what it is made of.
++fn build_with(
++    document: &dutchman_skp::Document,
++    find: Option<history::Find<'_>>,
++    report: &mut Report,
++) -> Result<CadIr, Error> {
+     let mut ir = CadIr::empty();
+     let mut written = Definitions {
+         unit: document.unit.map(unit_symbol),
+@@ -274,6 +288,9 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
+     report_open(document, report);
+     report_faults(document, report);
+     report_left_out(&document.left_out, report);
++    if let Some(find) = find.filter(|_| report.asks_for_worked_out_history()) {
++        history::add(&mut ir, document, &written.origins, find, report);
++    }
+     ir.finalize();
+     Ok(ir)
+ }
+@@ -471,6 +488,8 @@ struct Definitions {
+     /// The appearances stated so far.
+     paints: BTreeSet<Paint>,
+     tagged: Vec<(BodyId, String)>,
++    /// Where each definition with bodies comes from.
++    origins: Vec<history::Origin>,
+     degenerate: usize,
+     round: usize,
+     copies: usize,
+@@ -530,11 +549,13 @@ impl Definitions {
+     ) -> Result<usize, Error> {
+         let source = document.parts.get(part).ok_or_else(missing_part)?;
+         let number = self.list.len();
++        let mut bodies = Vec::with_capacity(source.bodies.len());
+         for (at, body) in source.bodies.iter().enumerate() {
+             let key = IdentityKey::from(number as u64).colon(at as u64);
+             let (dropped, round) = add_body(ir, &key, body, paint, &mut self.paints)?;
+             self.degenerate += dropped;
+-            self.round += round;
++            self.round += round.len();
++            bodies.push((body.closed && dropped == 0).then_some(round));
+             let body_id = id!(BodyId, "body", key);
+             let hollows = body.cavities.iter().map(|cavity| &cavity.layer);
+             for tag in std::iter::once(&body.layer).chain(hollows).flatten() {
+@@ -543,6 +564,11 @@ impl Definitions {
+             definition.bodies.push(body_id);
+         }
+         self.list.push(definition);
++        self.origins.push(history::Origin {
++            definition: number,
++            part,
++            bodies,
++        });
+         Ok(number)
+     }
+ 
+@@ -656,19 +682,19 @@ struct Side {
+     inward: Option<Vector3>,
+ }
+ 
+-/// Adds a body and returns how many faces had no plane, and how many cylinders were written.
+-/// Unpainted faces take `paint`.
++/// Adds a body and returns how many faces had no plane, and the first strip of each cylinder that
++/// was written, as a place among all faces of the body. Unpainted faces take `paint`.
+ fn add_body(
+     ir: &mut CadIr,
+     key: &IdentityKey,
+     body: &dutchman_skp::Body,
+     paint: Option<Paint>,
+     paints: &mut BTreeSet<Paint>,
+-) -> Result<(usize, usize), Error> {
++) -> Result<(usize, BTreeSet<usize>), Error> {
+     let region = id!(RegionId, "region", key.clone());
+     let body_id = id!(BodyId, "body", key.clone());
+     let mut shells = Vec::with_capacity(body.cavities.len() + 1);
+-    let (mut dropped, mut round) = (0, 0);
++    let (mut dropped, mut round) = (0, BTreeSet::new());
+     let mut cylinders = cylinders_by_shell(body).into_iter();
+     let mut start = 0;
+     // The outside first, then each cavity, whose faces already look into the hollow.
+@@ -685,7 +711,7 @@ fn add_body(
+         let on_shell = cylinders.next().unwrap_or_default();
+         let rounds = Rounds::of(faces, start, body.closed, &on_shell);
+         start += faces.len();
+-        round += rounds.count;
++        round.extend(rounds.firsts.iter().copied());
+         let lost = add_shell(ir, &shell_key, &shell, faces, (paint, &mut *paints), rounds)?;
+         dropped += lost;
+         if number == 0 || lost < faces.len() {
+diff --git a/crates/dutchman-core/src/sketchup/history.rs b/crates/dutchman-core/src/sketchup/history.rs
+new file mode 100644
+index 0000000000..0c646a9642
+--- /dev/null
++++ b/crates/dutchman-core/src/sketchup/history.rs
+@@ -0,0 +1,173 @@
++//! Sketches and extrusions for bodies that are outlines pushed along one direction.
++//!
++//! A SketchUp file holds faces and no steps, so these are worked out from the shape. They are only
++//! made when they are asked for. They go into the design layer of the neutral model, where every
++//! other format states its history, so that the writers rebuild them and compare the result with
++//! the stored shape the same way.
++//!
++//! What is worked out is checked here too: the outlines have to enclose the volume of the stored
++//! body, and every step has to touch what is there before it. A part with a body that fails keeps
++//! its shape, without a history.
++
++mod steps;
++mod write;
++
++use std::collections::BTreeSet;
++
++use dutchman_skp::{Body, Document, Point};
++
++use super::HISTORY_LEFT_OUT;
++use crate::{Report, Severity};
++
++/// A body as outlines pushed along one direction.
++///
++/// These types stand in for the reader's own, of the same names and fields, until the version of
++/// the reader that has them is used here. It gives them as `Body::slabs`, when it is asked for
++/// them with `Options::slabs`, so [`FINDER`] and the options are the other things to change then.
++#[cfg_attr(not(test), allow(dead_code))]
++#[derive(Clone, Debug)]
++pub(super) struct Slabs {
++    /// The direction, of length one.
++    pub(super) axis: Point,
++    /// From the lowest to the highest along the axis.
++    pub(super) levels: Vec<Slab>,
++}
++
++/// The part of a body between two planes across the axis.
++#[cfg_attr(not(test), allow(dead_code))]
++#[derive(Clone, Debug)]
++pub(super) struct Slab {
++    /// Where it starts and ends along the axis, from the origin of the part.
++    pub(super) from: f64,
++    pub(super) to: f64,
++    /// Its outlines, side by side.
++    pub(super) outlines: Vec<Outline>,
++}
++
++/// One outline with its holes. The corners are in the plane where the slab starts.
++#[cfg_attr(not(test), allow(dead_code))]
++#[derive(Clone, Debug)]
++pub(super) struct Outline {
++    pub(super) outer: Vec<Point>,
++    pub(super) holes: Vec<Vec<Point>>,
++    /// Not used: an arc is only drawn where the stored body has a true cylinder, and the cylinder
++    /// says where that is.
++    #[allow(dead_code)]
++    pub(super) arcs: Vec<OutlineArc>,
++}
++
++/// Corners of an outline that the file states to be on one arc.
++#[allow(dead_code)]
++#[derive(Clone, Debug)]
++pub(super) struct OutlineArc {
++    /// 0 for the outer ring, and 1 and up for the holes.
++    pub(super) ring: usize,
++    /// The first corner on it, and how many corners are. That is one more than it has sides, except
++    /// for a full circle, whose last side leads back to the first corner.
++    pub(super) first: usize,
++    pub(super) count: usize,
++    pub(super) center: Point,
++    pub(super) radius: f64,
++    /// How far it turns, above zero when that is counterclockwise about the direction.
++    pub(super) sweep: f64,
++}
++
++/// Gives the slabs of a body, or nothing when it is no such body.
++pub(super) type Find<'a> = &'a dyn Fn(&Body) -> Option<Slabs>;
++
++/// How the slabs are found. The version of the reader in use can't find them yet, so there is
++/// nothing to work a history out from, and nothing is said about it.
++pub(super) const FINDER: Option<Find<'static>> = None;
++
++/// The definition that was written for a part.
++pub(super) struct Origin {
++    /// Its place in the model's list of definitions, and that of its part in the file.
++    pub(super) definition: usize,
++    pub(super) part: usize,
++    /// For each of its bodies, the true cylinders it was written with, each by the first of its
++    /// faces, or nothing for one that is not solid.
++    pub(super) bodies: Vec<Option<BTreeSet<usize>>>,
++}
++
++/// Bounds for the whole file. The parts after them keep their shape without a history.
++const MOST_STEPS: usize = 1_000;
++const MOST_SIDES: usize = 100_000;
++
++/// Adds the history of every definition whose bodies all have one. `find` gives the slabs of a
++/// body.
++pub(super) fn add(
++    ir: &mut cadmpeg_ir::CadIr,
++    document: &Document,
++    origins: &[Origin],
++    find: Find<'_>,
++    report: &mut Report,
++) {
++    let (mut steps_left, mut sides_left) = (MOST_STEPS, MOST_SIDES);
++    let mut parts = Vec::new();
++    let mut without = 0_usize;
++    for origin in origins.iter().filter(|origin| !origin.bodies.is_empty()) {
++        let bodies = document.parts.get(origin.part).map(|part| &part.bodies);
++        let bodies = bodies.filter(|bodies| bodies.len() == origin.bodies.len());
++        let plans = bodies.and_then(|bodies| {
++            let mut plans = Vec::with_capacity(bodies.len());
++            for (body, cylinders) in bodies.iter().zip(&origin.bodies) {
++                let (cylinders, slabs) = (cylinders.as_ref()?, find(body)?);
++                // Taken off before the work, as a body that fails costs as much as one that
++                // does not.
++                sides_left = sides_left.checked_sub(steps::sides(&slabs)?)?;
++                let plan = steps::plan(body, &slabs, cylinders)?;
++                steps_left = steps_left.checked_sub(plan.steps.len())?;
++                plans.push(plan);
++            }
++            Some(plans)
++        });
++        match plans {
++            Some(plans) => parts.push((origin.definition, plans)),
++            None => without += 1,
++        }
++    }
++    let with = parts.len();
++    if with > 0 {
++        if let Err(why) = write::write(ir, &parts) {
++            report.push_coded(
++                Severity::Info,
++                "history",
++                HISTORY_LEFT_OUT,
++                format!("the sketches and extrusions worked out from the shape are left out, and the shape is complete: {why}"),
++            );
++            return;
++        }
++        let (parts, their) = if with == 1 {
++            ("part has", "its shape")
++        } else {
++            ("parts have", "their shapes")
++        };
++        report.push_coded(
++            Severity::Info,
++            "history",
++            super::HISTORY_WORKED_OUT,
++            format!(
++                "{with} {parts} sketches and extrusions that were worked out from {their} and are not in the file, as SketchUp stores no steps. You can change the depth of each extrusion and the radius of each circle; other sizes have no dimension"
++            ),
++        );
++    }
++    if without > 0 {
++        let parts = if without == 1 {
++            "part keeps its shape without a history, as not all of it is"
++        } else {
++            "parts keep their shapes without a history, as not all of each is"
++        };
++        report.push_coded(
++            Severity::Info,
++            "history",
++            HISTORY_LEFT_OUT,
++            format!(
++                "{without} {parts} solid and made of outlines pushed along one direction, or it is too large to work out"
++            ),
++        );
++    }
++}
++
++#[cfg(test)]
++#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
++mod tests;
+diff --git a/crates/dutchman-core/src/sketchup/history/steps.rs b/crates/dutchman-core/src/sketchup/history/steps.rs
+new file mode 100644
+index 0000000000..927f387706
+--- /dev/null
++++ b/crates/dutchman-core/src/sketchup/history/steps.rs
+@@ -0,0 +1,521 @@
++//! What to draw and how far to push it, and in which order.
++
++use std::collections::BTreeSet;
++use std::f64::consts::{PI, TAU};
++
++use cadmpeg_ir::math::Vector3;
++use dutchman_skp::{Body, Cylinder, Point};
++
++use super::Slabs;
++use crate::sketchup::minus;
++
++/// How far apart two places may be that are one, in millimeters. SolidCraft takes the ends of two
++/// curves for one point up to twice this.
++const SAME: f64 = 5e-7;
++/// How far a corner between the ends of an arc may be from it, as for a true cylinder.
++const OFF: f64 = 1e-3;
++/// How far a corner may be from the height of its outline. The reader leaves one that is off by up
++/// to half of this where the file has it. In a sketch, it lies in the plane all the same.
++const ACROSS: f64 = 2e-6;
++/// How far the ends of a side may be from those of the strip it is, as the direction can be off a
++/// little from the axis of the cylinder.
++const NEAR: f64 = 1e-5;
++/// How far the volume may be off, as a part of the whole.
++const VOLUME_OFF: f64 = 1e-6;
++/// The most sides the outlines of one body may have. The work for a body grows with their square.
++const MOST_SIDES: usize = 500;
++
++/// A place in a sketch.
++pub(super) type Flat = [f64; 2];
++
++/// The directions every sketch of a body has.
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Frame {
++    pub(super) x: Vector3,
++    pub(super) y: Vector3,
++    pub(super) normal: Vector3,
++}
++
++impl Frame {
++    fn new([x, y, z]: Point) -> Option<Frame> {
++        let normal = Vector3::new(x, y, z).unit()?;
++        // The axis of the part that is most across the normal, so that a sketch lies straight.
++        let [a, b, c] = [normal.x.abs(), normal.y.abs(), normal.z.abs()];
++        let near = if a <= b && a <= c {
++            Vector3::new(1.0, 0.0, 0.0)
++        } else if b <= c {
++            Vector3::new(0.0, 1.0, 0.0)
++        } else {
++            Vector3::new(0.0, 0.0, 1.0)
++        };
++        let x = (near - normal.scale(near.dot(normal))).unit()?;
++        Some(Frame {
++            x,
++            y: normal.cross(x),
++            normal,
++        })
++    }
++
++    /// Where a point is in a sketch, and how far along the normal.
++    fn place(&self, at: Point) -> (Flat, f64) {
++        let from = minus(at, [0.0; 3]);
++        // Adding zero drops the sign of a negative zero.
++        let flat = [from.dot(self.x) + 0.0, from.dot(self.y) + 0.0];
++        (flat, from.dot(self.normal))
++    }
++}
++
++/// One curve of a ring.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(super) enum Curve {
++    Line {
++        start: Flat,
++        end: Flat,
++    },
++    /// Counterclockwise from one angle to a larger one, in radians.
++    Arc {
++        center: Flat,
++        radius: f64,
++        from: f64,
++        to: f64,
++        /// The ring runs along it the other way.
++        reversed: bool,
++    },
++    Circle {
++        center: Flat,
++        radius: f64,
++    },
++}
++
++/// One outline of a step: its outer ring first, and then its holes.
++#[derive(Clone, Debug, PartialEq)]
++pub(super) struct Region {
++    pub(super) rings: Vec<Vec<Curve>>,
++}
++
++/// A sketch and its extrusion.
++#[derive(Clone, Debug, PartialEq)]
++pub(super) struct Step {
++    /// Where the sketch is along the normal, and how deep the extrusion.
++    pub(super) from: f64,
++    pub(super) depth: f64,
++    pub(super) regions: Vec<Region>,
++}
++
++/// The steps of one body, in order. The first makes it, and the others are joined to it.
++#[derive(Clone, Debug)]
++pub(super) struct Plan {
++    pub(super) frame: Frame,
++    pub(super) steps: Vec<Step>,
++}
++
++/// How many sides all outlines have, or nothing when these are too many.
++pub(super) fn sides(slabs: &Slabs) -> Option<usize> {
++    let outlines = slabs.levels.iter().flat_map(|level| &level.outlines);
++    let sides = outlines
++        .flat_map(|outline| std::iter::once(&outline.outer).chain(&outline.holes))
++        .fold(0_usize, |sum, ring| sum.saturating_add(ring.len()));
++    (sides <= MOST_SIDES).then_some(sides)
++}
++
++/// The steps that make `body`, or nothing when that is not certain. `written` are the true
++/// cylinders it was written with, each by the first of its faces.
++pub(super) fn plan(body: &Body, slabs: &Slabs, written: &BTreeSet<usize>) -> Option<Plan> {
++    let sides = sides(slabs)?;
++    let frame = Frame::new(slabs.axis)?;
++    // The drawing has to be as round as the stored shape, so an arc is drawn where that has a true
++    // cylinder, and straight sides where it has flat strips.
++    let round: Vec<&Cylinder> = body
++        .cylinders
++        .iter()
++        .filter(|cylinder| {
++            let first = cylinder.faces.first();
++            first.is_some_and(|first| written.contains(first))
++        })
++        .collect();
++    let strips = round.iter().map(|cylinder| cylinder.faces.len());
++    // Each strip is a side of some level.
++    if round.len() != written.len() || strips.sum::<usize>() > sides {
++        return None;
++    }
++    let rounds = round
++        .iter()
++        .map(|cylinder| Round::of(cylinder, &frame))
++        .collect::<Option<Vec<Round>>>()?;
++
++    let mut levels = Vec::with_capacity(slabs.levels.len());
++    let mut steps = Vec::with_capacity(slabs.levels.len());
++    let mut volume = 0.0;
++    let mut end: Option<f64> = None;
++    for level in &slabs.levels {
++        let depth = level.to - level.from;
++        // Written so that a value that is no number fails.
++        let sound = depth > OFF && depth.is_finite() && level.from.is_finite();
++        let meets = end.is_none_or(|end| (level.from - end).abs() <= SAME);
++        if !sound || !meets || level.outlines.is_empty() {
++            return None;
++        }
++        end = Some(level.to);
++        let mut regions = Vec::with_capacity(level.outlines.len());
++        let mut shapes = Vec::with_capacity(level.outlines.len());
++        for outline in &level.outlines {
++            let mut curves = Vec::with_capacity(outline.holes.len() + 1);
++            let mut rings = Vec::with_capacity(outline.holes.len() + 1);
++            for (number, ring) in std::iter::once(&outline.outer)
++                .chain(&outline.holes)
++                .enumerate()
++            {
++                let corners = ring.iter().map(|&at| {
++                    let (flat, along) = frame.place(at);
++                    ((along - level.from).abs() <= ACROSS).then_some(flat)
++                });
++                let corners = corners.collect::<Option<Vec<Flat>>>()?;
++                let drawn = draw(&corners, &rounds, [level.from, level.to])?;
++                // A hole takes away what it encloses, and its arcs what they add to it.
++                volume += depth * if number == 0 { drawn.area } else { -drawn.area };
++                curves.push(drawn.curves);
++                rings.push(corners);
++            }
++            regions.push(Region { rings: curves });
++            shapes.push(rings);
++        }
++        levels.push(shapes);
++        steps.push(Step {
++            from: level.from,
++            depth: tidy(depth),
++            regions,
++        });
++    }
++
++    let changes = round.iter().map(|cylinder| cylinder.volume_change());
++    let stored = faceted(body)? + changes.sum::<f64>();
++    let off = (volume - stored).abs();
++    if !(stored > 0.0 && off <= VOLUME_OFF * stored) {
++        return None;
++    }
++    let mut in_place: Vec<Option<Step>> = steps.into_iter().map(Some).collect();
++    let steps = order(&levels)?
++        .into_iter()
++        .map(|at| in_place.get_mut(at)?.take())
++        .collect::<Option<Vec<Step>>>()?;
++    Some(Plan { frame, steps })
++}
++
++/// A length without the last digits that a turned plane or a changed unit leaves behind. What it
++/// takes away is far less than two places that are one may be apart.
++fn tidy(length: f64) -> f64 {
++    (length * 1e9).round() / 1e9
++}
++
++/// The volume between the flat faces of a body.
++fn faceted(body: &Body) -> Option<f64> {
++    // From a corner of the body, as one far from the origin would lose digits.
++    let base = *body.faces.first()?.outer.first()?;
++    let mut sum = 0.0;
++    for face in body.all_faces() {
++        for points in std::iter::once(&face.outer).chain(&face.holes) {
++            let Some(&first) = points.first() else {
++                continue;
++            };
++            let first = minus(first, base);
++            for pair in points.windows(2) {
++                let &[a, b] = pair else { continue };
++                sum += first.dot(minus(a, base).cross(minus(b, base))) / 6.0;
++            }
++        }
++    }
++    Some(sum)
++}
++
++/// A true cylinder of the stored body, as seen along the direction.
++struct Round {
++    center: Flat,
++    radius: f64,
++    /// Where it starts and ends along the direction.
++    low: f64,
++    high: f64,
++    /// The corners along each end, and how many sides these have.
++    rims: [Vec<Flat>; 2],
++    sides: usize,
++}
++
++impl Round {
++    /// Nothing when the cylinder does not run along the direction.
++    fn of(cylinder: &Cylinder, frame: &Frame) -> Option<Round> {
++        let [(center, a), (other, b)] = cylinder.centers.map(|at| frame.place(at));
++        let flat = |rim: &Vec<Point>| rim.iter().map(|&at| frame.place(at).0).collect();
++        let [first, last] = &cylinder.rims;
++        (apart(center, other) <= NEAR).then(|| Round {
++            center,
++            radius: cylinder.radius,
++            low: a.min(b),
++            high: a.max(b),
++            rims: [flat(first), flat(last)],
++            sides: cylinder.faces.len(),
++        })
++    }
++
++    /// Whether this side of an outline, all the way from one height to the other, is one of its
++    /// strips.
++    fn holds(&self, (a, b): (Flat, Flat), [from, to]: [f64; 2]) -> bool {
++        let same = |one: Flat, two: Flat| apart(one, two) <= NEAR;
++        self.low <= from + OFF
++            && to <= self.high + OFF
++            && self.rims.iter().any(|rim| {
++                let next = rim.iter().cycle().skip(1);
++                let mut strips = rim.iter().zip(next).take(self.sides);
++                strips.any(|(&c, &d)| (same(a, c) && same(b, d)) || (same(a, d) && same(b, c)))
++            })
++    }
++}
++
++/// The curves of a ring, and the area inside them.
++struct Drawn {
++    curves: Vec<Curve>,
++    area: f64,
++}
++
++/// Draws a ring between two heights, with an arc in place of the sides that are strips of one
++/// cylinder.
++fn draw(corners: &[Flat], rounds: &[Round], heights: [f64; 2]) -> Option<Drawn> {
++    let count = corners.len();
++    if count < 3 {
++        return None;
++    }
++    let sides = || corners.iter().copied().zip(corners.iter().copied().cycle().skip(1));
++    if sides().any(|(a, b)| apart(a, b) <= SAME) {
++        return None;
++    }
++    let on: Vec<Option<usize>> = sides()
++        .map(|side| rounds.iter().position(|round| round.holds(side, heights)))
++        .collect();
++    // The ring may start in the middle of an arc. When all its sides are on one cylinder, there is
++    // no better place to start.
++    let before = on.iter().cycle().skip(count - 1);
++    let start = on.iter().zip(before).position(|(side, before)| side != before);
++    let start = start.unwrap_or(0);
++
++    let area = twice_area(corners)? / 2.0;
++    let counterclockwise = area > 0.0;
++    let mut size = area.abs();
++    let mut curves = Vec::with_capacity(count);
++    let mut done = 0;
++    while done < count {
++        let from = start + done;
++        let left = on.iter().cycle().skip(from).take(count - done);
++        let ends = corners.iter().copied().cycle().skip(from);
++        let Some(round) = on.get(from % count)?.and_then(|at| rounds.get(at)) else {
++            let mut ends = ends;
++            let (start, end) = (ends.next()?, ends.next()?);
++            curves.push(Curve::Line { start, end });
++            done += 1;
++            continue;
++        };
++        let first = on.get(from % count)?;
++        let run = left.take_while(|side| *side == first).count();
++        let along: Vec<Flat> = ends.take(run + 1).collect();
++        let (curve, change) = bend(&along, round.center, round.radius, run == count)?;
++        curves.push(curve);
++        // An arc that turns the way the ring does goes out from what the ring encloses.
++        size += if counterclockwise { change } else { -change };
++        done += run;
++    }
++    let sound = size > 0.0 && size.is_finite();
++    sound.then_some(Drawn { curves, area: size })
++}
++
++/// The arc or the circle through these corners, and the area between it and the sides, which is
++/// positive when it turns counterclockwise.
++fn bend(corners: &[Flat], center: Flat, radius: f64, full: bool) -> Option<(Curve, f64)> {
++    if !(radius > OFF && radius.is_finite()) {
++        return None;
++    }
++    let (mut turned, mut change) = (0.0_f64, 0.0);
++    for pair in corners.windows(2) {
++        let &[a, b] = pair else { continue };
++        let ([ax, ay], [bx, by]) = (from(center, a), from(center, b));
++        let turn = (ax * by - ay * bx).atan2(ax * bx + ay * by);
++        let onward = turned == 0.0 || (turn > 0.0) == (turned > 0.0);
++        if turn == 0.0 || turn.abs() >= PI || !onward {
++            return None;
++        }
++        turned += turn;
++        change += radius * radius / 2.0 * (turn - turn.sin());
++    }
++    let off = |at: Flat| (apart(at, center) - radius).abs();
++    // Written so that a value that is no number fails.
++    if !corners.iter().all(|&at| off(at) <= OFF) {
++        return None;
++    }
++    let center = center.map(|value| value + 0.0);
++    let radius = tidy(radius);
++    if full {
++        // Once around, and not twice.
++        let once = (turned.abs() - TAU).abs() < 1e-6;
++        return once.then_some((Curve::Circle { center, radius }, change));
++    }
++    let (&first, &last) = corners.first().zip(corners.last())?;
++    let meets = off(first) <= SAME && off(last) <= SAME;
++    if !meets || turned.abs() >= TAU - 1e-6 {
++        return None;
++    }
++    let reversed = turned < 0.0;
++    let [x, y] = from(center, if reversed { last } else { first });
++    let from = y.atan2(x);
++    let arc = Curve::Arc {
++        center,
++        radius,
++        from,
++        to: from + turned.abs(),
++        reversed,
++    };
++    Some((arc, change))
++}
++
++fn from([x, y]: Flat, [a, b]: Flat) -> Flat {
++    [a - x, b - y]
++}
++
++fn apart(a: Flat, b: Flat) -> f64 {
++    let [x, y] = from(a, b);
++    x.hypot(y)
++}
++
++/// Twice the area of a ring, positive when it runs counterclockwise.
++fn twice_area(corners: &[Flat]) -> Option<f64> {
++    let base = *corners.first()?;
++    let mut sum = 0.0;
++    for pair in corners.windows(2) {
++        let &[a, b] = pair else { continue };
++        let ([ax, ay], [bx, by]) = (from(base, a), from(base, b));
++        sum += ax * by - ay * bx;
++    }
++    Some(sum)
++}
++
++/// The rings of one outline.
++type Shape = Vec<Vec<Flat>>;
++
++/// The order in which to make the levels, so that each touches what is there before it with all
++/// its outlines, and the first is one piece. Nothing when there is none.
++fn order(levels: &[Vec<Shape>]) -> Option<Vec<usize>> {
++    let count = levels.len();
++    // Whether all outlines of a level touch the level below it, and the one above it.
++    let mut on_lower = vec![false; count];
++    let mut on_upper = vec![false; count];
++    for (at, pair) in levels.windows(2).enumerate() {
++        let [lower, upper] = pair else { continue };
++        let [below, above] = touching(lower, upper);
++        if let Some(flag) = on_upper.get_mut(at) {
++            *flag = below;
++        }
++        if let Some(flag) = on_lower.get_mut(at + 1) {
++            *flag = above;
++        }
++    }
++    // All levels from here up touch the one below them, and all from the bottom up to here the
++    // one above.
++    let up_from = on_lower.iter().rposition(|&on| !on).unwrap_or(0);
++    let down_to = on_upper.iter().position(|&on| !on).unwrap_or(count);
++    // The first level has none below it and the last none above, so both are always found.
++    let first = (up_from..=down_to)
++        .find(|&at| levels.get(at).is_some_and(|outlines| outlines.len() == 1))?;
++    Some((first..count).chain((0..first).rev()).collect())
++}
++
++/// One side of an outline that is not level, from its lower end to its upper one.
++struct Side {
++    low: Flat,
++    high: Flat,
++    /// The outlines of the lower level first, and then those of the upper one.
++    owner: usize,
++}
++
++/// Whether every outline of the lower level shares some area with the upper level, and whether
++/// every one of the upper level does with the lower.
++///
++/// Both are cut at a few heights between every two corners. Two outlines that only cross between
++/// those heights are not found, which costs the history and nothing else.
++fn touching(lower: &[Shape], upper: &[Shape]) -> [bool; 2] {
++    let mut sides = Vec::new();
++    let mut heights = Vec::new();
++    for (owner, shape) in lower.iter().chain(upper).enumerate() {
++        for ring in shape {
++            let next = ring.iter().cycle().skip(1);
++            for (&a, &b) in ring.iter().zip(next) {
++                let ([_, ay], [_, by]) = (a, b);
++                heights.push(ay);
++                if ay < by {
++                    sides.push(Side { low: a, high: b, owner });
++                } else if by < ay {
++                    sides.push(Side { low: b, high: a, owner });
++                }
++            }
++        }
++    }
++    heights.sort_by(f64::total_cmp);
++    let mut touched = vec![false; lower.len() + upper.len()];
++    for pair in heights.windows(2) {
++        let &[bottom, top] = pair else { continue };
++        if top - bottom <= SAME {
++            continue;
++        }
++        for part in [0.5, 0.05, 0.95] {
++            let height = bottom + (top - bottom) * part;
++            mark(&sides, height, lower.len(), &mut touched);
++        }
++    }
++    let (below, above) = touched.split_at(lower.len().min(touched.len()));
++    [below, above].map(|flags| flags.iter().all(|&flag| flag))
++}
++
++/// Marks the outlines that share some width with one of the other level at this height. The first
++/// `lower` outlines are those of the lower level.
++fn mark(sides: &[Side], height: f64, lower: usize, touched: &mut [bool]) {
++    let mut crossed: Vec<(usize, f64)> = Vec::new();
++    for side in sides {
++        let ([x, y], [to_x, to_y]) = (side.low, side.high);
++        if y < height && height < to_y {
++            crossed.push((side.owner, x + (to_x - x) * (height - y) / (to_y - y)));
++        }
++    }
++    crossed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
++    // An outline is entered and left in turns.
++    let mut spans = [Vec::new(), Vec::new()];
++    let [below, above] = &mut spans;
++    let mut rest = crossed.as_slice();
++    while let [(owner, start), (other, end), after @ ..] = rest {
++        if owner != other {
++            // An odd number of crossings: this outline is not one that can be told.
++            rest = rest.get(1..).unwrap_or_default();
++            continue;
++        }
++        let span = (*start, *end, *owner);
++        if *owner < lower {
++            below.push(span);
++        } else {
++            above.push(span);
++        }
++        rest = after;
++    }
++    for list in &mut spans {
++        list.sort_by(|a: &(f64, f64, usize), b| a.0.total_cmp(&b.0));
++    }
++    let [below, above] = &spans;
++    let (mut one, mut two) = (below.iter().peekable(), above.iter().peekable());
++    while let (Some(&&(a, a_end, a_owner)), Some(&&(b, b_end, b_owner))) = (one.peek(), two.peek())
++    {
++        if a_end.min(b_end) - a.max(b) > SAME {
++            for owner in [a_owner, b_owner] {
++                if let Some(flag) = touched.get_mut(owner) {
++                    *flag = true;
++                }
++            }
++        }
++        if a_end < b_end {
++            one.next();
++        } else {
++            two.next();
++        }
++    }
++}
+diff --git a/crates/dutchman-core/src/sketchup/history/tests.rs b/crates/dutchman-core/src/sketchup/history/tests.rs
+new file mode 100644
+index 0000000000..5f80f3f90f
+--- /dev/null
++++ b/crates/dutchman-core/src/sketchup/history/tests.rs
+@@ -0,0 +1,747 @@
++use std::collections::BTreeSet;
++use std::f64::consts::{PI, TAU};
++
++use cadmpeg_ir::topology::BodyKind;
++use cadmpeg_ir::CadIr;
++use dutchman_skp::{Body, Cylinder, Document, Face, Instance, Limits, Part, Point};
++use serde_json::{json, Value};
++
++use super::super::{
++    build, build_with, definition_id, minus, normal, with_rigid_placements, HISTORY_LEFT_OUT,
++    HISTORY_WORKED_OUT,
++};
++use super::steps::{self, Curve};
++use super::{Outline, Slab, Slabs};
++use crate::Report;
++
++const SIDES: usize = 24;
++const UP: Point = [0.0, 0.0, 1.0];
++
++type Flat = [f64; 2];
++
++/// A rectangle from one corner to the other, counterclockwise.
++fn rectangle([x, y]: Flat, [to_x, to_y]: Flat) -> Vec<Flat> {
++    vec![[x, y], [to_x, y], [to_x, to_y], [x, to_y]]
++}
++
++fn at(height: f64, outline: &[Flat]) -> Vec<Point> {
++    outline.iter().map(|&[x, y]| [x, y, height]).collect()
++}
++
++fn reversed(points: &[Point]) -> Vec<Point> {
++    points.iter().rev().copied().collect()
++}
++
++fn face(outer: Vec<Point>) -> Face {
++    Face {
++        outer,
++        holes: Vec::new(),
++        color: None,
++    }
++}
++
++/// The upright sides over an outline, looking outward.
++fn walls(outline: &[Flat], [low, high]: [f64; 2]) -> Vec<Face> {
++    let (low, high) = (at(low, outline), at(high, outline));
++    (0..outline.len())
++        .map(|i| {
++            let j = (i + 1) % outline.len();
++            face(vec![low[i], low[j], high[j], high[i]])
++        })
++        .collect()
++}
++
++fn solid(faces: Vec<Face>, cylinders: Vec<Cylinder>) -> Body {
++    Body {
++        faces,
++        cylinders,
++        closed: true,
++        ..Default::default()
++    }
++}
++
++/// An outline pushed up from 0: the bottom, the top, and then the sides.
++fn block(outline: &[Flat], height: f64) -> Vec<Face> {
++    let mut faces = vec![face(reversed(&at(0.0, outline))), face(at(height, outline))];
++    faces.extend(walls(outline, [0.0, height]));
++    faces
++}
++
++/// A block 10 mm high with other blocks on it, each up to its own height.
++fn stack(base: &[Flat], on_it: &[(Vec<Flat>, f64)]) -> Body {
++    let mut faces = block(base, 10.0);
++    for (outline, height) in on_it {
++        faces[1].holes.push(reversed(&at(10.0, outline)));
++        faces.push(face(at(*height, outline)));
++        faces.extend(walls(outline, [10.0, *height]));
++    }
++    solid(faces, Vec::new())
++}
++
++fn circle([x, y]: Flat, radius: f64) -> Vec<Flat> {
++    (0..SIDES)
++        .map(|i| {
++            let (sin, cos) = (TAU * i as f64 / SIDES as f64).sin_cos();
++            [x + radius * cos, y + radius * sin]
++        })
++        .collect()
++}
++
++/// The cylinder that the sides over a circle stand for, which are the faces from `first` on.
++fn cylinder(
++    [x, y]: Flat,
++    (radius, height): (f64, f64),
++    outward: bool,
++    first: usize,
++) -> Cylinder {
++    let rim = circle([x, y], radius);
++    Cylinder {
++        radius,
++        axis: UP,
++        centers: [[x, y, 0.0], [x, y, height]],
++        start: [1.0, 0.0, 0.0],
++        sweep: TAU,
++        outward,
++        faces: (first..first + SIDES).collect(),
++        rims: [at(0.0, &rim), at(height, &rim)],
++    }
++}
++
++/// Cuts a round hole through a block made with [`block`].
++fn drill(body: &mut Body, center: Flat, (radius, height): (f64, f64)) {
++    let rim = circle(center, radius);
++    let hole = cylinder(center, (radius, height), false, body.faces.len());
++    body.faces[0].holes.push(at(0.0, &rim));
++    body.faces[1].holes.push(reversed(&at(height, &rim)));
++    for mut side in walls(&rim, [0.0, height]) {
++        side.outer.reverse();
++        body.faces.push(side);
++    }
++    body.cylinders.push(hole);
++}
++
++/// A plate of 40 x 30 x 10 mm with two holes of radius 5.
++fn plate() -> Body {
++    let mut body = solid(block(&rectangle([0.0; 2], [40.0, 30.0]), 10.0), Vec::new());
++    drill(&mut body, [10.0, 15.0], (5.0, 10.0));
++    drill(&mut body, [30.0, 15.0], (5.0, 10.0));
++    body
++}
++
++/// A tube 20 mm long, of radius 10 with a hole of radius 5.
++fn tube() -> Body {
++    let faces = block(&circle([0.0; 2], 10.0), 20.0);
++    let mut body = solid(faces, vec![cylinder([0.0; 2], (10.0, 20.0), true, 2)]);
++    drill(&mut body, [0.0; 2], (5.0, 20.0));
++    body
++}
++
++/// The slabs of a body whose first two faces are its two ends, as those from [`block`] are.
++fn one_slab(body: &Body) -> Option<Slabs> {
++    let (low, high) = (&body.faces[0], &body.faces[1]);
++    let axis = normal(&high.outer)?;
++    let along = |at: Point| minus(at, [0.0; 3]).dot(axis);
++    Some(Slabs {
++        axis: [axis.x, axis.y, axis.z],
++        levels: vec![Slab {
++            from: along(low.outer[0]),
++            to: along(high.outer[0]),
++            outlines: vec![Outline {
++                outer: low.outer.clone(),
++                holes: low.holes.clone(),
++                arcs: Vec::new(),
++            }],
++        }],
++    })
++}
++
++/// One level along Z with only straight sides.
++fn level([from, to]: [f64; 2], outlines: &[Vec<Flat>]) -> Slab {
++    let outlines = outlines.iter().map(|outline| Outline {
++        outer: at(from, outline),
++        holes: Vec::new(),
++        arcs: Vec::new(),
++    });
++    Slab {
++        from,
++        to,
++        outlines: outlines.collect(),
++    }
++}
++
++/// The first strip of every cylinder, as when all of them were written.
++fn firsts(body: &Body) -> BTreeSet<usize> {
++    let firsts = body.cylinders.iter().map(|cylinder| cylinder.faces[0]);
++    firsts.collect()
++}
++
++fn levels(levels: Vec<Slab>) -> Slabs {
++    Slabs { axis: UP, levels }
++}
++
++fn document(body: Body) -> Document {
++    Document {
++        parts: vec![Part {
++            name: "Part".to_owned(),
++            guid: None,
++            bodies: vec![body],
++        }],
++        root: Some(0),
++        ..Default::default()
++    }
++}
++
++/// These parts, each placed in the root or in an earlier placement.
++fn nested(bodies: Vec<Body>, placements: &[(usize, Option<usize>)]) -> Document {
++    let parts = bodies.into_iter().map(|body| document(body).parts.remove(0));
++    let instances = placements.iter().map(|&(part, parent)| Instance {
++        part,
++        parent,
++        name: None,
++        transform: [
++            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 70.0, 0.0, 0.0, 1.0,
++        ],
++        layer: None,
++        hidden: false,
++        color: None,
++    });
++    Document {
++        parts: parts.collect(),
++        instances: instances.collect(),
++        ..Default::default()
++    }
++}
++
++/// The body in one placement with these three columns, as it is after scales are taken out.
++fn placed([x, y, z]: [Point; 3], body: Body) -> Document {
++    let [[a, b, c], [d, e, f], [g, h, i]] = [x, y, z];
++    let mut document = document(body);
++    document.root = None;
++    document.instances = vec![Instance {
++        part: 0,
++        parent: None,
++        name: None,
++        transform: [a, b, c, 0.0, d, e, f, 0.0, g, h, i, 0.0, 7.0, 8.0, 9.0, 1.0],
++        layer: None,
++        hidden: false,
++        color: None,
++    }];
++    with_rigid_placements(&document, &Limits::default()).unwrap()
++}
++
++/// The model with the history asked for, after the checks every decoded design goes through.
++fn asked(document: &Document, find: &dyn Fn(&Body) -> Option<Slabs>) -> (CadIr, Report) {
++    let mut report = Report::default();
++    report.ask_for_worked_out_history();
++    let ir = build_with(document, Some(find), &mut report).unwrap();
++    let mut checked = ir.clone();
++    crate::decode::check_design(&mut checked, &mut Report::default()).unwrap();
++    assert_eq!(checked.geometry.bodies.len(), ir.geometry.bodies.len());
++    assert_eq!(checked.design.features.len(), ir.design.features.len());
++    assert!(ir
++        .geometry
++        .bodies
++        .iter()
++        .all(|body| body.kind == BodyKind::Solid));
++    (ir, report)
++}
++
++fn notes(report: &Report, code: &str) -> usize {
++    let losses = report.losses().iter();
++    losses
++        .filter(|loss| loss.code.as_deref() == Some(code))
++        .count()
++}
++
++/// What each extrusion does with its body, where its sketch is, and how deep it goes, as the
++/// writers get it.
++fn extrusions(ir: &CadIr) -> Vec<(String, f64, f64)> {
++    let (model, written) = crate::design_history::project(ir, &mut Report::default()).unwrap();
++    assert_eq!(written.unprojected, 0, "{model}");
++    let mut rows = model["features"].as_array().unwrap().clone();
++    rows.sort_by_key(|row| row["ordinal"].as_u64().unwrap());
++    let sketch_at = |id: &Value| {
++        let sketches = model["sketches"].as_array().unwrap();
++        let sketch = sketches.iter().find(|row| row["id"] == *id).unwrap();
++        let frame = &sketch["placement"]["frame"];
++        ["x", "y", "z"]
++            .iter()
++            .map(|axis| {
++                frame["origin"][axis].as_f64().unwrap() * frame["normal"][axis].as_f64().unwrap()
++            })
++            .sum::<f64>()
++    };
++    let steps = rows.iter().map(|row| &row["definition"]["value"]);
++    // The design's own rows say which sketch belongs to which extrusion, in the same order.
++    let sketches = design(ir, "sketches");
++    let made: Vec<_> = steps
++        .filter(|step| step["kind"] == "extrude")
++        .map(|step| &step["value"])
++        .collect();
++    assert_eq!(made.len(), sketches.len());
++    made.iter()
++        .zip(&sketches)
++        .map(|(step, sketch)| {
++            let depth = &step["extent"]["side"]["termination"]["length"];
++            (
++                step["op"].as_str().unwrap().to_owned(),
++                sketch_at(&sketch["id"]),
++                depth.as_f64().unwrap(),
++            )
++        })
++        .collect()
++}
++
++/// The rows of one list of the design, in order of their ids.
++fn design(ir: &CadIr, list: &str) -> Vec<Value> {
++    let wire = crate::ir_wire::to_value(ir).unwrap();
++    wire["design"][list].as_array().cloned().unwrap_or_default()
++}
++
++/// How many curves of each kind the sketches have: lines, arcs, and circles.
++fn curves(ir: &CadIr) -> [usize; 3] {
++    let rows = design(ir, "sketch_entities");
++    ["line", "arc", "circle"].map(|kind| {
++        let of_kind = |row: &&Value| row["definition"]["value"]["kind"] == kind;
++        rows.iter().filter(of_kind).count()
++    })
++}
++
++fn radii(ir: &CadIr) -> Vec<f64> {
++    let rows = design(ir, "parameters");
++    let values = rows.iter().map(|row| row["value"]["value"].as_f64());
++    values.collect::<Option<_>>().unwrap()
++}
++
++fn step(op: &str, from: f64, depth: f64) -> (String, f64, f64) {
++    (op.to_owned(), from, depth)
++}
++
++#[test]
++fn a_plate_with_holes_is_one_sketch_and_one_extrusion() {
++    let (ir, report) = asked(&document(plate()), &one_slab);
++    assert_eq!(extrusions(&ir), [step("new_body", 0.0, 10.0)]);
++    assert_eq!(curves(&ir), [4, 0, 2]);
++    assert_eq!(radii(&ir), [5.0, 5.0]);
++    assert_eq!(design(&ir, "sketch_constraints").len(), 2);
++    let features = design(&ir, "features");
++    let picks = &features[0]["definition"]["operation"]["value"]["profile"]["picks"]["value"];
++    assert_eq!(picks.as_array().unwrap().len(), 1);
++    let holes = &picks[0]["target"]["value"]["region"]["holes"];
++    assert_eq!(holes.as_array().unwrap().len(), 2);
++    assert_eq!(notes(&report, HISTORY_WORKED_OUT), 1);
++    assert_eq!(notes(&report, HISTORY_LEFT_OUT), 0);
++}
++
++#[test]
++fn a_tube_is_two_circles() {
++    let (ir, _) = asked(&document(tube()), &one_slab);
++    assert_eq!(extrusions(&ir), [step("new_body", 0.0, 20.0)]);
++    assert_eq!(curves(&ir), [0, 0, 2]);
++    let mut radii = radii(&ir);
++    radii.sort_by(f64::total_cmp);
++    assert_eq!(radii, [5.0, 10.0]);
++}
++
++#[test]
++fn a_step_is_joined_to_the_block_under_it() {
++    let base = rectangle([0.0; 2], [40.0, 30.0]);
++    let upper = rectangle([5.0, 5.0], [20.0, 25.0]);
++    let body = stack(&base, &[(upper.clone(), 18.0)]);
++    let slabs = levels(vec![level([0.0, 10.0], &[base]), level([10.0, 18.0], &[upper])]);
++    let (ir, _) = asked(&document(body), &|_| Some(slabs.clone()));
++    let steps = [step("new_body", 0.0, 10.0), step("join", 10.0, 8.0)];
++    assert_eq!(extrusions(&ir), steps);
++    assert_eq!(curves(&ir), [8, 0, 0]);
++    // The second step names the body of the first, so that it can't join another one.
++    let features = design(&ir, "features");
++    let output = |at: usize| &features[at]["definition"]["operation"]["value"]["output"]["boolean"];
++    assert_eq!(output(0), &json!({"kind": "new_body"}));
++    assert_eq!(
++        output(1)["targets"]["picks"]["value"][0]["target"]["value"]["value"]["feature"],
++        features[0]["id"]
++    );
++}
++
++/// A block with two towers of the same height, and their outlines.
++fn towers() -> (Body, Vec<Flat>, [Vec<Flat>; 2]) {
++    let base = rectangle([0.0; 2], [40.0, 30.0]);
++    let both = [
++        rectangle([5.0, 5.0], [15.0, 25.0]),
++        rectangle([25.0, 5.0], [35.0, 25.0]),
++    ];
++    let body = stack(&base, &both.clone().map(|outline| (outline, 18.0)));
++    (body, base, both)
++}
++
++#[test]
++fn two_towers_are_two_outlines_of_one_sketch() {
++    let (body, base, both) = towers();
++    let slabs = levels(vec![level([0.0, 10.0], &[base]), level([10.0, 18.0], &both)]);
++    let (ir, _) = asked(&document(body), &|_| Some(slabs.clone()));
++    let steps = [step("new_body", 0.0, 10.0), step("join", 10.0, 8.0)];
++    assert_eq!(extrusions(&ir), steps);
++    let features = design(&ir, "features");
++    let picks = &features[1]["definition"]["operation"]["value"]["profile"]["picks"]["value"];
++    assert_eq!(picks.as_array().unwrap().len(), 2);
++}
++
++#[test]
++fn a_table_starts_with_its_top_and_not_with_its_legs() {
++    let (mut body, base, both) = towers();
++    // Half a turn about X puts the towers below the block.
++    for face in &mut body.faces {
++        for at in face.outer.iter_mut().chain(face.holes.iter_mut().flatten()) {
++            *at = [at[0], -at[1], -at[2]];
++        }
++    }
++    let turned = |outline: Vec<Flat>| -> Vec<Flat> {
++        outline.into_iter().map(|[x, y]| [x, -y]).collect()
++    };
++    let slabs = levels(vec![
++        level([-18.0, -10.0], &both.map(turned)),
++        level([-10.0, 0.0], &[turned(base)]),
++    ]);
++    let (ir, _) = asked(&document(body), &|_| Some(slabs.clone()));
++    let steps = [step("new_body", -10.0, 10.0), step("join", -18.0, 8.0)];
++    assert_eq!(extrusions(&ir), steps);
++}
++
++#[test]
++fn a_turned_and_a_mirrored_placement_have_the_same_history() {
++    let turned = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], UP];
++    let mirrored = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], UP];
++    for columns in [turned, mirrored] {
++        let (ir, report) = asked(&placed(columns, plate()), &one_slab);
++        assert_eq!(ir.model.occurrences.len(), 1);
++        assert_eq!(extrusions(&ir), [step("new_body", 0.0, 10.0)]);
++        assert_eq!(curves(&ir), [4, 0, 2]);
++        assert_eq!(radii(&ir), [5.0, 5.0]);
++        assert_eq!(notes(&report, HISTORY_WORKED_OUT), 1);
++        // The history is that of the part, and not of the whole file.
++        let features = design(&ir, "features");
++        assert_eq!(features[0]["component"], definition_id(1).as_str());
++    }
++}
++
++#[test]
++fn a_part_that_lies_on_its_side_has_a_sketch_across_it() {
++    let mut body = solid(block(&rectangle([1.0, 2.0], [41.0, 32.0]), 10.0), Vec::new());
++    for face in &mut body.faces {
++        for at in &mut face.outer {
++            let [x, y, z] = *at;
++            *at = [z + 3.0, x, y];
++        }
++    }
++    let (ir, _) = asked(&document(body), &one_slab);
++    assert_eq!(extrusions(&ir), [step("new_body", 3.0, 10.0)]);
++}
++
++#[test]
++fn wrong_levels_leave_the_stored_shape_alone() {
++    let without = build(&document(plate()), &mut Report::default()).unwrap();
++    let wrong: [fn(&mut Slabs); 7] = [
++        |slabs| slabs.levels[0].to += 0.01,
++        |slabs| slabs.levels[0].from -= 1.0,
++        |slabs| slabs.levels[0].to = f64::NAN,
++        |slabs| slabs.levels[0].outlines[0].holes.clear(),
++        |slabs| slabs.levels[0].outlines[0].outer[0][2] += 0.1,
++        |slabs| {
++            let twice = slabs.levels[0].outlines[0].holes[0][0];
++            slabs.levels[0].outlines[0].holes[0].insert(0, twice);
++        },
++        |slabs| slabs.levels.clear(),
++    ];
++    for change in wrong {
++        let find = |body: &Body| {
++            let mut slabs = one_slab(body)?;
++            change(&mut slabs);
++            Some(slabs)
++        };
++        let (ir, report) = asked(&document(plate()), &find);
++        assert!(ir.design.features.is_empty());
++        assert!(ir.design.sketches.is_empty());
++        assert_eq!(ir.geometry.faces.len(), without.geometry.faces.len());
++        assert_eq!(notes(&report, HISTORY_WORKED_OUT), 0);
++        assert_eq!(notes(&report, HISTORY_LEFT_OUT), 1);
++    }
++}
++
++#[test]
++fn a_part_has_a_history_for_all_its_bodies_or_none() {
++    let mut document = document(plate());
++    let other = solid(block(&rectangle([50.0, 0.0], [60.0, 10.0]), 10.0), Vec::new());
++    document.parts[0].bodies.push(other);
++    let (ir, _) = asked(&document, &one_slab);
++    let steps = [step("new_body", 0.0, 10.0), step("new_body", 0.0, 10.0)];
++    assert_eq!(extrusions(&ir), steps);
++
++    let (ir, report) = asked(&document, &only_round);
++    assert!(ir.design.features.is_empty());
++    assert_eq!(notes(&report, HISTORY_LEFT_OUT), 1);
++}
++
++#[test]
++fn there_is_no_history_unless_it_is_asked_for() {
++    let mut report = Report::default();
++    let ir = build_with(&document(plate()), Some(&one_slab), &mut report).unwrap();
++    assert!(ir.design.features.is_empty());
++    assert_eq!(notes(&report, HISTORY_WORKED_OUT), 0);
++    assert_eq!(notes(&report, HISTORY_LEFT_OUT), 0);
++}
++
++#[test]
++fn a_body_that_kept_its_flat_strips_is_drawn_with_lines() {
++    let body = plate();
++    let slabs = one_slab(&body).unwrap();
++    let count = |written: &[usize]| {
++        let plan = steps::plan(&body, &slabs, &written.iter().copied().collect())?;
++        let rings = plan.steps[0].regions[0].rings.iter();
++        Some(rings.map(Vec::len).collect::<Vec<_>>())
++    };
++    // The strips of the first hole come after the two ends and the four sides.
++    let (first, second) = (6, 6 + SIDES);
++    assert_eq!(count(&[]), Some(vec![4, SIDES, SIDES]));
++    assert_eq!(count(&[first, second]), Some(vec![4, 1, 1]));
++    assert_eq!(count(&[first]), Some(vec![4, 1, SIDES]));
++    assert_eq!(count(&[second]), Some(vec![4, SIDES, 1]));
++    // No cylinder starts there.
++    assert_eq!(count(&[first + 1]), None);
++}
++
++#[test]
++fn a_rounded_corner_is_an_arc_between_its_lines() {
++    // A quarter circle of radius 5 in place of one corner, in six sides.
++    let mut outline = vec![[0.0, 0.0], [40.0, 0.0]];
++    outline.extend((0..=6).map(|i| {
++        let (sin, cos) = (PI / 2.0 * f64::from(i) / 6.0).sin_cos();
++        [35.0 + 5.0 * cos, 25.0 + 5.0 * sin]
++    }));
++    outline.push([0.0, 30.0]);
++    let rim: Vec<Flat> = outline[2..9].to_vec();
++    let edge = Cylinder {
++        sweep: PI / 2.0,
++        faces: (4..10).collect(),
++        rims: [at(0.0, &rim), at(10.0, &rim)],
++        ..cylinder([35.0, 25.0], (5.0, 10.0), true, 0)
++    };
++    let body = solid(block(&outline, 10.0), vec![edge]);
++    let slabs = one_slab(&body).unwrap();
++    let plan = steps::plan(&body, &slabs, &firsts(&body)).unwrap();
++    let ring = &plan.steps[0].regions[0].rings[0];
++    assert_eq!(ring.len(), 5);
++    let arcs: Vec<_> = ring
++        .iter()
++        .filter_map(|curve| match *curve {
++            Curve::Arc { from, to, .. } => Some(to - from),
++            _ => None,
++        })
++        .collect();
++    assert_eq!(arcs.len(), 1);
++    assert!((arcs[0] - PI / 2.0).abs() < 1e-9);
++}
++
++#[test]
++fn pieces_that_do_not_touch_have_no_order() {
++    let (one, two) = (
++        rectangle([0.0; 2], [10.0, 10.0]),
++        rectangle([20.0, 0.0], [30.0, 10.0]),
++    );
++    let mut faces = block(&one, 10.0);
++    let mut above = block(&two, 5.0);
++    for at in above.iter_mut().flat_map(|face| &mut face.outer) {
++        at[2] += 10.0;
++    }
++    faces.extend(above);
++    let body = solid(faces, Vec::new());
++    let slabs = levels(vec![level([0.0, 10.0], &[one]), level([10.0, 15.0], &[two])]);
++    assert!(steps::plan(&body, &slabs, &BTreeSet::new()).is_none());
++}
++
++#[test]
++fn half_a_disk_is_an_arc_and_a_line() {
++    // All corners are on the arc, and the last side is not.
++    let outline: Vec<Flat> = (0..=12)
++        .map(|i| {
++            let (sin, cos) = (PI * f64::from(i) / 12.0).sin_cos();
++            [10.0 * cos, 10.0 * sin]
++        })
++        .collect();
++    let edge = Cylinder {
++        sweep: PI,
++        faces: (2..14).collect(),
++        rims: [at(0.0, &outline), at(5.0, &outline)],
++        ..cylinder([0.0; 2], (10.0, 5.0), true, 0)
++    };
++    let body = solid(block(&outline, 5.0), vec![edge]);
++    let slabs = one_slab(&body).unwrap();
++    let plan = steps::plan(&body, &slabs, &firsts(&body)).unwrap();
++    let ring = &plan.steps[0].regions[0].rings[0];
++    assert_eq!(ring.len(), 2);
++    let lines = ring.iter().filter(|curve| matches!(curve, Curve::Line { .. }));
++    assert_eq!(lines.count(), 1);
++    assert!(ring.iter().any(|curve| match *curve {
++        Curve::Arc { from, to, .. } => (to - from - PI).abs() < 1e-9,
++        _ => false,
++    }));
++}
++
++#[test]
++fn a_hole_through_two_levels_is_a_circle_in_both() {
++    let base = rectangle([0.0; 2], [40.0, 30.0]);
++    let upper = rectangle([5.0, 5.0], [20.0, 25.0]);
++    let mut body = stack(&base, &[(upper.clone(), 18.0)]);
++    drill(&mut body, [12.0, 15.0], (5.0, 18.0));
++    // It comes out at the top of the upper block, which is the first face after the lower one.
++    let end = body.faces[1].holes.pop().unwrap();
++    body.faces[6].holes.push(end);
++    let rim = circle([12.0, 15.0], 5.0);
++    let mut both = vec![level([0.0, 10.0], &[base]), level([10.0, 18.0], &[upper])];
++    for slab in &mut both {
++        slab.outlines[0].holes.push(at(slab.from, &rim));
++    }
++    let slabs = levels(both);
++    let (ir, _) = asked(&document(body), &|_| Some(slabs.clone()));
++    let steps = [step("new_body", 0.0, 10.0), step("join", 10.0, 8.0)];
++    assert_eq!(extrusions(&ir), steps);
++    assert_eq!(curves(&ir), [8, 0, 2]);
++    assert_eq!(radii(&ir), [5.0, 5.0]);
++}
++
++#[test]
++fn an_island_in_a_hole_is_an_outline_of_its_own() {
++    let base = rectangle([0.0; 2], [40.0, 30.0]);
++    let wall = rectangle([5.0, 5.0], [35.0, 25.0]);
++    let inside = rectangle([10.0, 10.0], [30.0, 20.0]);
++    let island = rectangle([15.0, 12.0], [25.0, 18.0]);
++    let mut body = stack(&base, &[(wall.clone(), 18.0)]);
++    body.faces[6].holes.push(reversed(&at(18.0, &inside)));
++    for mut side in walls(&inside, [10.0, 18.0]) {
++        side.outer.reverse();
++        body.faces.push(side);
++    }
++    let mut floor = face(at(10.0, &inside));
++    floor.holes.push(reversed(&at(10.0, &island)));
++    body.faces.push(floor);
++    body.faces.push(face(at(18.0, &island)));
++    body.faces.extend(walls(&island, [10.0, 18.0]));
++
++    let mut upper = level([10.0, 18.0], &[wall, island]);
++    upper.outlines[0].holes.push(at(10.0, &inside));
++    let slabs = levels(vec![level([0.0, 10.0], &[base]), upper]);
++    let (ir, _) = asked(&document(body), &|_| Some(slabs.clone()));
++    let steps = [step("new_body", 0.0, 10.0), step("join", 10.0, 8.0)];
++    assert_eq!(extrusions(&ir), steps);
++    let features = design(&ir, "features");
++    let picks = &features[1]["definition"]["operation"]["value"]["profile"]["picks"]["value"];
++    let holes = |at: usize| {
++        let region = &picks[at]["target"]["value"]["region"];
++        region["holes"].as_array().unwrap().len()
++    };
++    assert_eq!([holes(0), holes(1)], [1, 0]);
++}
++
++/// The slabs of a body with cylinders, and nothing for any other.
++fn only_round(body: &Body) -> Option<Slabs> {
++    one_slab(body).filter(|_| !body.cylinders.is_empty())
++}
++
++#[test]
++fn a_nested_part_without_a_history_is_listed_as_one_no_step_makes() {
++    let plain = solid(block(&rectangle([0.0; 2], [5.0, 5.0]), 5.0), Vec::new());
++    let document = nested(vec![plate(), plain], &[(0, None), (1, Some(0))]);
++    let (ir, report) = asked(&document, &only_round);
++    let [scope] = ir.design.scopes.as_slice() else {
++        panic!("one part has a history");
++    };
++    assert_eq!(scope.current.len(), 1);
++    assert_eq!(scope.current[0].bodies.len(), 1);
++    assert_eq!(scope.unproduced.len(), 1);
++    assert!(scope.unstated.is_none());
++    assert!(!scope.unproduced.contains(&scope.current[0].bodies[0]));
++    assert_eq!(notes(&report, HISTORY_WORKED_OUT), 1);
++    assert_eq!(notes(&report, HISTORY_LEFT_OUT), 1);
++}
++
++#[test]
++fn a_part_nested_in_two_others_is_listed_once() {
++    let plain = solid(block(&rectangle([0.0; 2], [5.0, 5.0]), 5.0), Vec::new());
++    let placements = [(0, None), (1, None), (2, Some(0)), (2, Some(1))];
++    let document = nested(vec![plate(), tube(), plain], &placements);
++    let (ir, _) = asked(&document, &only_round);
++    let scopes = &ir.design.scopes;
++    assert_eq!(scopes.len(), 2);
++    let listed: usize = scopes.iter().map(|scope| scope.unproduced.len()).sum();
++    assert_eq!(listed, 1);
++    // The other says that it does not list all it holds.
++    let marked = scopes.iter().filter(|scope| scope.unstated.is_some());
++    assert_eq!(marked.count(), 1);
++}
++
++#[test]
++fn a_nested_part_with_a_history_has_a_scope_of_its_own() {
++    let document = nested(vec![plate(), tube()], &[(0, None), (1, Some(0))]);
++    let (ir, _) = asked(&document, &one_slab);
++    assert_eq!(ir.design.scopes.len(), 2);
++    for scope in &ir.design.scopes {
++        assert_eq!(scope.current[0].bodies.len(), 1);
++        assert!(scope.unproduced.is_empty());
++        assert!(scope.unstated.is_none());
++    }
++}
++
++#[test]
++fn a_history_that_fails_the_checks_leaves_the_shape_and_its_tag() {
++    let mut document = document(plate());
++    document.parts[0].bodies[0].layer = Some("Plates".to_owned());
++    let (mut ir, mut report) = asked(&document, &one_slab);
++    let policy = crate::decode::policy();
++
++    let (mut kept, mut said) = (ir.clone(), report.clone());
++    crate::decode::check_worked_out(&mut kept, &mut said, &policy, 0).unwrap();
++    assert_eq!(kept.design.features.len(), 1);
++    assert_eq!(notes(&said, HISTORY_WORKED_OUT), 1);
++    assert_eq!(notes(&said, HISTORY_LEFT_OUT), 0);
++
++    // Now the body of the part belongs to no state.
++    let faces = ir.geometry.faces.len();
++    ir.design.scopes[0].current.clear();
++    crate::decode::check_worked_out(&mut ir, &mut report, &policy, 0).unwrap();
++    assert!(ir.design.features.is_empty());
++    assert!(ir.design.scopes.is_empty());
++    assert_eq!(ir.geometry.faces.len(), faces);
++    assert_eq!(ir.model.presentation_layers.len(), 1);
++    assert_eq!(notes(&report, HISTORY_WORKED_OUT), 0);
++    assert_eq!(notes(&report, HISTORY_LEFT_OUT), 1);
++}
++
++/// An outline with this many corners.
++fn many(corners: usize) -> Vec<Flat> {
++    (0..corners).map(|i| [i as f64, (i % 2) as f64]).collect()
++}
++
++#[test]
++fn the_sides_of_a_body_are_bounded() {
++    let slabs = |corners| levels(vec![level([0.0, 1.0], &[many(corners)])]);
++    assert_eq!(steps::sides(&slabs(500)), Some(500));
++    assert_eq!(steps::sides(&slabs(501)), None);
++}
++
++#[test]
++fn bodies_that_fail_count_toward_the_bound_for_the_file() {
++    let plain = || solid(block(&rectangle([0.0; 2], [5.0, 5.0]), 5.0), Vec::new());
++    let find = |body: &Body| {
++        // These enclose another volume than the body does.
++        only_round(body).or_else(|| Some(levels(vec![level([0.0, 1.0], &[many(500)])])))
++    };
++    // 200 bodies with 500 sides each use up all there is.
++    for (count, scopes) in [(199, 1), (200, 0)] {
++        let mut bodies: Vec<Body> = (0..count).map(|_| plain()).collect();
++        bodies.push(plate());
++        let placements: Vec<_> = (0..bodies.len()).map(|part| (part, None)).collect();
++        let (ir, report) = asked(&nested(bodies, &placements), &find);
++        assert_eq!(ir.design.scopes.len(), scopes);
++        assert_eq!(notes(&report, HISTORY_WORKED_OUT), scopes);
++        assert_eq!(notes(&report, HISTORY_LEFT_OUT), 1);
++    }
++}
+diff --git a/crates/dutchman-core/src/sketchup/history/write.rs b/crates/dutchman-core/src/sketchup/history/write.rs
+new file mode 100644
+index 0000000000..a04592e29b
+--- /dev/null
++++ b/crates/dutchman-core/src/sketchup/history/write.rs
+@@ -0,0 +1,371 @@
++//! The steps as features, sketches, and dimensions of the design layer.
++
++use std::collections::{BTreeSet, HashMap, HashSet};
++
++use cadmpeg_ir::design::ids::FeatureId;
++use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
++use cadmpeg_ir::design::refs::EntityRef;
++use cadmpeg_ir::ids::BodyId;
++use cadmpeg_ir::math::Vector3;
++use cadmpeg_ir::products::ProductDefinition;
++use cadmpeg_ir::CadIr;
++use serde_json::{json, Value};
++
++use super::steps::{Curve, Flat, Plan, Region, Step};
++
++/// The rows of each arena.
++#[derive(Default)]
++struct Rows {
++    scopes: Vec<Value>,
++    containers: Vec<Value>,
++    features: Vec<Value>,
++    sketches: Vec<Value>,
++    entities: Vec<Value>,
++    constraints: Vec<Value>,
++    parameters: Vec<Value>,
++}
++
++/// The definitions of the model, to find the bodies that a scope has to list beside its own.
++struct Tree<'a> {
++    definitions: HashMap<&'a str, &'a ProductDefinition>,
++    /// The definition that each occurrence places.
++    placed: HashMap<&'a str, &'a str>,
++    /// The definitions that have a history, and so a scope of their own.
++    with: HashSet<&'a str>,
++    /// Those without one that a scope lists already.
++    listed: HashSet<&'a str>,
++}
++
++impl<'a> Tree<'a> {
++    fn new(ir: &'a CadIr, parts: &[(usize, Vec<Plan>)]) -> Tree<'a> {
++        let definitions = &ir.model.product_definitions;
++        let with = parts.iter().filter_map(|(at, _)| definitions.get(*at));
++        let occurrences = ir.model.occurrences.iter();
++        Tree {
++            with: with.map(|definition| definition.id.as_str()).collect(),
++            definitions: definitions
++                .iter()
++                .map(|definition| (definition.id.as_str(), definition))
++                .collect(),
++            placed: occurrences
++                .map(|placed| (placed.id.as_str(), placed.prototype.as_str()))
++                .collect(),
++            listed: HashSet::new(),
++        }
++    }
++
++    /// The bodies of the parts without a history that are nested in this one, up to the next part
++    /// that has one: the scope of this part spans them. Also whether these are all. A body can be
++    /// in the lists of one scope only, and a part can be nested in several.
++    fn nested(&mut self, definition: &'a ProductDefinition) -> (BTreeSet<&'a str>, bool) {
++        let (mut bodies, mut all) = (BTreeSet::new(), true);
++        let mut own: HashSet<&str> = HashSet::new();
++        let mut pending = vec![definition];
++        while let Some(above) = pending.pop() {
++            for occurrence in &above.occurrences {
++                let Some(&id) = self.placed.get(occurrence.as_str()) else {
++                    continue;
++                };
++                if self.with.contains(id) || own.contains(id) {
++                    continue;
++                }
++                if !self.listed.insert(id) {
++                    all = false;
++                    continue;
++                }
++                own.insert(id);
++                if let Some(&nested) = self.definitions.get(id) {
++                    bodies.extend(nested.bodies.iter().map(BodyId::as_str));
++                    pending.push(nested);
++                }
++            }
++        }
++        (bodies, all)
++    }
++}
++
++/// Adds the steps of each definition, given by its place in the model's list, with a plan for
++/// each of its bodies. The model is as it was when this fails.
++pub(super) fn write(ir: &mut CadIr, parts: &[(usize, Vec<Plan>)]) -> Result<(), String> {
++    let mut rows = Rows::default();
++    let mut names = ir.design.names.entries().clone();
++    let mut tree = Tree::new(ir, parts);
++    for (number, plans) in parts {
++        let definition = ir.model.product_definitions.get(*number);
++        let definition = definition.ok_or("a part is missing")?;
++        if definition.bodies.len() != plans.len() {
++            return Err("a body of a part is missing".to_owned());
++        }
++        let mut part = Part::new(*number, definition.id.as_str());
++        for (body, (plan, stored)) in plans.iter().zip(&definition.bodies).enumerate() {
++            let first = part.body(body, plan, &mut rows);
++            let feature: FeatureId =
++                serde_json::from_value(Value::String(first)).map_err(|error| error.to_string())?;
++            // The stored body is the one the first step makes and the others add to.
++            names.insert(
++                EntityRef::Body(stored.clone()),
++                NameEntry {
++                    name: Some(TopoName::Generated {
++                        kind: NameKind::Body,
++                        feature,
++                        role: Some(GenerationRole::Body),
++                        generator: None,
++                        index: None,
++                    }),
++                    native: None,
++                },
++            );
++        }
++        let nested = tree.nested(definition);
++        part.finish(&definition.bodies, nested, &mut rows);
++    }
++    drop(tree);
++    // All are read before any is kept, so that a failure leaves nothing behind.
++    let scopes = typed(rows.scopes)?;
++    let containers = typed(rows.containers)?;
++    let features = typed(rows.features)?;
++    let sketches = typed(rows.sketches)?;
++    let entities = typed(rows.entities)?;
++    let constraints = typed(rows.constraints)?;
++    let parameters = typed(rows.parameters)?;
++    let design = &mut ir.design;
++    design.scopes = scopes;
++    design.containers = containers;
++    design.features = features;
++    design.sketches = sketches;
++    design.sketch_entities = entities;
++    design.sketch_constraints = constraints;
++    design.parameters = parameters;
++    design.names = names.into();
++    Ok(())
++}
++
++fn typed<T: serde::de::DeserializeOwned>(rows: Vec<Value>) -> Result<T, String> {
++    serde_json::from_value(Value::Array(rows)).map_err(|error| error.to_string())
++}
++
++/// The history of one definition.
++struct Part<'a> {
++    number: usize,
++    definition: &'a str,
++    /// Its steps in order.
++    members: Vec<Value>,
++    circles: usize,
++}
++
++impl<'a> Part<'a> {
++    fn new(number: usize, definition: &'a str) -> Part<'a> {
++        Part {
++            number,
++            definition,
++            members: Vec::new(),
++            circles: 0,
++        }
++    }
++
++    fn id(&self, kind: &str, key: &str) -> String {
++        format!("skp:design:{kind}#{}:{key}", self.number)
++    }
++
++    /// Adds the steps of body number `body`, and returns the id of the first.
++    fn body(&mut self, body: usize, plan: &Plan, rows: &mut Rows) -> String {
++        let first = self.id("feature", &format!("{body}:0"));
++        for (number, step) in plan.steps.iter().enumerate() {
++            let key = format!("{body}:{number}");
++            let feature = self.id("feature", &key);
++            let count = self.members.len() + 1;
++            let boolean = if number == 0 {
++                json!({"kind": "new_body"})
++            } else {
++                // Joined to this body only, as others of the part may touch it.
++                json!({"kind": "apply", "op": {"kind": "join"}, "targets": {
++                    "kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "named",
++                        "value": [{"target": {"kind": "entity", "value": {"kind": "generated",
++                            "value": {"kind": "body", "feature": first}}}}]}}})
++            };
++            let profile = self.sketch(&key, &feature, count, (plan, step), rows);
++            rows.features.push(json!({
++                "id": feature,
++                "name": format!("Extrusion {count}"),
++                "component": self.definition,
++                "definition": {"operation": {"kind": "extrude", "value": {
++                    "profile": profile,
++                    "direction": {"kind": "profile_normal"},
++                    "origin": {"kind": "profile_plane"},
++                    "span": {"kind": "between", "start": {"kind": "at_origin"},
++                        "end": {"kind": "amount",
++                            "value": {"kind": "literal", "value": step.depth}}},
++                    "output": {"body": {"kind": "solid"}, "boolean": boolean},
++                    "native_options": {}, "source_settings": {},
++                }}},
++            }));
++            self.members
++                .push(json!({"kind": "feature", "value": feature}));
++        }
++        first
++    }
++
++    /// Adds the sketch of a step, and returns what the step takes of it: each outline with its
++    /// holes, by the curves around it, so that nothing is left to be told from the drawing.
++    fn sketch(
++        &mut self,
++        key: &str,
++        feature: &str,
++        count: usize,
++        (plan, step): (&Plan, &Step),
++        rows: &mut Rows,
++    ) -> Value {
++        let sketch = self.id("sketch", key);
++        let frame = plan.frame;
++        rows.sketches.push(json!({
++            "id": sketch,
++            "owner": feature,
++            "name": format!("Sketch {count}"),
++            "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {}, "resolved": {
++                "origin": xyz(frame.normal.scale(step.from)),
++                "x_axis": xyz(frame.x),
++                "y_axis": xyz(frame.y),
++                "z_axis": xyz(frame.normal),
++            }},
++            "solve": {"status": "current"},
++            "loops": [],
++            "native_options": {},
++            "source_settings": {},
++        }));
++        let mut drawn = 0;
++        let mut picks = Vec::with_capacity(step.regions.len());
++        for Region { rings } in &step.regions {
++            let mut edges = Vec::with_capacity(rings.len());
++            for ring in rings {
++                let mut around = Vec::with_capacity(ring.len());
++                for curve in ring {
++                    let key = format!("{key}:{drawn}");
++                    drawn += 1;
++                    let id = self.id("sketch-entity", &key);
++                    let (geometry, reversed) = geometry(curve);
++                    rows.entities.push(json!({
++                        "id": id,
++                        "sketch": sketch,
++                        "definition": {"kind": "free", "value": geometry},
++                        "construction": false,
++                        "roles": [],
++                        "native_options": {},
++                        "source_settings": {},
++                    }));
++                    if let Curve::Circle { radius, .. } = curve {
++                        self.radius(&key, feature, (&sketch, &id), *radius, rows);
++                    }
++                    around.push(json!({"entity": id, "reversed": reversed}));
++                }
++                edges.push(Value::Array(around));
++            }
++            let mut edges = edges.into_iter();
++            let outer = edges.next();
++            let holes: Vec<Value> = edges.collect();
++            picks.push(json!({"target": {"kind": "sketch_region", "value": {
++                "sketch": sketch, "region": {"outer": outer, "holes": holes}}}}));
++        }
++        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}})
++    }
++
++    /// Adds the dimension of a circle: a parameter with its radius, which the circle follows.
++    fn radius(
++        &mut self,
++        key: &str,
++        feature: &str,
++        (sketch, circle): (&str, &str),
++        radius: f64,
++        rows: &mut Rows,
++    ) {
++        let position = self.circles;
++        self.circles += 1;
++        let parameter = self.id("parameter", key);
++        rows.parameters.push(json!({
++            "id": parameter,
++            "scope": self.definition,
++            "owner": {"kind": "feature", "value": feature},
++            "position": position,
++            "name": format!("radius_{}", self.circles),
++            "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
++            "unit": [{"symbol": "mm", "power": 1}],
++            "definition": {"kind": "expression", "value": {"kind": "neutral", "value": {
++                "text": format!("{radius}[mm]"), "refs": [], "measures": []}}},
++            "value": {"kind": "number", "value": radius},
++            "native_options": {},
++            "source_settings": {},
++        }));
++        rows.constraints.push(json!({
++            "id": self.id("sketch-constraint", key),
++            "sketch": sketch,
++            "relation": {"kind": "radial", "value": {"measure": "radius", "of": circle,
++                "value": {"kind": "parameter", "value": parameter}}},
++            "native_options": {},
++            "source_settings": {},
++        }));
++    }
++
++    /// Adds the timeline that holds the steps. After its last step, the part has these bodies.
++    /// No step makes those nested in it.
++    fn finish(self, bodies: &[BodyId], (nested, all): (BTreeSet<&str>, bool), rows: &mut Rows) {
++        let timeline = format!("skp:design:container#{}", self.number);
++        let bodies: Vec<&str> = bodies.iter().map(BodyId::as_str).collect();
++        let mut scope = json!({
++            "definition": self.definition,
++            "roots": [timeline],
++            "active_arrangements": [],
++            "occurrences": {},
++            "current": [{
++                "at": {"kind": "after", "value": self.members.last()},
++                "bodies": bodies,
++                "poses": [],
++                "status": "current",
++            }],
++            "unproduced": nested,
++        });
++        if let Some(fields) = scope.as_object_mut().filter(|_| !all) {
++            fields.insert("unstated".to_owned(), json!("members"));
++        }
++        rows.scopes.push(scope);
++        rows.containers.push(json!({"kind": "ordered", "value": {
++            "id": timeline,
++            "kind": "timeline",
++            "members": self.members,
++            "folders": [],
++            "rollback": {"kind": "end"},
++        }}));
++    }
++}
++
++/// A curve as the design states it, and whether its ring runs along it backward.
++fn geometry(curve: &Curve) -> (Value, bool) {
++    match *curve {
++        Curve::Line { start, end } => (
++            json!({"kind": "line", "value": {"start": uv(start), "end": uv(end)}}),
++            false,
++        ),
++        Curve::Arc {
++            center,
++            radius,
++            from,
++            to,
++            reversed,
++        } => (
++            json!({"kind": "arc", "value": {
++                "center": uv(center), "radius": radius, "start": from, "end": to}}),
++            reversed,
++        ),
++        Curve::Circle { center, radius } => (
++            json!({"kind": "circle", "value": {"center": uv(center), "radius": radius}}),
++            false,
++        ),
++    }
++}
++
++fn uv([u, v]: Flat) -> Value {
++    json!({"u": u, "v": v})
++}
++
++fn xyz(at: Vector3) -> Value {
++    // Adding zero drops the sign of a negative zero.
++    json!({"x": at.x + 0.0, "y": at.y + 0.0, "z": at.z + 0.0})
++}
+diff --git a/crates/dutchman-core/src/sketchup/round.rs b/crates/dutchman-core/src/sketchup/round.rs
+index abd1bb8d38..d53805fba2 100644
+--- a/crates/dutchman-core/src/sketchup/round.rs
++++ b/crates/dutchman-core/src/sketchup/round.rs
+@@ -54,8 +54,8 @@ pub(super) struct Span {
+ /// What takes the place of flat strips in one shell.
+ #[derive(Default)]
+ pub(super) struct Rounds {
+-    /// How many cylinders there are.
+-    pub(super) count: usize,
++    /// The first strip of each cylinder, as a place among all faces of the body.
++    pub(super) firsts: Vec<usize>,
+     pub(super) arcs: Vec<Arc>,
+     /// The strips that are gone.
+     strips: HashSet<usize>,
+@@ -91,6 +91,7 @@ impl Rounds {
+         let around = Around::new(faces, &own);
+         for (cylinder, strips) in &own {
+             if let Some(plan) = plan(cylinder, strips, faces, &around, closed) {
++                rounds.firsts.extend(cylinder.faces.first());
+                 rounds.take(plan);
+             }
+         }
+@@ -98,7 +99,6 @@ impl Rounds {
+     }
+ 
+     fn take(&mut self, plan: Plan) {
+-        self.count += 1;
+         self.strips.extend(plan.strips);
+         self.faces.extend(plan.faces);
+         for (arc, sides) in plan.arcs {
+diff --git a/crates/dutchman-core/src/sketchup/round/tests.rs b/crates/dutchman-core/src/sketchup/round/tests.rs
+index 89dcc72084..3417d1321d 100644
+--- a/crates/dutchman-core/src/sketchup/round/tests.rs
++++ b/crates/dutchman-core/src/sketchup/round/tests.rs
+@@ -528,7 +528,7 @@ fn a_rod_without_a_top_is_a_round_surface() {
+ /// How many cylinders of the outside of `body` can be written.
+ fn passing(body: &Body) -> usize {
+     let cylinders: Vec<_> = body.cylinders.iter().collect();
+-    Rounds::of(&body.faces, 0, body.closed, &cylinders).count
++    Rounds::of(&body.faces, 0, body.closed, &cylinders).firsts.len()
+ }
+ 
+ #[test]
+diff --git a/crates/dutchman-core/tests/all/freecad_links.rs b/crates/dutchman-core/tests/all/freecad_links.rs
+index fb7d8b1047..8e18f84b1f 100644
+--- a/crates/dutchman-core/tests/all/freecad_links.rs
++++ b/crates/dutchman-core/tests/all/freecad_links.rs
+@@ -226,6 +226,7 @@ fn external_links_use_search_folders_and_case_insensitive_filenames() {
+             board_mask: Default::default(),
+             board_variant: None,
+             models_dir: None,
++            worked_out_history: false,
+         },
+         &mut Report::default(),
+     )
+diff --git a/crates/dutchman/src/batch.rs b/crates/dutchman/src/batch.rs
+index 229fc4c1b2..10e66863f3 100644
+--- a/crates/dutchman/src/batch.rs
++++ b/crates/dutchman/src/batch.rs
+@@ -209,6 +209,7 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
+             .unwrap_or(&options.layers)
+             .clone();
+         job.search.threads = options.threads;
++        job.search.worked_out_history = options.part_search().worked_out_history;
+         job.search.part_positions = options.effective_part_positions();
+     }
+ }
+@@ -1040,6 +1041,7 @@ fn plan_with_zip_detection(
+                     board_mask: Default::default(),
+                     board_variant: None,
+                     models_dir: None,
++                    worked_out_history: false,
+                 },
+             });
+         }
+diff --git a/crates/dutchman/src/cli.rs b/crates/dutchman/src/cli.rs
+index 2a93ae3739..a72855f52e 100644
+--- a/crates/dutchman/src/cli.rs
++++ b/crates/dutchman/src/cli.rs
+@@ -1705,6 +1705,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
+                 board_mask: Default::default(),
+                 board_variant: None,
+                 models_dir: None,
++                worked_out_history: false,
+             },
+             json,
+             verbose,
+@@ -2426,6 +2427,7 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
+         board_mask: Default::default(),
+         board_variant: None,
+         models_dir: None,
++        worked_out_history: false,
+     };
+     contents(input, &search, *json, quiet, verbose)
+ }
+@@ -3081,6 +3083,22 @@ mod output_tests {
+         }
+     }
+ 
++    #[test]
++    fn only_the_full_preset_with_history_works_history_out_of_a_shape() {
++        let asked = |more: &[&str]| {
++            let args = ["dutchman", "convert", "part.skp"];
++            let cli = Cli::try_parse_from(args.iter().chain(more)).unwrap();
++            let Command::Convert { options, .. } = cli.command else {
++                panic!("expected convert");
++            };
++            options.part_search().worked_out_history
++        };
++        assert!(asked(&["--preset", "full"]));
++        assert!(!asked(&[]));
++        assert!(!asked(&["--preset", "fast"]));
++        assert!(!asked(&["--preset", "full", "--no-history"]));
++    }
++
+     #[test]
+     fn models_dir_option_reaches_part_search() {
+         let cli = Cli::try_parse_from([
+diff --git a/crates/dutchman/src/lib.rs b/crates/dutchman/src/lib.rs
+index 336b51ae21..6d2e1f7181 100644
+--- a/crates/dutchman/src/lib.rs
++++ b/crates/dutchman/src/lib.rs
+@@ -508,6 +508,7 @@ impl ConvertOptions {
+             board_mask: self.board_mask,
+             board_variant: self.board_variant.clone(),
+             models_dir: self.models_dir.clone(),
++            worked_out_history: self.preset == choices::Preset::Full && self.choices().history,
+         }
+     }
+ 
+diff --git a/crates/dutchman/src/mcp.rs b/crates/dutchman/src/mcp.rs
+index 0df567ead1..45fc0e0b6a 100644
+--- a/crates/dutchman/src/mcp.rs
++++ b/crates/dutchman/src/mcp.rs
+@@ -988,6 +988,7 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
+             Some(_) => return Err("board_mask must be conformal or flat".to_owned()),
+         },
+         models_dir: None,
++        worked_out_history: false,
+         board_variant: arguments
+             .get("board_variant")
+             .map(|v| {
+diff --git a/docs/json.md b/docs/json.md
+index eef85fe767..5101395732 100644
+--- a/docs/json.md
++++ b/docs/json.md
+@@ -3783,6 +3783,8 @@ A build with the `import-skp` feature reports these for SketchUp files:
+ | `sketchup/face-faults` | Faces the reader found a fault in, counted by kind, once per component: too thin to have a plane and not counted by `sketchup/face-degenerate`, corners out of one plane, and outlines that cross or touch or have a hole outside. Faces it could not check for such outlines are counted too. A face can be in more than one count. |
+ | `sketchup/faces-unread` | The reader did not reach all faces of a file from before SketchUp 2021. The message says how many of about how many were read, `missing_geometry` says the same, and the result is partial (exit code 3). |
+ | `sketchup/hidden-faces-shown` | Hidden faces that show, counted once per component. A body or a cavity can only be hidden as a whole, so one with a face that shows is shown. |
++| `sketchup/history-left-out` | A history was asked for with the `full` preset, and these parts keep their shape without one: a body is not solid, is not made of outlines pushed along one direction, or is too large to work out. Also when the steps do not pass the model's checks: then no part has a history, the shape is as it is without one, and the message gives the reason. Not given yet, as the SketchUp reader in use does not find such outlines. |
++| `sketchup/history-worked-out` | Sketches and extrusions that were worked out from the shape, as SketchUp stores no steps. The depth of each extrusion and the radius of each circle are dimensions; nothing else is. Only with the `full` preset, and not given yet, as the SketchUp reader in use does not find such outlines. |
+ | `sketchup/left-out` | What the file holds that is not read, counted by kind: edges that no face uses, guides, dimensions, texts, section planes, pictures, textures, scenes, and components placed nowhere. A textured material keeps only its color. |
+ | `sketchup/older-large` | A file from before SketchUp 2021 is over 20 MB, so reading it can take several minutes. |
+ | `sketchup/open-bodies` | Bodies whose faces do not close stay surfaces. The message gives the count (a component counts once for each size it is placed at), the reasons (among them a face too thin to have a plane or not flat, and an edge that is too short), and a place to look in the first one. |
