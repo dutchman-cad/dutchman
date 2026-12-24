@@ -895,7 +895,7 @@ text still is.
 Fusion lets you delete a sketch after an extrude has used it. The extrude keeps its shape, but
 the file no longer has the outline. Dutchman can take it from the finished shape, because Fusion
 stores the bodies right before and right after most steps. It does the same for an extrude of
-sketch text whose letters the file doesn't state as curves.
+sketch text whose letters can't be read.
 
 The outline is used only when all of this holds:
 

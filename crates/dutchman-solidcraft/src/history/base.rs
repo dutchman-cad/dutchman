@@ -394,7 +394,7 @@ pub(super) fn missing_what(feature: &Value, ctx: &Context) -> &'static str {
             .and_then(Value::as_str)
             .is_some_and(|id| ctx.row("sketches", id).is_some());
     if held {
-        "the source doesn't state the shape of a text or curve its profile takes from its sketch"
+        "the shape of a text or curve its profile takes from its sketch can't be read"
     } else {
         "the source states no sketch for its profile (it is absent from this design)"
     }

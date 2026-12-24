@@ -251,7 +251,7 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     ),
     coded(
         "design-history/outline-from-shape",
-        "The file doesn't have the outline a feature was made from, because its sketch was deleted or its text isn't stored as curves, so Dutchman took it from the finished shape; the new sketch has no dimensions.",
+        "The outline a feature was made from can't be read, because its sketch was deleted or the letters of its text are unreadable, so Dutchman took it from the finished shape; the new sketch has no dimensions.",
         Shown::Yes,
     ),
     coded(

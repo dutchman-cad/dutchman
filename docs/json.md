@@ -375,7 +375,7 @@ are kept, and a step that takes those letters is not converted.
 doesn't state which part of the sketch the extrude uses, and Dutchman found the one choice of
 regions that matches the body stored right after it.
 `design-history/outline-from-shape` (Info, subject the extrude's name) says the design no longer
-holds the sketch the extrude used, or doesn't state the letters of its sketch text as curves, and
+holds the sketch the extrude used, or has a text whose letters can't be read, and
 Dutchman took the outline from the body stored right after it. The new sketch's name ends in
 "(from the finished shape)", and its curves have no dimensions. The extrude is kept only where
 SolidCraft's check confirms its body.

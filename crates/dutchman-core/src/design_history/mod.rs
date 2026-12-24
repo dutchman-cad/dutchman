@@ -258,7 +258,7 @@ pub const CODE_INFERRED_TARGET: &str = CODE_ONLY_BODY;
 /// The regions an extrude used, proved from the bodies stored around it.
 pub const CODE_STORED_REGION: &str = "design-history/profile-region-from-body";
 /// The outline of an extrude, taken from the bodies stored around it because the design no
-/// longer holds its sketch or doesn't state the letters of its text.
+/// longer holds its sketch or has a text there whose letters were not read.
 pub const CODE_OUTLINE_FROM_SHAPE: &str = "design-history/outline-from-shape";
 /// A removed face of a shell that no input state holds, found by its producer and surface.
 pub const CODE_PRODUCED_FACE: &str = "design-history/face-from-producer";

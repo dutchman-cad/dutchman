@@ -468,7 +468,7 @@ fn a_text_without_letters_is_not_called_an_absent_sketch() {
     assert_eq!(second.status, FeatureStatus::Blocked, "{report:?}");
     let why = second.reason.as_deref().unwrap();
     assert!(!why.contains("absent from this design"), "{why}");
-    assert!(why.contains("doesn't state the shape of a text"), "{why}");
+    assert!(why.contains("the shape of a text"), "{why}");
 }
 
 #[test]

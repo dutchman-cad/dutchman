@@ -770,7 +770,7 @@ impl Outline {
                  shape"
             }
             Self::Text => {
-                "the file doesn't state the letters of its sketch text as curves, so their \
+                "the letters of its sketch text can't be read, so their \
                  outline comes from the finished shape"
             }
         }

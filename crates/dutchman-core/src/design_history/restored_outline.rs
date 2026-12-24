@@ -1,5 +1,5 @@
 //! The outline of an extrude whose sketch the design no longer holds, or whose sketch text
-//! states no letters, read from the bodies stored right before and right after the step.
+//! has no readable letters, taken from the bodies stored right before and right after the step.
 //!
 //! A straight extrude over a stated distance leaves a flat face at its end, and every edge of
 //! that face is an edge of the outline moved along the travel. The outline is taken only when
@@ -57,7 +57,7 @@ const NO_CURVES: &str = "the outline in the finished shape has a curve that can'
 pub(super) enum Lost {
     /// No sketch of the design is the one the step names.
     Sketch,
-    /// The sketch is there, but the source states no curves for its text.
+    /// The sketch is there, but the letters of its text were not read.
     Text,
 }
 
@@ -73,7 +73,7 @@ impl Lost {
     pub(super) fn note(self) -> &'static str {
         match self {
             Self::Sketch => "the sketch its profile names couldn't be found in the design: it was deleted, or belongs to another design. Dutchman takes the outline from the finished shape, as the file stores it right after this step, and keeps the step only if the rebuilt body matches. The new sketch holds the outline as fixed curves without dimensions; the file doesn't say at which end of the step the sketch was",
-            Self::Text => "the file doesn't state the letters of its sketch text as curves. Dutchman takes their outline from the finished shape, as the file stores it right after this step, and keeps the step only if the rebuilt body matches. The new sketch holds the outline as fixed curves; it can't be edited as text",
+            Self::Text => "the letters of its sketch text can't be read. Dutchman takes their outline from the finished shape, as the file stores it right after this step, and keeps the step only if the rebuilt body matches. The new sketch holds the outline as fixed curves; it can't be edited as text",
         }
     }
 }
