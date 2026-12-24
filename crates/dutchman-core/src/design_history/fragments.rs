@@ -1041,11 +1041,8 @@ fn bridged(uses: &[(Value, P, P)]) -> Option<Vec<(Value, P, P)>> {
     }
     open.then(|| {
         uses.iter()
-            .zip(joined.chunks_exact(2))
-            .filter_map(|((row, ..), ends)| match ends {
-                [a, b] => Some((row.clone(), *a, *b)),
-                _ => None,
-            })
+            .zip(joined.as_chunks::<2>().0)
+            .map(|((row, ..), [a, b])| (row.clone(), *a, *b))
             .collect()
     })
 }
