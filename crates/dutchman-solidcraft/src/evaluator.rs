@@ -205,21 +205,27 @@ impl SolidCraftEvaluator for CliEvaluator {
         if !self.inspects() {
             return fresh.evaluate(design, timeout, label);
         }
-        // Each start has its own view of the store, so what a start without a usable answer saw
-        // first doesn't count as taken for the next one.
-        let opened = if self.knows_first_opening(design) {
-            self
-        } else {
-            &fresh
-        };
         // Whether it opens doesn't depend on sizes, which an open body has none of.
-        measure_within(
-            opened,
-            design,
-            timeout,
-            label,
-            crate::verify::opened_evaluation,
-        )
+        let usable = crate::verify::opened_evaluation;
+        let mut left = timeout;
+        // Only one start may use the store: it can keep a body that this start is the first to
+        // see, and a second start would take that one without its error.
+        if self.knows_first_opening(design) {
+            let started = dutchman_core::time::Instant::now();
+            let limit = timeout.saturating_add(timeout.min(INSPECTION_TIME));
+            let inspected = inspect(self, design, limit, label, usable)
+                .map_err(|why| whole_check(why, started.elapsed()))?;
+            if let Some(result) = inspected {
+                return Ok(result);
+            }
+            if timeout != Duration::MAX {
+                left = timeout.saturating_sub(started.elapsed());
+            }
+            if left.is_zero() {
+                return Err(ran_out(started.elapsed()));
+            }
+        }
+        measure_within(&fresh, design, left, label, usable)
     }
 
     fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
@@ -1117,7 +1123,13 @@ mod deadline_tests {
     #[test]
     fn a_design_answered_at_once_is_opened_once() {
         let cli = Starts::new(Duration::ZERO, Ok(cube()));
-        let answer = measure_within(&cli, b"design", Duration::from_secs(120), "opening");
+        let answer = measure_within(
+            &cli,
+            b"design",
+            Duration::from_secs(120),
+            "opening",
+            crate::verify::measured_evaluation,
+        );
         assert_eq!(answer, Ok(cube()));
         // The one start may use the time of both.
         let seen = cli.seen.lock().unwrap().clone();
@@ -1128,7 +1140,13 @@ mod deadline_tests {
     fn a_slow_first_start_leaves_the_second_what_is_left_of_one_deadline() {
         let takes = Duration::from_millis(50);
         let cli = Starts::new(takes, Err("synthetic refusal".to_owned()));
-        let answer = measure_within(&cli, b"design", Duration::from_secs(10), "opening");
+        let answer = measure_within(
+            &cli,
+            b"design",
+            Duration::from_secs(10),
+            "opening",
+            crate::verify::measured_evaluation,
+        );
         assert_eq!(answer, Ok(cube()));
         let seen = cli.seen.lock().unwrap().clone();
         assert_eq!(cli.commands(), ["run", "eval"]);
@@ -1141,7 +1159,13 @@ mod deadline_tests {
     fn a_first_start_slower_than_its_old_share_still_answers() {
         // Longer than the evaluation's own limit, within that of both starts.
         let cli = Starts::new(Duration::from_millis(600), Ok(cube()));
-        let answer = measure_within(&cli, b"design", Duration::from_millis(500), "opening");
+        let answer = measure_within(
+            &cli,
+            b"design",
+            Duration::from_millis(500),
+            "opening",
+            crate::verify::measured_evaluation,
+        );
         assert_eq!(answer, Ok(cube()));
         assert_eq!(cli.commands(), ["run"]);
     }
@@ -1149,8 +1173,14 @@ mod deadline_tests {
     #[test]
     fn a_design_whose_time_ran_out_is_not_opened_again_and_says_so() {
         let cli = Starts::new(Duration::from_secs(60), Ok(cube()));
-        let why =
-            measure_within(&cli, b"design", Duration::from_millis(20), "opening").unwrap_err();
+        let why = measure_within(
+            &cli,
+            b"design",
+            Duration::from_millis(20),
+            "opening",
+            crate::verify::measured_evaluation,
+        )
+        .unwrap_err();
         assert_eq!(cli.commands(), ["run"]);
         assert!(
             why.starts_with("SolidCraft ran out of time after ")
@@ -1163,7 +1193,14 @@ mod deadline_tests {
     #[test]
     fn work_without_a_deadline_stays_without_one() {
         let cli = Starts::new(Duration::ZERO, Err("synthetic refusal".to_owned()));
-        measure_within(&cli, b"design", Duration::MAX, "opening").unwrap();
+        measure_within(
+            &cli,
+            b"design",
+            Duration::MAX,
+            "opening",
+            crate::verify::measured_evaluation,
+        )
+        .unwrap();
         let seen = cli.seen.lock().unwrap().clone();
         assert_eq!(seen, [("run", Duration::MAX), ("eval", Duration::MAX)]);
     }
