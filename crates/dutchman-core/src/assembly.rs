@@ -8819,11 +8819,14 @@ mod tests {
                 let part = row["id"].as_str().unwrap().to_owned();
                 row["bodies"] = json!(held_by(&part));
             }
-            for row in typed["model"]["occurrences"].as_array_mut().unwrap() {
-                if row["prototype"]["definition"] == PASTED_INTO {
-                    row["transform"][0][3] = json!(x);
-                }
-            }
+            let other = typed["model"]["occurrences"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["prototype"] == PASTED_INTO)
+                .unwrap();
+            assert_eq!(other["transform"][0][3], 30.0);
+            other["transform"][0][3] = json!(x);
             // Only cadmpeg's Fusion steps are read as pastes.
             let text = typed
                 .to_string()
