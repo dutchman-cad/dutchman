@@ -8,6 +8,7 @@
 //! its reason, and a picked face or edge says how it is known.
 
 mod bodies;
+mod chain;
 mod coil;
 mod dress;
 mod faces;
@@ -22,7 +23,7 @@ mod spatial;
 mod steps;
 mod threads;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Map, Value};
@@ -39,6 +40,15 @@ pub const SCHEMA: &str = "dutchman.history/1";
 /// The resolved number of each parameter.
 type Values<'a> = BTreeMap<&'a str, f64>;
 
+/// The 3D sketches the document lists in `sketches_3d`.
+#[derive(Default)]
+struct Space<'a> {
+    /// Their ids.
+    sketches: BTreeSet<&'a str>,
+    /// The projected rows of their curves by entity id.
+    curves: BTreeMap<&'a str, &'a Value>,
+}
+
 /// What every part of the export reads.
 struct Source<'a> {
     design: &'a Value,
@@ -49,6 +59,8 @@ struct Source<'a> {
     sketches: BTreeMap<&'a str, &'a Value>,
     /// The projected curve rows by entity id.
     curves: BTreeMap<&'a str, &'a Value>,
+    /// The 3D sketches and their curves.
+    space: Space<'a>,
     /// The resolved number of each parameter, in millimeters or radians.
     values: &'a Values<'a>,
 }
@@ -174,6 +186,14 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
         curves: super::json::rows(&rows, "sketch_entities")
             .filter_map(|row| Some((text(row, "id")?, row)))
             .collect(),
+        space: Space {
+            sketches: super::json::rows(&rows, "spatial_sketches")
+                .filter_map(|row| text(row, "id"))
+                .collect(),
+            curves: super::json::rows(&rows, "spatial_sketch_entities")
+                .filter_map(|row| Some((text(row, "id")?, row)))
+                .collect(),
+        },
         values: &values,
     };
     let steps = steps::list(&source, &rows);
@@ -246,10 +266,9 @@ fn notes(steps: &[Value], reports: &[&Report]) -> Value {
                 .or_insert(Some(id));
         }
     }
-    let ids: std::collections::BTreeSet<&str> =
-        steps.iter().filter_map(|step| text(step, "id")).collect();
+    let ids: BTreeSet<&str> = steps.iter().filter_map(|step| text(step, "id")).collect();
     let mut out: Vec<Value> = Vec::new();
-    let mut said = std::collections::BTreeSet::new();
+    let mut said = BTreeSet::new();
     for loss in reports.iter().flat_map(|report| report.losses()) {
         // Said by the document itself: where the history came from, why a step is unread, and
         // which curves have no stated role. The count of part positions is about assemblies; a

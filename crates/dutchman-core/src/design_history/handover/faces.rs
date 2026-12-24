@@ -451,6 +451,7 @@ mod tests {
         let values = BTreeMap::new();
         let unmoved = |_: &str, _: &str| true;
         let source = Source {
+            space: super::super::Space::default(),
             design: &design,
             plan,
             unmoved: &unmoved,
@@ -733,6 +734,7 @@ mod tests {
         let values = BTreeMap::new();
         let unmoved = |_: &str, _: &str| true;
         let source = Source {
+            space: super::super::Space::default(),
             design: &design,
             plan: &plan,
             unmoved: &unmoved,

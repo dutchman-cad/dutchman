@@ -1578,6 +1578,7 @@ mod tests {
             let values = std::collections::BTreeMap::new();
             let unmoved = |_: &str, _: &str| false;
             let source = super::super::Source {
+                space: super::super::Space::default(),
                 design: &design,
                 plan: &plan,
                 unmoved: &unmoved,

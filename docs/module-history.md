@@ -489,15 +489,39 @@ A **path** is one of:
 
 - `{"kind": "curves", "sketch", "curves", "path_direction"}`: curves of a sketch in `sketches`, in
   path order.
+- `{"kind": "curves_3d", "sketch", "curves", "path_direction"}`: the same for a 3D sketch. Look
+  `sketch` up in `sketches_3d`, not in `sketches`.
+- `{"kind": "curves_of_sketches", "curves", "path_direction"}`: curves of several flat sketches, in
+  path order. Each entry of `curves` has its `sketch` and its `curve`.
 - `{"kind": "edges", "edges", "path_direction"}`: picked edges of the stored shape, each with how
   well it is known, in path order.
+- `{"kind": "shapes", "shapes", "path_direction"}`: edges that an earlier step made as curves, in path
+  order. Each entry of `shapes` is the edge itself in the model: a `line`, an `arc`, or a `circle`, with
+  the fields of a curve of a [3D sketch](#3d-sketches) and no `id`.
 
 `path_direction` is `as_listed` when the path runs from the first of its curves or edges toward
 the next, which is the order the source states. A path of one curve or one edge is
 `not_stated`: the file doesn't say which way a single curve runs, so we don't say it runs from its
-start to its end.
+start to its end. A curve of a longer path can be drawn against the path, so compare the ends of
+neighbors.
 
-A path in a 3D sketch, and a path that is a whole sketch of several curves, are `unread`.
+**A whole sketch as a path** names no curves, so the source states no order. We work it out from the
+ends of the curves, and `curves` has the result:
+
+- `order: "from_ends"` says so. It's there when there are several curves. `path_direction` is then
+  `not_stated`: read the list from the front or from the back, both are the same path.
+- `path_start: "not_stated"` is there when the chain is closed. The source doesn't say where on it the path
+  starts, and the first of `curves` is only where our list begins.
+- Helper curves (`construction` is `true`) and points are not part of the path.
+
+This needs one chain in which each end meets exactly one other end, within 0.0001 mm, except the two
+loose ends of an open chain. The step is `unread`, with its own reason, when more than two ends meet at a
+point, a curve ends in the middle of another, a curve is closed and stands beside others, two curves lie
+on each other, or there is a gap. It is also `unread` when a curve has no known shape or ends, when the file
+doesn't say whether a curve is a helper, and with more than 256 curves. Curves that only cross between
+their ends keep their place in the chain, because their ends still give one order.
+
+A path in a 3D sketch is `unread` as a whole when one of its curves is.
 
 **`loft`** passes through its `sections` in the order the source states: a point section at the
 start first, then the profiles, then a point section at the end.
@@ -534,7 +558,7 @@ start first, then the profiles, then a point section at the end.
 - `guide` is only there when the source has a guide rail: its `path` and `path_extent`, which
   read like the path's.
 - A twist other than zero, an end scale other than 1, or a part of a path or guide needs a path
-  whose `path_direction` is `as_listed`. Without that the step is `unread`. So is a sweep that tapers the section (the source states the angle but
+  whose `path_direction` is `as_listed`. Without that, as with a whole sketch, the step is `unread`. So is a sweep that tapers the section (the source states the angle but
   not which way it narrows), that holds an axis of the section along a direction, that is
   oriented by a curve or by faces, that passes the corner with an open gap, or whose section is
   given by size instead of a profile.
@@ -618,9 +642,10 @@ For a `stored` face:
 
 A 3D sketch has no plane, so it is never in `sketches`, and its step is `sketch_3d`, not `sketch`.
 Look its `sketch` id up in `sketches_3d`. That list is left out when the design has no 3D sketch, so
-a missing `sketches_3d` means there are none. Anything that uses a 3D sketch as a profile, a path, or a
-tool stays `unread` for now, and so does a 3D sketch whose curves or constraints we can't read at all.
-Its reason says why.
+a missing `sketches_3d` means there are none. A sweep's path and the guide of a sweep or a loft can run along a
+3D sketch: see `curves_3d` under [Loft, sweep, and coil](#loft-sweep-and-coil). Anything that uses a 3D sketch as
+a profile, a tool, or the path of a pattern stays `unread` for now, and so does a 3D sketch whose curves or
+constraints we can't read at all. Its reason says why.
 
 Each entry has `id`, `name`, `step`, `curves`, and `constraints`. A curve has its `id` and `construction`,
 which is `true`, `false`, or `null` when the file doesn't state it, as in a flat sketch. Points are `[x, y, z]`
@@ -788,7 +813,8 @@ These stay in the list as `unread`:
 - tapered holes, holes drilled to both sides of their sketch, and holes that start on a plane apart from it
 - splits that keep only some pieces, use up their tool, or extend a sketch
 - ellipses and other curves in a 3D sketch that the design layer doesn't read yet, and 3D sketches that
-  are profiles, paths, or tools
+  are profiles, tools, or paths of patterns
+- paths along a whole sketch whose curves don't form one chain, and paths along a curve we can't describe
 - scales of bodies, and the face steps named under [Steps on faces](#steps-on-faces)
 - the patterns named under [Pattern and mirror](#pattern-and-mirror)
 

@@ -299,13 +299,19 @@ pub(super) fn spline_range(spline: &Value) -> Option<(f64, f64)> {
     Some((knots.get(degree)?.as_f64()?, knots.get(count)?.as_f64()?))
 }
 
-/// A point of an edge's carrier curve, as [`curve`] describes it.
+/// A point of a curve in space: an edge's carrier, as [`curve`] describes it, or a line or an arc
+/// of a 3D sketch.
 pub(super) fn curve_point(curve: &Value, t: f64) -> Option<P3> {
     match text(curve, "kind")? {
-        shape @ ("circle" | "ellipse") => {
+        // A fraction of the way from its start to its end.
+        "line" => {
+            let (start, end) = (field3(curve, "start")?, field3(curve, "end")?);
+            Some(along(start, along(end, start, -1.0), t))
+        }
+        shape @ ("circle" | "arc" | "ellipse") => {
             let x = field3(curve, "x_axis")?;
             let y = cross(field3(curve, "axis")?, x);
-            let (major, minor) = if shape == "circle" {
+            let (major, minor) = if shape != "ellipse" {
                 let radius = number(curve, "radius")?;
                 (radius, radius)
             } else {

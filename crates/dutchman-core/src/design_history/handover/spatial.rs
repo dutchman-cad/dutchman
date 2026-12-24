@@ -1,9 +1,10 @@
 //! 3D sketches: their curves in space and their constraints, as `sketches_3d`.
 //!
 //! A 3D sketch has no plane, so it is not in `sketches`, and its step is `sketch_3d` instead of
-//! `sketch`. Anything that points to a sketch by id and reads it as a flat one (a profile, a path,
-//! a splitting tool) refuses a 3D sketch here, so it stays `unread` instead of naming an id the
-//! reader can't find in `sketches`.
+//! `sketch`. Anything that points to a sketch by id and reads it as a flat one (a profile, the path
+//! of a pattern, a splitting tool) refuses a 3D sketch here, so it stays `unread` instead of naming
+//! an id the reader can't find in `sketches`. The path of a sweep or a guide has a kind of its own
+//! for it, `curves_3d`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -283,6 +284,7 @@ mod tests {
         let values = BTreeMap::new();
         let unmoved = |_: &str, _: &str| false;
         let source = Source {
+            space: super::super::Space::default(),
             design,
             plan: &plan,
             unmoved: &unmoved,

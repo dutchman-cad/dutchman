@@ -7,7 +7,7 @@ use super::geometry::{self, number, P2};
 use super::Source;
 
 /// How far (mm) the end of one piece may lie from the start of the next.
-const JOIN: f64 = 1e-4;
+pub(super) const JOIN: f64 = 1e-4;
 /// The most pieces one boundary may have.
 const MAX_PIECES: usize = 4096;
 /// Straight steps a curved piece is measured in, to find which way a boundary runs.
@@ -58,7 +58,7 @@ fn near(a: P2, b: P2) -> bool {
 }
 
 /// The whole parameter range of a sketch curve.
-fn range(curve: &Value) -> Option<(f64, f64)> {
+pub(super) fn range(curve: &Value) -> Option<(f64, f64)> {
     match text(curve, "kind")? {
         "line" => Some((0.0, 1.0)),
         "circle" => Some((0.0, std::f64::consts::TAU)),
@@ -70,7 +70,7 @@ fn range(curve: &Value) -> Option<(f64, f64)> {
 }
 
 /// The point of a sketch curve at parameter `t`.
-fn flat_point(curve: &Value, t: f64) -> Option<P2> {
+pub(super) fn flat_point(curve: &Value, t: f64) -> Option<P2> {
     let p = |key: &str| -> Option<P2> {
         let [x, y] = curve.get(key)?.as_array()?.as_slice() else {
             return None;

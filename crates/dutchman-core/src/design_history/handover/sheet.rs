@@ -585,6 +585,7 @@ mod tests {
         let b = line([20.0, 0.0], [20.0, 15.0]);
         let c = line([0.0, 0.0], [0.0, 15.0]);
         let source = Source {
+            space: super::super::Space::default(),
             design: &design,
             plan,
             unmoved: &unmoved,
