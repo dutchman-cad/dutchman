@@ -44,8 +44,14 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     } else {
         // SolidCraft can choose the unique earlier body. With several it needs an
         // explicit source scope so an overlapping face cannot select another body.
-        match ctx.named_bodies.as_slice() {
-            [(_, name)] => Some(name.clone()),
+        let names: std::collections::BTreeSet<_> = ctx
+            .named_bodies
+            .iter()
+            .map(|(_, name)| name)
+            .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+            .collect();
+        match names.into_iter().collect::<Vec<_>>().as_slice() {
+            [name] => Some((*name).clone()),
             _ => return Err("its shell target is not a unique earlier named body".to_owned()),
         }
     };

@@ -360,6 +360,12 @@ fn body_seeds(
             if ctx.body_name_shared(id, name) {
                 return Err("it patterns a body whose name is ambiguous".to_owned());
             }
+            if ctx.either_of_two(id, feature) {
+                return Err(
+                    "it patterns one of two bodies that are joined later, and which is not certain"
+                        .to_owned(),
+                );
+            }
             Ok(name.clone())
         })
         .collect()

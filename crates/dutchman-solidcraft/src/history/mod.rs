@@ -381,13 +381,15 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
 }
 
 impl History {
+    /// Returns whether it stated any, which a replay has then to confirm.
+    ///
     /// States names for the bodies a cleanup names by SolidCraft's own numbering, which
     /// inside an assembly counts every part's bodies. Only where each such body is certainly
     /// made by a known step: the part's unnamed new-body steps either are one, or each made
     /// one, and nothing else in the part makes bodies of its own numbering.
-    pub(crate) fn state_cleanup_bodies(&mut self, label: &str) {
+    pub(crate) fn state_cleanup_bodies(&mut self, label: &str) -> bool {
         let Some(measured) = self.replayed_bodies.as_ref() else {
-            return;
+            return false;
         };
         let stated: BTreeSet<&str> = self
             .features
@@ -407,7 +409,7 @@ impl History {
                 .iter()
                 .all(|name| automatic.contains(name.as_str()))
         {
-            return;
+            return false;
         }
         let kind = |feature: &Value, kinds: &[&str]| {
             feature
@@ -415,13 +417,17 @@ impl History {
                 .and_then(Value::as_str)
                 .is_some_and(|kind| kinds.contains(&kind))
         };
+        // Each of these makes bodies under numbers of SolidCraft's own.
         if self.features.iter().any(|feature| {
-            kind(
-                feature,
-                &["combine", "split", "pattern", "mirror", "sheet_base"],
-            )
+            kind(feature, &["sheet_contour"])
+                || kind(feature, &["import"]) && feature.get("body_names").is_none()
+                || kind(feature, &["move"]) && feature.get("copy") == Some(&Value::Bool(true))
+                || kind(
+                    feature,
+                    &["combine", "split", "pattern", "mirror", "sheet_base"],
+                )
         }) {
-            return;
+            return false;
         }
         let unnamed = |feature: &Value| {
             feature.get("suppressed").and_then(Value::as_bool) != Some(true)
@@ -430,16 +436,21 @@ impl History {
         };
         let producers = self.features.iter().filter(|f| unnamed(f)).count();
         if producers != 1 && producers != numbered.len() {
-            return;
+            return false;
+        }
+        let given: Vec<String> = numbered
+            .iter()
+            .map(|name| format!("{name} ({label})"))
+            .collect();
+        if given.iter().any(|name| stated.contains(name.as_str())) {
+            return false;
         }
         let renamed: BTreeMap<String, String> = numbered
             .iter()
-            .map(|name| (name.clone(), format!("{name} ({label})")))
+            .cloned()
+            .zip(given.iter().cloned())
             .collect();
-        if renamed.values().any(|name| stated.contains(name.as_str())) {
-            return;
-        }
-        let mut names = renamed.values();
+        let mut names = given.iter();
         let each = if producers == 1 { numbered.len() } else { 1 };
         for feature in self.features.iter_mut().filter(|f| unnamed(f)) {
             let given: Vec<&String> = names.by_ref().take(each).collect();
@@ -460,6 +471,7 @@ impl History {
                 }
             }
         }
+        true
     }
 }
 
@@ -1299,18 +1311,31 @@ impl<'a> Context<'a> {
         let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
         let until = ordinal(source);
         self.shared_ids.iter().any(|(shared, made)| {
-            shared == id
-                && until.is_none_or(|until| {
-                    until > *made
-                        && !self.arena("features").iter().any(|row| {
-                            ordinal(row).is_some_and(|at| at > *made && at < until)
-                                && row.get("suppressed").and_then(Value::as_bool) != Some(true)
-                                && operation(row).get("op").and_then(Value::as_str) == Some("join")
-                                && row.get("outputs").and_then(Value::as_array).is_some_and(
-                                    |outputs| outputs.iter().any(|out| out.as_str() == Some(id)),
-                                )
-                        })
+            if shared != id || until.is_some_and(|until| until <= *made) {
+                return false;
+            }
+            let Some(until) = until else {
+                return true;
+            };
+            // A join of one of the two with something else outputs the identity too, while
+            // they are still apart, so it is certain only past the last join that does.
+            let joins: Vec<u64> = self
+                .arena("features")
+                .iter()
+                .filter(|row| {
+                    row.get("suppressed").and_then(Value::as_bool) != Some(true)
+                        && operation(row).get("op").and_then(Value::as_str) == Some("join")
+                        && row
+                            .get("outputs")
+                            .and_then(Value::as_array)
+                            .is_some_and(|outputs| {
+                                outputs.iter().any(|out| out.as_str() == Some(id))
+                            })
                 })
+                .filter_map(ordinal)
+                .filter(|at| at > made)
+                .collect();
+            joins.is_empty() || joins.iter().any(|at| *at >= until)
         })
     }
 

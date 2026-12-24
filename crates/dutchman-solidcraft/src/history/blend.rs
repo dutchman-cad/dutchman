@@ -848,7 +848,7 @@ fn group(
                 });
             };
             let selection = json!({"kind": "historical", "value": {"edges": state.get("edges")}});
-            stored_inputs(&selection, &state, ctx)?
+            stored_inputs(feature, &selection, &state, ctx)?
         }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("edge", found))
@@ -953,10 +953,11 @@ pub(super) fn historical(
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
-    stored_inputs(selection, state, ctx)
+    stored_inputs(feature, selection, state, ctx)
 }
 
 fn stored_inputs(
+    feature: &Value,
     selection: &Value,
     state: &Value,
     ctx: &Context,
@@ -986,7 +987,11 @@ fn stored_inputs(
         .filter(|bodies| bodies.len() == 1)
         .and_then(|bodies| bodies.first())
         .and_then(Value::as_str)
-        .and_then(|body| ctx.named_bodies.iter().find(|(known, _)| known == body))
+        .and_then(|body| {
+            ctx.named_bodies
+                .iter()
+                .find(|(known, _)| known == body && !ctx.either_of_two(known, feature))
+        })
         .map(|(_, name)| name)
         .filter(|name| ctx.named_bodies.iter().filter(|(_, n)| n == *name).count() == 1)
         .cloned();

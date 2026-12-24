@@ -1861,10 +1861,13 @@ impl Builder<'_> {
             self.histories.push((part.name.clone(), check));
             return Ok(Replay::None);
         }
-        if partial {
-            history.state_cleanup_bodies(name);
-        }
-        if history.rename_bodies(name, &mut self.bodies) && partial {
+        // Both run: a skipped one would leave a name unstated.
+        let stated = partial && history.state_cleanup_bodies(name);
+        let renamed = history.rename_bodies(name, &mut self.bodies);
+        if (stated || renamed) && partial {
+            // What was stated here is written only if a replay gives exactly those bodies.
+            let expected: Option<std::collections::BTreeSet<String>> =
+                stated.then(|| history.replayed_bodies.iter().flatten().cloned().collect());
             let names = match self.writer.selected_evaluator(&self.writer.verification) {
                 Ok(cli) => {
                     let design =
@@ -1878,9 +1881,23 @@ impl Builder<'_> {
                 }
                 Err(_) => None,
             };
+            let names = names.filter(|names| {
+                expected.as_ref().is_none_or(|expected| {
+                    names
+                        .iter()
+                        .cloned()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        == *expected
+                })
+            });
             if names.is_none() {
+                let what = if renamed {
+                    "cleanup body names after assembly renaming"
+                } else {
+                    "the names given to the bodies to take away again"
+                };
                 self.report.push(Severity::Degraded, HISTORY, format!(
-                    "{file}: cleanup body names after assembly renaming could not be verified; editable history kept hidden beside the original"
+                    "{file}: {what} could not be verified; editable history kept hidden beside the original"
                 ));
             }
             history.replayed_bodies = names;
