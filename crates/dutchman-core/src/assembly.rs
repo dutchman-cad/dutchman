@@ -8277,6 +8277,15 @@ mod tests {
         );
     }
 
+    /// Drops the joint rows the JSON view adds. The fixture reader takes them for joints to
+    /// write, and would put its own in place of the ones `wire` states in its design.
+    fn keep_design_joints(wire: &mut Value) {
+        wire["model"]
+            .as_object_mut()
+            .unwrap()
+            .remove("assembly_joints");
+    }
+
     /// A cube whose history is two components' own: component `Block` owns the body and the
     /// history of feature 1, and `Other` a copy of the body and the history of the features
     /// numbered in `second`, as the design layer states it, one scope for each. `second_body`
@@ -8290,6 +8299,7 @@ mod tests {
     ) -> Model {
         use crate::design_history::tests as design;
         let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        keep_design_joints(&mut wire);
         let first = "f3d:model:component#block";
         let other = format!("f3d:model:component#{second_name}");
         // The third scope, when there is one, is the document root's.
@@ -10331,26 +10341,88 @@ mod tests {
     #[test]
     fn a_step_after_a_sketch_changes_only_the_bodies_its_states_show() {
         use crate::design_history::tests as design;
-        let mut model = component_histories(
-            design::scopes(
-                vec![
-                    design::feature(1, "First", design::native("test:Shape")),
-                    design::feature(
-                        3,
-                        "Profile",
-                        json!({"kind": "sketch", "value": design::sketch_id(1)}),
-                    ),
-                    design::feature(2, "Second", design::native("test:Shape")),
-                    design::feature(4, "Third", design::native("test:Shape")),
-                ],
-                vec![design::square_sketch(1, 3)],
-                &[],
+        let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        let connector = json!({"kind": "frame", "inputs": [], "after": [], "resolved_in": {},
+            "resolved": {"origin": xyz(0.0, 0.0, 0.0), "x_axis": xyz(1.0, 0.0, 0.0),
+                "y_axis": xyz(0.0, 1.0, 0.0), "z_axis": xyz(0.0, 0.0, 1.0)}});
+        let joint = json!({"kind": "joint", "value": {"connectors": [connector, connector],
+            "kind": {"kind": "motion", "value": {"motion": {"kind": "rigid"}, "offset": {},
+                "limits": [], "drives": []}},
+            "alignment": {"kind": "aligned"}, "native_options": {}, "source_settings": {}}});
+        let unread_joint = json!({"kind": "unresolved",
+            "value": {"family": "joint", "native_options": {}, "source_settings": {}}});
+        let shape = design::native("test:Shape");
+        check_changed_bodies(&[(4, &shape)], &[], Some(4));
+        // Only the last state is stored, so the last difference spans every step since: it is
+        // the third one's only when the other builds nothing.
+        check_changed_bodies(&[(5, &joint), (4, &shape)], &[], Some(4));
+        check_changed_bodies(&[(5, &unread_joint), (4, &shape)], &[], Some(4));
+        check_changed_bodies(&[(5, &shape), (4, &shape)], &[], None);
+        // The source says that it can't tell what the state after the joint is.
+        check_changed_bodies(&[(5, &joint), (4, &shape)], &[5], None);
+        check_changed_bodies(&[(5, &joint), (4, &shape)], &[2], Some(4));
+        // A change that no shape step accounts for stays with the step the source gives it to.
+        check_changed_bodies(&[(5, &joint)], &[], Some(5));
+        check_changed_bodies(&[(5, &joint), (6, &unread_joint)], &[], None);
+    }
+
+    /// Checks which of the steps `rest`, at the end of one timeline, changes the first body: the
+    /// step `owner`, or none known. A state is stored after the last of them only, and the source
+    /// says that the states after the steps `unread` are not stated.
+    fn check_changed_bodies(rest: &[(u32, &Value)], unread: &[u32], owner: Option<u32>) {
+        use crate::design_history::tests as design;
+        let case = format!("{rest:?}, unread {unread:?}");
+        let losses: Vec<(&str, String)> = unread
+            .iter()
+            .map(|n| {
+                let step = design::feature_id(*n);
+                ("f3d/history.state-unread", format!("the states after features {step} are not stated: they store no history state, and the members and poses after them are not read."))
+            })
+            .collect();
+        let (index, body) = states_around(rest, false, &losses);
+        let changed = |n: u32| index.feature_bodies.get(&design::feature_id(n)).cloned();
+        assert_eq!(changed(1), Some(BTreeSet::from([body.clone()])));
+        assert_eq!(
+            changed(2),
+            Some(BTreeSet::from(["synthetic:copy:body#copy".to_owned()]))
+        );
+        for (n, _) in rest {
+            let expected = (owner == Some(*n)).then(|| BTreeSet::from([body.clone()]));
+            assert_eq!(changed(*n), expected, "{case}: step {n}");
+        }
+    }
+
+    /// The states of a timeline that ends with the steps `rest`, and the first body: one state
+    /// before those steps and one after the last of them, which hold that body with different
+    /// faces. The one before holds it as the design ends when `ends_before`, the one after
+    /// otherwise. The reader states `losses`, each a code and its text after the scope.
+    fn states_around(
+        rest: &[(u32, &Value)],
+        ends_before: bool,
+        losses: &[(&str, String)],
+    ) -> (stored_states::Index, String) {
+        use crate::design_history::tests as design;
+        let mut steps = vec![
+            design::feature(1, "First", design::native("test:Shape")),
+            design::feature(
+                3,
+                "Profile",
+                json!({"kind": "sketch", "value": design::sketch_id(1)}),
             ),
+            design::feature(2, "Second", design::native("test:Shape")),
+        ];
+        steps.extend(
+            rest.iter()
+                .map(|(n, step)| design::feature(*n, "Later", (*step).clone())),
+        );
+        let mut model = component_histories(
+            design::scopes(steps, vec![design::square_sketch(1, 3)], &[]),
             "other",
             true,
             0,
         );
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        keep_design_joints(&mut wire);
         let scope = wire["design"]["scopes"][0]["definition"].clone();
         let copy = "synthetic:copy:body#copy";
         let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
@@ -10367,12 +10439,17 @@ mod tests {
             .unwrap()]);
         // The first body has another face until the last step.
         let face = last["faces"][0]["id"].as_str().unwrap().to_owned();
-        let first: Value = serde_json::from_str(
+        let mut first: Value = serde_json::from_str(
             &last
                 .to_string()
                 .replace(&format!("\"{face}\""), &format!("\"{face}-earlier\"")),
         )
         .unwrap();
+        let mut removed = format!("{face}-earlier");
+        if ends_before {
+            std::mem::swap(&mut first, &mut last);
+            removed = face;
+        }
         let state = |n: u32, base: Option<u32>, records: Value, removed: Value| {
             let base = base.map_or_else(
                 || json!({"kind": "empty"}),
@@ -10389,19 +10466,58 @@ mod tests {
             state(1, None, first, json!([])),
             state(2, Some(1), added, json!([])),
             state(
-                4,
+                rest.last().unwrap().0,
                 Some(2),
                 last,
-                json!([{"kind": "face", "value": format!("{face}-earlier")}])
+                json!([{"kind": "face", "value": removed}])
             ),
         ]);
         *model.ir = crate::test_products::read(&wire);
+        let mut report = Report::default();
+        for (code, text) in losses {
+            report.push_coded(
+                Severity::Degraded,
+                "history",
+                code,
+                format!("scope {}: {text}", scope.as_str().unwrap()),
+            );
+        }
+        model.ir.read_doubts(report.losses());
         // The state before step 2 follows a sketch, which stores none of its own.
-        let index = stored_states::Index::new(&model.ir).unwrap();
-        let changed = |n: u32| index.feature_bodies.get(&design::feature_id(n)).cloned();
-        assert_eq!(changed(1), Some(BTreeSet::from([body.clone()])));
-        assert_eq!(changed(2), Some(BTreeSet::from([copy.to_owned()])));
-        assert_eq!(changed(4), Some(BTreeSet::from([body])));
+        let index = stored_states::Index::doubting(&model.ir, model.ir.doubts()).unwrap();
+        (index, body)
+    }
+
+    /// The states that show a step's change can stand beyond a joint or a grounding. A body the
+    /// reader only assumed in the one there shows nothing of the step, though the step's own side
+    /// is sound.
+    #[test]
+    fn a_body_assumed_beyond_a_step_that_builds_nothing_isolates_no_step() {
+        use crate::design_history::tests as design;
+        let joint = json!({"kind": "unresolved",
+            "value": {"family": "joint", "native_options": {}, "source_settings": {}}});
+        let shape = design::native("test:Shape");
+        let step = design::feature_id(4);
+        let ground = design::native("f3d:Ground");
+        // The assumed body is the one held as the design ends, always on the far side.
+        for (rest, ends_before) in [
+            ([(5, &joint), (4, &shape)], true),
+            ([(4, &shape), (5, &joint)], false),
+            ([(5, &ground), (4, &shape)], true),
+            ([(4, &shape), (5, &ground)], false),
+        ] {
+            let read = |given: &str| {
+                let text = format!("the states after its timeline items hold the current bodies {given} as the current geometry does, also before the item that makes them.");
+                let losses = [("f3d/history.state-body-inherited", text)];
+                states_around(&rest, ends_before, &losses)
+            };
+            let (index, body) = read("synthetic:other:body#0");
+            assert!(index.isolated.contains(&step), "{rest:?}");
+            assert!(index.settled.contains(&step), "{rest:?}");
+            let (index, _) = read(&body);
+            assert!(!index.isolated.contains(&step), "{rest:?}");
+            assert!(!index.settled.contains(&step), "{rest:?}");
+        }
     }
 
     #[test]

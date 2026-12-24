@@ -635,7 +635,7 @@ fn project_planned<'a>(
             .all(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid);
     let mut outputs_index = states::StateIndex::new(ir);
     let mut doubts = rewritten.doubts.clone();
-    doubts.add(states::Doubts::read(report.losses()));
+    doubts.add(states::Doubts::read(report.losses(), ir));
     outputs_index.doubt(doubts);
     // Both lists are read once, so the check below stays linear in the feature count.
     let referenced = referenced_by_others(&plan.features);

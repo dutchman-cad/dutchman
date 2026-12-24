@@ -853,3 +853,49 @@ fn the_states_of_a_real_design_hold_what_its_author_describes() {
         assert!(body.volume.is_some() && body.centroid.is_some() && body.pieces == 1);
     }
 }
+
+/// Joints and placements touch occurrences only. A step that can make, copy or move a body, or
+/// whose effect isn't known, must keep its share of a stored difference.
+#[test]
+fn only_steps_that_touch_no_body_leave_the_bodies_alone() {
+    let unresolved = |family: &str| {
+        json!({"kind": "unresolved",
+            "value": {"family": family, "native_options": {}, "source_settings": {}}})
+    };
+    let leaves =
+        |operation: Value| super::leaves_bodies(&serde_json::from_value(operation).unwrap());
+    for family in [
+        "sketch",
+        "datum",
+        "decal",
+        "joint",
+        "rigid_group",
+        "place",
+        "place_set",
+        "component_pattern",
+        "mirror_components",
+    ] {
+        assert!(leaves(unresolved(family)), "{family}");
+    }
+    for family in [
+        "extrude",
+        "pattern",
+        "combine",
+        "transform_bodies",
+        "delete_bodies",
+    ] {
+        assert!(!leaves(unresolved(family)), "{family}");
+    }
+    for (kind, alone) in [
+        ("f3d:Ground", true),
+        ("f3d:CopyPaste", true),
+        ("f3d:CopyPasteBodies", false),
+        ("f3d:BodyToComponent", false),
+        ("test:Shape", false),
+    ] {
+        assert_eq!(leaves(native(kind)), alone, "{kind}");
+    }
+    let mut marked = native("test:Shape");
+    marked["value"]["marker"] = json!("weldment");
+    assert!(leaves(marked));
+}

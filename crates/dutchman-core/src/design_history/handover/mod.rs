@@ -91,7 +91,7 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
     let mut report = Report::default();
     let design = super::history_design(ir).unwrap_or(Value::Null);
     let rewritten = super::Rewritten {
-        doubts: states::Doubts::read(read.losses()),
+        doubts: states::Doubts::read(read.losses(), ir),
         ..super::Rewritten::default()
     };
     let projected = super::project_planned(ir, &design, &rewritten, &mut report);

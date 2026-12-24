@@ -621,6 +621,20 @@ fn only_occurrences(operation: &FeatureOperation) -> bool {
     }
 }
 
+/// Whether an operation certainly leaves every body as it was: one that can't change a state,
+/// one that touches occurrences only, or a native item whose known effect is on no body.
+pub(crate) fn leaves_bodies(operation: &FeatureOperation) -> bool {
+    operation.cannot_change_state()
+        || only_occurrences(operation)
+        || matches!(
+            operation,
+            FeatureOperation::Native {
+                marker: Some(_),
+                ..
+            }
+        )
+}
+
 /// Whether an operation may move an existing body to another component. Such an item stores no
 /// state of its own, and cadmpeg then gives the body its final owner at every earlier step
 /// without saying so. Only native items can: a body-to-component item, or one whose kind isn't
