@@ -55,8 +55,8 @@ body. These prove the steps up to there together, not each one: a wrong step who
 one removes again is not noticed. Without a match, or without SolidCraft to compare with, the
 history stops at the step and says what was assumed. A design with more than eight such steps
 compares neighbours together first, and tells them apart when that fails. All these comparisons of
-one part share the time limit of one; when it runs out, the history stops at the first step not
-confirmed yet. A reading that cadmpeg always gave stays as it was, also where it now says that it
+one part share the time limit of one, and nothing else uses it up; when it runs out, the history
+stops at the first step not confirmed yet. A reading that cadmpeg always gave stays as it was, also where it now says that it
 is assumed. A thread is kept as stated, because its position doesn't show in the body.
 When the file doesn't say which component a step belongs to, and cadmpeg took it from the step's
 place in the file or the bodies it changes, the report names the step

@@ -42,7 +42,7 @@ impl SolidCraftWriter {
         progress: Option<&Progress<'_>>,
         stored: &DesignStates<'_>,
         source_losses: &[Loss],
-        readings: &crate::ReadingClock,
+        readings: &crate::ReadingTime,
     ) -> Result<Trial, Error> {
         let found = |copy: &LinkedCopy| matches!(copy, LinkedCopy::Found(_));
         if !model.linked_copies.values().any(found) {

@@ -19,9 +19,14 @@ fn report(code: &str, detail: &str) -> Report {
     report
 }
 
-fn read_among(operation: &Value, code: &str, detail: &str, several: bool) -> Option<&'static str> {
+fn read_among(
+    operation: &Value,
+    code: &str,
+    detail: &str,
+    written: Written,
+) -> Option<&'static str> {
     let (design, report) = (design(operation), report(code, detail));
-    let step = |id: &str| reading(&json!({"id": id}), &design, report.losses(), several);
+    let step = |id: &str| reading(&json!({"id": id}), &design, report.losses(), written);
     if detail.contains("feature#1 ") || detail.contains(RECORD) {
         assert_eq!(step("f3d:model:feature#11"), None, "{code}");
     }
@@ -29,7 +34,7 @@ fn read_among(operation: &Value, code: &str, detail: &str, several: bool) -> Opt
 }
 
 fn read(operation: &Value, code: &str, detail: &str) -> Option<&'static str> {
-    read_among(operation, code, detail, false)
+    read_among(operation, code, detail, Written::default())
 }
 
 fn extrude(end: &str) -> Value {
@@ -121,8 +126,12 @@ fn the_named_bodies_of_a_hole_matter_only_among_several() {
     let code = "f3d/feature.hole-participant-body-unverified";
     let detail =
         "feature f3d:model:feature#1: the participant group members [4] are read as whole bodies.";
-    assert_eq!(read_among(&hole, code, detail, false), None);
-    assert!(read_among(&hole, code, detail, true).is_some());
+    assert_eq!(read_among(&hole, code, detail, Written::default()), None);
+    let several = Written {
+        several: true,
+        ..Written::default()
+    };
+    assert!(read_among(&hole, code, detail, several).is_some());
 }
 
 #[test]
@@ -131,9 +140,19 @@ fn a_loss_about_a_record_counts_for_the_steps_that_can_hold_it() {
     let end = "Extrude termination f3d:operand#9 selects preceding face 4.";
     assert_eq!(read(&extrude("to_geometry"), own, end), Some(FACE_END));
     assert_eq!(read(&extrude("amount"), own, end), None);
-    // The pick of a profile or a deleted face is settled elsewhere.
+    // A face operand can be the start or the end of an extrude, or a deleted face.
     let pick = "Face operand f3d:operand#9 selects preceding face 4.";
-    assert_eq!(read(&extrude("to_geometry"), own, pick), None);
+    assert_eq!(read(&extrude("to_geometry"), own, pick), Some(FACE_END));
+    let from_face = json!({"kind": "extrude", "value": {"origin": {"kind": "faces"}}});
+    assert_eq!(read(&from_face, own, pick), Some(FACE_END));
+    assert_eq!(read(&extrude("amount"), own, pick), None);
+    // Faces kept from before, and an end that names its own extrude.
+    for other in [
+        "Extrude termination f3d:operand#9 selects preceding faces [4, 5] by the names of the first prefix operand of its recipe; no complete face boundary confirms the selection, and no stored cap confirms it alone.",
+        "feature f3d:model:feature#7: a side of the extent ends at face 4 of state 2 of BREP stream x.",
+    ] {
+        assert_eq!(read(&extrude("to_geometry"), own, other), None, "{other}");
+    }
 
     let seeds = |entity: &str| {
         json!({"kind": "pattern", "value": {"seeds": {"picks": {"kind": "named", "value": [{
@@ -169,4 +188,61 @@ fn a_step_whose_component_was_assumed_is_known() {
     );
     let assumed = |id: &str| owner(&json!({"id": id}), &design, report.losses());
     assert!(assumed("f3d:model:feature#1") && !assumed("f3d:model:feature#11"));
+}
+
+/// A text cadmpeg words anew may stand for a new reading, whatever the code said before.
+#[test]
+fn an_unknown_text_of_a_shared_code_counts() {
+    let blind = extrude("amount");
+    let loft = json!({"kind": "loft", "value": {"sections": [
+        {"kind": "profile", "value": {"condition": {"kind": "worded anew"}}}]}});
+    let bare = json!({"kind": "loft"});
+    for (code, operation) in [
+        ("feature.cylinder-local-frame-assumed", &blind),
+        ("feature.extrude-opaque-distance-word-assumed", &blind),
+        ("feature.extrude-target-direction-assumed", &blind),
+        ("feature.extrude-target-word-assumed", &blind),
+        ("feature.direction-frame-assumed", &blind),
+        ("feature.profile-transition-region-assumed", &blind),
+        ("feature.loft-end-condition-assumed", &loft),
+        ("feature.loft-end-condition-assumed", &bare),
+    ] {
+        let detail = "Step f3d:model:feature#1 is worded anew.";
+        let found = read(operation, &format!("f3d/{code}"), detail);
+        assert!(found.is_some(), "{code}");
+    }
+    let own = "f3d/feature.face-recipe-own-name-assumed";
+    let end = extrude("to_geometry");
+    assert_eq!(read(&end, own, "An end is worded anew."), Some(FACE_END));
+    let flange = json!({"kind": "sheet_metal", "value": {"kind": {"kind": "flange",
+        "value": {"rule": "f3d:rule#1"}}}});
+    let values = "f3d/feature.sheet-metal-rule-values-assumed";
+    let rule = "Rule f3d:rule#1 is worded anew.";
+    assert_eq!(read(&flange, values, rule), Some(BEND));
+    // One side at the nearest place says nothing of the other.
+    let word = "f3d/feature.extrude-target-word-assumed";
+    let both = "Extrude f3d:model:feature#1 assumes that target word 1 of the first side selects the nearest place and target word 2 of the second side selects the farthest place where the profile meets the target (DR-329).";
+    assert!(read(&blind, word, both).is_some());
+}
+
+#[test]
+fn a_rail_sweep_written_as_before_and_uncompared_regions_change_nothing() {
+    let sweep = json!({"kind": "sweep", "value": {}});
+    let code = "f3d/feature.sweep-rail-turn-assumed";
+    let detail = "feature f3d:model:feature#1: its section is assumed to keep the stated orientation, without a turn toward the guide rail.";
+    assert_eq!(read(&sweep, code, detail), None);
+    let oriented = Written {
+        oriented: true,
+        ..Written::default()
+    };
+    assert!(read_among(&sweep, code, detail, oriented).is_some());
+
+    let regions = "f3d/feature.profile-transition-region-assumed";
+    let shown = "Feature f3d:model:feature#1 takes its profile from the regions that its stored transition shows; ";
+    let capped = format!(
+        "{shown}the reading of its stored rings reached a work cap, so they are not compared."
+    );
+    assert_eq!(read(&extrude("amount"), regions, &capped), None);
+    let open = format!("{shown}no stored ring contradicts them, and not every stored ring closes with its stored pieces.");
+    assert_eq!(read(&extrude("amount"), regions, &open), Some(REGION));
 }

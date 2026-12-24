@@ -324,10 +324,10 @@ const EXTRUDE_END: &str = "Extrude termination ";
 
 /// What the text of [`OWN_NAME_ASSUMED`] says of an extrude that ends at a face of another
 /// component. That one names its extrude.
-const EXTENT_SIDE: &str = ": a side of the extent ends at face ";
+pub(super) const EXTENT_SIDE: &str = ": a side of the extent ends at face ";
 
 /// Whether `loss` is about a face that an extrude ends at, which the decoder took by its name.
-pub(super) fn own_name_of_an_end(loss: &dutchman_core::Loss) -> bool {
+fn own_name_of_an_end(loss: &dutchman_core::Loss) -> bool {
     loss.code
         .as_deref()
         .is_some_and(|code| code.ends_with(OWN_NAME_ASSUMED))

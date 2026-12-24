@@ -882,7 +882,7 @@ impl SolidCraftWriter {
         mapping: &mut history::Mapping,
         step: &str,
         progress: Option<&dutchman_core::Progress<'_>>,
-        readings: &ReadingClock,
+        readings: &ReadingTime,
     ) -> Result<(), Error> {
         let remaining = self.timeout;
         let work = work::Budget::calls(self.timeout, "blend proofs");
@@ -1259,8 +1259,8 @@ impl SolidCraftWriter {
     }
 
     /// Whether the replay leaves what the source holds after the feature `id`, or, with
-    /// `final_state`, at the end: every body with its box and volume. `readings` bounds all such
-    /// comparisons of a part together.
+    /// `final_state`, at the end: every body with its box and volume. The time this takes comes
+    /// out of `readings`, which bounds all such comparisons of a part together.
     fn reading_fit(
         &self,
         model: &Model,
@@ -1268,22 +1268,22 @@ impl SolidCraftWriter {
         (id, final_state): (u64, bool),
         step: &str,
         progress: Option<&dutchman_core::Progress<'_>>,
-        readings: &ReadingClock,
+        readings: &ReadingTime,
     ) -> Result<history::infer::Fit, String> {
         let cli = self
             .selected_evaluator(&self.verification)
             .map_err(|_| "result verification is unavailable".to_owned())?;
-        let left = || readings.borrow_mut().left();
         let spent = || {
             Ok(history::infer::Fit::Exhausted(
                 "the time for confirming the steps the file doesn't state for certain ran out"
                     .to_owned(),
             ))
         };
-        let time = left();
+        let time = readings.get();
         if time.is_zero() {
             return spent();
         }
+        let started = std::time::Instant::now();
         let mut writer = self.clone();
         writer.timeout = self.timeout.min(time);
         let fit = if final_state {
@@ -1291,7 +1291,8 @@ impl SolidCraftWriter {
         } else {
             writer.place_fit(model, history, id, step, cli.as_ref())
         };
-        if fit.is_err() && left().is_zero() {
+        readings.set(time.saturating_sub(started.elapsed()));
+        if fit.is_err() && readings.get().is_zero() {
             return spent();
         }
         fit
@@ -3366,6 +3367,10 @@ impl SolidCraftWriter {
         if history.frozen.is_empty() || (history.stop.is_some() && !custom) {
             return Ok(None);
         }
+        // With the time for confirming steps used up, this pass can stop before the first one did.
+        if history.stop.is_some() && steps_before_a_stop(&mapping) < steps_before_a_stop(stopped) {
+            return Ok(None);
+        }
         if history.stop.is_some() {
             return Ok(Some((mapping, notes, None)));
         }
@@ -3517,9 +3522,7 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
-            readings: std::cell::RefCell::new(history::infer::whole_sketch::Clock::of(
-                self.timeout,
-            )),
+            readings: ReadingTime::new(self.timeout),
         };
         let Some((mut built, mut rejected)) =
             self.build_history_once(&mut host, None, losses, part, evaluator)?
@@ -3892,13 +3895,22 @@ pub(crate) struct Measuring<'a, 'p> {
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
     clock: history::infer::whole_sketch::Clock,
-    /// The time that confirming steps read on an assumption has left, in every pass over the
-    /// part.
-    readings: ReadingClock,
+    /// The time left for confirming steps read on an assumption, in every pass over the part.
+    readings: ReadingTime,
 }
 
-/// The one allowance of time for confirming the steps of a part read on an assumption.
-type ReadingClock = std::cell::RefCell<history::infer::whole_sketch::Clock>;
+/// The one allowance of time for confirming the steps of a part read on an assumption. Only the
+/// comparisons themselves use it up.
+type ReadingTime = std::cell::Cell<Duration>;
+
+/// How many source steps stand before the first one that stops the history.
+fn steps_before_a_stop(mapping: &history::Mapping) -> usize {
+    mapping
+        .features
+        .iter()
+        .position(|feature| feature.status == FeatureStatus::Blocked)
+        .unwrap_or(mapping.features.len())
+}
 
 impl history::infer::Host for Measuring<'_, '_> {
     fn retry(&mut self, feature: &str) -> Option<history::infer::whole_sketch::Retry> {

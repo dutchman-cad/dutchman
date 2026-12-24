@@ -3798,7 +3798,11 @@ fn map_into(
                     }
                     // An imported result is the source's own and rests on no reading.
                     let several = ctx.unnamed_bodies || ctx.named_bodies.len() > 1;
-                    let reading = assumed::reading(feature, ctx.design, source_losses, several)
+                    let written = assumed::Written {
+                        several,
+                        oriented: fields.contains_key("orientation"),
+                    };
+                    let reading = assumed::reading(feature, ctx.design, source_losses, written)
                         .filter(|_| frozen.is_none() && !imported_body);
                     if let Some((reading, id)) =
                         reading.zip(fields.get("id").and_then(Value::as_u64))

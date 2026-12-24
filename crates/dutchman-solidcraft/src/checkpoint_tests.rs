@@ -1137,10 +1137,11 @@ fn an_assumed_step_needs_the_volume_and_not_only_the_box() {
             history.stored_bodies.insert(id, vec![stored]);
         }
         let mut mapping = history::assumed_step(history, 3, "in which direction it runs");
-        let clock = std::cell::RefCell::new(history::infer::whole_sketch::Clock::of(budget));
+        let left = ReadingTime::new(budget);
         writer
-            .prove_blends(&model, &mut mapping, &step, None, &clock)
+            .prove_blends(&model, &mut mapping, &step, None, &left)
             .unwrap();
+        assert!(left.get() <= budget);
         let history = mapping.result.unwrap();
         (history.features.len(), history.stop)
     };
