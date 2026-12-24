@@ -1458,31 +1458,16 @@ fn local_components_in_document(
     let all: Vec<&Value> = all.iter().collect();
     // A placement that doesn't read was refused with its part.
     let stated = Stated::read(&all, world_placements(&all).unwrap_or_default());
-    // Whether a joint's parts meet as it says where the file has them; none when it can't be
-    // read.
-    let meets = |row: &Value| {
-        let framed = joint_container_frames(
-            std::slice::from_ref(row),
+    hold_own_origins(&mut source_joints, &occurrences, &worlds, |row| {
+        meets_as_placed(
+            row,
             &aliases,
             &frame_paths,
             &frame_worlds,
             &inserted,
             &stated,
-        );
-        let (read, ..) = joint(framed.first()?, &frame_paths, &frame_worlds, &inserted).ok()?;
-        let world = |path: &[usize]| {
-            if path.is_empty() {
-                return Some(IDENTITY);
-            }
-            frame_paths
-                .iter()
-                .find(|(_, located)| located.own == path)
-                .and_then(|(id, _)| frame_worlds.get(id))
-                .copied()
-        };
-        Some(as_built(&world(&read.a)?, &world(&read.b)?, &read).is_some())
-    };
-    hold_own_origins(&mut source_joints, &occurrences, &worlds, meets);
+        )
+    });
     let member_joints = per_instance_member_joints(&source_joints, &occurrences);
     let normalized = joint_container_frames(
         &member_joints,
@@ -3511,6 +3496,37 @@ fn per_instance_member_joints(joints: &[Value], occurrences: &[&Value]) -> Vec<V
         }
     }
     out
+}
+
+/// Whether a joint's parts meet as it says where the file has them; none when it can't be read.
+fn meets_as_placed(
+    row: &Value,
+    aliases: &[(String, String)],
+    paths: &BTreeMap<&str, Located>,
+    worlds: &BTreeMap<&str, Placement3x4>,
+    inserted: &BTreeMap<&str, &str>,
+    stated: &Stated<'_>,
+) -> Option<bool> {
+    let framed = joint_container_frames(
+        std::slice::from_ref(row),
+        aliases,
+        paths,
+        worlds,
+        inserted,
+        stated,
+    );
+    let (read, ..) = joint(framed.first()?, paths, worlds, inserted).ok()?;
+    let world = |path: &[usize]| {
+        if path.is_empty() {
+            return Some(IDENTITY);
+        }
+        paths
+            .iter()
+            .find(|(_, located)| located.own == path)
+            .and_then(|(id, _)| worlds.get(id))
+            .copied()
+    };
+    Some(as_built(&world(&read.a)?, &world(&read.b)?, &read).is_some())
 }
 
 /// Takes a component's joint between a part in it and its own origin to the placement that holds
@@ -5669,6 +5685,51 @@ mod tests {
             assert!(near(&after[id], world), "{id}: {:?}", after[id]);
         }
         assert!(!trial.assembly.joints[0].suppressed);
+    }
+
+    #[test]
+    fn a_joint_to_a_components_own_origin_is_checked_in_that_component_in_the_trial() {
+        // The holder stands at x = 100, its part 10 mm further along the joint's frame there.
+        let row = |id: &str, ordinal: u32, parent: Value, component: &str| {
+            json!({"id": id, "ordinal": ordinal, "parent": parent,
+                "prototype": {"kind": "local", "definition": component}})
+        };
+        let mut origin = json!({"operand": {"container": {"kind": "root"}, "subelements": []},
+            "frame": at([10.0, 0.0, 0.0], 0.0)});
+        origin["operand"][crate::joints::ORIGIN_OF] = json!("unit");
+        let document = json!({"model": {
+            "occurrences": [
+                row("a#holder", 0, json!({"kind": "root"}), "unit"),
+                row("a#inner", 1, json!({"kind": "occurrence", "occurrence": "a#holder"}), "part")
+            ],
+            "assembly_joints": [{"id": "j", "operands": {"kind": "pair", "value": {
+                "kind": {"kind": "fixed", "angle": 0.0, "translation_offset": [0.0, 0.0, 0.0]},
+                "frame_sense": "aligned",
+                "connectors": [
+                    {"operand": {"container": {"kind": "occurrence", "occurrence": "a#inner",
+                        "occurrence_path": []}, "subelements": []}, "frame": IDENTITY},
+                    origin
+                ]}}}]
+        }});
+        let worlds = |inner: f64| {
+            BTreeMap::from([
+                ("a#holder".to_owned(), at([100.0, 0.0, 0.0], 0.0)),
+                ("a#inner".to_owned(), at([inner, 0.0, 0.0], 0.0)),
+            ])
+        };
+        let mut trial =
+            position_skeleton::Skeleton::build(&document, &worlds(110.0)).unwrap();
+        assert!(trial.unchecked.is_empty());
+        assert_eq!(trial.assembly.joints.len(), 1);
+        trial.solve(&BTreeSet::new());
+        let after = trial.worlds();
+        for (id, world) in &worlds(110.0) {
+            assert!(near(&after[id], world), "{id}: {:?}", after[id]);
+        }
+        // At a position where they don't meet, the trial can't say the joint closes.
+        let off = position_skeleton::Skeleton::build(&document, &worlds(117.0)).unwrap();
+        assert!(off.assembly.joints.is_empty());
+        assert_eq!(off.unchecked.len(), 1);
     }
 
     #[test]

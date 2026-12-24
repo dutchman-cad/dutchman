@@ -77,13 +77,25 @@ impl<'a> Skeleton<'a> {
         let inserted = inserted_designs(&occurrences);
         let aliases = native_joint_aliases(document);
         let (frame_paths, frame_worlds) = with_joint_aliases(&aliases, &paths, &worlds);
+        let stated = Stated::read(&occurrences, worlds.clone());
+        let mut source_joints = arena("assembly_joints").to_vec();
+        hold_own_origins(&mut source_joints, &occurrences, &worlds, |row| {
+            meets_as_placed(
+                row,
+                &aliases,
+                &frame_paths,
+                &frame_worlds,
+                &inserted,
+                &stated,
+            )
+        });
         let framed = joint_container_frames(
-            arena("assembly_joints"),
+            &source_joints,
             &aliases,
             &frame_paths,
             &frame_worlds,
             &inserted,
-            &Stated::read(&occurrences, worlds.clone()),
+            &stated,
         );
         let unchecked = framed
             .iter()
