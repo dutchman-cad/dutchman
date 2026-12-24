@@ -162,8 +162,9 @@ pub fn watch_own_memory(stopped: impl FnOnce(String) + Send + 'static) {
     });
 }
 
-/// The default time one file may take.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(900);
+/// The default time one file may take. A file stopped by it is not written, so it has to leave
+/// room for the largest assemblies, whose checks take over ten minutes on a fast computer.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// How long reading one design may take. A 137 MB Fusion design once sat 6.6 h with flat
 /// memory, stuck, and the 15 other designs in its archive never got a turn (2026-11-12). Large

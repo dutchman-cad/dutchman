@@ -89,7 +89,7 @@ them.
 | `--public-origin` | `DUTCHMAN_WEB_PUBLIC_ORIGIN` | none | Additional allowed browser origins, comma-separated, such as `https://cad.example.org` |
 | `--runs` | `DUTCHMAN_WEB_RUNS` | 2 | Uploads converted at once; more wait their turn |
 | `--jobs` | `DUTCHMAN_WEB_JOBS` | the machine's cores, at most 8 | Files of one upload converted at once |
-| `--timeout` | `DUTCHMAN_WEB_TIMEOUT` | 900 | Seconds one file may take |
+| `--timeout` | `DUTCHMAN_WEB_TIMEOUT` | 1800 | Seconds one file may take |
 | `--max-memory` | `DUTCHMAN_WEB_MAX_MEMORY` | 8192 | Megabytes one file may hold (0: no limit) |
 | `--output-dir` | `DUTCHMAN_WEB_OUTPUT` | none | A folder each job's designs are also saved in, such as a network share ([Save to a shared folder](#save-to-a-shared-folder)) |
 | `--solidcraft` | `DUTCHMAN_WEB_SOLIDCRAFT` | none | The SolidCraft web app's same-origin path ([Open in SolidCraft](#open-in-solidcraft)) |

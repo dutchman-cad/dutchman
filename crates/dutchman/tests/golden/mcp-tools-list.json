@@ -733,7 +733,7 @@
             "type": "integer"
           },
           "timeout": {
-            "description": "Seconds one file may take before it is stopped and reported as failed (default 900).",
+            "description": "Seconds one file may take before it is stopped and reported as failed (default 1800).",
             "minimum": 1,
             "type": "integer"
           },
