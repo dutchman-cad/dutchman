@@ -457,11 +457,22 @@ fn to_geometry_termination(end: &Value) -> Result<Value, String> {
     let value = end
         .get("value")
         .ok_or_else(|| refusal("span end geometry"))?;
-    for key in ["offset", "extend", "far"] {
+    for key in ["offset", "extend"] {
         if value.get(key).is_some() {
             return Err(refusal(&format!("span end {key}")));
         }
     }
+    // The nearest place is passed on; the farthest one is not mapped here.
+    let nearest = match value.get("far") {
+        None => false,
+        Some(far)
+            if far.get("kind").and_then(Value::as_str) == Some("literal")
+                && far.get("value") == Some(&Value::Bool(false)) =>
+        {
+            true
+        }
+        Some(_) => return Err(refusal("span end far")),
+    };
     let picks = value
         .pointer("/target/picks/value")
         .and_then(Value::as_array)
@@ -480,7 +491,11 @@ fn to_geometry_termination(end: &Value) -> Result<Value, String> {
                         .and_then(Value::as_str)
                 })
                 .ok_or_else(|| refusal("span end target entity (not a face id)"))?;
-            Ok(json!({"kind":"to_face","face":{"kind":"faces","value":[face]}}))
+            let mut termination = json!({"kind":"to_face","face":{"kind":"faces","value":[face]}});
+            if let (true, Some(fields)) = (nearest, termination.as_object_mut()) {
+                fields.insert("far".to_owned(), Value::Bool(false));
+            }
+            Ok(termination)
         }
         Some("native") => {
             let surface = pick

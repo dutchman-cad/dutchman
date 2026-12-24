@@ -118,3 +118,31 @@ fn only_a_whole_body_pick_is_read_as_a_body_end() {
         None
     );
 }
+
+#[test]
+fn the_farthest_place_of_a_curved_end_body_is_refused() {
+    let offset = || {
+        let body = [face("f", round(0.0, 13.0))];
+        end_of(&body, &[copy(&[round(0.0, 10.0)], 3.0)]).unwrap()
+    };
+    let why = rebuilt(offset(), Some(true)).unwrap_err();
+    assert!(why.contains("farthest place"), "{why}");
+    let (limit, fixed_plane) = rebuilt(offset(), Some(false)).unwrap();
+    assert!(!fixed_plane);
+    assert_eq!(limit["value"]["far"], false);
+    assert!(rebuilt(offset(), None).unwrap().0["value"]
+        .get("far")
+        .is_none());
+}
+
+#[test]
+fn a_flat_end_body_is_met_at_one_place() {
+    let flat = || {
+        let body = [face("f", level(5.0, DOWN))];
+        end_of(&body, &[copy(&[level(2.0, UP)], 3.0)]).unwrap()
+    };
+    let unstated = rebuilt(flat(), None).unwrap();
+    for far in [false, true] {
+        assert_eq!(rebuilt(flat(), Some(far)).unwrap(), unstated);
+    }
+}

@@ -1311,9 +1311,12 @@ fn extent(
         Some("to_geometry") => {
             let body = payload(limit);
             let selection = body.get("target").unwrap_or(&Value::Null);
-            if body.get("extend").is_some() || body.get("far").is_some() {
+            if body.get("extend").is_some() {
                 return Ok(ends("to_shape"));
             }
+            // A hole is written to a flat face only, which it meets at one place: the nearest
+            // and the farthest place are the same there.
+            super::extent::far_end(body)?;
             refuse_disagreement(selection)?;
             let face = match resolved_faces(selection).filter(|faces| faces.len() == 1) {
                 Some(faces) => {
