@@ -1114,7 +1114,9 @@ class or hand suffixes in a designation are still reported. See [cosmetic thread
 for rounding, inch units, and target limits.
 
 On SolidCraft 0.54.1 and newer, a cosmetic thread can also resize a cylinder to its
-stored class diameter: the external major diameter or internal minor diameter.
+stored class diameter, the external major diameter. When a thread changed the size of a
+hole, the history stops there, and the body keeps its stored shape: resizing a threaded
+hole is not supported yet.
 Dutchman proves the change from the resolved class-sized face and an earlier cylinder,
 or pairs a design-layer ThreadSpec with its model-history projection by feature identity.
 In the latter case, literal class dimensions and the captured input-cylinder witness
