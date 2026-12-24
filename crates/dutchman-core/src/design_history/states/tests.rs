@@ -148,6 +148,46 @@ fn a_step_after_a_sketch_makes_only_the_bodies_the_step_before_the_sketch_did_no
 }
 
 #[test]
+fn a_step_without_a_readable_state_before_it_claims_no_body() {
+    let (ir, first, second) = second_body_after_a_sketch();
+    let answers = |change: &dyn Fn(&mut Vec<Value>)| {
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        change(wire["design"]["evaluations"].as_array_mut().unwrap());
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let index = super::StateIndex::new(&ir);
+        let made: Vec<String> = index
+            .made_by(&feature_id(3))
+            .into_iter()
+            .map(|body| body.id)
+            .collect();
+        (
+            made,
+            index.final_outputs(&feature_id(3)),
+            index.new_bodies(&feature_id(3)),
+        )
+    };
+    let unknown = (Vec::new(), Vec::new(), None);
+    let missing = |states: &mut Vec<Value>| {
+        states.remove(0);
+    };
+    let unreadable = |states: &mut Vec<Value>| {
+        states[0]["content"]["base"] =
+            json!({"kind": "evaluation", "value": "test:design:evaluation#99"});
+    };
+    let known = (vec![second.clone()], Vec::new(), Some(vec![second]));
+    assert_eq!(answers(&|_| {}), known);
+    for change in [&missing as &dyn Fn(&mut Vec<Value>), &unreadable] {
+        let (made, final_outputs, new_bodies) = answers(change);
+        assert_eq!(made, unknown.0);
+        assert_eq!(
+            final_outputs, unknown.1,
+            "{first} was there before the step"
+        );
+        assert_eq!(new_bodies, unknown.2);
+    }
+}
+
+#[test]
 fn a_first_step_after_a_sketch_makes_only_what_the_state_at_the_start_does_not_hold() {
     // A component's history can begin while the model already holds another body.
     let ir = design_only(

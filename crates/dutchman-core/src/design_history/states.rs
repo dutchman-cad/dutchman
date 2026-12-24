@@ -1225,6 +1225,22 @@ impl<'a> StateIndex<'a> {
         bodies(self, place.scope, &earlier)
     }
 
+    /// The ids of the bodies the model holds right before a step. `None` when no readable state
+    /// says, except before the first step that can build a body in a timeline that stores no
+    /// state at its start: the model is empty there.
+    fn known_before(&self, place: &Place<'_>) -> Option<BTreeSet<String>> {
+        if let Some((_, before, _)) = self.bodies_before(place) {
+            return Some(before.into_keys().collect());
+        }
+        let nothing_stored =
+            |position: &Position| self.evaluations.at(place.scope, position).is_none();
+        (nothing_stored(&place.before)
+            && place.input_after.is_none()
+            && self.opens_history(place)
+            && timeline_start(place).is_none_or(|start| nothing_stored(&start)))
+        .then(BTreeSet::new)
+    }
+
     /// The bodies of the state at `position`, when it is the only one stored there and builds on
     /// current states alone. Any other state proves nothing about the model at that step.
     fn proven_bodies(&self, scope: &DesignScope, position: &Position) -> Option<StateBodies> {
@@ -1326,9 +1342,9 @@ impl<'a> StateIndex<'a> {
         })
     }
 
-    /// The bodies stored states prove `feature` made. [`Self::made_by`] counts every body after a
-    /// step as new when no stored state says what the model held before it; this one leaves out
-    /// those an earlier state already holds, and those no state decides. What a captured result of
+    /// The bodies stored states prove `feature` made. [`Self::made_by`] also reads a state before
+    /// the step that is out of date or not the only one there; this one leaves out the bodies
+    /// only such a state decides. What a captured result of
     /// the step's own tool holds is its own either way.
     pub fn proven_made_by(&self, feature: &str) -> Vec<StateBody> {
         let mut found = self.made_by(feature);
@@ -1583,18 +1599,8 @@ impl<'a> StateIndex<'a> {
         let Some(current) = self.current_after(place) else {
             return Vec::new();
         };
-        let before: BTreeSet<String> = match self.bodies_before(place) {
-            Some((_, before, _)) => before.into_keys().collect(),
-            // A state stored before the step that can't be read is no proof of an empty model.
-            None if self.evaluations.at(place.scope, &place.before).is_none()
-                && place.input_after.is_none()
-                && self.opens_history(place)
-                && timeline_start(place)
-                    .is_none_or(|start| self.evaluations.at(place.scope, &start).is_none()) =>
-            {
-                BTreeSet::new()
-            }
-            None => return Vec::new(),
+        let Some(before) = self.known_before(place) else {
+            return Vec::new();
         };
         current
             .bodies
@@ -1935,21 +1941,18 @@ impl<'a> StateIndex<'a> {
     }
 
     /// The bodies that exist right after `feature` and not right before it, final or not.
-    /// Without a readable state before it, every body after it counts as new.
+    /// `None` when no readable state says what the model held before it.
     pub(super) fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {
         let place = self.outputs.places.get(feature)?;
         if self.omits_around(place) || self.omits_earlier(place) {
             return None;
         }
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
-        let before = self
-            .bodies_before(place)
-            .map(|(_, bodies, _)| bodies)
-            .unwrap_or_default();
+        let before = self.known_before(place)?;
         Some(
             after
                 .into_keys()
-                .filter(|id| !before.contains_key(id))
+                .filter(|id| !before.contains(id))
                 .collect(),
         )
     }
@@ -3402,13 +3405,12 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     if after.is_empty() {
         return Vec::new();
     }
-    let before = index
-        .bodies_before(place)
-        .map(|(_, bodies, _)| bodies)
-        .unwrap_or_default();
+    let Some(before) = index.known_before(place) else {
+        return Vec::new();
+    };
     let mut found = Vec::new();
     for (id, name) in after {
-        if before.contains_key(&id) {
+        if before.contains(&id) {
             continue;
         }
         // A body the state names without any face states no shape: it is an identity, which
@@ -3455,14 +3457,13 @@ fn final_outputs_at<'a>(index: &StateIndex<'a>, place: Option<&Place<'a>>) -> Ve
     if after.is_empty() {
         return Vec::new();
     }
-    let before = index
-        .bodies_before(place)
-        .map(|(_, bodies, _)| bodies)
-        .unwrap_or_default();
+    let Some(before) = index.known_before(place) else {
+        return Vec::new();
+    };
     after
         .into_keys()
         .filter(|id| {
-            !before.contains_key(id)
+            !before.contains(id)
                 && index.final_faces().bodies.contains(id.as_str())
                 && index.final_faces().same(id, &records.faces(id))
         })
