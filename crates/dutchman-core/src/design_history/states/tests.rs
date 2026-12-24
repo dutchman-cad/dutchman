@@ -4164,6 +4164,11 @@ fn an_assumed_owner_proves_no_component() {
             "native",
         ),
         (
+            "f3d/assembly.component-body-owner-roster-assumed",
+            "1 solved body binding takes the component of a roster as its owner.".to_owned(),
+            "native",
+        ),
+        (
             "f3d/history.state-owner-assumed",
             assumed("synthetic:cube:body#0"),
             "base_feature",
