@@ -2584,7 +2584,17 @@ pub(crate) fn prove(
         }
         if near(input.ends.0, input.ends.1) {
             let (circle, body) = input.circle.as_ref().ok_or(INPUT_SOURCE)?;
-            for (b, e, point) in circle.prove(bodies, body.as_deref())? {
+            let rim = circle.prove(bodies, body.as_deref()).or_else(|why| {
+                // Bodies that touch along the circle each hold it: take the source's own. An
+                // unequal chamfer's sides are found on the circle's stated body only.
+                match &input.owner {
+                    Some(owner) if body.is_none() && pending.unequal.is_none() => {
+                        circle.prove(bodies, Some(owner))
+                    }
+                    _ => Err(why),
+                }
+            })?;
+            for (b, e, point) in rim {
                 if chosen.len() >= LIMIT {
                     return Err("its rebuilt edge path exceeds the blend limit".to_owned());
                 }
@@ -4611,6 +4621,26 @@ mod tests {
         unowned.circle.as_mut().unwrap().1 = None;
         assert!(super::prove(&proof(vec![unowned.clone()]), &bodies, &[]).is_err());
         assert!(super::prove(&proof(vec![unowned]), &vec![bodies[1].clone()], &[]).is_ok());
+    }
+
+    #[test]
+    fn a_rim_on_two_touching_bodies_takes_the_body_that_owns_the_edge() {
+        let bodies = vec![
+            ("Other".to_owned(), circle_pieces(2)),
+            ("Rim".to_owned(), circle_pieces(3)),
+        ];
+        // The input topology holds several bodies; the edge's own faces name one.
+        let mut input = circle_input();
+        input.circle.as_mut().unwrap().1 = None;
+        assert!(super::prove(&proof(vec![input.clone()]), &bodies, &[]).is_err());
+        input.owner = Some("Rim".to_owned());
+        let selected = super::prove(&proof(vec![input.clone()]), &bodies, &[]).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].body, "Rim");
+        assert_eq!(selected[0].points.len(), 3);
+        // Its body has no such rim.
+        input.owner = Some("Pin".to_owned());
+        assert!(super::prove(&proof(vec![input]), &bodies, &[]).is_err());
     }
 
     #[test]

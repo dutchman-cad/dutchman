@@ -572,7 +572,9 @@ they are never inferred from the final shape. Closed input circles map for
 targets of SolidCraft 0.44.1 or newer. The selected source edge must reference a
 stored circle with exact center, axis, radius, and full-turn parameter range; historical
 samples cannot establish circularity. Stored topology must identify one earlier named owning
-body, and only that body supplies replay candidates. Missing carrier or ownership evidence,
+body, and only that body supplies replay candidates. When it
+holds several bodies and more than one rebuilt body has the circle, the body that owns both faces
+of the edge is taken. Missing carrier or ownership evidence,
 closed ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
 plane and radius, with mesh length between the sample chords and the circular arc. An extra
 `inspect.measure` pass confirms the circular carrier's center, axis, radius, and analytic
