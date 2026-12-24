@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -23,7 +23,8 @@ pub(crate) const VARIABLE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
 const OWN: &str = "dutchman-imports-";
 
 /// The store of this conversion, when the process that supervises it gave it one that `cli` can
-/// see. A Flatpak can't ([`show_to_flatpak`]).
+/// see. A Flatpak can't ([`show_to_flatpak`]). A writer without one makes its own
+/// ([`WriteImports`]).
 pub(crate) fn own(cli: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     if crate::verify::flatpak_app_of(cli).is_some() {
@@ -101,6 +102,16 @@ pub(crate) fn all_taken(store: &Path, design: &[u8]) -> bool {
                 files.is_subset(&verdicts.taken) && files.is_disjoint(&verdicts.refused)
             })
         })
+}
+
+/// Whether SolidCraft refused a body when this conversion first showed it one. A later opening
+/// with `store` says nothing of it.
+pub(crate) fn saw_refusal(store: &Path) -> bool {
+    VERDICTS.lock().is_ok_and(|verdicts| {
+        verdicts
+            .get(store)
+            .is_some_and(|verdicts| !verdicts.refused.is_empty())
+    })
 }
 
 /// One run's view of a conversion's own store. What the run adds to it is its own first look at
@@ -237,6 +248,26 @@ impl ConversionImports {
     }
 }
 
+/// The store of the design that a writer writes. It is made with the first SolidCraft that needs
+/// it, unless the process that supervises the conversion gave one, and removed with the last
+/// copy of the writer.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WriteImports(Arc<OnceLock<Option<ConversionImports>>>);
+
+impl WriteImports {
+    /// `None` where `cli` could not see the store, or none can be made.
+    pub(crate) fn store(&self, cli: &Path) -> Option<PathBuf> {
+        #[cfg(target_os = "linux")]
+        if crate::verify::flatpak_app_of(cli).is_some() {
+            return None;
+        }
+        own(cli).or_else(|| {
+            let made = self.0.get_or_init(|| ConversionImports::new().ok());
+            made.as_ref().map(|imports| imports.0.path().to_owned())
+        })
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl Drop for ConversionImports {
     fn drop(&mut self) {
@@ -344,7 +375,7 @@ mod tests {
         let run = conversion.run();
         import(&run, "a");
         run.answered(&[answer(Value::Null)]);
-        assert!(conversion.all_taken());
+        assert!(conversion.all_taken() && !saw_refusal(&conversion.store()));
         // The next run finds that body, stores another one, and SolidCraft refuses it.
         let run = conversion.run();
         assert!(run.folder().join("a.step-import").exists());
@@ -355,7 +386,21 @@ mod tests {
         let run = conversion.run();
         assert!(run.folder().join("b.step-import").exists());
         run.answered(&[answer(Value::Null)]);
-        assert!(!conversion.all_taken());
+        assert!(!conversion.all_taken() && saw_refusal(&conversion.store()));
+    }
+
+    #[test]
+    fn a_written_design_has_a_store_that_goes_with_its_writer() {
+        let (one, other) = (WriteImports::default(), WriteImports::default());
+        let cli = Path::new("solidcraft-cli");
+        let store = one.store(cli).unwrap();
+        assert!(store.is_dir());
+        assert_eq!(one.clone().store(cli).unwrap(), store);
+        // A process with a store from its supervisor uses that one for each design.
+        let given = own(cli).is_some();
+        assert_eq!(other.store(cli).unwrap() == store, given);
+        drop(one);
+        assert_eq!(store.is_dir(), given);
     }
 
     #[test]

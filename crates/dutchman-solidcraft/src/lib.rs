@@ -174,6 +174,8 @@ pub struct SolidCraftWriter {
     memory_budget: Option<u64>,
     memory_skip: std::sync::Arc<OnceLock<(u64, u64)>>,
     last_opening: written_verification::LastOpening,
+    #[cfg(not(target_family = "wasm"))]
+    imports: import_store::WriteImports,
 }
 
 impl Default for SolidCraftWriter {
@@ -208,6 +210,8 @@ impl Default for SolidCraftWriter {
             memory_budget: None,
             memory_skip: std::sync::Arc::new(OnceLock::new()),
             last_opening: written_verification::LastOpening::default(),
+            #[cfg(not(target_family = "wasm"))]
+            imports: import_store::WriteImports::default(),
         }
     }
 }
@@ -252,7 +256,10 @@ impl SolidCraftWriter {
                     eprintln!("{notice}");
                 }
             }
-            Ok(self.guard_evaluator(std::sync::Arc::new(CliEvaluator::new(path))))
+            let store = self.imports.store(&path);
+            let mut cli = CliEvaluator::new(path);
+            cli.own_store = store;
+            Ok(self.guard_evaluator(std::sync::Arc::new(cli)))
         }
         #[cfg(target_family = "wasm")]
         {
@@ -265,6 +272,17 @@ impl SolidCraftWriter {
                 .to_owned(),
             ))
         }
+    }
+
+    /// This writer with a store of imported bodies that no other design uses.
+    fn for_one_design(&self) -> Self {
+        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+        let mut writer = self.clone();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            writer.imports = import_store::WriteImports::default();
+        }
+        writer
     }
 
     fn guard_evaluator(
@@ -5596,6 +5614,35 @@ impl SolidCraftWriter {
         (filled.and_then(|filled| filled.bytes), opened)
     }
 
+    /// Measures an imported part again when refused bodies were left out of it: until then the
+    /// failed import counted as all of its bodies.
+    fn count_after_refusals(
+        &self,
+        model: &Model,
+        design: &[u8],
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) {
+        let left_out = empty_bodies::refused(report);
+        let imported = report
+            .outcome()
+            .is_some_and(|outcome| outcome.mode == Mode::Import);
+        // Another import that stays refused opens here from the store without its error.
+        if left_out.is_empty()
+            || !imported
+            || !empty_bodies::one_import(design)
+            || self.memory_refusal().is_some()
+        {
+            return;
+        }
+        if let Some(opened) =
+            evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
+        {
+            missing::opened_without(model, &opened, &left_out, report);
+            missing::note_open_surfaces(Some(&opened), report);
+        }
+    }
+
     /// Judges a part's history that SolidCraft verified. It matches the original, and the
     /// original itself may be incomplete.
     fn check_verified(
@@ -6481,6 +6528,9 @@ impl SolidCraftWriter {
             mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
         };
         let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+        if meshes.is_empty() {
+            self.count_after_refusals(model, &bytes, report, final_evaluator.as_ref());
+        }
         let bytes = self.with_thumbnail(bytes, report);
         Ok(bytes)
     }
@@ -6509,7 +6559,8 @@ impl Writer for SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
     ) {
         let none = written_verification::LastOpening::default();
-        self.verify_written(model, written, &none, report, progress);
+        self.for_one_design()
+            .verify_written(model, written, &none, report, progress);
     }
 
     fn write(
@@ -6528,7 +6579,8 @@ impl Writer for SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
-        let mut builder = self.clone();
+        let checker = self.for_one_design();
+        let mut builder = checker.clone();
         builder.construction = true;
         // Verification settings must not change candidate/proof work or archive bytes.
         // Keep the established construction work limits; finite timeouts belong
@@ -6569,7 +6621,7 @@ impl Writer for SolidCraftWriter {
             );
         }
         if !self.construction {
-            self.verify_written(model, &bytes, &builder.last_opening, report, progress);
+            checker.verify_written(model, &bytes, &builder.last_opening, report, progress);
         }
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))

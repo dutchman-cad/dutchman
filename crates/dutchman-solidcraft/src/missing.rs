@@ -633,6 +633,33 @@ pub(crate) fn note_open_surfaces(opened: Option<&Opened>, report: &mut Report) {
     );
 }
 
+/// [`opened`] for a part written without its bodies `left_out`. The part is never whole then,
+/// also where another body opens as several and makes up the number.
+pub(crate) fn opened_without(
+    model: &Model,
+    opened: &Opened,
+    left_out: &[MissingBody],
+    report: &mut Report,
+) {
+    let mut found = found(model, opened, report);
+    let least = left_out.len() as u64;
+    if found.bodies_missing < least {
+        let source = Source::of(model);
+        let short = source.faces.saturating_sub(opened.faces.unwrap_or(0));
+        found.bodies_missing = least;
+        found.faces_missing = found.faces_missing.max(short);
+    }
+    let named_already = |body: &&MissingBody| !opened.refused.iter().any(|it| it.name == body.name);
+    let names: Vec<MissingBody> = opened
+        .refused
+        .iter()
+        .chain(left_out.iter().filter(named_already))
+        .cloned()
+        .collect();
+    found.missing_bodies = named(&names, found.bodies_missing);
+    report.record_missing_geometry(found);
+}
+
 /// [`opened`] for a part that a record can't tell from another part of the assembly. That it is
 /// whole then withdraws nothing, since what is recorded may be the other part's.
 pub(crate) fn opened_of_several(model: &Model, opened: &Opened, report: &mut Report) {
@@ -1317,6 +1344,32 @@ mod tests {
             ..rounded(1040.0)
         };
         assert_eq!(message(&unread, &solid(25)).as_deref(), missing);
+    }
+
+    #[test]
+    fn a_part_without_a_refused_body_is_never_whole() {
+        // The other body opens as two, as one of two lumps does.
+        let model = crate::testing::cubes(2);
+        let two = Opened {
+            bodies: 2,
+            with_volume: 2,
+            faces: Some(6),
+            ..Opened::default()
+        };
+        let left_out = [MissingBody {
+            name: "Shim".to_owned(),
+            reason: None,
+        }];
+        let mut report = Report::default();
+        opened_without(&model, &two, &left_out, &mut report);
+        let missing: Vec<_> = report.missing_geometry().collect();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(
+            (missing[0].bodies_missing, missing[0].faces_missing),
+            (1, 6)
+        );
+        assert_eq!(missing[0].missing_bodies, left_out);
+        assert!(report.incomplete_message().is_some());
     }
 
     /// The 10 mm cube with a cavity inside it: the same cube, `scale` times as large.

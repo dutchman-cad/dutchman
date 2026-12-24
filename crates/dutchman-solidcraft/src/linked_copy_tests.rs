@@ -25,15 +25,40 @@ impl SolidCraftEvaluator for Host {
             1000.0
         };
         Ok(json!({
-            "bodies": [{"volume_mm3": volume, "area_mm2": 600.0, "faces": 6,
+            "bodies": [{"name": "Body", "volume_mm3": volume, "area_mm2": 600.0, "faces": 6,
                 "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
             "timeline": [],
             "total": {"faces": 6}
         }))
     }
 
-    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
-        Err("no commands in this test".to_owned())
+    /// Lists the faces of the cube, and nothing else.
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        _: Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        if commands
+            .iter()
+            .any(|command| command["command"] != "model.faces")
+        {
+            return Err("no other commands in this test".to_owned());
+        }
+        let faces: Vec<Value> = (0..3)
+            .flat_map(|axis| [0.0, 10.0].map(|at| (axis, at)))
+            .map(|(axis, at)| {
+                let (mut point, mut normal) = ([5.0; 3], [0.0; 3]);
+                point[axis] = at;
+                normal[axis] = if at == 0.0 { -1.0 } else { 1.0 };
+                json!({"name": "Side", "area": 100.0, "point": point, "plane_normal": normal})
+            })
+            .collect();
+        Ok(vec![
+            json!({"body": "Body", "faces": faces});
+            commands.len()
+        ])
     }
 }
 

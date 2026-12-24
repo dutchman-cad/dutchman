@@ -61,6 +61,7 @@ impl SolidCraftWriter {
         let work = crate::work::Budget::new(64, "final opening verification");
         let mut reported_warnings = BTreeSet::new();
         let mut filled_empty = false;
+        let mut dropped_refused = false;
         for _ in 0..64 {
             work.charge().map_err(failure)?;
             let remaining = budget;
@@ -107,6 +108,34 @@ impl SolidCraftWriter {
                     crate::body_owners::Owners::Own => {}
                     crate::body_owners::Owners::Foreign(rows) => failures = rows,
                     crate::body_owners::Owners::Unread(why) => unread = Some(why),
+                }
+            }
+            // One refused body fails its whole import, and only a first opening says so.
+            let mut without_refused = |report: &mut Report| {
+                if std::mem::replace(&mut dropped_refused, true) {
+                    return None;
+                }
+                let rest = crate::empty_bodies::drop_refused(cli.as_ref(), budget, &bytes)?;
+                rest.report(report);
+                if record {
+                    rest.record_missing(report);
+                }
+                if rest.leaves_out() {
+                    let why = "SolidCraft refuses a body, so it is left out; the report names it";
+                    report.revise_check(|check| match check {
+                        Check::Verified => Check::Partial(why.to_owned()),
+                        other => other.clone(),
+                    });
+                }
+                rest.bytes
+            };
+            let import_failed = failures
+                .iter()
+                .any(|(row, _)| row.get("type").and_then(Value::as_str) == Some("BaseFeature"));
+            if !import_failed && cli.saw_refusal() {
+                if let Some(rewritten) = without_refused(report) {
+                    bytes = rewritten;
+                    continue;
                 }
             }
             if failures.is_empty() {
@@ -219,6 +248,13 @@ impl SolidCraftWriter {
                 // the repaired source before acting on that stale list of errors.
                 bytes = replace_document(archive, &doc, &blobs)?;
                 continue;
+            }
+            if import_failed {
+                if let Some(rewritten) = without_refused(report) {
+                    drop(archive);
+                    bytes = rewritten;
+                    continue;
+                }
             }
             let mut removed = BTreeSet::new();
             let mut unlocated = Vec::new();
