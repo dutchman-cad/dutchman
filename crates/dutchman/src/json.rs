@@ -793,7 +793,7 @@ pub fn ensure_reason(report: &mut Value) {
         if let Some(message) = geometry {
             fields.insert(
                 "reason".into(),
-                json!({"stage": "write", "kind": "incomplete", "code": "missing_geometry",
+                json!({"stage": "write", "kind": "incomplete", "code": code,
                        "message": message}),
             );
             return;
