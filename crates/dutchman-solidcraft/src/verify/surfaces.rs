@@ -328,15 +328,21 @@ struct Face {
 impl Face {
     fn of(row: &Value) -> Option<Self> {
         let face = replayed_face(row).ok()?;
-        let shape = match (face.normal, face.cylinder) {
-            (Some(normal), _) => Some(Shape::Plane {
+        let named = row.get("surface_type").and_then(Value::as_str);
+        // SolidCraft 0.69 gives some rounded edges a plane normal as well, square to the middle
+        // of the round. Such a face is no plane.
+        let curved = KINDS
+            .into_iter()
+            .chain(["cylinder"])
+            .any(|kind| named == Some(kind));
+        let shape = match (face.cylinder, face.normal) {
+            (Some(cylinder), _) => Some(Shape::Cylinder(cylinder)),
+            (None, Some(normal)) if !curved => Some(Shape::Plane {
                 normal,
                 point: face.point,
             }),
-            (None, Some(cylinder)) => Some(Shape::Cylinder(cylinder)),
-            (None, None) => Shape::round(row, face.point),
+            (None, _) => Shape::round(row, face.point),
         };
-        let named = row.get("surface_type").and_then(Value::as_str);
         Some(Self {
             area: face.area,
             shape,
@@ -849,6 +855,26 @@ mod tests {
             "surface_type": "sphere", "sphere": {"center": [0.0, 0.0, ball], "radius": 5.0}}),
         );
         rows.iter().filter_map(Face::of).collect()
+    }
+
+    /// SolidCraft 0.69.2 lists the same rounded edge with a plane normal and a point anywhere on it.
+    #[test]
+    fn a_rounded_edge_with_a_plane_normal_is_compared_as_the_cylinder_it_is() {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let edge = |x: f64, turn: f64| {
+            let (sin, cos) = turn.sin_cos();
+            Face::of(&json!({"name": "round", "area": 471.239,
+                "point": [x + cos, 14.0 + sin, 29.9], "plane_normal": [half, half, 0.0],
+                "surface_type": "cylinder",
+                "cylinder": {"origin": [x, 14.0, -150.0], "axis": [0.0, 0.0, 1.0], "radius": 1.0}}))
+            .expect("the face is read")
+        };
+        let cylinder = |face: &Face| matches!(face.shape, Some(Shape::Cylinder(_)));
+        let (one, other, moved) = (edge(14.0, 0.1), edge(14.0, 1.2), edge(14.5, 0.1));
+        assert!(cylinder(&one) && cylinder(&other));
+        let shape = |face: &Face| face.shape.expect("it has a shape");
+        assert!(shape(&one).same(&shape(&other)));
+        assert!(!shape(&one).same(&shape(&moved)));
     }
 
     #[test]
