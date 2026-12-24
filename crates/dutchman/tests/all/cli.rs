@@ -7141,9 +7141,10 @@ fn an_assembly_without_any_of_its_part_files_is_refused() {
             continue;
         }
         let dir = tempfile::tempdir().unwrap();
-        let input = dir
-            .path()
-            .join(std::path::Path::new(assembly).file_name().unwrap());
+        // Parts are also looked for in the folders above the assembly's own.
+        let folder = dir.path().join("a/b/c/d");
+        std::fs::create_dir_all(&folder).unwrap();
+        let input = folder.join(std::path::Path::new(assembly).file_name().unwrap());
         std::fs::copy(fixture(assembly), &input).unwrap();
         let mut targets = vec![("solidcraft", "sc")];
         if cfg!(feature = "freecad") {
