@@ -3161,6 +3161,10 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     if outputs.is_empty() {
         return name_beside(feature, ctx, listed);
     }
+    if made_beside(feature, &outputs, ctx) {
+        ctx.untold_bodies += 1;
+        return None;
+    }
     let rows: Vec<Option<Value>> = outputs
         .iter()
         .map(|id| Some(ctx.output_body(feature, id.as_str()?)))
@@ -3238,6 +3242,32 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         }
     }
     Some(names)
+}
+
+/// Whether a step also made a body that a later step changes. The source binds a final body to
+/// the step that made it only while nothing changes it, so `outputs` leaves that one out, and
+/// the step's stored result lists it. Nothing says which of the step's solids is which: a name
+/// for the listed ones, with their color and their hidden state, could go to the other.
+fn made_beside(feature: &Value, outputs: &[&Value], ctx: &Context) -> bool {
+    let Some(step) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    ctx.arena("feature_result_topologies")
+        .iter()
+        .filter(|state| state.get("output_of").and_then(Value::as_str) == Some(step))
+        .filter_map(|state| state.get("members").and_then(Value::as_array))
+        .flatten()
+        .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
+        .filter_map(|member| member.get("id"))
+        .filter(|body| !outputs.contains(body))
+        .filter_map(Value::as_str)
+        // A tool's own result can list a listed body again, under an id the design does not end
+        // with.
+        .any(|id| {
+            ctx.row("bodies", id).is_some()
+                && !ctx.named_bodies.iter().any(|(known, _)| known == id)
+                && !output_before(ctx, feature, id)
+        })
 }
 
 /// A name for the body of a step whose outputs all belong to bodies made before it: two
@@ -3408,6 +3438,45 @@ mod tests {
         ctx.generated_bodies
             .push((("other".into(), made[1].into()), "Body 2".into()));
         assert!(boolean_targets(&consumer, &targets(&made[1..]), &ctx).is_err());
+    }
+
+    #[test]
+    fn bodies_made_together_get_no_name_while_only_some_are_listed() {
+        let feature = |id: &str| json!({"id": id, "ordinal": 1, "outputs": ["strip"]});
+        let model = |members: &[&str]| {
+            let members: Vec<Value> = members
+                .iter()
+                .map(|id| json!({"kind": "body", "id": id}))
+                .collect();
+            json!({"features": [feature("strips")],
+                "bodies": [
+                    {"id": "plate", "name": "Plate", "visible": true},
+                    {"id": "strip", "name": "Strip", "visible": false,
+                        "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}}],
+                "feature_result_topologies": [
+                    {"id": "r", "output_of": "strips", "members": members}]})
+        };
+        let named = |model: &Value, before: &[(&str, &str)]| {
+            let mut ctx = Context::testing(model);
+            ctx.named_bodies = before
+                .iter()
+                .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+                .collect();
+            let names = body_names(&feature("strips"), &mut ctx, "new_body");
+            assert_eq!(names.is_none(), ctx.unnamed_bodies);
+            assert_eq!(names.is_none(), ctx.untold_bodies == 1);
+            assert_eq!(names.is_none(), !ctx.looks.contains_key("Strip"));
+            names
+        };
+        // The plate grows from the step's other body: the strip's name could land on it.
+        assert_eq!(named(&model(&["plate"]), &[]), None);
+        // The listed body is the only one where the stored result adds none, one the source
+        // does not end with, or one that an earlier step made.
+        let one = Some(vec!["Strip".to_owned()]);
+        assert_eq!(named(&model(&[]), &[]), one);
+        assert_eq!(named(&model(&["strip"]), &[]), one);
+        assert_eq!(named(&model(&["gone"]), &[]), one);
+        assert_eq!(named(&model(&["plate"]), &[("plate", "Block")]), one);
     }
 
     #[test]

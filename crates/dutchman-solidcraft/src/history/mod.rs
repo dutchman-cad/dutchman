@@ -2017,6 +2017,8 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
+    /// Steps whose bodies stay unnamed because nothing says which solid is which.
+    untold_bodies: usize,
     /// Bodies steps made together that a later Combine takes all at once.
     body_groups: Vec<body_groups::Group>,
     /// The names given to each of those groups, and the Combine that consumes it.
@@ -2220,6 +2222,7 @@ impl<'a> Context<'a> {
             combined_bodies: BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
+            untold_bodies: 0,
             body_groups: Vec::new(),
             group_names: Vec::new(),
             rolled_back: None,
@@ -4780,6 +4783,17 @@ fn map_into(
     let (hidden, shown) = hidden_bodies(&ctx, &end.unclear);
     history.hidden_bodies = hidden;
     // A part that ends before its last step holds other bodies than the source's final ones.
+    if ctx.untold_bodies > 0 {
+        report.push(
+            Severity::Info,
+            crate::HISTORY,
+            format!(
+                "{} several bodies at once, and the source does not say which is which: they \
+                 keep SolidCraft's names and default look",
+                crate::count(ctx.untold_bodies, "step makes", "steps make")
+            ),
+        );
+    }
     if history.stop.is_none() && history.marker.is_none() {
         history.short_of_bodies = end.short;
         if !shown.is_empty() {

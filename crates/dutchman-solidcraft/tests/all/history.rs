@@ -10225,11 +10225,17 @@ fn strips_joined_to_a_plate(strips: &[&str], hidden_strip: bool) -> Model {
     ]);
     let rows = model["features"].as_array_mut().unwrap();
     rows[1]["name"] = json!("Strips");
-    rows[1]["outputs"] = json!([]);
+    // The source binds a final body to the step only where no later step changes it.
+    rows[1]["outputs"] = if strips.contains(&"synthetic:cube:body#0") {
+        json!([STRIP])
+    } else {
+        json!([])
+    };
     let mut plate = rows[1].clone();
     plate["id"] = json!("f3d:model:feature#3");
     plate["ordinal"] = json!(2);
     plate["name"] = json!("Plate");
+    plate["outputs"] = json!([]);
     plate["definition"]["value"]["value"]["op"] = json!("join");
     rows.push(plate);
     let members: Vec<Value> = strips
@@ -10242,7 +10248,13 @@ fn strips_joined_to_a_plate(strips: &[&str], hidden_strip: bool) -> Model {
 }
 
 /// The bodies' stored result as the source may state it: one strip, or both.
-const STATED_STRIPS: [&[&str]; 2] = [&["STRIP"], &["STRIP", "synthetic:other:body#0"]];
+/// The third one is what the source gives where the plate keeps the identity of its strip: the
+/// strip nothing changes is bound to the step, and the stored result lists the other.
+const STATED_STRIPS: [&[&str]; 3] = [
+    &["STRIP"],
+    &["STRIP", "synthetic:other:body#0"],
+    &["synthetic:cube:body#0"],
+];
 
 #[test]
 fn a_join_that_ends_with_fewer_bodies_leaves_the_unchecked_original_visible() {

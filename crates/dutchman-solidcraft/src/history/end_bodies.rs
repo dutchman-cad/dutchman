@@ -51,23 +51,38 @@ fn names<'a>(feature: &'a Value, key: &str) -> Option<Vec<&'a str>> {
     (!names.is_empty()).then_some(names)
 }
 
-/// The bodies the source's one stored result of `step` holds.
-fn stated_result<'a>(step: &str, ctx: &Context<'a>) -> Vec<&'a str> {
+/// The bodies the source says `step` made: the final ones bound to it, which nothing changes
+/// later, and those its one stored result lists beside them.
+fn stated_bodies<'a>(step: &str, ctx: &Context<'a>) -> Vec<&'a str> {
     let mut states = ctx
         .arena("feature_result_topologies")
         .iter()
         .filter(|state| state.get("output_of").and_then(Value::as_str) == Some(step));
-    let (Some(state), None) = (states.next(), states.next()) else {
+    let state = states.next();
+    if states.next().is_some() {
         return Vec::new();
-    };
-    state
-        .get("members")
+    }
+    let mut made: Vec<&str> = ctx
+        .row("features", step)
+        .and_then(|row| row.get("outputs"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let listed = state
+        .and_then(|state| state.get("members"))
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
-        .filter_map(|member| member.get("id").and_then(Value::as_str))
-        .collect()
+        .filter_map(|member| member.get("id").and_then(Value::as_str));
+    for id in listed {
+        if !made.contains(&id) {
+            made.push(id);
+        }
+    }
+    made
 }
 
 /// Reads the bodies `features` end with against the ones the source states. `step_of` gives
@@ -101,7 +116,7 @@ pub(super) fn read<'a, 's>(
         makes
             .then(|| step_of(feature))
             .flatten()
-            .map(|step| stated_result(step, ctx))
+            .map(|step| stated_bodies(step, ctx))
             .unwrap_or_default()
     };
     let mut bound: BTreeSet<&str> = ctx
@@ -125,6 +140,25 @@ pub(super) fn read<'a, 's>(
     // the source ends with a body that no step is known to have made.
     let merges = loose.peek().is_some();
     let visible = loose.any(|body| body.get("visible").and_then(Value::as_bool) != Some(false));
+
+    // The final bodies the source hides, by the name or the id that stands for each here.
+    let conceals = |id: &str| {
+        ctx.row("bodies", id)
+            .and_then(|body| body.get("visible"))
+            .and_then(Value::as_bool)
+            == Some(false)
+    };
+    let mut hidden: BTreeSet<&str> = ctx
+        .named_bodies
+        .iter()
+        .filter(|(id, _)| conceals(id))
+        .map(|(_, name)| name.as_str())
+        .collect();
+    for id in features.iter().flat_map(&unnamed) {
+        if conceals(id) {
+            hidden.insert(id);
+        }
+    }
 
     let mut live: BTreeSet<&str> = BTreeSet::new();
     let mut joined: BTreeSet<&str> = BTreeSet::new();
@@ -162,13 +196,20 @@ pub(super) fn read<'a, 's>(
             // With nothing to join, the new solid is a body of its own.
             (_, Some("join")) if live.is_empty() => live.extend(made.unwrap_or_else(|| vec![""])),
             (_, Some("join")) => {
-                let targets =
-                    names(feature, "targets").unwrap_or_else(|| live.iter().copied().collect());
+                let listed = names(feature, "targets");
+                let targets = listed
+                    .clone()
+                    .unwrap_or_else(|| live.iter().copied().collect());
                 joined.extend(&targets);
                 if merges {
                     for gone in targets.iter().skip(1) {
                         live.remove(gone);
                     }
+                } else if listed.is_none() && live.iter().any(|name| !hidden.contains(name)) {
+                    // The source still ends with every one of these bodies. It left the ones
+                    // it hides out of the join, and SolidCraft joins every body the new solid
+                    // meets where no target is named.
+                    live.retain(|name| !hidden.contains(name));
                 }
             }
             (_, Some("cut" | "intersect")) => {}
@@ -252,9 +293,18 @@ mod tests {
         );
         assert_eq!(read.unclear, BTreeSet::from(["B".to_owned()]));
         assert_eq!(read.short, None);
-        // Every final body has a step's name: nothing is unclear, and both can still be there.
-        let read = end(&model, &[("strip", "A"), ("plate", "B")], &[strips(), join]);
+        // Every final body has a step's name, so nothing is unclear. A join that names no
+        // target takes the hidden one with it, and one onto the other body leaves both.
+        let named = [("strip", "A"), ("plate", "B")];
+        let read = end(&model, &named, &[strips(), join.clone()]);
+        assert!(read.unclear.is_empty() && read.short.is_some());
+        let mut listed = join.clone();
+        listed["targets"] = json!(["B"]);
+        let read = end(&model, &named, &[strips(), listed]);
         assert!(read.unclear.is_empty() && read.short.is_none());
+        // Two shown bodies can stay apart, so such a join says nothing of them.
+        let shown = json!({"bodies": [body("plate", true), body("strip", true)]});
+        assert!(end(&shown, &named, &[strips(), join]).short.is_none());
     }
 
     #[test]
