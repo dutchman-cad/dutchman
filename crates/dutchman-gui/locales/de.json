@@ -484,8 +484,8 @@
     "text": "Ohne Flächen gezeichnete Linien wurden als Skizzen geschrieben; neben Körpern ist eine Skizze zunächst ausgeblendet, schalten Sie sie daher im Browser von SolidCraft ein, um sie zu sehen."
   },
   "result.sketchup_lines_not_written": {
-    "source": "Some drawn lines were left out, such as those that don't lie in one plane; redraw them in SolidCraft, or split them into flat parts in SketchUp and convert again.",
-    "text": "Einige gezeichnete Linien wurden weggelassen, etwa solche, die nicht in einer Ebene liegen; zeichnen Sie sie in SolidCraft neu oder teilen Sie sie in SketchUp in ebene Stücke und konvertieren Sie erneut."
+    "source": "Some drawn lines were left out, such as those with many bends in different directions; redraw them in SolidCraft, or split them into shorter lines in SketchUp and convert again.",
+    "text": "Einige gezeichnete Linien wurden weggelassen, etwa solche mit vielen Knicken in verschiedene Richtungen; zeichnen Sie sie in SolidCraft neu oder teilen Sie sie in SketchUp in kürzere Linien und konvertieren Sie erneut."
   },
   "result.sketchup_no_faces_inside": {
     "source": "Components and groups that hold no faces or lines, only things such as guides or texts, were left out; draw faces or lines in any you need and convert again.",
@@ -556,8 +556,8 @@
     "text": "Diese SketchUp-Datei hat keine Flächen zum Konvertieren, nur Kanten ohne Länge oder brauchbares Ende und nirgends platzierte Komponenten. Zeichnen Sie in SketchUp die Kanten neu oder platzieren Sie die Komponenten im Modell, speichern Sie die Datei und konvertieren Sie sie erneut."
   },
   "refusal.sketchup_no_sketch": {
-    "source": "This SketchUp file has no faces to convert, and none of its lines can be drawn in a sketch, as a sketch needs lines that join in one plane. In SketchUp, make faces from the lines, save the file, and convert it again.",
-    "text": "Diese SketchUp-Datei hat keine Flächen zum Konvertieren, und keine ihrer Linien lässt sich in einer Skizze zeichnen, weil eine Skizze zusammenhängende Linien in einer Ebene braucht. Erstellen Sie in SketchUp Flächen aus den Linien, speichern Sie die Datei und konvertieren Sie sie erneut."
+    "source": "This SketchUp file has no faces to convert, and none of its lines can be drawn in a sketch, as they are too short or bend out of their plane too often. In SketchUp, make faces from the lines, save the file, and convert it again.",
+    "text": "Diese SketchUp-Datei hat keine Flächen zum Konvertieren, und keine ihrer Linien lässt sich in einer Skizze zeichnen, weil sie zu kurz sind oder zu oft aus ihrer Ebene abknicken. Erstellen Sie in SketchUp Flächen aus den Linien, speichern Sie die Datei und konvertieren Sie sie erneut."
   },
   "refusal.sketchup_not_converted": {
     "source": "This SketchUp file is not converted. If it is very large, save parts of it as files of their own in SketchUp and convert those.",

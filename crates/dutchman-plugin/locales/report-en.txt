@@ -83,7 +83,7 @@ This SketchUp file has no faces or lines to convert. In SketchUp, add faces or l
 This SketchUp file has no faces to convert, and its edges have no length or no usable end. In SketchUp, draw them again, save the file, and convert it again.
 This SketchUp file has no faces or lines to convert, only components placed nowhere. In SketchUp, place the components in the model, save the file, and convert it again.
 This SketchUp file has no faces to convert, only edges with no length or no usable end, and components placed nowhere. In SketchUp, draw the edges again or place the components in the model, save the file, and convert it again.
-This SketchUp file has no faces to convert, and none of its lines can be drawn in a sketch, as a sketch needs lines that join in one plane. In SketchUp, make faces from the lines, save the file, and convert it again.
+This SketchUp file has no faces to convert, and none of its lines can be drawn in a sketch, as they are too short or bend out of their plane too often. In SketchUp, make faces from the lines, save the file, and convert it again.
 This SketchUp file is not converted. If it is very large, save parts of it as files of their own in SketchUp and convert those.
 This SketchUp file is not converted, as it places a component that it does not hold. Open it in SketchUp, save it again, and convert the new copy.
 This SketchUp file is not converted, as the position of a component could not be read. Open it in SketchUp, save it again, and convert the new copy.
@@ -100,7 +100,7 @@ Some faces that SketchUp hides are visible here, because a body can only be hidd
 Lines that SketchUp hides are in their own sketches, named as hidden, and may show; hide or delete those sketches in Sol
 Some things in the file weren't read, such as textures, pictures, or components placed nowhere; place any such component
 Lines drawn without faces were written as sketches; next to bodies a sketch starts hidden, so turn it on in SolidCraft's
-Some drawn lines were left out, such as those that don't lie in one plane; redraw them in SolidCraft, or split them into
+Some drawn lines were left out, such as those with many bends in different directions; redraw them in SolidCraft, or spl
 Components and groups that hold no faces or lines, only things such as guides or texts, were left out; draw faces or lin
 Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you ca
 Groups or components whose faces meet along the same edges were joined into one body and lost their names; there is noth

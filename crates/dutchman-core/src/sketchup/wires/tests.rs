@@ -245,20 +245,176 @@ fn straight_lines_find_a_plane() {
     assert_eq!(note(&report, LINES_NOT_WRITTEN), None);
 }
 
-#[test]
-fn a_line_that_leaves_its_plane_is_counted_and_not_written() {
-    let bent = line(&[
+/// A line along x, then along y, and then up.
+fn bent() -> Wire {
+    line(&[
         [0.0, 0.0, 0.0],
         [10.0, 0.0, 0.0],
         [10.0, 10.0, 0.0],
         [10.0, 10.0, 10.0],
-    ]);
+    ])
+}
+
+/// Steps that go along x, y, and z in turn, so that no three of them are in one plane.
+fn stairs(steps: usize) -> Wire {
+    let mut at = [0.0; 3];
+    let mut points = vec![at];
+    for step in 0..steps {
+        at[step % 3] += 10.0;
+        points.push(at);
+    }
+    line(&points)
+}
+
+#[test]
+fn a_line_that_leaves_its_plane_is_split_into_flat_parts() {
     let point = line(&[[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]);
-    let (ir, report) = written(&drawing(vec![square(0.0), bent, point]));
+    let (ir, report) = written(&drawing(vec![square(0.0), bent(), point]));
+    // The level part is in the sketch of the square, and the upright line has its own.
+    assert_eq!(ir.design.sketches.len(), 2);
+    assert_eq!(curves(&ir).len(), 7);
+    let level = lines(&ir);
+    assert_near(level[4][0], [0.0; 3]);
+    assert_near(level[5][1], [10.0, 10.0, 0.0]);
+    let said = note(&report, LINES_IN_SKETCHES).unwrap();
+    assert!(
+        said.starts_with("2 drawn lines are in 2 sketches,"),
+        "{said}"
+    );
+    assert!(said.contains("1 of them leaves its plane"), "{said}");
+    let said = note(&report, LINES_NOT_WRITTEN).unwrap();
+    assert!(said.starts_with("1 drawn line is left out"), "{said}");
+    assert!(said.contains(": 1 too short to draw."), "{said}");
+}
+
+#[test]
+fn a_closed_line_that_leaves_its_plane_is_whole() {
+    // Around two sides of a box.
+    let wire = outline(&[
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [10.0, 10.0, 5.0],
+        [10.0, 0.0, 5.0],
+        [0.0, 0.0, 5.0],
+    ]);
+    let parts = flat_parts(&wire).unwrap();
+    let ends = parts.iter().map(|(part, _)| {
+        let points = &part.points;
+        (points[0], points[points.len() - 1])
+    });
+    let ends: Vec<_> = ends.collect();
+    // Each part starts where the one before it ends, and the last one ends at the start.
+    for (one, next) in ends.iter().zip(ends.iter().cycle().skip(1)) {
+        assert_eq!(one.1, next.0);
+    }
+    let pieces: usize = parts.iter().map(|(part, _)| part.points.len() - 1).sum();
+    assert_eq!(pieces, 6);
+    let (ir, _) = written(&drawing(vec![wire]));
+    assert_eq!(curves(&ir).len(), 6);
+}
+
+#[test]
+fn an_arc_is_not_cut_where_a_line_leaves_its_plane() {
+    // Up to the start of a level arc.
+    let mut wire = round([0.0; 3], FRAC_PI_2, 6);
+    wire.points.insert(0, [5.0, 0.0, -10.0]);
+    wire.arcs[0].segments = 1..7;
+    let parts = flat_parts(&wire).unwrap();
+    let cuts: Vec<_> = parts.iter().map(|(part, _)| part.points.len()).collect();
+    assert_eq!(cuts, [2, 7]);
+    assert_eq!(parts[1].0.arcs[0].segments, 0..6);
+    let (ir, _) = written(&drawing(vec![wire]));
+    let arcs = curves(&ir)
+        .into_iter()
+        .filter(|curve| matches!(curve, PlanarCurve::Arc { .. }));
+    assert_eq!((arcs.count(), curves(&ir).len()), (1, 2));
+}
+
+#[test]
+fn a_line_with_too_many_bends_is_counted_and_not_written() {
+    // Two steps are in one plane.
+    let most = stairs(2 * MOST_PARTS);
+    assert_eq!(flat_parts(&most).unwrap().len(), MOST_PARTS);
+    let more = stairs(2 * MOST_PARTS + 1);
+    assert!(flat_parts(&more).is_none());
+    let (ir, report) = written(&drawing(vec![square(0.0), more]));
     assert_eq!(curves(&ir).len(), 4);
     let said = note(&report, LINES_NOT_WRITTEN).unwrap();
-    assert!(said.starts_with("2 drawn lines are left out"), "{said}");
-    assert!(said.contains("1 not in one plane; 1 too short"), "{said}");
+    assert!(said.starts_with("1 drawn line is left out"), "{said}");
+    assert!(said.contains("1 with too many bends"), "{said}");
+}
+
+#[test]
+fn a_split_line_is_written_whole_or_not_at_all() {
+    let mut ir = CadIr::empty();
+    let mut drawings = Drawings {
+        planes: MOST_PLANES - 1,
+        ..Default::default()
+    };
+    drawings.add(&mut ir, 0, &[bent()]).unwrap();
+    assert_eq!((drawings.many, drawings.written), (1, 0));
+    assert!(ir.design.sketches.is_empty());
+}
+
+#[test]
+fn odd_arcs_of_a_wire_are_passed_over() {
+    let mut wire = bent();
+    let arc = |segments| WireArc {
+        segments,
+        ..round([0.0; 3], FRAC_PI_2, 6).arcs.remove(0)
+    };
+    // Backward, past the end, and of nothing.
+    #[allow(clippy::reversed_empty_ranges)]
+    let odd = vec![arc(2..1), arc(1..9), arc(2..2)];
+    wire.arcs = odd;
+    assert_eq!(flat_parts(&wire).unwrap().len(), 2);
+    for closed in [false, true] {
+        let empty = Wire {
+            closed,
+            ..Default::default()
+        };
+        assert!(flat_parts(&empty).is_none());
+    }
+}
+
+#[test]
+fn a_component_in_two_colors_has_its_lines_twice() {
+    let mut document = drawing(vec![square(20.0)]);
+    document.parts[0].bodies.push(cube());
+    document.root = None;
+    let mut red = placement(0, [[1.0, 0.0], [0.0, 1.0]]);
+    red.color = Some([255, 0, 0, 255]);
+    document.instances = vec![placement(0, [[1.0, 0.0], [0.0, 1.0]]), red.clone(), red];
+    let (ir, report) = written(&document);
+    assert_eq!(ir.design.sketches.len(), 2);
+    assert_eq!(ir.design.scopes.len(), 2);
+    let said = note(&report, LINES_IN_SKETCHES).unwrap();
+    assert!(
+        said.starts_with("2 drawn lines are in 2 sketches,"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_component_of_lines_alone_has_a_scope_of_its_own() {
+    // Loose bodies at the root, and a group that holds nothing but lines, placed twice.
+    let mut document = drawing(vec![square(0.0)]);
+    document.parts.push(Part {
+        bodies: vec![cube()],
+        ..Default::default()
+    });
+    document.root = Some(1);
+    let place = || placement(0, [[1.0, 0.0], [0.0, 1.0]]);
+    document.instances = vec![place(), place()];
+    let (ir, _) = written(&document);
+    assert_eq!(ir.model.occurrences.len(), 2);
+    assert_eq!(ir.design.sketches.len(), 1);
+    let owners = crate::design_history::sketch_owners(&ir);
+    let sketch = ir.design.sketches[0].id.to_string();
+    let mut definitions = ir.model.product_definitions.iter();
+    let placed = definitions.find(|row| row.bodies.is_empty()).unwrap();
+    assert_eq!(owners.get(&sketch), Some(&placed.id.to_string()));
 }
 
 #[test]

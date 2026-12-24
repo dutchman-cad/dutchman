@@ -41,7 +41,7 @@ A true round surface has a slightly different volume from SketchUp's, which coun
 - **Texts, dimensions, guides, and section planes.** Add those you need again in SolidCraft.
 - **Scenes**, with their cameras and what only they hide. The design shows what the model itself
   shows.
-- **Drawn lines that lie in no single plane**, or that are too short to draw.
+- **Drawn lines with many bends out of their plane**, or that are too short to draw.
 - **Components and groups that hold no faces and no lines**, only things such as guides or texts.
   One that also holds a component with faces or lines is kept. When some faces of an older file
   could not be read, all are kept, as an empty one may be missing its faces.
@@ -60,8 +60,9 @@ sketch for each plane and tag. A drawing without any faces converts too, such as
 laser cutter.
 
 - Next to bodies, a sketch starts hidden. Turn it on in SolidCraft's browser to see it.
-- A line that leaves its plane is left out, and the report counts it. Draw it again in SolidCraft,
-  or split it in SketchUp into parts that are each flat.
+- A line that leaves its plane is split into flat parts, each in the sketch of its plane. One that
+  would take more than 12 parts, such as a coil, is left out, and the report counts it. Draw it
+  again in SolidCraft, or split it in SketchUp into shorter lines.
 - Lines that SketchUp hides get sketches of their own, with "hidden" in the name. They may show, as
   a sketch can't be marked hidden. Hide or delete those you don't need.
 

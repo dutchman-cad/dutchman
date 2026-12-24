@@ -110,7 +110,7 @@ pub const EDGES_AND_UNPLACED: &str =
     "This SketchUp file has no faces to convert, only edges with no length or no usable end, and components placed nowhere. In SketchUp, draw the edges again or place the components in the model, save the file, and convert it again.";
 /// The file holds lines and no face, and no sketch can hold any of the lines.
 pub const NO_SKETCH: &str =
-    "This SketchUp file has no faces to convert, and none of its lines can be drawn in a sketch, as a sketch needs lines that join in one plane. In SketchUp, make faces from the lines, save the file, and convert it again.";
+    "This SketchUp file has no faces to convert, and none of its lines can be drawn in a sketch, as they are too short or bend out of their plane too often. In SketchUp, make faces from the lines, save the file, and convert it again.";
 /// Any other reason of the reader, such as one of its limits.
 pub const NOT_CONVERTED: &str =
     "This SketchUp file is not converted. If it is very large, save parts of it as files of their own in SketchUp and convert those.";

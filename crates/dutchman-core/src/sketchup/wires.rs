@@ -2,7 +2,8 @@
 //!
 //! The reader joins such edges into wires. A wire that lies in one plane becomes lines, arcs, and
 //! circles of a sketch there, together with the others of its component, tag, and plane. One that
-//! leaves its plane, or is one too many, is counted and said.
+//! leaves its plane is split where it does, and each flat part goes into a sketch in the same way.
+//! One with too many such bends, or one too many, is counted and said.
 //!
 //! The neutral model holds sketches in a design scope, and such a scope answers for each component
 //! placed below it that has none of its own. No two may answer for the same one. So as soon as one
@@ -12,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
+use std::ops::Range;
 
 use cadmpeg_ir::design::construction::{Construction, FrameValue};
 use cadmpeg_ir::design::container::{Container, OrderedKind, Rollback, UnorderedKind};
@@ -54,6 +56,13 @@ const MOST_CURVES: usize = 20_000;
 const MOST_POINTS: usize = 200_000;
 /// Planes with sketches in the whole design.
 const MOST_PLANES: usize = 1_000;
+/// Flat parts that one wire is split into. One with more, such as a coil, would only fill the
+/// design with sketches of a few lines each.
+const MOST_PARTS: usize = 12;
+/// How far a point may be from the plane of a flat part while that is looked for, in millimeters.
+/// The sketch takes its plane from three of the points, and they may each be off by this much. The
+/// others are then within [`OFF`] of it.
+const FLAT: f64 = OFF / 8.0;
 /// Characters of a tag that a sketch is named after.
 const MOST_NAME: usize = 60;
 
@@ -66,8 +75,10 @@ pub(super) struct Drawings {
     curves: usize,
     points: usize,
     written: usize,
+    /// Wires among the written ones that are split into flat parts.
+    split: usize,
     hidden: usize,
-    /// Wires that are not in one plane.
+    /// Wires that are not in one plane, nor in a few.
     bent: usize,
     /// Wires past what a design can take.
     many: usize,
@@ -81,6 +92,13 @@ struct Group<'a> {
     layer: Option<&'a str>,
     hidden: bool,
     curves: Vec<PlanarCurve>,
+}
+
+/// Why a wire has no sketch.
+enum Miss {
+    Bent,
+    Many,
+    Short,
 }
 
 /// Where a wire runs.
@@ -100,21 +118,38 @@ impl Drawings {
         wires: &[Wire],
     ) -> Result<(), Error> {
         let mut groups = Vec::new();
+        let mut bent = Vec::new();
         let mut straight = Vec::new();
         for wire in wires {
+            self.points = self.points.saturating_add(wire.points.len());
+            if self.points > MOST_POINTS {
+                self.many += 1;
+                continue;
+            }
             match way(wire) {
                 Some(Way::Flat(normal)) => {
                     let first = wire.points.first();
                     let plane = first.and_then(|&at| Plane::through(at, normal));
-                    self.place(&mut groups, wire, plane);
+                    let placed = self.place(&mut groups, wire, wire, plane);
+                    if matches!(placed, Err(Miss::Bent)) {
+                        bent.push(wire);
+                    } else {
+                        self.count(wire, placed);
+                    }
                 }
                 Some(Way::Straight(along)) => straight.push((wire, along)),
                 None => self.short += 1,
             }
         }
+        for wire in bent {
+            let placed = self.place_parts(&mut groups, wire);
+            self.split += usize::from(placed.is_ok());
+            self.count(wire, placed);
+        }
         // A straight line lies in many planes, so it joins one that has a sketch if it can.
         for (wire, along) in straight {
-            self.place(&mut groups, wire, plane_along(wire, along));
+            let placed = self.place(&mut groups, wire, wire, plane_along(wire, along));
+            self.count(wire, placed);
         }
         self.planes += groups.len();
         let mut sketch = 0_u64;
@@ -129,38 +164,68 @@ impl Drawings {
         Ok(())
     }
 
-    /// Adds a wire to a group whose plane it lies in, or to a new one in `plane`.
-    fn place<'a>(&mut self, groups: &mut Vec<Group<'a>>, wire: &'a Wire, plane: Option<Plane>) {
-        self.points = self.points.saturating_add(wire.points.len());
-        if self.curves >= MOST_CURVES || self.points > MOST_POINTS {
-            self.many += 1;
-            return;
+    /// Counts a wire as written or not.
+    fn count(&mut self, wire: &Wire, placed: Result<(), Miss>) {
+        match placed {
+            Ok(()) => {
+                self.written += 1;
+                self.hidden += usize::from(wire.hidden);
+            }
+            Err(Miss::Bent) => self.bent += 1,
+            Err(Miss::Many) => self.many += 1,
+            Err(Miss::Short) => self.short += 1,
+        }
+    }
+
+    /// Adds the flat parts of a wire that leaves its plane, all of them or none.
+    fn place_parts<'a>(&mut self, groups: &mut Vec<Group<'a>>, wire: &'a Wire) -> Result<(), Miss> {
+        let parts = flat_parts(wire).ok_or(Miss::Bent)?;
+        // As if each needed a sketch of its own and no two pieces were joined.
+        if self.planes + groups.len() + parts.len() > MOST_PLANES
+            || self.curves + wire.points.len() > MOST_CURVES
+        {
+            return Err(Miss::Many);
+        }
+        for (part, plane) in &parts {
+            match self.place(groups, wire, part, Some(*plane)) {
+                // What is too short to draw is no loss beside the rest of its wire.
+                Ok(()) | Err(Miss::Short) => {}
+                Err(miss) => return Err(miss),
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds `part`, which is `wire` or a part of it, to a group whose plane it lies in, or to a new
+    /// one in `plane`.
+    fn place<'a>(
+        &mut self,
+        groups: &mut Vec<Group<'a>>,
+        wire: &'a Wire,
+        part: &Wire,
+        plane: Option<Plane>,
+    ) -> Result<(), Miss> {
+        if self.curves >= MOST_CURVES {
+            return Err(Miss::Many);
         }
         let layer = wire.layer.as_deref();
         let found = groups.iter().position(|group| {
-            group.layer == layer && group.hidden == wire.hidden && group.plane.holds(&wire.points)
+            group.layer == layer && group.hidden == wire.hidden && group.plane.holds(&part.points)
         });
         let plane = match found.and_then(|at| groups.get(at)) {
             Some(group) => Some(group.plane),
-            None => plane.filter(|plane| plane.holds(&wire.points)),
+            None => plane.filter(|plane| plane.holds(&part.points)),
         };
-        let Some(plane) = plane else {
-            self.bent += 1;
-            return;
-        };
-        let curves = plane.curves(wire).unwrap_or_default();
+        let plane = plane.ok_or(Miss::Bent)?;
+        let curves = plane.curves(part).unwrap_or_default();
         if curves.is_empty() {
-            self.short += 1;
-            return;
+            return Err(Miss::Short);
         }
         let full = found.is_none() && self.planes + groups.len() >= MOST_PLANES;
         if full || self.curves + curves.len() > MOST_CURVES {
-            self.many += 1;
-            return;
+            return Err(Miss::Many);
         }
         self.curves += curves.len();
-        self.written += 1;
-        self.hidden += usize::from(wire.hidden);
         match found.and_then(|at| groups.get_mut(at)) {
             Some(group) => group.curves.extend(curves),
             None => groups.push(Group {
@@ -170,6 +235,7 @@ impl Drawings {
                 curves,
             }),
         }
+        Ok(())
     }
 
     /// States the scopes that hold the sketches, and the steps that make the bodies of some
@@ -254,17 +320,22 @@ impl Drawings {
             let lines = plural(self.written, "drawn line is", "drawn lines are");
             let sketches: usize = self.features.values().map(Vec::len).sum();
             let sketches = plural(sketches, "sketch", "sketches");
+            let split = match self.split {
+                0 => String::new(),
+                1 => ". 1 of them leaves its plane, so it is split into flat parts, each in the sketch of its plane".to_owned(),
+                count => format!(". {count} of them leave their plane, so they are split into flat parts, each in the sketch of its plane"),
+            };
             report.push_coded(
                 Severity::Info,
                 "lines",
                 LINES_IN_SKETCHES,
                 format!(
-                    "{lines} in {sketches}, counting each copy written, and edges that join end to end as one line. Next to bodies a sketch starts hidden: turn it on in SolidCraft's browser to see it"
+                    "{lines} in {sketches}, counting each copy written, and edges that join end to end as one line{split}. Next to bodies a sketch can start hidden: turn it on in SolidCraft's browser to see it"
                 ),
             );
         }
         let reasons = [
-            (self.bent, "not in one plane"),
+            (self.bent, "with too many bends out of their plane"),
             (self.many, "past the number of lines a design can take"),
             (self.short, "too short to draw"),
         ];
@@ -281,7 +352,7 @@ impl Drawings {
                 "lines",
                 LINES_NOT_WRITTEN,
                 format!(
-                    "{lines} left out, counting each copy written: {}. To keep one that is not in one plane, draw it again in SolidCraft, or split it in SketchUp into parts that are each flat",
+                    "{lines} left out, counting each copy written: {}. To keep one with many bends, draw it again in SolidCraft, or split it in SketchUp into shorter lines",
                     found.join("; ")
                 ),
             );
@@ -447,6 +518,126 @@ fn way(wire: &Wire) -> Option<Way> {
     })
 }
 
+/// The corner of a wire with this number. After the last one of a closed wire comes the first.
+fn corner(wire: &Wire, at: usize) -> Option<Point> {
+    let first_again = wire.closed && at == wire.points.len();
+    wire.points.get(if first_again { 0 } else { at }).copied()
+}
+
+/// The corners at the ends of these pieces of a wire.
+fn corners<'a>(wire: &'a Wire, cut: &Range<usize>) -> impl Iterator<Item = Point> + 'a {
+    (cut.start..=cut.end).filter_map(move |at| corner(wire, at))
+}
+
+/// How many pieces a wire has.
+fn pieces(wire: &Wire) -> usize {
+    let last = wire.points.len().saturating_sub(1);
+    if wire.closed {
+        last + 1
+    } else {
+        last
+    }
+}
+
+/// Points in one plane, as far as they are known.
+#[derive(Clone, Copy)]
+struct Run {
+    base: Point,
+    along: Option<Vector3>,
+    normal: Option<Vector3>,
+}
+
+impl Run {
+    fn from(base: Point) -> Run {
+        Run {
+            base,
+            along: None,
+            normal: None,
+        }
+    }
+
+    /// The run with more points, or nothing when one of them is not in its plane.
+    fn with(mut self, points: impl Iterator<Item = Point>) -> Option<Run> {
+        for at in points {
+            let from = minus(at, self.base);
+            match (self.along, self.normal) {
+                (_, Some(normal)) if from.dot(normal).abs() > FLAT => return None,
+                (_, Some(_)) => {}
+                (Some(along), None) => {
+                    let aside = from - along.scale(from.dot(along));
+                    if aside.norm() > FLAT {
+                        self.normal = along.cross(aside).unit();
+                    }
+                }
+                (None, None) if from.norm() > FLAT => self.along = from.unit(),
+                (None, None) => {}
+            }
+        }
+        Some(self)
+    }
+}
+
+/// A wire that leaves its plane as parts that are each flat, with their planes. Each part goes on
+/// for as long as it can, and an arc is never cut. Nothing when that takes too many.
+fn flat_parts(wire: &Wire) -> Option<Vec<(Wire, Plane)>> {
+    let count = pieces(wire);
+    let mut arcs = wire.arcs.iter().peekable();
+    let mut cuts = Vec::new();
+    let (mut from, mut at) = (0, 0);
+    let mut run = Run::from(corner(wire, 0)?);
+    while at < count {
+        while arcs.next_if(|arc| arc.segments.start < at).is_some() {}
+        let here = |arc: &&WireArc| {
+            arc.segments.start == at && arc.segments.end > at && arc.segments.end <= count
+        };
+        let to = arcs.next_if(here).map_or(at + 1, |arc| arc.segments.end);
+        let step = at..to;
+        run = match run.with(corners(wire, &step)) {
+            Some(run) => run,
+            None => {
+                cuts.push(from..at);
+                if cuts.len() >= MOST_PARTS {
+                    return None;
+                }
+                from = at;
+                Run::from(corner(wire, at)?).with(corners(wire, &step))?
+            }
+        };
+        at = to;
+    }
+    cuts.push(from..count);
+    let mut parts = Vec::with_capacity(cuts.len());
+    for cut in cuts {
+        let part = part_of(wire, cut);
+        let plane = match way(&part) {
+            Some(Way::Flat(normal)) => Plane::through(*part.points.first()?, normal),
+            Some(Way::Straight(along)) => plane_along(&part, along),
+            // All its corners are in one place.
+            None => continue,
+        };
+        let plane = plane.filter(|plane| plane.holds(&part.points))?;
+        parts.push((part, plane));
+    }
+    Some(parts)
+}
+
+/// The pieces of a wire with these numbers, as a wire.
+fn part_of(wire: &Wire, cut: Range<usize>) -> Wire {
+    let inside = wire.arcs.iter().filter(|arc| {
+        let Range { start, end } = arc.segments;
+        cut.start <= start && start < end && end <= cut.end
+    });
+    let arcs = inside.map(|arc| WireArc {
+        segments: arc.segments.start - cut.start..arc.segments.end - cut.start,
+        ..arc.clone()
+    });
+    Wire {
+        arcs: arcs.collect(),
+        points: corners(wire, &cut).collect(),
+        ..Default::default()
+    }
+}
+
 /// A plane for a straight wire: level if it can be, else along one of the other axes, else upright.
 fn plane_along(wire: &Wire, along: Vector3) -> Option<Plane> {
     let at = *wire.points.first()?;
@@ -519,10 +710,8 @@ impl Plane {
 
     /// The pieces of a wire in this plane. Nothing when the wire has no points.
     fn curves(&self, wire: &Wire) -> Option<Vec<PlanarCurve>> {
-        let last = wire.points.len().checked_sub(1)?;
-        let count = if wire.closed { last + 1 } else { last };
-        // The last piece of a closed wire ends at the first point.
-        let corner = |at: usize| wire.points.get(if at > last { 0 } else { at }).copied();
+        let count = pieces(wire);
+        let corner = |at: usize| corner(wire, at);
         let mut arcs = wire.arcs.iter().peekable();
         let mut curves = Vec::new();
         let mut from = corner(0)?;

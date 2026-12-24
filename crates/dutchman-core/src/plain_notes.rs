@@ -291,7 +291,7 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     ),
     coded(
         "sketchup/lines-not-written",
-        "Some drawn lines were left out, such as those that don't lie in one plane; redraw them in SolidCraft, or split them into flat parts in SketchUp and convert again.",
+        "Some drawn lines were left out, such as those with many bends in different directions; redraw them in SolidCraft, or split them into shorter lines in SketchUp and convert again.",
         Shown::Yes,
     ),
     coded(

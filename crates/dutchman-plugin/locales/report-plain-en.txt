@@ -40,7 +40,7 @@ Some parts have no sketches and extrusions, because they aren't solid or aren't 
 Some parts have sketches and extrusions that were worked out from their shape, because SketchUp stores no steps; check them before you change a size.
 Some things in the file weren't read, such as textures, pictures, or components placed nowhere; place any such component you need in the model in SketchUp and convert again.
 Lines drawn without faces were written as sketches; next to bodies a sketch starts hidden, so turn it on in SolidCraft's browser to see it.
-Some drawn lines were left out, such as those that don't lie in one plane; redraw them in SolidCraft, or split them into flat parts in SketchUp and convert again.
+Some drawn lines were left out, such as those with many bends in different directions; redraw them in SolidCraft, or split them into shorter lines in SketchUp and convert again.
 Components and groups that hold no faces or lines, only things such as guides or texts, were left out; draw faces or lines in any you need and convert again.
 Reading this file can take several minutes.
 Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you can repair them in SketchUp and convert again.
