@@ -48,7 +48,9 @@ fn mapping(stored: &[u64]) -> Mapping {
         history.sources.insert(id, row);
     }
     for id in [2, 4] {
-        history.late_joins.insert(id, format!("feature {id}"));
+        history
+            .late_joins
+            .insert(id, Late::new(&format!("feature {id}"), None));
     }
     for id in stored {
         history.stored_bodies.insert(
@@ -149,6 +151,36 @@ fn a_stopped_history_needs_a_later_stored_body() {
     assert_eq!(names(&mapping), ["Base"]);
     let why = mapping.features[1].reason.as_deref().unwrap();
     assert!(why.contains("stops at a later step"), "{why}");
+}
+
+#[test]
+fn an_unproven_place_is_compared_by_volume_after_a_later_step() {
+    const PLACE: &str = "its place is not proven";
+    let with_place = |stored: &[u64]| {
+        let mut mapping = mapping(stored);
+        let history = mapping.result.as_mut().unwrap();
+        history.late_joins = [(3, Late::new("feature 3", Some(PLACE)))].into();
+        mapping
+    };
+    for (stored, asked) in [
+        (&[4][..], (4, false, ResultCheck::Place)),
+        (&[], (5, true, ResultCheck::NextCut)),
+    ] {
+        let mut kept = with_place(stored);
+        assert_eq!(proven(&mut kept, None), [asked]);
+        assert_eq!(names(&kept), ["Base", "Rib", "Slot", "Lip", "Round"]);
+        let mut refused = with_place(stored);
+        proven(&mut refused, Some(asked.0));
+        assert_eq!(names(&refused), ["Base", "Rib"]);
+        let why = refused.features[2].reason.as_deref().unwrap();
+        assert!(why.starts_with(PLACE), "{why}");
+    }
+    // Centers and boxes alone prove no place.
+    let mut unmeasured = with_place(&[4]);
+    let history = unmeasured.result.as_mut().unwrap();
+    history.stored_bodies.get_mut(&4).unwrap()[0].volume = None;
+    let asked = proven(&mut unmeasured, None);
+    assert_eq!(asked, [(5, true, ResultCheck::NextCut)]);
 }
 
 #[test]

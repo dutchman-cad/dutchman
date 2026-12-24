@@ -907,12 +907,16 @@ impl SolidCraftWriter {
             if check == history::ResultCheck::NextWitness {
                 return self.next_witness(model, history, id, step);
             }
-            if next_cut && final_state {
+            let place = check == history::ResultCheck::Place;
+            if (next_cut || place) && final_state {
                 return self.finished_fit(model, history, step, progress);
             }
             let cli = self
                 .selected_evaluator(&self.verification)
                 .map_err(|_| "result verification is unavailable".to_owned())?;
+            if place {
+                return self.place_fit(model, history, id, step, cli.as_ref());
+            }
             let second_parts = |history: &history::History| {
                 self.second_parts(model, history, id, step, cli.as_ref(), &reach)
             };
@@ -1207,6 +1211,45 @@ impl SolidCraftWriter {
             Some(why) => Err(why),
             None => Ok(()),
         }
+    }
+
+    /// Whether the replay through the feature `id` leaves the material the source stores after it.
+    /// Every body needs its volume on both sides: a pocket of another depth keeps the box.
+    fn place_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let stored = history
+            .volumes_after(id)
+            .ok_or("no recorded result body with a volume at this step")?;
+        let prefix = through_last(history, &[id]);
+        let design = self
+            .history_design(
+                model,
+                prefix.as_ref().unwrap_or(history),
+                step,
+                Live::History,
+                false,
+            )
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let (outcome, bodies) = verify::replay(cli, self.timeout, &design);
+        if let verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) = outcome {
+            return Err(why);
+        }
+        Ok(
+            match verify::stored_material_differs(stored, bodies.as_deref())? {
+                Some(why) => Fit::Differs(why),
+                None => Fit::Matches(Measure {
+                    against: dutchman_core::InferredAgainst::StoredBodies,
+                    deviation: None,
+                }),
+            },
+        )
     }
 
     /// Compare the replay through the feature `id` with the source's stored result after the

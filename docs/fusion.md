@@ -507,7 +507,9 @@ also map; curved starts, unresolved trims and planar faces with holes retain nam
 blockers. A recovered circular starting face reports `history/extent-face-inferred`;
 review that inferred face in SolidCraft. Replay still compares the result with the
 source checkpoint. Older targets preserve the original geometry with a named
-version reason.
+version reason. Where the design states whether an extrude ends at the nearest or the farthest
+place on a curved face, the extrude is kept when the geometry settles the place, or when the
+volumes of the source's bodies at that step, a later one, or the end match SolidCraft's.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
