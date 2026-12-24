@@ -1182,6 +1182,11 @@ fn prepare_sliced_history(
     }
     let one_body =
         part.ir.geometry.bodies.len() == 1 && matches!(checked, Some(verify::Outcome::Matches));
+    if let Ok(history) = &mut mapping.result {
+        if history.stop.is_some() {
+            history.state_cleanup_bodies(&part.name);
+        }
+    }
     match history::automatic::keep_own_bodies(&mut mapping, one_body) {
         history::automatic::OwnBodies::Kept => {}
         history::automatic::OwnBodies::CleanupDropped => part_report.push(

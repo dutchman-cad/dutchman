@@ -959,6 +959,84 @@ fn rename_equations(feature: &mut Map<String, Value>, renamed: &BTreeMap<String,
 }
 
 impl History {
+    /// States names for the bodies a cleanup names by SolidCraft's own numbering, which
+    /// inside an assembly counts every part's bodies. Only where each such body is certainly
+    /// made by a known step: the part's unnamed new-body steps either are one, or each made
+    /// one, and nothing else in the part makes bodies of its own numbering.
+    pub(crate) fn state_cleanup_bodies(&mut self, label: &str) {
+        let Some(measured) = self.replayed_bodies.as_ref() else {
+            return;
+        };
+        let stated: BTreeSet<&str> = self
+            .features
+            .iter()
+            .filter_map(|feature| feature.get("body_names").and_then(Value::as_array))
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let automatic: BTreeSet<&str> = measured
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !stated.contains(name))
+            .collect();
+        let numbered: Vec<String> = (1..=automatic.len()).map(|n| format!("Body{n}")).collect();
+        if automatic.is_empty()
+            || !numbered
+                .iter()
+                .all(|name| automatic.contains(name.as_str()))
+        {
+            return;
+        }
+        let kind = |feature: &Value, kinds: &[&str]| {
+            feature
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kinds.contains(&kind))
+        };
+        if self.features.iter().any(|feature| {
+            kind(
+                feature,
+                &["combine", "split", "pattern", "mirror", "sheet_base"],
+            )
+        }) {
+            return;
+        }
+        let unnamed = |feature: &Value| {
+            feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && feature.get("body_names").is_none()
+                && feature.get("operation").and_then(Value::as_str) == Some("new_body")
+        };
+        let producers = self.features.iter().filter(|f| unnamed(f)).count();
+        if producers != 1 && producers != numbered.len() {
+            return;
+        }
+        let renamed: BTreeMap<String, String> = numbered
+            .iter()
+            .map(|name| (name.clone(), format!("{name} ({label})")))
+            .collect();
+        if renamed.values().any(|name| stated.contains(name.as_str())) {
+            return;
+        }
+        let mut names = renamed.values();
+        let each = if producers == 1 { numbered.len() } else { 1 };
+        for feature in self.features.iter_mut().filter(|f| unnamed(f)) {
+            let given: Vec<&String> = names.by_ref().take(each).collect();
+            if let Some(fields) = feature.as_object_mut() {
+                fields.insert("body_names".to_owned(), serde_json::json!(given));
+            }
+        }
+        self.map_body_names(&|name| renamed.get(name).cloned());
+        if let Some(measured) = self.replayed_bodies.as_mut() {
+            for name in measured {
+                if let Some(new) = renamed.get(name.as_str()) {
+                    name.clone_from(new);
+                }
+            }
+        }
+    }
+}
+
+impl History {
     /// The timeline marker to write: the rollback position when features of the history lie
     /// past it, `None` when the marker would sit at the end.
     pub(crate) fn timeline_marker(&self) -> Option<usize> {
@@ -7921,6 +7999,40 @@ mod tests {
     use super::*;
     use crate::testing::design;
     use crate::testing::{cube, design_with as with};
+
+    #[test]
+    fn a_cleanup_name_of_solidcrafts_own_is_stated_where_its_maker_is_known() {
+        let made = |features: Vec<Value>, measured: &[&str]| {
+            let mut part = History {
+                features,
+                replayed_bodies: Some(measured.iter().map(|n| (*n).to_owned()).collect()),
+                ..History::default()
+            };
+            part.state_cleanup_bodies("Side");
+            part
+        };
+        let step = || json!({"type": "extrude", "operation": "new_body"});
+        let one = made(vec![step()], &["Body1", "Body2"]);
+        assert_eq!(
+            one.features[0]["body_names"],
+            json!(["Body1 (Side)", "Body2 (Side)"])
+        );
+        assert!(
+            one.owns_bodies(one.replayed_bodies.as_deref().unwrap_or_default(), |_| {
+                false
+            })
+        );
+        let two = made(vec![step(), step()], &["Body2", "Body1"]);
+        assert_eq!(two.features[1]["body_names"], json!(["Body2 (Side)"]));
+        // A gap, or two steps for three bodies: which made which is not certain.
+        for (features, measured) in [
+            (vec![step()], &["Body2"][..]),
+            (vec![step(), step()], &["Body1", "Body2", "Body3"][..]),
+        ] {
+            let part = made(features, measured);
+            assert!(part.features[0].get("body_names").is_none());
+        }
+    }
 
     #[test]
     fn a_base_face_extrude_needs_a_matching_source_result() {
