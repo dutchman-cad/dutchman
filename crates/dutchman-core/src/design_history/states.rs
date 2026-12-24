@@ -1143,12 +1143,15 @@ impl<'a> StateIndex<'a> {
         // Where the states leave bodies out, only the tool's own result says what it made, and
         // the states themselves for a step that makes one body.
         let mut found = if self.omits_bodies(feature) {
-            let born = self.born_beside_omitted(feature);
-            let mut made = born
-                .as_ref()
-                .map_or_else(Vec::new, |_| made_by_in(self, feature));
-            made.retain(|body| Some(&body.id) == born.as_ref());
-            made
+            // The state before leaves bodies out too, so it decides nothing here: the body named
+            // is the one proven to stand there first.
+            self.born_beside_omitted(feature)
+                .zip(self.outputs.places.get(feature))
+                .map_or_else(Vec::new, |(born, place)| {
+                    let mut made = new_after(self, place, || Some(BTreeSet::new()));
+                    made.retain(|body| body.id == born);
+                    made
+                })
         } else {
             made_by_in(self, feature)
         };
@@ -1166,7 +1169,7 @@ impl<'a> StateIndex<'a> {
             && !self.omits_bodies(feature)
             && self.outputs.places.get(feature).is_some_and(|place| {
                 self.known_before(place).is_none()
-                    && !new_after(self, place, &BTreeSet::new()).is_empty()
+                    && !new_after(self, place, || Some(BTreeSet::new())).is_empty()
             })
     }
 
@@ -3433,19 +3436,24 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     let Some(place) = index.outputs.places.get(feature) else {
         return Vec::new();
     };
-    index
-        .known_before(place)
-        .map_or_else(Vec::new, |before| new_after(index, place, &before))
+    new_after(index, place, || index.known_before(place))
 }
 
 /// The bodies of the state after `place` that are not in `before` and that the final geometry
-/// does not hold as they stand there.
+/// does not hold as they stand there. `before` is asked only when that state holds a body; none
+/// is new where it does not say.
 fn new_after(
     index: &StateIndex<'_>,
     place: &Place<'_>,
-    before: &BTreeSet<String>,
+    before: impl FnOnce() -> Option<BTreeSet<String>>,
 ) -> Vec<StateBody> {
     let Some((evaluation, after, records)) = bodies(index, place.scope, &place.after) else {
+        return Vec::new();
+    };
+    if after.is_empty() {
+        return Vec::new();
+    }
+    let Some(before) = before() else {
         return Vec::new();
     };
     let mut found = Vec::new();
