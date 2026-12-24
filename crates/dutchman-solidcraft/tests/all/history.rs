@@ -508,6 +508,89 @@ fn a_sweep_that_follows_a_3d_path_stays_only_where_the_finished_shape_confirms_i
     }
 }
 
+/// The 10 mm cube, then a join of the same square through all to both sides. `stored` are the
+/// lists of the state stored before the join, beside its body.
+fn a_join_through_all_to_both_sides(stored: &[&str]) -> Model {
+    let model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let last = "f3d:model:feature#3";
+    let state = |id: &str| json!({"kind": "after", "value": {"kind": "feature", "value": id}});
+    let mut body = wire["geometry"]["bodies"][0].clone();
+    let bodies = json!([body["id"]]);
+    // A stored state leaves out how a body is shown.
+    for field in ["name", "color", "visible"] {
+        body.as_object_mut().unwrap().remove(field);
+    }
+    let mut records = serde_json::to_value(&cadmpeg_ir::CadIr::empty().geometry).unwrap();
+    records["bodies"] = json!([body]);
+    for arena in stored {
+        records[*arena] = json!([wire["geometry"][*arena][0]]);
+    }
+    let design = &mut wire["design"];
+    let mut join = design["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["id"] == "f3d:model:feature#2")
+        .unwrap()
+        .clone();
+    join["id"] = json!(last);
+    join["name"] = json!("Join");
+    let extrude = &mut join["definition"]["operation"]["value"];
+    extrude["span"] = json!({"kind": "between", "start": {"kind": "through_all"},
+        "end": {"kind": "through_all"}});
+    extrude["output"] = json!({"body": {"kind": "solid"}, "boolean": {"kind": "apply",
+        "op": {"kind": "join"}, "targets": {"kind": "selected", "at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [{"target": {"kind": "native", "value": {}},
+                "resolved": [{"kind": "body", "value": bodies[0]}]}]}}}});
+    design["features"].as_array_mut().unwrap().push(join);
+    for container in design["containers"].as_array_mut().unwrap() {
+        if container["kind"] == "ordered" {
+            let members = container["value"]["members"].as_array_mut().unwrap();
+            members.push(json!({"kind": "feature", "value": last}));
+        }
+    }
+    let scope = design["scopes"][0]["definition"].clone();
+    design["scopes"][0]["current"] = json!([{"at": state(last), "bodies": bodies, "poses": [],
+        "status": "current"}]);
+    design["evaluations"] = json!([{"id": "f3d:model:evaluation#1", "scope": scope,
+        "status": "current", "of": {"kind": "state", "value": state("f3d:model:feature#2")},
+        "content": {"base": {"kind": "current", "value": state(last)},
+            "delta": {"records": records, "removed": [], "names": [], "owners": {},
+                "members": {}, "instance_bodies": [], "poses": []}}}]);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    }
+}
+
+#[test]
+fn a_last_join_through_all_to_both_sides_is_left_out_only_where_it_changes_nothing() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (stored, status) in [
+        (&[][..], dutchman_core::FeatureStatus::LeftOut),
+        (&["faces"][..], dutchman_core::FeatureStatus::Blocked),
+    ] {
+        let (_, report) = convert(&a_join_through_all_to_both_sides(stored), &writer);
+        let features = &report.outcome().unwrap().features;
+        let join = features
+            .iter()
+            .find(|row| row.name.as_deref() == Some("Join"))
+            .unwrap();
+        assert_eq!(join.status, status, "{features:?}");
+        let block = features
+            .iter()
+            .find(|row| row.name.as_deref() == Some("Block"))
+            .unwrap();
+        assert_eq!(block.status, dutchman_core::FeatureStatus::Mapped);
+        if stored.is_empty() {
+            let why = join.reason.as_deref().unwrap();
+            assert!(why.contains("changes no geometry in the source"), "{why}");
+        }
+    }
+}
+
 /// A circle swept along two connected lines of a 3D sketch. The sketch holds the relations as
 /// cadmpeg states a SolidWorks one: a native along-Z relation on the first line, and a
 /// dimension from a point to that line.
