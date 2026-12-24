@@ -3738,6 +3738,34 @@ fn the_pass_marks_a_corner_whose_step_changes_the_stored_body() {
     }
 }
 
+#[test]
+fn the_pass_marks_an_empty_bend_whose_step_changes_the_stored_body() {
+    for (name, changes, marked) in [
+        ("inventor:SheetMetalEmptyBend", true, true),
+        ("inventor:SheetMetalEmptyBend", false, false),
+        ("inventor:SheetMetalOther", true, false),
+    ] {
+        let ir = history(|earlier, nothing| {
+            let after = if changes { nothing } else { earlier };
+            vec![state(1, 1, earlier), state(2, 2, after)]
+        });
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"] =
+            json!({"kind":"sheet_metal","value":{"kind":{"kind":"native","value":name}}});
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        crate::design_history::state_pass::read(
+            &mut plan,
+            &super::StateIndex::new(&ir),
+            &std::collections::BTreeSet::new(),
+        );
+        assert_eq!(
+            own_input(&plan, 2).get("corner_changes"),
+            marked.then(|| json!(true)).as_ref(),
+            "{name} {changes}"
+        );
+    }
+}
+
 /// States that bound no window are passed over by every window that meets them.
 #[test]
 fn a_window_ends_at_the_next_state_that_resolves() {

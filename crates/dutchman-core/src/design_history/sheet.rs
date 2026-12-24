@@ -27,6 +27,10 @@ const ATTACHED_FACTOR_DROPPED: &str =
     "its own neutral factor isn't kept; its bends unfold by the rule of the sheet it is attached to";
 const TWO_SIDED_WIDTH: &str = "its width runs to both sides of the profile, so it is written as one sweep from a copy of the profile at the far side; a later change of the profile sketch doesn't change the copy";
 
+/// The reader's name for the bend of an Inventor Face on an existing sheet where nothing bends.
+const EMPTY_BEND: &str = "inventor:SheetMetalEmptyBend";
+const EMPTY_BEND_ASSUMED: &str = "its bend made no face, so it is taken to change no shape; its inside radius sets nothing and isn't kept";
+
 pub(super) fn project(
     sheet: &Value,
     feature: &str,
@@ -47,6 +51,7 @@ pub(super) fn project(
     }
     let (mut governed, inherited_unread) = governed(sheet, feature, plan, binder)?;
     drop_corner_facts(&mut governed);
+    drop_empty_bend_facts(&mut governed);
     let sheet = &governed;
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !defers_options(sheet) {
@@ -176,6 +181,28 @@ fn drop_corner_facts(sheet: &mut Value) {
         .and_then(Value::as_object_mut)
     {
         options.retain(|name, _| !name.starts_with("inventor:corner_"));
+    }
+}
+
+/// Whether `sheet` is the bend of an Inventor Face that bends nothing.
+pub(super) fn is_empty_bend(sheet: &Value) -> bool {
+    sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("native")
+        && sheet.pointer("/kind/value").and_then(Value::as_str) == Some(EMPTY_BEND)
+}
+
+// A bend that made no face has nothing its inside radius could set. Any other option, or a
+// radius that is no length, is still refused.
+fn drop_empty_bend_facts(sheet: &mut Value) {
+    if !is_empty_bend(sheet) {
+        return;
+    }
+    if let Some(options) = sheet
+        .get_mut("native_options")
+        .and_then(Value::as_object_mut)
+    {
+        options.retain(|name, option| {
+            name != "inventor:inside_radius" || kind(option) != Some("length")
+        });
     }
 }
 
@@ -741,6 +768,7 @@ fn operation(
             Ok(json!({"kind":"sheet_metal_bend","value":row}))
         }
         Some("unchanged_corner") => unchanged_corner(data, feature, plan),
+        Some("native") if is_empty_bend(sheet) => empty_bend(feature, plan),
         Some("break_corner") => break_corner(data, feature, plan, binder),
         Some("flange") => {
             Err("its edge flange needs complete historical input edge geometry".into())
@@ -1860,16 +1888,34 @@ fn closed_corner(sheet: &Value, binder: &Binder<'_>) -> Result<Value, String> {
 
 fn unchanged_corner(data: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     super::ops::refuse_stated(data, &["bend"], &[])?;
-    if plan.input_topologies.iter().any(|state| {
-        super::implicit_input_of(state, feature)
-            && state.get("corner_changes").and_then(Value::as_bool) == Some(true)
-    }) {
+    if stored_body_changes(feature, plan) {
         return Err(
             "its corner is read as changing no shape, but the body stored after it differs".into(),
         );
     }
     let bend = text(data, "bend").ok_or("its unchanged corner names no bend")?;
     Ok(json!({"kind":"sheet_metal_corner","value":{"bend":bend,"effect":"unchanged"}}))
+}
+
+/// Whether the bodies stored around a step read as changing no shape differ
+/// (`state_pass::keeps_the_shape`).
+fn stored_body_changes(feature: &str, plan: &Plan) -> bool {
+    plan.input_topologies.iter().any(|state| {
+        super::implicit_input_of(state, feature)
+            && state.get("corner_changes").and_then(Value::as_bool) == Some(true)
+    })
+}
+
+// The bend record of a Face that lies flat in its sheet. It names no plate and no edge, so the
+// row states only that nothing changes.
+fn empty_bend(feature: &str, plan: &Plan) -> Result<Value, String> {
+    if stored_body_changes(feature, plan) {
+        return Err(
+            "its bend is read as changing no shape, but the body stored after it differs".into(),
+        );
+    }
+    Ok(json!({"kind":"sheet_metal_bend","value":{
+        "effect":"unchanged","construction_notes":[EMPTY_BEND_ASSUMED]}}))
 }
 
 /// How far, in millimeters, a corner's length may be from the thickness of its sheet.

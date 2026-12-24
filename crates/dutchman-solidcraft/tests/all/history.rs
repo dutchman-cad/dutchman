@@ -48765,6 +48765,184 @@ fn an_unchanged_inventor_corner_of_two_edges_lets_the_next_step_follow() {
     }
 }
 
+/// The 10 x 10 mm plate, an Inventor Face beside it that shares one edge, the Face's bend that
+/// made no face, and a later cut. The Face's sketch lies `height` mm over the plate's sketch.
+/// `stored` are the numbers of bodies in the states after the plate, the Face and the bend.
+fn inventor_face(height: f64, side: &str, stored: &[usize]) -> Model {
+    let mut face = design_sheet_plate();
+    face["value"]["kind"]["value"]["side"] = json!(side);
+    face["value"]["kind"]["value"]["profile"]["picks"]["value"][0]["target"]["value"] =
+        json!("se:design:sketch#2");
+    let bend = json!({"kind": "sheet_metal", "value": {
+        "kind": {"kind": "native", "value": "inventor:SheetMetalEmptyBend"},
+        "native_options": {"inventor:inside_radius": {"kind": "length",
+            "value": {"kind": "literal", "value": 1.5}}},
+        "source_settings": {}}});
+    let cut = design_extrude(
+        3,
+        design_span(json!({"kind": "at_origin"}), design_amount(1.0)),
+        json!({"kind": "apply", "op": {"kind": "cut"}}),
+    );
+    let mut model = design_cube(
+        vec![
+            design_feature(1, "Plate", design_sheet_plate()),
+            design_feature(2, "Face", face),
+            design_feature(3, "Empty bend", bend),
+            design_feature(4, "Later cut", cut),
+        ],
+        &[(1, 1), (2, 2), (3, 4)],
+        None,
+    );
+    let geometry = serde_json::to_string(&model.ir.geometry).unwrap();
+    let states: Vec<Value> = (1..)
+        .zip(stored)
+        .map(|(n, bodies)| {
+            let mut records = json!({});
+            for body in 0..*bodies {
+                let copy: Value = serde_json::from_str(
+                    &geometry.replace("synthetic:cube:", &format!("synthetic:copy{body}:")),
+                )
+                .unwrap();
+                if body == 0 {
+                    records = copy;
+                    continue;
+                }
+                for (arena, rows) in copy.as_object().unwrap() {
+                    let rows = rows.as_array().unwrap().clone();
+                    records[arena].as_array_mut().unwrap().extend(rows);
+                }
+            }
+            json!({"id": format!("se:design:evaluation#{n}"),
+                "scope": "se:design:product-definition#1", "status": "current",
+                "of": {"kind": "state", "value": {"kind": "after", "value": {
+                    "kind": "feature", "value": format!("se:design:feature#{n}")}}},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                    "removed": [], "names": [], "owners": {}, "members": {},
+                    "instance_bodies": [], "poses": []}}})
+        })
+        .collect();
+    let mut wire = unshared_value(&model.ir).unwrap();
+    for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+        let (u, scale) = match entity["sketch"].as_str().unwrap() {
+            "se:design:sketch#2" => (10.0, 1.0),
+            "se:design:sketch#3" => (1.0, 0.2),
+            _ => continue,
+        };
+        for end in ["start", "end"] {
+            for (axis, offset) in [("u", u), ("v", if scale < 1.0 { 1.0 } else { 0.0 })] {
+                let coordinate = &mut entity["definition"]["value"]["value"][end][axis];
+                *coordinate = json!(offset + scale * coordinate.as_f64().unwrap());
+            }
+        }
+    }
+    wire["design"]["sketches"][1]["plane"]["resolved"]["origin"]["z"] = json!(height);
+    wire["design"]["evaluations"] = json!(states);
+    *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+/// The statuses of the Face, its bend and the later cut, with the written design and report.
+fn inventor_face_steps(model: &Model) -> ([dutchman_core::FeatureStatus; 3], Value, Report) {
+    let (document, report) = projected(model.clone());
+    let steps = ["Face", "Empty bend", "Later cut"].map(|name| {
+        let rows = &report.outcome().unwrap().features;
+        rows.iter()
+            .find(|row| row.name.as_deref() == Some(name))
+            .unwrap()
+            .status
+    });
+    (steps, document, report)
+}
+
+/// Fails when the plate becomes a sheet of its own, or when its empty bend stops the history.
+#[test]
+fn an_inventor_face_in_the_sheet_joins_the_one_body_the_file_stores() {
+    use dutchman_core::FeatureStatus::{Mapped, NotNeeded};
+    let _integration_test = crate::parallel_test();
+    // The second plate is drawn on the sheet's other face and grows back into the same layer.
+    for (height, side, direction) in [(0.0, "along", "positive"), (2.0, "against", "negative")] {
+        let model = inventor_face(height, side, &[1, 1, 1]);
+        let (steps, document, report) = inventor_face_steps(&model);
+        assert_eq!(steps, [Mapped, NotNeeded, Mapped], "{report:?}");
+        let features = document["features"].as_array().unwrap();
+        let bases = features.iter().filter(|f| f["type"] == "sheet_base");
+        assert_eq!(bases.count(), 1);
+        let face = features.iter().find(|f| f["name"] == "Face").unwrap();
+        assert_eq!(face["type"], "extrude");
+        assert_eq!(face["operation"], "join");
+        assert_eq!(
+            face["extent"],
+            json!({"direction": direction, "distance": "2 mm"})
+        );
+        for text in [
+            "written as an extrusion joined to the sheet",
+            "its bend made no face",
+        ] {
+            let said = report.losses().iter().any(|l| l.detail.contains(text));
+            assert!(said, "{text}: {report:?}");
+        }
+        if let Some(cli) = solidcraft() {
+            let actual = volumes(&cli, &written(&model).0);
+            assert_eq!(actual.len(), 1, "{actual:?}");
+            assert!((actual[0] - 396.0).abs() < 1e-4, "{actual:?}");
+        }
+    }
+}
+
+/// A plate outside the layer of the sheet is not joined where the file says it was, and is no
+/// second body either.
+#[test]
+fn an_inventor_face_outside_the_sheets_layer_is_refused_when_one_body_is_stored() {
+    use dutchman_core::FeatureStatus::Blocked;
+    let _integration_test = crate::parallel_test();
+    for height in [1.0, 2.0] {
+        let (steps, document, report) =
+            inventor_face_steps(&inventor_face(height, "along", &[1, 1, 1]));
+        assert_eq!(steps, [Blocked; 3], "{report:?}");
+        assert!(
+            history_line(&report).contains("does not lie in the layer of the flat sheet"),
+            "{}",
+            history_line(&report)
+        );
+        let features = document["features"].as_array().unwrap();
+        let bases = features.iter().filter(|f| f["type"] == "sheet_base");
+        assert_eq!(bases.count(), 1);
+    }
+}
+
+/// A Face that made a second body stays one, and so does one the file stores no count for,
+/// which the report says.
+#[test]
+fn an_inventor_face_stays_a_sheet_of_its_own_without_one_stored_body() {
+    let _integration_test = crate::parallel_test();
+    let cases: [(&[usize], bool); 2] = [(&[1, 2, 2], false), (&[], true)];
+    for (stored, noted) in cases {
+        let (_, document, report) = inventor_face_steps(&inventor_face(0.0, "along", stored));
+        let features = document["features"].as_array().unwrap();
+        let bases = features.iter().filter(|f| f["type"] == "sheet_base");
+        assert_eq!(bases.count(), 2, "{stored:?}: {report:?}");
+        let unstated = report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("the file stores no body count"));
+        assert_eq!(unstated, noted, "{stored:?}: {report:?}");
+    }
+}
+
+/// The bend is read as bending nothing, but the state after it has another body.
+#[test]
+fn an_empty_inventor_bend_stops_the_history_where_the_stored_body_changes() {
+    use dutchman_core::FeatureStatus::{Blocked, Mapped};
+    let _integration_test = crate::parallel_test();
+    let (steps, _, report) = inventor_face_steps(&inventor_face(0.0, "along", &[1, 1, 2]));
+    assert_eq!(steps, [Mapped, Blocked, Blocked], "{report:?}");
+    assert!(
+        history_line(&report).contains("the body stored after it differs"),
+        "{}",
+        history_line(&report)
+    );
+}
+
 /// Each option that is on is one loss on the Cut, and the written design stays the same.
 #[test]
 fn inventor_sheet_cut_options_are_reported_and_change_no_geometry() {

@@ -623,6 +623,69 @@ fn a_corner_with_recorded_facts_still_stops_where_the_stored_body_changes() {
     assert!(why.contains("the body stored after it differs"), "{why}");
 }
 
+/// The bend of a Face that bends nothing, as the Inventor reader states it.
+fn empty_bend() -> Value {
+    let mut bend = sheet("native", json!("inventor:SheetMetalEmptyBend"));
+    bend["native_options"] = json!({"inventor:inside_radius":
+        {"kind":"length","value":{"kind":"literal","value":1.5}}});
+    bend
+}
+
+#[test]
+fn a_bend_that_made_no_face_is_a_step_without_effect() {
+    let (row, dependencies) = run(empty_bend()).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"sheet_metal_bend","value":{
+        "effect":"unchanged","construction_notes":[EMPTY_BEND_ASSUMED]}})
+    );
+    assert!(dependencies.is_empty());
+}
+
+#[test]
+fn a_bend_that_made_no_face_still_stops_at_what_is_not_known() {
+    let mut other = empty_bend();
+    other["native_options"]["inventor:unknown"] =
+        json!({"kind":"text","value":{"kind":"literal","value":"1"}});
+    let why = run(other).unwrap_err();
+    assert!(
+        why.contains("inventor:unknown") && !why.contains("inside_radius"),
+        "{why}"
+    );
+    let mut unread = empty_bend();
+    unread["native_options"]["inventor:inside_radius"]["kind"] = json!("text");
+    assert!(run(unread).unwrap_err().contains("inventor:inside_radius"));
+    let mut settings = empty_bend();
+    settings["source_settings"] = json!({"inventor:unknown":true});
+    assert!(run(settings).unwrap_err().contains("source_settings"));
+    // Another native sheet-metal step keeps its refusal, with the same option too.
+    let mut native = empty_bend();
+    native["kind"]["value"] = json!("inventor:SheetMetalOther");
+    assert!(run(native.clone())
+        .unwrap_err()
+        .contains("inventor:inside_radius"));
+    native["native_options"] = json!({});
+    assert!(run(native).unwrap_err().contains("native operands"));
+}
+
+#[test]
+fn a_bend_that_made_no_face_stops_where_the_stored_body_changes() {
+    let d = design();
+    for changes in [true, false] {
+        let mut plan = Plan::new(&d).unwrap();
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":feature_id(2),"corner_changes":changes})];
+        let result = project(
+            &empty_bend(),
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        );
+        assert_eq!(result.is_err(), changes, "{result:?}");
+    }
+}
+
 #[test]
 fn an_explicitly_unchanged_corner_reaches_the_writers_no_op() {
     let source = sheet("unchanged_corner", json!({"bend":feature_id(1)}));

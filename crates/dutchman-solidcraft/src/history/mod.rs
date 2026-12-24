@@ -6101,10 +6101,15 @@ impl Edit {
     }
 }
 
-/// The source rows before the first stop of the corners that made no feature of their own.
+/// Why a bend that is part of its plate's flange has no feature of its own.
+const WITH_ITS_PLATE: &str = "mapped with its plate";
+
+/// The source rows before the first stop of the corners that made no feature of their own, and of
+/// the bends that made no face.
 pub(crate) fn unchanged_corners(mapping: &Mapping) -> Vec<usize> {
     let mut rows = corners(mapping, "sheet_metal_corner");
     rows.extend(corners(mapping, "sheet_metal_closed_corner"));
+    rows.extend(corners(mapping, "sheet_metal_bend"));
     rows
 }
 
@@ -6114,7 +6119,12 @@ fn corners(mapping: &Mapping, kind: &str) -> Vec<usize> {
         .iter()
         .take_while(|feature| feature.status != FeatureStatus::Blocked)
         .enumerate()
-        .filter(|(_, feature)| feature.kind == kind && feature.status == FeatureStatus::NotNeeded)
+        .filter(|(_, feature)| {
+            // A bend written with its plate is checked with the flange.
+            feature.kind == kind
+                && feature.status == FeatureStatus::NotNeeded
+                && feature.reason.as_deref() != Some(WITH_ITS_PLATE)
+        })
         .map(|(index, _)| index)
         .collect()
 }
@@ -6123,6 +6133,12 @@ fn corners(mapping: &Mapping, kind: &str) -> Vec<usize> {
 pub(crate) fn mark_unchecked_corners(mapping: &mut Mapping, confirmed: &Confirmed) -> usize {
     let why = "read as changing no shape; its body was not compared";
     mark_corners(mapping, confirmed, "sheet_metal_corner", why)
+}
+
+/// Marks each bend that made no face whose body no check compared, and counts them.
+pub(crate) fn mark_unchecked_bends(mapping: &mut Mapping, confirmed: &Confirmed) -> usize {
+    let why = "read as changing no shape; its body was not compared";
+    mark_corners(mapping, confirmed, "sheet_metal_bend", why)
 }
 
 /// Marks each corner written with its flanges whose body no check compared, and counts them.
@@ -7434,8 +7450,9 @@ fn map_feature(
         // A raster image placed for reference (a Fusion Canvas): it builds no geometry.
         Some("reference_image") => Ok(Mapped::Nothing),
         // A corner the source proves leaves its body as it was (topology included) needs no
-        // SolidCraft feature: a corner of one flange, say, with nothing to relieve.
-        Some("sheet_metal_corner")
+        // SolidCraft feature: a corner of one flange, say, with nothing to relieve. Nor does a
+        // bend that made no face.
+        Some("sheet_metal_corner" | "sheet_metal_bend")
             if definition.get("effect").and_then(Value::as_str) == Some("unchanged") =>
         {
             Ok(Mapped::Nothing)
@@ -7545,7 +7562,7 @@ fn map_feature(
             Ok(Mapped::Consumed("written with its flanges"))
         }
         Some("sheet_metal_base_flange") => {
-            sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
+            sheet::plate(feature, definition, ctx, preceding, report).map(Mapped::Feature)
         }
         Some("sheet_metal_contour_flange") => {
             sheet::contour_flange(feature, definition, ctx, preceding).map(Mapped::Feature)
@@ -7566,7 +7583,7 @@ fn map_feature(
                 .and_then(Value::as_str)
                 .is_some_and(|id| ctx.consumed_bends.contains(id)) =>
         {
-            Ok(Mapped::Consumed("mapped with its plate"))
+            Ok(Mapped::Consumed(WITH_ITS_PLATE))
         }
         Some("sheet_metal_bend") => Err(sheet::bend_refusal()),
         Some("stored_geometry") if feature.pointer("/source_properties/design_reference").is_some() => {
@@ -7642,7 +7659,7 @@ pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)
             | "reference_image"
             | "sketch_block_definition",
         ) => true,
-        Some("sheet_metal_corner") => {
+        Some("sheet_metal_corner" | "sheet_metal_bend") => {
             definition.get("effect").and_then(Value::as_str) == Some("unchanged")
         }
         Some("base_feature") => base::holds_none(definition),
