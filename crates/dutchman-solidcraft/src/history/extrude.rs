@@ -1188,6 +1188,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     };
     // The outputs can list bodies that were there before. A name stated for one of them
     // would go to this step's own body, and SolidCraft's versions rename it differently.
+    let listed = outputs.first().and_then(Value::as_str)?;
     let outputs: Vec<&Value> = outputs
         .iter()
         .filter(|id| {
@@ -1196,7 +1197,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         })
         .collect();
     if outputs.is_empty() {
-        return generated_body_name(feature, ctx);
+        return name_beside(feature, ctx, listed);
     }
     let rows: Vec<Option<&Value>> = outputs
         .iter()
@@ -1279,6 +1280,33 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         }
     }
     Some(names)
+}
+
+/// A name for the body of a step whose outputs all belong to bodies made before it: two
+/// bodies that are joined later end as one, under one identity, `id`. The body keeps its own
+/// name until then, and the identity goes on meaning the first.
+fn name_beside(feature: &Value, ctx: &mut Context, id: &str) -> Option<Vec<String>> {
+    let at = feature.get("ordinal").and_then(Value::as_u64)?;
+    let row = ctx.row("bodies", id);
+    let first = ctx
+        .named_bodies
+        .iter()
+        .find(|(known, _)| known == id)
+        .map(|(_, name)| name.clone())
+        .or_else(|| row?.get("name")?.as_str().map(str::to_owned))
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Body".to_owned());
+    let name = (2..10_000)
+        .map(|count| format!("{first} ({count})"))
+        .find(|candidate| !ctx.body_name_taken(candidate))?;
+    if let Some(look) = row.and_then(|row| row.get("color")).and_then(look) {
+        ctx.looks.insert(name.clone(), look);
+    }
+    let producer = feature.get("id")?.as_str()?;
+    ctx.generated_bodies
+        .push(((producer.to_owned(), id.to_owned()), name.clone()));
+    ctx.shared_ids.push((id.to_owned(), at));
+    Some(vec![name])
 }
 
 /// Whether a feature before `feature` in the timeline already output the body `id`, so that

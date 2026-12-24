@@ -19028,7 +19028,7 @@ fn a_partial_assembly_part_keeps_its_features_then_removes_their_bodies_and_impo
     let mut model = assembly_of_histories();
     let second = &mut model.assembly.as_mut().unwrap().parts[1];
     second.ir = partial_history_model().ir;
-    let (document, report) = convert(&model, &naming_writer(Some("Body1")));
+    let (document, report) = convert(&model, &naming_writer(Some("unit cube (2)")));
     assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
     assert!(!document.to_string().contains("Editable history"));
     let components = document["components"].as_array().unwrap();
@@ -19040,7 +19040,7 @@ fn a_partial_assembly_part_keeps_its_features_then_removes_their_bodies_and_impo
         .collect();
     assert!(own.iter().all(|f| f["suppressed"] == false));
     let remove = own.iter().position(|f| f["type"] == "remove").unwrap();
-    assert_eq!(own[remove]["bodies"], json!(["Body1"]));
+    assert_eq!(own[remove]["bodies"], json!(["unit cube (2)"]));
     assert!(own[..remove].iter().any(|f| f["type"] == "extrude"));
     assert_eq!(remove + 2, own.len());
     assert_eq!(own[remove + 1]["type"], "import");

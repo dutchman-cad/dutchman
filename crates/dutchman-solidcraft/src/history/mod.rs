@@ -908,9 +908,16 @@ impl History {
                 _ => None,
             })
             .collect();
+        let mut promoted = BTreeSet::new();
         self.default_bodies.retain(|name, base| {
-            !(named.contains(name)
-                && (taken.imported.contains(base) || taken.explicit.contains(base)))
+            let taken_elsewhere = taken.imported.contains(base)
+                || taken.explicit.contains(base)
+                || taken.all.contains(base);
+            let keep = !(named.contains(name) && taken_elsewhere);
+            if !keep {
+                promoted.insert(name.clone());
+            }
+            keep
         });
         let names: std::collections::BTreeSet<String> = self
             .features
@@ -927,7 +934,9 @@ impl History {
         {
             let mut new = name.clone();
             let mut n = 2;
-            while taken.explicit.contains(&new) {
+            while taken.explicit.contains(&new)
+                || promoted.contains(name) && taken.all.contains(&new)
+            {
                 new = if n == 2 {
                     format!("{name} ({label})")
                 } else {
@@ -1109,6 +1118,9 @@ pub(crate) struct Context<'a> {
     topological_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
+    /// Body identities two bodies have until a later join, with the timeline ordinal of the
+    /// step that made the second.
+    shared_ids: Vec<(String, u64)>,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
     /// captured history body registered beside the final body it becomes. An alias shares
     /// its body's name without making that name ambiguous.
@@ -1196,6 +1208,7 @@ impl<'a> Context<'a> {
             pattern_replay_required: false,
             topological_replay_required: false,
             named_bodies: Vec::new(),
+            shared_ids: Vec::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
             generated_bodies: Vec::new(),
@@ -1278,6 +1291,27 @@ impl<'a> Context<'a> {
             && self.named_bodies.iter().any(|(other, known)| {
                 other != id && known == name && !self.body_aliases.contains(other)
             })
+    }
+
+    /// Whether the body identity `id`, as `source` selects it, can mean either of two bodies:
+    /// after the second is made and before a join has made one of them.
+    fn either_of_two(&self, id: &str, source: &Value) -> bool {
+        let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+        let until = ordinal(source);
+        self.shared_ids.iter().any(|(shared, made)| {
+            shared == id
+                && until.is_none_or(|until| {
+                    until > *made
+                        && !self.arena("features").iter().any(|row| {
+                            ordinal(row).is_some_and(|at| at > *made && at < until)
+                                && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+                                && operation(row).get("op").and_then(Value::as_str) == Some("join")
+                                && row.get("outputs").and_then(Value::as_array).is_some_and(
+                                    |outputs| outputs.iter().any(|out| out.as_str() == Some(id)),
+                                )
+                        })
+                })
+        })
     }
 
     /// Whether a body the history makes already has this name.
@@ -3789,6 +3823,37 @@ mod tests {
 
     use super::*;
     use crate::testing::{cube, feature, with};
+
+    #[test]
+    fn two_bodies_joined_later_keep_their_own_names_and_neither_is_picked_silently() {
+        let made = |id: &str, ordinal: u64, op: &str| {
+            json!({"id": id, "ordinal": ordinal, "outputs": ["x"], "definition": {
+                "kind": "operation", "value": {"kind": "extrude", "value": {"op": op}}}})
+        };
+        let model = json!({
+            "bodies": [{"id": "x", "name": "Main"}],
+            "features": [
+                made("a", 1, "new_body"),
+                made("b", 2, "new_body"),
+                made("join", 4, "join"),
+            ],
+        });
+        let mut ctx = Context::testing(&model);
+        let mut name =
+            |at: usize| extrude::body_names(&model["features"][at], &mut ctx, "new_body");
+        assert_eq!(name(0), Some(vec!["Main".to_owned()]));
+        assert_eq!(name(1), Some(vec!["Main (2)".to_owned()]));
+        let selection = json!({"kind": "bodies", "value": ["x"]});
+        let selected = |ordinal: u64| {
+            modify::body_names(
+                &json!({"id": "by-name", "ordinal": ordinal}),
+                &selection,
+                &ctx,
+            )
+        };
+        assert!(selected(3).is_err());
+        assert_eq!(selected(5), Ok(vec!["Main".to_owned()]));
+    }
 
     #[test]
     fn a_cleanup_name_of_solidcrafts_own_is_stated_where_its_maker_is_known() {

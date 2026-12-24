@@ -66,6 +66,12 @@ fn bodies(
         if ctx.body_name_shared(id, name) {
             return Err("its body name is not unique".to_owned());
         }
+        if ctx.either_of_two(id, source) {
+            return Err(
+                "it selects one of two bodies that are joined later, and which is not certain"
+                    .to_owned(),
+            );
+        }
         names.push((Some(id.to_owned()), name.clone()));
     }
     if names.is_empty() {

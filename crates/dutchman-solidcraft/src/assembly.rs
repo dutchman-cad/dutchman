@@ -1891,8 +1891,18 @@ impl Builder<'_> {
             .as_ref()
             .is_some_and(|names| !history.owns_bodies(names, |name| self.bodies.holds(name)));
         if foreign {
+            let held = history
+                .replayed_bodies
+                .iter()
+                .flatten()
+                .any(|name| self.bodies.holds(name));
+            let why = if held {
+                "has a name another part's body has"
+            } else {
+                "has a name SolidCraft picked, which can be another part's inside an assembly"
+            };
             self.report.push(Severity::Degraded, HISTORY, format!(
-                "{file}: a body to take away again has a name another part's body has; editable history kept hidden beside the original"
+                "{file}: a body to take away again {why}; editable history kept hidden beside the original"
             ));
             history.replayed_bodies = None;
         }

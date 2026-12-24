@@ -25,7 +25,8 @@ struct Body {
     corners: Option<[[f64; 3]; 2]>,
     volume: Option<f64>,
     area: Option<f64>,
-    visible: bool,
+    /// `None` where SolidCraft does not say, as a full evaluation does not.
+    visible: Option<bool>,
 }
 
 fn point(value: &Value) -> Option<[f64; 3]> {
@@ -50,7 +51,7 @@ impl Body {
             corners,
             volume: row.get("volume_mm3").and_then(Value::as_f64),
             area: row.get("area_mm2").and_then(Value::as_f64),
-            visible: row.get("visible").and_then(Value::as_bool) != Some(false),
+            visible: row.get("visible").and_then(Value::as_bool),
         })
     }
 
@@ -84,14 +85,16 @@ impl Body {
                 .zip(other.corners)
                 .is_some_and(|(a, b)| near(&a[0], &b[0], slack) && near(&a[1], &b[1], slack)),
         };
-        self.visible == other.visible && place && volume
+        let seen = self.visible.zip(other.visible).is_none_or(|(a, b)| a == b);
+        seen && place && volume
     }
 }
 
 /// How many bodies of `originals` have no match of their own in `written`, and how many shown
 /// bodies of `written` match none of them. A hidden body beside the originals, such as a
-/// history kept for reference, is not one too many.
-fn unmatched(originals: &[Body], written: &[Body]) -> usize {
+/// history kept for reference, is not one too many. An error when a body too many cannot be
+/// told shown from hidden.
+fn unmatched(originals: &[Body], written: &[Body]) -> Result<usize, String> {
     let mut taken = vec![false; written.len()];
     let mut alone = 0;
     for original in originals {
@@ -104,11 +107,14 @@ fn unmatched(originals: &[Body], written: &[Body]) -> usize {
             None => alone += 1,
         }
     }
-    let extra = written
-        .iter()
-        .zip(&taken)
-        .filter(|(body, taken)| body.visible && !**taken);
-    alone + extra.count()
+    for (body, taken) in written.iter().zip(&taken) {
+        match (taken, body.visible) {
+            (false, Some(true)) => alone += 1,
+            (false, None) => return Err("SolidCraft did not say which bodies are shown".to_owned()),
+            _ => {}
+        }
+    }
+    Ok(alone)
 }
 
 fn bodies(
@@ -179,7 +185,7 @@ impl SolidCraftWriter {
             };
             let written = bodies(cli.as_ref(), bytes, left()?)?;
             let originals = bodies(cli.as_ref(), &originals, left()?)?;
-            Ok(unmatched(&originals, &written))
+            unmatched(&originals, &written)
         })();
         let advice = "Compare the assembly with the original before you edit it.";
         let (differs, why) = match compared {
@@ -226,7 +232,8 @@ mod tests {
     fn cube(x: f64, volume: f64) -> Body {
         Body::read(
             &json!({"bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 10.0]},
-            "center_of_mass": [x + 5.0, 5.0, 5.0], "volume_mm3": volume}),
+            "center_of_mass": [x + 5.0, 5.0, 5.0], "volume_mm3": volume,
+            "name": "Body", "visible": true}),
         )
         .unwrap()
     }
@@ -250,25 +257,32 @@ mod tests {
     fn a_bevel_on_the_wrong_part_is_found_by_its_place() {
         let originals = [cube(0.0, 1000.0), cube(30.0, 995.0), cube(60.0, 995.0)];
         let right = [cube(60.0, 995.0), cube(0.0, 1000.0), cube(30.0, 995.0)];
-        assert_eq!(unmatched(&originals, &right), 0);
+        assert_eq!(unmatched(&originals, &right), Ok(0));
         // The same volumes, one of them on the other part.
         let wrong = [cube(0.0, 995.0), cube(30.0, 1000.0), cube(60.0, 995.0)];
-        assert_eq!(unmatched(&originals, &wrong), 4);
+        assert_eq!(unmatched(&originals, &wrong), Ok(4));
     }
 
     #[test]
     fn a_hidden_history_beside_the_originals_is_not_one_too_many() {
-        let hidden = |x: f64| Body {
-            visible: false,
-            ..cube(x, 1000.0)
+        // As `document.inspect` lists a hidden body; a full evaluation says nothing of it.
+        let row = |visible: Option<bool>| {
+            let mut row = json!({"name": "Body", "volume_mm3": 1000.0, "area_mm2": 600.0,
+                "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]},
+                "center_of_mass": [5.0, 5.0, 5.0], "closed": true});
+            if let Some(visible) = visible {
+                row["visible"] = json!(visible);
+            }
+            Body::read(&row).unwrap()
         };
-        let originals = [cube(0.0, 1000.0)];
-        assert_eq!(unmatched(&originals, &[cube(0.0, 1000.0), hidden(0.0)]), 0);
+        let shown = || row(Some(true));
+        let hidden = || row(Some(false));
+        assert_eq!(unmatched(&[shown()], &[shown(), hidden()]), Ok(0));
         // A hidden body does not stand in for a shown one.
-        assert_eq!(unmatched(&originals, &[hidden(0.0)]), 1);
-        // A source body that is hidden is looked for among the hidden ones.
-        assert_eq!(unmatched(&[hidden(0.0)], &[hidden(0.0)]), 0);
-        assert_eq!(unmatched(&[hidden(0.0)], &[hidden(30.0)]), 1);
+        assert_eq!(unmatched(&[shown()], &[hidden()]), Ok(1));
+        assert_eq!(unmatched(&[hidden()], &[hidden()]), Ok(0));
+        // Where nothing says whether an extra body is shown, nothing is claimed.
+        assert!(unmatched(&[shown()], &[row(None), row(None)]).is_err());
     }
 
     #[test]
@@ -280,17 +294,17 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(unmatched(&[mesh(0.0)], &[mesh(0.0)]), 0);
-        assert_eq!(unmatched(&[mesh(0.0)], &[mesh(30.0)]), 2);
+        assert_eq!(unmatched(&[mesh(0.0)], &[mesh(0.0)]), Ok(0));
+        assert_eq!(unmatched(&[mesh(0.0)], &[mesh(30.0)]), Ok(2));
     }
 
     #[test]
     fn a_missing_or_extra_body_is_found() {
         let originals = [cube(0.0, 1000.0)];
-        assert_eq!(unmatched(&originals, &[]), 1);
+        assert_eq!(unmatched(&originals, &[]), Ok(1));
         assert_eq!(
             unmatched(&originals, &[cube(0.0, 1000.0), cube(0.0, 1000.0)]),
-            1
+            Ok(1)
         );
     }
 }
