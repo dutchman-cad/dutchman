@@ -4,7 +4,7 @@
 //! constraints. Curves that meet share a SolidCraft point: by the source's endpoint records
 //! where it gives them, else by position.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
@@ -17,7 +17,7 @@ pub(super) const COINCIDENT: f64 = 1e-6;
 /// The widest gap between two source points that are still one point: Fusion's modeling
 /// tolerance. An arc's end comes from its angles and can miss the line that meets it by this
 /// much, and SolidCraft cannot extrude a profile left open there.
-const GAP: f64 = 1e-4;
+pub(super) const GAP: f64 = 1e-4;
 
 /// Directions closer than this are the same axis.
 pub(super) const PARALLEL: f64 = 1e-9;
@@ -59,9 +59,9 @@ impl Mapped {
             .map(|ring| {
                 ring.into_iter()
                     .map(|entity| {
-                        self.curve(&entity).map(Curve::ids).ok_or_else(|| {
-                            "its profile uses a curve the sketch does not carry".to_owned()
-                        })
+                        self.curve(&entity)
+                            .map(Curve::ids)
+                            .ok_or_else(|| self.not_carried(&entity).to_owned())
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map(|chains| chains.into_iter().flatten().collect())
@@ -88,9 +88,50 @@ impl Mapped {
                 Some(curve)
             }
             Shape::Curve(_) => None,
-            Shape::Point(_) | Shape::Collapsed(_) => None,
+            Shape::Point(_) | Shape::Collapsed(_) | Shape::Center(_) => None,
         }
     }
+
+    /// Why a profile cannot use the source entity `entity`, which became no curve.
+    pub(crate) fn not_carried(&self, entity: &str) -> &'static str {
+        match self.shapes.get(entity) {
+            Some(Shape::Collapsed(_)) => {
+                "its profile uses a sketch curve with zero length, which was left out; give the curve a length or remove it before converting"
+            }
+            _ => "its profile uses a curve the sketch does not carry",
+        }
+    }
+}
+
+/// The solid lines among `entities` (all of `sketch`'s) whose two ends are one point and that
+/// nothing names: not the sketch's own profile table, not a constraint or dimension, and not a
+/// feature. Leaving one out joins its neighbors at the point where it sits.
+fn spare_lines(sketch: &Value, entities: &[&Value], ctx: &Context) -> BTreeSet<String> {
+    let mut spare: BTreeSet<String> = entities
+        .iter()
+        .filter(|entity| entity.get("construction").and_then(Value::as_bool) != Some(true))
+        .filter_map(|entity| {
+            let geometry = entity.get("geometry")?;
+            if geometry.get("kind").and_then(Value::as_str) != Some("line") {
+                return None;
+            }
+            let (start, end) = (p2(geometry.get("start"))?, p2(geometry.get("end"))?);
+            (distance(start, end) <= GAP).then_some(())?;
+            entity.get("id")?.as_str().map(str::to_owned)
+        })
+        .collect();
+    if spare.is_empty() {
+        return spare;
+    }
+    let mut named = BTreeSet::new();
+    for row in std::iter::once(sketch)
+        .chain(ctx.arena("sketch_constraints"))
+        .chain(ctx.arena("features"))
+    {
+        super::crossing::named_in(row, &spare, &mut named, 0);
+    }
+    spare.retain(|id| !named.contains(id));
+    spare
 }
 
 /// Maps a sketch feature whose operation is `definition`.
@@ -113,9 +154,21 @@ pub(crate) fn map(
         .iter()
         .find(|row| row.get("id").and_then(Value::as_str) == Some(sketch_id))
         .ok_or("the sketch it binds is missing")?;
+    if let Some(note) = sketch.get("block_expansion_note").and_then(Value::as_str) {
+        report.push_coded(
+            Severity::Info,
+            name(feature).unwrap_or("Sketch"),
+            "history/sketch-block-expanded",
+            note,
+        );
+    }
     let (plane, frame) = plane(sketch)?;
     let source_origin = frame.origin;
-    let (plane, frame) = at_projected_origin(plane, frame, ctx);
+    let (plane, frame) = if starts_at_frame_origin(sketch) {
+        (plane, frame)
+    } else {
+        source_plane_origin(sketch_id, plane, frame, ctx)
+    };
     if source_origin
         .iter()
         .zip(frame.origin)
@@ -132,6 +185,14 @@ pub(crate) fn map(
         .iter()
         .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch_id))
         .collect();
+    // Refused here, before any step can use it: the replayed shape has the same outer box as the
+    // right one, so a later comparison need not notice.
+    if super::crossing::corners_out_of_order(&entities) {
+        return Err(
+            "the lines of its outline cross each other: its corners were read in the wrong order"
+                .to_owned(),
+        );
+    }
     // A plane at the height an earlier sketch's dimensions reach is offset by them.
     let (plane, frame, turn) = match follow_plane(ctx, &frame, &entities) {
         Some((plane, frame, turn)) => (plane, frame, Some(turn)),
@@ -155,7 +216,10 @@ pub(crate) fn map(
     let stray_count = stray.difference(&crossing).count();
     let crossing_count = crossing.len();
     crossing.extend(stray);
-    let mut builder = Builder::default();
+    let mut builder = Builder {
+        spare: spare_lines(sketch, &entities, ctx),
+        ..Builder::on_plane([origin, x, y])
+    };
     for source in &entities {
         let moved = turn.and_then(|turn| turned(source, turn));
         let entity: &Value = moved.as_ref().unwrap_or(source);
@@ -168,6 +232,9 @@ pub(crate) fn map(
             .and_then(Value::as_str)
             .unwrap_or("unnamed");
         let failure = |why| format!("sketch entity \"{entity_name}\": {why}");
+        if let Some(why) = unsized_but_dimensioned(entity, ctx) {
+            return Err(failure(why));
+        }
         if is_crossing {
             let mut construction = entity.clone();
             if let Some(fields) = construction.as_object_mut() {
@@ -245,6 +312,18 @@ pub(crate) fn map(
     if projected_origin(&entities) || origin_point_tied(&entities, &ties) {
         builder.anchor_at_origin(&mut constraints);
     }
+    let left_out = super::dof::keep_dimensions(&builder.points, &builder.curves, &mut constraints);
+    if left_out > 0 {
+        report.push(
+            Severity::Degraded,
+            format!("sketch \"{name}\""),
+            format!(
+                "{left_out} dimension{} left out, so that the sketch is not over-constrained or \
+                 moved; its geometry is exact",
+                if left_out == 1 { "" } else { "s" },
+            ),
+        );
+    }
     for mut hold in super::dof::holds(&builder.points, &builder.curves, &constraints) {
         if let Some(fields) = hold.as_object_mut() {
             fields.insert(
@@ -308,6 +387,43 @@ pub(crate) fn map(
         "plane": plane,
         "sketch": sketch,
     }))
+}
+
+/// Why a circle of no radius cannot be left out: a radius or diameter dimension of the sketch
+/// gives it a size, so the stored zero is not what the source shows.
+fn unsized_but_dimensioned(entity: &Value, ctx: &Context) -> Option<String> {
+    let geometry = entity.get("geometry")?;
+    if geometry.get("kind").and_then(Value::as_str) != Some("circle")
+        || number(geometry.get("radius")) != Some(0.0)
+    {
+        return None;
+    }
+    let id = entity.get("id")?;
+    let size = ctx
+        .arena("sketch_constraints")
+        .iter()
+        .filter(|row| {
+            row.get("sketch") == entity.get("sketch")
+                && row.get("active").and_then(Value::as_bool) != Some(false)
+        })
+        .filter_map(|row| row.get("definition"))
+        .filter(|definition| {
+            matches!(
+                definition.get("kind").and_then(Value::as_str),
+                Some("radius" | "diameter")
+            ) && definition.get("entity") == Some(id)
+        })
+        // A dimension without a parameter can state its number itself.
+        .filter_map(
+            |definition| match definition.get("parameter").and_then(Value::as_str) {
+                Some(id) => number(ctx.row("parameters", id)?.pointer("/value/value")),
+                None => number(definition.get("stated")),
+            },
+        )
+        .find(|size| *size > 0.0)?;
+    Some(format!(
+        "a sketch circle has no radius, but its dimension is {size} mm; repair the circle before converting"
+    ))
 }
 
 /// A sketch made by the writer rather than read from the source: SolidCraft's feature, and the
@@ -641,6 +757,28 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
     ))
 }
 
+/// Whether the source states which point of its plane the sketch's coordinates start from. The
+/// frame's origin is that point then, also where a construction plane has the same anchor: a
+/// sketch on a plane in the middle of a part can start at the plane's own anchor, and moving it
+/// would move its whole profile.
+fn starts_at_frame_origin(sketch: &Value) -> bool {
+    sketch
+        .pointer("/placement/starts_at")
+        .and_then(Value::as_str)
+        .is_some_and(|stated| matches!(stated, "stored" | "design_origin_foot"))
+}
+
+// Only a Fusion sketch can carry its plane's anchor in place of its own origin. Every other
+// source supplies the sketch's own model-space origin, even when it coincides with a datum
+// anchor: the correction would erase its in-plane offset and move the profile.
+fn source_plane_origin(id: &str, plane: Value, frame: Frame, ctx: &Context) -> (Value, Frame) {
+    if id.starts_with("f3d:") {
+        at_projected_origin(plane, frame, ctx)
+    } else {
+        (plane, frame)
+    }
+}
+
 /// A Fusion sketch's coordinates start at the model origin projected onto its plane. The frame
 /// of a sketch on a construction plane can carry the plane's own anchor point instead (a plane
 /// offset from an origin plane whose anchor lies far along it), which moves every profile by the
@@ -711,8 +849,11 @@ pub(crate) enum Shape {
     Point(usize),
     /// A curve.
     Curve(Curve),
-    /// A construction curve of no length or sweep that was left out: both ends are this point.
+    /// A curve of no length or sweep that was left out, a construction curve or a line nothing
+    /// uses: both ends are this point.
     Collapsed(usize),
+    /// A construction circle of no radius that was left out: its center is this point.
+    Center(usize),
 }
 
 /// A SolidCraft curve a source entity became.
@@ -761,6 +902,12 @@ pub(crate) struct Builder {
     pub(crate) point_displacement: f64,
     /// What each source entity became, by its id.
     pub(crate) shapes: BTreeMap<String, Shape>,
+    /// The model origin and the x and y directions of the sketch's plane, where it has one.
+    pub(crate) frame: Option<[V3; 3]>,
+    /// The fixed lines drawn to mirror about. They hold no profile to the sketch origin.
+    pub(crate) axes: Vec<usize>,
+    /// Solid lines of no length that nothing uses ([`spare_lines`]), by source id.
+    spare: BTreeSet<String>,
 }
 
 impl Default for Builder {
@@ -775,11 +922,22 @@ impl Default for Builder {
             counters: BTreeMap::new(),
             point_displacement: 0.0,
             shapes: BTreeMap::new(),
+            frame: None,
+            axes: Vec::new(),
+            spare: BTreeSet::new(),
         }
     }
 }
 
 impl Builder {
+    /// An empty sketch on the plane with this model origin and these x and y directions.
+    pub(crate) fn on_plane(frame: [V3; 3]) -> Self {
+        Builder {
+            frame: Some(frame),
+            ..Builder::default()
+        }
+    }
+
     /// The curve at `index`, as written.
     pub(crate) fn curve_json(&self, index: usize) -> Option<&Value> {
         self.curves.get(index)
@@ -910,9 +1068,10 @@ impl Builder {
             .iter()
             .skip(1)
             .any(|p| p.get("fixed").and_then(Value::as_bool) == Some(true))
-            || self.curves.iter().any(|c| {
-                c.get("fixed").and_then(Value::as_bool) == Some(true)
-                    || c.get("infinite").and_then(Value::as_bool) == Some(true)
+            || self.curves.iter().enumerate().any(|(index, c)| {
+                !self.axes.contains(&index)
+                    && (c.get("fixed").and_then(Value::as_bool) == Some(true)
+                        || c.get("infinite").and_then(Value::as_bool) == Some(true))
             });
         let on_origin = constraints.iter().any(|c| {
             ["p", "q"]
@@ -1008,6 +1167,18 @@ impl Builder {
                 let a = self.point(start, refs.first().copied());
                 let b = self.point(end, refs.get(1).copied());
                 if a == b {
+                    if let Some(id) = source.filter(|id| !construction && self.spare.contains(*id))
+                    {
+                        self.shapes.insert(id.to_owned(), Shape::Collapsed(a));
+                        report.push(
+                            Severity::Degraded,
+                            "sketch",
+                            format!(
+                                "line \"{id}\" has zero length (its ends are within {GAP} mm) and is left out; no profile, constraint, or dimension uses it"
+                            ),
+                        );
+                        return Ok(());
+                    }
                     let Some(id) = source.filter(|_| construction) else {
                         return Err(
                             "its line has zero length; give it a length or remove it before converting"
@@ -1051,6 +1222,18 @@ impl Builder {
             "circle" => {
                 let center = p2(geometry.get("center")).ok_or_else(bad)?;
                 let radius = number(geometry.get("radius")).ok_or_else(bad)?;
+                if let Some(id) = source.filter(|_| construction && radius == 0.0) {
+                    let c = self.point(center, None);
+                    self.shapes.insert(id.to_owned(), Shape::Center(c));
+                    report.push(
+                        Severity::Degraded,
+                        "sketch",
+                        format!(
+                            "construction circle \"{id}\" has zero radius and is left out; constraints on its center use the point where it sits"
+                        ),
+                    );
+                    return Ok(());
+                }
                 if radius <= 0.0 {
                     return Err("a sketch circle has no positive radius; repair the circle before converting".to_owned());
                 }
@@ -1439,6 +1622,9 @@ fn text_link(geometry: &Value, report: &mut Report) -> Result<Option<Value>, Str
         }
         _ => {}
     }
+    if geometry.get("italic").and_then(Value::as_bool) == Some(true) {
+        style.insert("italic".to_owned(), json!(true));
+    }
     let kind_of = |key: &str| {
         geometry
             .get(key)
@@ -1652,19 +1838,19 @@ const EVEN: f64 = 1e-9;
 
 /// Exact target geometry and the source's continuity at the inserted joints.
 #[derive(Debug)]
-struct Spline {
+pub(super) struct Spline {
     degree: u64,
-    pieces: Vec<Vec<P2>>,
+    pub(super) pieces: Vec<Vec<P2>>,
     smooth: Vec<bool>,
 }
 
 /// A CADIR spline as one uniform control spline or exact Bézier pieces. Periodic
-/// curves are clamped first; nonuniform knots are inserted to full degree multiplicity.
+/// and unclamped curves are clamped first; nonuniform knots are inserted to full degree multiplicity.
 fn spline(curve: Option<&Value>) -> Result<Spline, String> {
     spline_parts(curve, false)
 }
 
-fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
+pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
     let curve = curve.ok_or("its spline is malformed")?;
     let periodic = curve.get("periodic").and_then(Value::as_bool) == Some(true);
     let poles = curve.get("poles").ok_or("its spline is malformed")?;
@@ -1715,13 +1901,21 @@ fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
         .map(Value::as_f64)
         .collect::<Option<_>>()
         .ok_or("its spline is malformed")?;
-    if periodic {
-        (knots, points) = clamp_periodic(order - 1, knots, points)
-            .ok_or("its periodic spline cannot be clamped on its active knot domain")?;
+    let exact = knots.iter().take(order).all(|k| Some(k) == knots.first())
+        && knots
+            .iter()
+            .rev()
+            .take(order)
+            .all(|k| Some(k) == knots.last());
+    // End knots that differ only by rounding already read as clamped: an evenly spaced spline
+    // of that kind stays as it has always been written. Exact pieces need exact end knots.
+    let unclamped = !exact && (bezier || !uniform(&knots, order, EVEN));
+    if periodic || unclamped {
+        (knots, points) = clamp_spline_domain(order - 1, knots, points)
+            .ok_or("its spline cannot be clamped on its active knot domain")?;
         if points.len() > MAX_POLES {
             return Err(
-                "clamping its periodic spline needs more than SolidCraft's 500 control points"
-                    .to_owned(),
+                "clamping its spline needs more than SolidCraft's 500 control points".to_owned(),
             );
         }
     }
@@ -1732,31 +1926,20 @@ fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
     if !span.is_finite() {
         return Err("its spline knot span is not finite".to_owned());
     }
-    let clamped = span > 0.0
-        && knots
-            .iter()
-            .take(order)
-            .all(|k| (k - first).abs() <= EVEN * span)
-        && knots
-            .iter()
-            .rev()
-            .take(order)
-            .all(|k| (k - last).abs() <= EVEN * span);
     let inner: Vec<f64> = knots
         .get(order..knots.len() - order)
         .unwrap_or_default()
         .to_vec();
-    let pieces = inner.len() + 1;
-    // Exact periodic conversion must not round nearly uniform source knots into shape.
-    let tolerance = if periodic { 8.0 * f64::EPSILON } else { EVEN };
-    let even = inner.iter().enumerate().all(|(i, k)| {
-        let want = first + span * (i + 1) as f64 / pieces as f64;
-        (k - want).abs() <= tolerance * span
-    });
+    // Exact clamping must not round nearly uniform source knots into shape.
+    let tolerance = if periodic || unclamped {
+        8.0 * f64::EPSILON
+    } else {
+        EVEN
+    };
     if knots.iter().any(|k| !k.is_finite()) || knots.windows(2).any(|w| w.first() > w.get(1)) {
         return Err("its spline knots are not finite and nondecreasing".to_owned());
     }
-    if clamped && even && !bezier {
+    if !bezier && uniform(&knots, order, tolerance) {
         return Ok(Spline {
             degree,
             pieces: vec![points],
@@ -1813,13 +1996,82 @@ fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
     })
 }
 
+/// Whether `knots` are clamped (within `EVEN` of their span) and evenly spaced (within
+/// `tolerance` of it), for a spline of `order` poles a span.
+fn uniform(knots: &[f64], order: usize, tolerance: f64) -> bool {
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return false;
+    };
+    let span = last - first;
+    let inner = knots
+        .len()
+        .checked_sub(order)
+        .and_then(|end| knots.get(order..end))
+        .unwrap_or_default();
+    let pieces = inner.len() + 1;
+    span > 0.0
+        && knots
+            .iter()
+            .take(order)
+            .all(|k| (k - first).abs() <= EVEN * span)
+        && knots
+            .iter()
+            .rev()
+            .take(order)
+            .all(|k| (k - last).abs() <= EVEN * span)
+        && inner.iter().enumerate().all(|(i, k)| {
+            let want = first + span * (i + 1) as f64 / pieces as f64;
+            (k - want).abs() <= tolerance * span
+        })
+}
+
 /// Nesting-only polyline. Each Bézier span lies in its control hull; the
 /// maximum pole distance to its chord bounds the entire span's chord error.
 /// Subdivision preserves the curve and makes this bound tighter.
 pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
+    let (points, _, error) = spline_chords(curve, SPLINE_CHORD)?;
+    Some((points, error + 2.0 * COINCIDENT))
+}
+
+/// A spline too finely bent for [`spline_boundary`] as chords within a thousandth of its size.
+pub(super) fn spline_outline(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
+    let poles = spline_parts(curve, true)
+        .ok()?
+        .pieces
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let first = *poles.first()?;
+    let size = poles
+        .iter()
+        .map(|&pole| distance(first, pole))
+        .fold(0.0_f64, f64::max);
+    let (points, _, error) = spline_chords(curve, (size * 1e-3).max(SPLINE_CHORD))?;
+    Some((points, error))
+}
+
+/// How far the chords of [`spline_boundary`] may lie from the spline.
+pub(super) const SPLINE_CHORD: f64 = 1e-4;
+
+/// The part of a spline one trimmed boundary use covers, as chords within `tolerance` of it,
+/// and poles whose convex hull contains it.
+pub(super) fn spline_part(
+    curve: Option<&Value>,
+    from: f64,
+    to: f64,
+    tolerance: f64,
+) -> Option<(Vec<P2>, Vec<P2>)> {
+    let part = dutchman_core::spline::restricted(curve?, from, to)?;
+    let (points, hull, _) = spline_chords(Some(&part), tolerance)?;
+    Some((points, hull))
+}
+
+/// Chords, the poles of the pieces they span, and the largest distance of a pole from its chord.
+fn spline_chords(curve: Option<&Value>, tolerance: f64) -> Option<(Vec<P2>, Vec<P2>, f64)> {
     let converted = spline_parts(curve, true).ok()?;
     let mut pending: Vec<_> = converted.pieces.into_iter().rev().map(|p| (p, 0)).collect();
     let mut out = Vec::new();
+    let mut hull = Vec::new();
     let mut error = 0.0_f64;
     while let Some((poles, depth)) = pending.pop() {
         let a = *poles.first()?;
@@ -1841,11 +2093,12 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
         if !bound.is_finite() {
             return None;
         }
-        if bound <= 1e-4 {
+        if bound <= tolerance {
             if out.is_empty() {
                 out.push(a);
             }
             out.push(b);
+            hull.extend(poles);
             error = error.max(bound);
             if out.len() > 2048 {
                 return None;
@@ -1874,97 +2127,10 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
             pending.push((left, depth + 1));
         }
     }
-    Some((out, error + 2.0 * COINCIDENT))
+    Some((out, hull, error))
 }
 
-/// Restrict the full CADIR knot vector to [U[p], U[pole_count]]. Repeating each
-/// boundary knot p+1 times makes the first and last poles points on the curve;
-/// discarding the outside knots and poles then leaves the same polynomial curve.
-fn clamp_periodic(
-    degree: usize,
-    mut knots: Vec<f64>,
-    mut points: Vec<P2>,
-) -> Option<(Vec<f64>, Vec<P2>)> {
-    if degree == 0
-        || degree > MAX_DEGREE as usize
-        || points.len() > MAX_POLES
-        || points.len() <= degree
-        || knots.len() != points.len() + degree + 1
-        || knots.iter().any(|k| !k.is_finite())
-        || knots.windows(2).any(|pair| pair.first() > pair.get(1))
-    {
-        return None;
-    }
-    let start = *knots.get(degree)?;
-    let end = *knots.get(points.len())?;
-    if start >= end || !(end - start).is_finite() {
-        return None;
-    }
-    for boundary in [start, end] {
-        let multiplicity = knots.iter().filter(|k| **k == boundary).count();
-        if multiplicity > degree + 1 {
-            return None;
-        }
-        for _ in multiplicity..=degree {
-            insert_spline_knot(degree, &mut knots, &mut points, boundary)?;
-        }
-    }
-    let first = knots.iter().position(|k| *k == start)?;
-    let last = knots.iter().rposition(|k| *k == end)?;
-    let count = (last + 1).checked_sub(first + degree + 1)?;
-    Some((
-        knots.get(first..=last)?.to_vec(),
-        points.get(first..first + count)?.to_vec(),
-    ))
-}
-
-/// One Boehm insertion: untouched poles on either side, affine blends between.
-fn insert_spline_knot(
-    degree: usize,
-    knots: &mut Vec<f64>,
-    points: &mut Vec<P2>,
-    value: f64,
-) -> Option<()> {
-    let span = knots.iter().rposition(|k| *k <= value)?;
-    let multiplicity = knots.iter().filter(|k| **k == value).count();
-    let left = span.checked_sub(degree)?;
-    let right = span.checked_sub(multiplicity)?;
-    if left > right || right >= points.len() {
-        return None;
-    }
-    let mut inserted = Vec::with_capacity(points.len() + 1);
-    for i in 0..=points.len() {
-        let point = if i <= left {
-            *points.get(i)?
-        } else if i > right {
-            *points.get(i - 1)?
-        } else {
-            let low = *knots.get(i)?;
-            let high = *knots.get(i + degree)?;
-            let width = high - low;
-            if !width.is_finite() || width <= 0.0 {
-                return None;
-            }
-            let alpha = (value - low) / width;
-            if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
-                return None;
-            }
-            let [ax, ay] = *points.get(i - 1)?;
-            let [bx, by] = *points.get(i)?;
-            [
-                (1.0 - alpha) * ax + alpha * bx,
-                (1.0 - alpha) * ay + alpha * by,
-            ]
-        };
-        if point.iter().any(|v| !v.is_finite()) {
-            return None;
-        }
-        inserted.push(point);
-    }
-    knots.insert(span + 1, value);
-    *points = inserted;
-    Some(())
-}
+use dutchman_core::spline::{clamp_periodic as clamp_spline_domain, insert_spline_knot};
 
 pub(crate) fn number(value: Option<&Value>) -> Option<f64> {
     let value = value?;
@@ -1990,6 +2156,17 @@ pub(crate) fn v3(value: Option<&Value>) -> Option<V3> {
 
 pub(crate) fn distance(a: P2, b: P2) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// The vector from `b` to `a`.
+pub(crate) fn minus(a: V3, b: V3) -> V3 {
+    along(a, -1.0, b)
+}
+
+/// The point `distance` times `direction` away from `start`.
+pub(crate) fn along(start: V3, distance: f64, direction: V3) -> V3 {
+    let ([x, y, z], [dx, dy, dz]) = (start, direction);
+    [x + distance * dx, y + distance * dy, z + distance * dz]
 }
 
 pub(crate) fn dot(a: V3, b: V3) -> f64 {
@@ -2028,6 +2205,87 @@ mod tests {
         json!({"placement": {"kind": "resolved", "frame": {
             "origin": v(origin), "normal": v(normal), "u_axis": v(u)
         }}})
+    }
+
+    #[test]
+    fn a_redundant_or_conflicting_dimension_leaves_the_geometry_as_it_was() {
+        let corners = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]];
+        let entities: Vec<Value> = ["a", "b", "c", "d"]
+            .iter()
+            .zip(corners.iter().zip(corners.iter().cycle().skip(1)))
+            .map(|(id, (from, to))| {
+                json!({"id": id, "sketch": "s", "geometry": {"kind": "line",
+                    "start": {"u": from[0], "v": from[1]}, "end": {"u": to[0], "v": to[1]}}})
+            })
+            .collect();
+        let mut row = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        row["id"] = json!("s");
+        let mapped = |dimensions: &[(&str, f64)]| {
+            let constraints: Vec<Value> = dimensions
+                .iter()
+                .enumerate()
+                .map(|(at, (line, stated))| {
+                    json!({"id": format!("k{at}"), "sketch": "s", "definition":
+                        {"kind": "distance", "entities": [line], "stated": stated}})
+                })
+                .collect();
+            let model = json!({"sketches": [row], "sketch_entities": entities,
+                "sketch_constraints": constraints});
+            let mut ctx = Context::testing(&model);
+            let mut report = Report::default();
+            let definition = json!({"sketch": {"kind": "planar", "sketch": "s"}});
+            let sketch = map(&json!({}), &definition, &mut ctx, &mut report).unwrap();
+            (sketch["sketch"].clone(), report)
+        };
+        let (plain, _) = mapped(&[("a", 40.0)]);
+        // The same side again, and another side with a number it does not measure.
+        let (judged, report) = mapped(&[("a", 40.0), ("a", 40.0), ("b", 99.0)]);
+        assert_eq!(judged["points"], plain["points"]);
+        assert_eq!(judged["curves"], plain["curves"]);
+        assert_eq!(judged["constraints"], plain["constraints"]);
+        let notes: Vec<&str> = report
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.as_str())
+            .filter(|detail| detail.contains("left out"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("2 dimensions left out"), "{notes:?}");
+    }
+
+    #[test]
+    fn only_a_fusion_sketch_leaves_a_datum_anchor_for_the_projected_origin() {
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        let normal = unit([0.0, 40.0, 3.0]).unwrap();
+        let origin = [12.0, 0.0, 0.0];
+        ctx.planes.insert(
+            "anchor".into(),
+            super::super::datum::Frame {
+                origin,
+                normal,
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        for (id, expected) in [
+            ("sldprt:design:sketch#section", origin),
+            ("solidedge:model:sketch#section", origin),
+            ("creo:model:sketch#section", origin),
+            ("inventor:model:sketch#section", origin),
+            ("onshape:model:sketch#section", origin),
+            ("freecad:model:sketch#section", origin),
+            ("f3d:design:sketch#section", [0.0; 3]),
+        ] {
+            let frame = Frame {
+                origin,
+                normal,
+                x: [1.0, 0.0, 0.0],
+                y: cross(normal, [1.0, 0.0, 0.0]),
+            };
+            let (_, mapped) = source_plane_origin(id, json!({"type":"custom"}), frame, &ctx);
+            assert_eq!(mapped.origin, expected);
+            assert_eq!(mapped.normal, normal);
+        }
     }
 
     #[test]
@@ -2158,6 +2416,48 @@ mod tests {
                 "radius": 2.0, "start_angle": 0.0, "end_angle": sweep}));
             builder.entity(&arc, &mut Report::default()).unwrap();
             assert_eq!(builder.curves.len(), 1);
+        }
+    }
+
+    /// A sketch holding one circle of no radius, with `constraint` on it.
+    fn zero_circle_sketch(construction: bool, constraint: &Value) -> Result<Value, String> {
+        let mut plane = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        plane["id"] = json!("s");
+        let model = json!({
+            "sketches": [plane],
+            "sketch_entities": [
+                {"id": "edge", "sketch": "s", "construction": false, "endpoint_refs": [],
+                 "geometry": {"kind": "circle", "center": {"u": 0.0, "v": 0.0}, "radius": 9.0}},
+                {"id": "ring", "sketch": "s", "construction": construction, "endpoint_refs": [],
+                 "geometry": {"kind": "circle", "center": {"u": 1.0, "v": 2.0}, "radius": 0.0}}],
+            "sketch_constraints": [{"id": "k", "sketch": "s", "definition": constraint}],
+            "parameters": [{"id": "size", "value": {"kind": "length", "value": 6.0}}],
+        });
+        let mut ctx = Context::testing(&model);
+        map(
+            &json!({"id": "f", "name": "Sketch"}),
+            &json!({"sketch": {"kind": "planar", "sketch": "s"}}),
+            &mut ctx,
+            &mut Report::default(),
+        )
+    }
+
+    #[test]
+    fn only_a_construction_circle_without_a_stated_size_is_left_out() {
+        let free = json!({"kind": "fixed", "entity": "edge"});
+        let sketch = zero_circle_sketch(true, &free).unwrap();
+        assert_eq!(sketch["sketch"]["curves"].as_array().unwrap().len(), 1);
+        // Its own dimension says it has a size, so the stored zero is not the design.
+        let sized = json!({"kind": "diameter", "entity": "ring", "parameter": "size"});
+        let why = zero_circle_sketch(true, &sized).unwrap_err();
+        assert!(why.contains("ring") && why.contains("6 mm"), "{why}");
+        // A dimension can state its number itself, without a parameter.
+        let stated = json!({"kind": "radius", "entity": "ring", "parameter": null, "stated": 3.0});
+        let why = zero_circle_sketch(true, &stated).unwrap_err();
+        assert!(why.contains("ring") && why.contains("3 mm"), "{why}");
+        for constraint in [&free, &sized, &stated] {
+            let why = zero_circle_sketch(false, constraint).unwrap_err();
+            assert!(why.contains("repair the circle"), "{why}");
         }
     }
 
@@ -2505,10 +2805,133 @@ mod tests {
     }
 
     #[test]
+    fn unclamped_splines_preserve_polynomial_and_rational_positions() {
+        for degree in [2, 3, 5] {
+            for periodic in [false, true] {
+                let (knots, mut points) = periodic_curve(degree);
+                if !periodic {
+                    points.last_mut().unwrap()[1] += 3.0;
+                }
+                let mut curve = nurbs(degree as u64, &knots, &points);
+                curve["periodic"] = json!(periodic);
+                assert!(spline(Some(&curve)).is_ok());
+                for rational in [false, true] {
+                    let cycle = points.len() - degree;
+                    let homogeneous: Vec<[f64; 3]> = points
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            let w = if rational {
+                                1.0 + (i % cycle) as f64 / 4.0
+                            } else {
+                                1.0
+                            };
+                            [p[0] * w, p[1] * w, w]
+                        })
+                        .collect();
+                    let (clamped, poles) =
+                        clamp_spline_domain(degree, knots.clone(), homogeneous.clone()).unwrap();
+                    let at = |knots: &[f64], poles: &[[f64; 3]], t| {
+                        let xy: Vec<P2> = poles.iter().map(|p| [p[0], p[1]]).collect();
+                        let weights: Vec<P2> = poles.iter().map(|p| [p[2], 0.0]).collect();
+                        let numerator = evaluate(degree, knots, &xy, t);
+                        let denominator = evaluate(degree, knots, &weights, t)[0];
+                        [numerator[0] / denominator, numerator[1] / denominator]
+                    };
+                    for i in 0..=1000 {
+                        let t = knots[degree]
+                            + (knots[points.len()] - knots[degree]) * i as f64 / 1000.0;
+                        assert!(
+                            distance(at(&knots, &homogeneous, t), at(&clamped, &poles, t))
+                                < 1e-9 * 20.0
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unclamped_open_splines_keep_their_shape_and_ends() {
+        for degree in [2, 3, 5] {
+            let (knots, mut points) = periodic_curve(degree);
+            points.last_mut().unwrap()[1] += 3.0;
+            let (low, high) = (knots[degree], knots[points.len()]);
+            // Evenly spaced knots stay one spline.
+            let whole = spline(Some(&nurbs(degree as u64, &knots, &points))).unwrap();
+            assert_eq!(whole.pieces.len(), 1);
+            let poles = &whole.pieces[0];
+            let mut clamped = vec![low; degree];
+            clamped.extend((0..=points.len() - degree).map(|i| low + i as f64));
+            clamped.extend(vec![high; degree]);
+            for i in 0..=1000 {
+                let t = low + (high - low) * i as f64 / 1000.0;
+                assert!(
+                    distance(
+                        evaluate(degree, &knots, &points, t),
+                        evaluate(degree, &clamped, poles, t)
+                    ) < 1e-9
+                );
+            }
+            // Uneven knots become exact pieces that start and end where the curve does.
+            let mut uneven = knots.clone();
+            uneven[degree + 1] += 0.25;
+            let pieces = spline(Some(&nurbs(degree as u64, &uneven, &points)))
+                .unwrap()
+                .pieces;
+            assert!(pieces.len() > 1);
+            for (end, t) in [
+                (pieces.first().unwrap().first().unwrap(), low),
+                (pieces.last().unwrap().last().unwrap(), high),
+            ] {
+                assert!(distance(*end, evaluate(degree, &uneven, &points, t)) < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_missing_end_clamp_is_added() {
+        let five = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [3.0, 1.0], [4.0, 0.0]];
+        // One clamped end: that end keeps its pole, the other moves onto the curve.
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let half = spline(Some(&nurbs(3, &knots, &five))).unwrap();
+        assert_eq!(half.pieces[0][0], five[0]);
+        let end = *half.pieces.last().unwrap().last().unwrap();
+        assert!(distance(end, evaluate(3, &knots, &five, 2.0)) < 1e-12);
+        assert!(distance(end, five[4]) > 0.1);
+        // End knots apart by rounding only: the poles stay as stated.
+        let rounded = nurbs(3, &[0.0, 0.0, 0.0, 1e-13, 0.5, 1.0, 1.0, 1.0, 1.0], &five);
+        assert_eq!(spline(Some(&rounded)).unwrap().pieces, vec![five.to_vec()]);
+    }
+
+    #[test]
+    fn an_unclamped_spline_that_cannot_be_kept_names_why() {
+        let (knots, points) = periodic_curve(3);
+        let mut weighted = nurbs(3, &knots, &points);
+        weighted["poles"] = json!({"kind": "rational", "points": points.iter().enumerate()
+            .map(|(i, p)| json!({"point": {"u": p[0], "v": p[1]}, "weight": i + 1})).collect::<Vec<_>>()});
+        assert!(spline(Some(&weighted))
+            .unwrap_err()
+            .contains("weighted splines"));
+        let mut empty = knots.clone();
+        for knot in &mut empty[3..=points.len()] {
+            *knot = 0.0;
+        }
+        assert!(spline(Some(&nurbs(3, &empty, &points)))
+            .unwrap_err()
+            .contains("cannot be clamped"));
+        let missing = nurbs(3, &knots[1..], &points);
+        assert!(spline(Some(&missing))
+            .unwrap_err()
+            .contains("do not fit its control points"));
+    }
+
+    #[test]
     fn periodic_clamping_preserves_sampled_positions() {
         for degree in 1..=9 {
             let (knots, points) = periodic_curve(degree);
-            let (clamped, poles) = clamp_periodic(degree, knots.clone(), points.clone()).unwrap();
+            let (clamped, poles) =
+                clamp_spline_domain(degree, knots.clone(), points.clone()).unwrap();
             let start = knots[degree];
             let end = knots[points.len()];
             assert!(clamped[..=degree].iter().all(|k| *k == start));
@@ -2542,7 +2965,7 @@ mod tests {
         let degree = 3;
         let knots = vec![-2.0, -1.0, 0.0, 0.0, 0.2, 0.2, 0.7, 1.0, 1.0, 2.0, 3.0];
         let points: Vec<P2> = (0..7).map(|i| [i as f64, (i * i % 5) as f64]).collect();
-        let (clamped, poles) = clamp_periodic(degree, knots.clone(), points.clone()).unwrap();
+        let (clamped, poles) = clamp_spline_domain(degree, knots.clone(), points.clone()).unwrap();
         for i in 0..1000 {
             let t = i as f64 / 1000.0;
             assert!(
@@ -2552,7 +2975,7 @@ mod tests {
                 ) < 1e-9
             );
         }
-        let (again, same) = clamp_periodic(degree, clamped.clone(), poles.clone()).unwrap();
+        let (again, same) = clamp_spline_domain(degree, clamped.clone(), poles.clone()).unwrap();
         assert_eq!((again, same), (clamped, poles));
         let mut curve = nurbs(degree as u64, &knots, &points);
         curve["periodic"] = json!(true);
@@ -2585,18 +3008,20 @@ mod tests {
             point["weight"] = json!(2.0);
         }
         assert!(spline(Some(&curve)).is_ok());
-        assert!(clamp_periodic(3, vec![], vec![]).is_none());
-        assert!(clamp_periodic(3, vec![0.0; 11], points.clone()).is_none());
+        assert!(clamp_spline_domain(3, vec![], Vec::<P2>::new()).is_none());
+        assert!(clamp_spline_domain(3, vec![0.0; 11], points.clone()).is_none());
+        assert!(clamp_spline_domain::<2>(3, vec![], vec![]).is_none());
+        assert!(clamp_spline_domain(3, vec![0.0; 11], points.clone()).is_none());
         let mut almost_uniform = nurbs(3, &knots, &points);
         almost_uniform["periodic"] = json!(true);
         almost_uniform["knots"][4] = json!(1.0 + 1e-10);
         assert!(spline(Some(&almost_uniform)).unwrap().pieces.len() > 1);
         let mut decreasing = knots.clone();
         decreasing[4] = -100.0;
-        assert!(clamp_periodic(3, decreasing, points.clone()).is_none());
+        assert!(clamp_spline_domain(3, decreasing, points.clone()).is_none());
         let mut nonfinite = knots;
         nonfinite[0] = f64::NAN;
-        assert!(clamp_periodic(3, nonfinite, points).is_none());
+        assert!(clamp_spline_domain(3, nonfinite, points).is_none());
     }
 
     #[test]
@@ -2714,6 +3139,112 @@ mod tests {
         );
     }
 
+    /// An open outline of two long lines, `a` and `b`, joined by the solid line `z` of
+    /// `length`, mapped with the given profile table, constraints, and further features.
+    fn sliver_sketch(
+        length: f64,
+        profiles: Value,
+        constraints: Value,
+        consumers: Value,
+    ) -> (Result<Value, String>, Report, Option<Mapped>) {
+        let row = |id: &str, start: P2, end: P2| {
+            let mut row = line(start, end);
+            row["id"] = json!(id);
+            row["sketch"] = json!("s");
+            row
+        };
+        let mut sketch = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        sketch["id"] = json!("s");
+        sketch["profiles"] = profiles;
+        let model = json!({
+            "sketches": [sketch],
+            "sketch_entities": [
+                row("a", [0.0, 0.0], [10.0, 0.0]),
+                row("z", [10.0, 0.0], [10.0, length]),
+                row("b", [10.0, length], [30.0, 20.0]),
+            ],
+            "sketch_constraints": constraints,
+            "features": consumers,
+        });
+        let mut ctx = Context::testing(&model);
+        let mut report = Report::default();
+        let written = map(
+            &json!({"id": "f", "name": "Outline"}),
+            &json!({"kind": "sketch", "sketch": {"kind": "planar", "sketch": "s"}}),
+            &mut ctx,
+            &mut report,
+        );
+        let mapped = ctx.sketches.get("s").cloned();
+        (written, report, mapped)
+    }
+
+    #[test]
+    fn a_solid_line_of_zero_length_that_nothing_uses_is_left_out_with_a_note() {
+        for length in [0.0, 1e-5] {
+            let (written, report, mapped) = sliver_sketch(length, json!([]), json!([]), json!([]));
+            let written = written.unwrap();
+            let curves = written["sketch"]["curves"].as_array().unwrap();
+            assert_eq!(curves.len(), 2, "{curves:?}");
+            // Its neighbors meet at the one point where it sat.
+            assert_eq!(curves[0]["b"], curves[1]["a"]);
+            let notes: Vec<&str> = report
+                .losses()
+                .iter()
+                .map(|l| l.detail.as_str())
+                .filter(|note| note.contains("zero length"))
+                .collect();
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].contains("\"z\"") && !notes[0].contains("construction"));
+            // A profile that turns out to use it still has no curve to take.
+            let mapped = mapped.unwrap();
+            let why = mapped
+                .boundaries(vec![vec!["a".to_owned(), "z".to_owned()]])
+                .unwrap_err();
+            assert!(why.contains("zero length"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_solid_line_of_zero_length_that_something_uses_is_still_refused() {
+        let profile = json!([[{"entity": "a", "reversed": false},
+            {"entity": "z", "reversed": false}, {"entity": "b", "reversed": false}]]);
+        let constraint = json!([{"id": "k", "sketch": "s",
+            "definition": {"kind": "vertical", "entity": "z"}}]);
+        let dimension = json!([{"id": "d", "sketch": "s", "definition": {"kind": "distance",
+            "first": {"kind": "start", "value": "z"}, "second": {"kind": "end", "value": "b"}}}]);
+        let feature = json!([{"id": "sweep", "definition": {"path": {"curves": ["z"]}}}]);
+        for (profiles, constraints, consumers) in [
+            (profile, json!([]), json!([])),
+            (json!([]), constraint, json!([])),
+            (json!([]), dimension, json!([])),
+            (json!([]), json!([]), feature),
+        ] {
+            let (written, _, mapped) = sliver_sketch(1e-5, profiles, constraints, consumers);
+            let why = written.unwrap_err();
+            assert!(
+                why.contains("\"z\"") && why.contains("zero length"),
+                "{why}"
+            );
+            assert!(mapped.is_none());
+        }
+    }
+
+    #[test]
+    fn a_short_solid_line_with_two_distinct_ends_stays() {
+        let (written, report, _) = sliver_sketch(2e-4, json!([]), json!([]), json!([]));
+        assert_eq!(
+            written.unwrap()["sketch"]["curves"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(report
+            .losses()
+            .iter()
+            .all(|loss| !loss.detail.contains("zero length")));
+    }
+
     fn text(extra: Value) -> Value {
         let mut geometry = json!({"kind": "text", "text": "Hi", "font_family": "Arial",
             "font_weight": 400, "height": 5.0,
@@ -2745,6 +3276,15 @@ mod tests {
         );
         assert!(builder.curves.is_empty());
         assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn sketch_text_in_an_italic_face_is_set_italic() {
+        let mut builder = Builder::default();
+        builder
+            .entity(&text(json!({"italic": true})), &mut Report::default())
+            .unwrap();
+        assert_eq!(builder.links[0]["source"]["style"], json!({"italic": true}));
     }
 
     #[test]

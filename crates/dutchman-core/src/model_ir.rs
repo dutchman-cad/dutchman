@@ -1,0 +1,386 @@
+//! A model's CADIR document together with the history rows projected from it.
+//!
+//! Projecting the design layer reads the whole history, which takes a large share of a big
+//! assembly's conversion. The rows and their messages are therefore kept beside the document
+//! they came from and handed to every later reader. They cannot go stale: the document is
+//! reachable for writing only through `DerefMut`, and that drops them first. Only the display
+//! records, which the projection does not read, can be released without that.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use cadmpeg_ir::CadIr;
+use serde_json::Value;
+
+use crate::assembly::consumed::StepBodies;
+use crate::design_history::StatedFeature;
+use crate::Report;
+
+/// The arenas of the model-history view that mapping a reference sketch reads.
+pub const SKETCH_ARENAS: &[&str] = &[
+    "features",
+    "parameters",
+    "sketch_constraints",
+    "sketch_entities",
+    "sketches",
+];
+
+/// One projection of a document: its rows, and what it reported.
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    rows: Option<Value>,
+    notes: Report,
+    stated: BTreeMap<String, StatedFeature>,
+}
+
+impl History {
+    fn of(ir: &CadIr) -> Self {
+        let mut notes = Report::default();
+        let (rows, stated) = match crate::design_history::project(ir, &mut notes) {
+            Some((rows, projected)) => (Some(rows), projected.stated),
+            None => (None, BTreeMap::new()),
+        };
+        Self {
+            rows,
+            notes,
+            stated,
+        }
+    }
+
+    /// What the design states about each feature with an operand that was not read, by
+    /// feature id.
+    #[must_use]
+    pub fn stated(&self) -> &BTreeMap<String, StatedFeature> {
+        &self.stated
+    }
+
+    /// Records the messages of the projection, in the order it gave them.
+    pub fn tell(&self, report: &mut Report) {
+        report.append(self.notes.clone());
+    }
+
+    /// The projected arenas by name, or `None` when the design layer projects no history.
+    #[must_use]
+    pub fn rows(&self) -> Option<&Value> {
+        self.rows.as_ref()
+    }
+
+    /// [`History::rows`], handed over.
+    #[must_use]
+    pub fn into_rows(self) -> Option<Value> {
+        self.rows
+    }
+}
+
+/// What is held of the last projection.
+#[derive(Clone, Default)]
+enum Rows {
+    #[default]
+    None,
+    /// The whole projection.
+    Whole(Arc<History>),
+    /// The arenas in [`SKETCH_ARENAS`] only, parameters included.
+    Sketches(Arc<Value>),
+}
+
+/// The feature rows of a projection, shared with the document that keeps them.
+#[derive(Clone, Default)]
+pub struct FeatureRows(Rows);
+
+impl Deref for FeatureRows {
+    type Target = [Value];
+
+    fn deref(&self) -> &[Value] {
+        let rows = match &self.0 {
+            Rows::None => None,
+            Rows::Whole(history) => history.rows(),
+            Rows::Sketches(rows) => Some(rows.as_ref()),
+        };
+        rows.and_then(|rows| rows.get("features"))
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Kept {
+    rows: Rows,
+    /// Whether the projection gave no rows. Known once it ran, and kept when its rows go.
+    empty: Option<bool>,
+    step_bodies: Option<Arc<StepBodies>>,
+}
+
+/// A CADIR document and the history rows projected from it.
+///
+/// It reads as the document it holds. Every mutable access drops the kept rows, so rows that
+/// are there always belong to the document as it is. Releasing display records keeps them.
+pub struct ModelIr {
+    document: CadIr,
+    kept: Mutex<Kept>,
+    unstated_faces: u64,
+    construction: BTreeSet<String>,
+}
+
+impl ModelIr {
+    /// The bodies the decoder marked as construction geometry, by CADIR id. CADIR has no field
+    /// for it.
+    #[must_use]
+    pub fn construction_bodies(&self) -> &BTreeSet<String> {
+        &self.construction
+    }
+
+    /// Records the bodies the decoder marked as construction geometry.
+    pub fn set_construction_bodies(&mut self, bodies: BTreeSet<String>) {
+        self.construction = bodies;
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The faces the source holds that the reader left out of the document. The document has
+    /// no trace of them, so what it holds looks whole.
+    #[must_use]
+    pub fn unstated_faces(&self) -> u64 {
+        self.unstated_faces
+    }
+
+    /// Notes how many faces of the source the document lacks.
+    pub fn set_unstated_faces(&mut self, faces: u64) {
+        self.unstated_faces = faces;
+    }
+
+    /// The document alone.
+    #[must_use]
+    pub fn into_inner(self) -> CadIr {
+        self.document
+    }
+
+    /// The projected history: the kept one, else a new one that is not kept.
+    #[must_use]
+    pub fn history(&self) -> Arc<History> {
+        let mut kept = self.kept();
+        if let Rows::Whole(history) = &kept.rows {
+            return Arc::clone(history);
+        }
+        let history = Arc::new(History::of(&self.document));
+        kept.empty = Some(history.rows().is_none());
+        history
+    }
+
+    /// The projected feature rows, none when the design layer projects no history. Rows
+    /// reduced to those of the sketches still hold every one of them.
+    #[must_use]
+    pub fn feature_rows(&self) -> FeatureRows {
+        let kept = self.kept().rows.clone();
+        FeatureRows(match kept {
+            Rows::None => Rows::Whole(self.history()),
+            rows => rows,
+        })
+    }
+
+    /// [`ModelIr::history`], kept for the readers after this one.
+    pub(crate) fn keep_history(&self) -> Arc<History> {
+        let history = self.history();
+        self.kept().rows = Rows::Whole(Arc::clone(&history));
+        history
+    }
+
+    /// [`ModelIr::history`] for a reader that needs rows of its own: kept rows are handed over
+    /// rather than copied, and are not kept any longer.
+    #[must_use]
+    pub fn take_history(&self) -> History {
+        let history = self.history();
+        if history.rows().is_some() {
+            // Dropped first, so that this is the only holder unless a copy of the model shares it.
+            self.release_history();
+        }
+        Arc::try_unwrap(history).unwrap_or_else(|shared| (*shared).clone())
+    }
+
+    /// Keeps what the stored states show of the bodies each step changes. Finding it composes
+    /// every state of the history.
+    pub(crate) fn keep_step_bodies(&self, found: StepBodies) {
+        self.kept().step_bodies = Some(Arc::new(found));
+    }
+
+    /// What [`ModelIr::keep_step_bodies`] kept of the document as it is.
+    pub(crate) fn step_bodies(&self) -> Option<Arc<StepBodies>> {
+        self.kept().step_bodies.clone()
+    }
+
+    /// Drops the kept rows, for a model that is set aside while others are read.
+    pub(crate) fn release_history(&self) {
+        self.kept().rows = Rows::None;
+    }
+
+    /// Drops the display meshes. The projection reads the design layer, which states a mesh by
+    /// its id only, so the kept rows stay.
+    pub(crate) fn release_meshes(&mut self) {
+        self.document.model.tessellations = Vec::new();
+    }
+
+    /// Keeps the appearance bindings that `keep` accepts. The projection reads none of them, so
+    /// the kept rows stay.
+    pub(crate) fn retain_appearance_bindings(
+        &mut self,
+        keep: impl FnMut(&cadmpeg_ir::appearance::AppearanceBinding) -> bool,
+    ) {
+        self.document.model.appearance_bindings.retain(keep);
+    }
+
+    /// Whether the design layer projects no history at all.
+    #[must_use]
+    pub fn projects_nothing(&self) -> bool {
+        let known = self.kept().empty;
+        known.unwrap_or_else(|| self.history().rows().is_none())
+    }
+
+    /// The arenas in [`SKETCH_ARENAS`] of the document's JSON view, as one object.
+    ///
+    /// # Errors
+    /// Returns an error if the document cannot be serialized.
+    pub fn sketch_rows(&self) -> Result<Arc<Value>, serde_json::Error> {
+        // The Onshape reader's own rows stand in the place of projected ones in that view.
+        if self.document.native.namespace("onshape").is_some() {
+            let mut view = crate::ir_wire::to_value(&self.document)?;
+            let rows = view.get_mut("model").map(Value::take);
+            return Ok(Arc::new(sketch_arenas(rows)));
+        }
+        if let Rows::Sketches(rows) = &self.kept().rows {
+            return Ok(Arc::clone(rows));
+        }
+        let history = self.history();
+        let rows = match Arc::try_unwrap(history) {
+            Ok(own) => sketch_arenas(own.into_rows()),
+            // Copy only the arenas asked for: the others can be many times their size.
+            Err(shared) => Value::Object(
+                SKETCH_ARENAS
+                    .iter()
+                    .filter_map(|name| {
+                        let rows = shared.rows()?.get(*name)?;
+                        Some(((*name).to_owned(), rows.clone()))
+                    })
+                    .collect(),
+            ),
+        };
+        self.with_parameters(rows).map(Arc::new)
+    }
+
+    /// Reduces kept rows to what [`ModelIr::sketch_rows`] reads: once a design is split into
+    /// its components, nothing else of its own history is mapped.
+    pub(crate) fn keep_sketch_rows(&self) {
+        if self.document.native.namespace("onshape").is_some() {
+            self.release_history();
+            return;
+        }
+        let mut kept = self.kept();
+        kept.rows = match std::mem::take(&mut kept.rows) {
+            Rows::Whole(history) => {
+                let rows = Arc::try_unwrap(history).unwrap_or_else(|shared| (*shared).clone());
+                match self.with_parameters(sketch_arenas(rows.into_rows())) {
+                    Ok(rows) => Rows::Sketches(Arc::new(rows)),
+                    // The next reader projects again and says what is wrong.
+                    Err(_) => Rows::None,
+                }
+            }
+            rows => rows,
+        };
+    }
+
+    fn with_parameters(&self, mut rows: Value) -> Result<Value, serde_json::Error> {
+        if let (Some(parameters), Some(fields)) = (
+            crate::ir_wire::parameters(&self.document)?,
+            rows.as_object_mut(),
+        ) {
+            fields.insert("parameters".to_owned(), Value::Array(parameters));
+        }
+        Ok(rows)
+    }
+}
+
+/// The arenas in [`SKETCH_ARENAS`] of `model`, moved out of it.
+fn sketch_arenas(model: Option<Value>) -> Value {
+    let Some(Value::Object(mut model)) = model else {
+        return Value::Object(serde_json::Map::new());
+    };
+    Value::Object(
+        SKETCH_ARENAS
+            .iter()
+            .filter_map(|name| Some(((*name).to_owned(), model.remove(*name)?)))
+            .collect(),
+    )
+}
+
+impl From<CadIr> for ModelIr {
+    fn from(document: CadIr) -> Self {
+        Self {
+            document,
+            kept: Mutex::default(),
+            unstated_faces: 0,
+            construction: BTreeSet::new(),
+        }
+    }
+}
+
+impl Deref for ModelIr {
+    type Target = CadIr;
+
+    fn deref(&self) -> &CadIr {
+        &self.document
+    }
+}
+
+impl DerefMut for ModelIr {
+    fn deref_mut(&mut self) -> &mut CadIr {
+        *self.kept.get_mut().unwrap_or_else(PoisonError::into_inner) = Kept::default();
+        &mut self.document
+    }
+}
+
+impl Clone for ModelIr {
+    /// The copy holds the same document, so it shares the kept rows.
+    fn clone(&self) -> Self {
+        Self {
+            document: self.document.clone(),
+            kept: Mutex::new(self.kept().clone()),
+            unstated_faces: self.unstated_faces,
+            construction: self.construction.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for ModelIr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.document.fmt(f)
+    }
+}
+
+impl PartialEq for ModelIr {
+    fn eq(&self, other: &Self) -> bool {
+        self.document == other.document
+    }
+}
+
+impl PartialEq<CadIr> for ModelIr {
+    fn eq(&self, other: &CadIr) -> bool {
+        self.document == *other
+    }
+}
+
+impl PartialEq<ModelIr> for CadIr {
+    fn eq(&self, other: &ModelIr) -> bool {
+        *self == other.document
+    }
+}
+
+impl serde::Serialize for ModelIr {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.document.serialize(serializer)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests;

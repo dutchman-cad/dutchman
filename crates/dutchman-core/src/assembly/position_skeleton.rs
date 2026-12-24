@@ -85,13 +85,14 @@ impl<'a> Skeleton<'a> {
             &inserted,
             &Stated::read(&occurrences, worlds.clone()),
         );
+        let places = super::places(&frame_paths);
         let unchecked = framed
             .iter()
             .filter(|row| {
                 row.get("suppressed").and_then(Value::as_bool) != Some(true)
                     // A component the design doesn't have holds nothing.
                     && row.get("frame_projection_error").and_then(Value::as_str) != Some(NOT_PLACED)
-                    && joint(row, &frame_paths, &frame_worlds, &inserted).is_err()
+                    && joint(row, &frame_paths, &places, &frame_worlds, &inserted).is_err()
             })
             .cloned()
             .collect();
@@ -161,7 +162,7 @@ fn level<'a>(
     }
     let mut assembly = Assembly {
         own_part: None,
-        parts: Vec::new(),
+        parts: Default::default(),
         definitions: Vec::new(),
         identities: Vec::new(),
         placements: Vec::new(),
@@ -206,13 +207,15 @@ fn level<'a>(
             if definition_key(row).is_some_and(|id| bodies.contains(id)) {
                 let own = inner.parts.len();
                 inner.parts.push(Model {
-                    ir: cadmpeg_ir::CadIr::empty(),
+                    ir: cadmpeg_ir::CadIr::empty().into(),
                     fidelity: None,
                     name: String::new(),
                     source_file: None,
                     assembly: None,
                     source_step: None,
                     configuration_geometry: Default::default(),
+                    preview: None,
+                    linked_copies: Default::default(),
                     merge_bodies: false,
                     openscad: None,
                 });
@@ -231,13 +234,15 @@ fn level<'a>(
         };
         path.pop();
         assembly.parts.push(Model {
-            ir: cadmpeg_ir::CadIr::empty(),
+            ir: cadmpeg_ir::CadIr::empty().into(),
             fidelity: None,
             name: String::new(),
             source_file: None,
             assembly: inner,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         });

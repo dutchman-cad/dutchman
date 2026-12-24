@@ -25,6 +25,18 @@ pub(super) fn pick(
     normal: V3,
     slanted: bool,
 ) -> Result<(V3, bool), String> {
+    planar_pick(ctx, feature, selection, normal, slanted).map(|(point, tilted, _)| (point, tilted))
+}
+
+/// [`pick`], with the unit normal of the picked face in model space. The normal is `None` when
+/// the body's placement does not give one.
+fn planar_pick(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+    normal: V3,
+    slanted: bool,
+) -> Result<(V3, bool, Option<V3>), String> {
     let selection = selection.ok_or("its face selection is missing")?;
     if selection.get("kind").and_then(Value::as_str) == Some("historical") {
         let (point, face_normal) = super::face_profile::planar_face(
@@ -33,7 +45,7 @@ pub(super) fn pick(
             ctx,
         )?;
         let tilted = flat_face(face_normal, normal, slanted)?;
-        return Ok((point, tilted));
+        return Ok((point, tilted, super::sketch::unit(face_normal)));
     }
     let ids = match selection.get("kind").and_then(Value::as_str) {
         Some("faces") => selection.get("value"),
@@ -147,17 +159,14 @@ pub(super) fn pick(
             }
             .to_owned());
         }
-        let tilted = flat_face(
-            placed_normal(body, face_normal)
-                .ok_or("its selected face has no resolved placed normal")?,
-            normal,
-            slanted,
-        )?;
+        let placed_face = placed_normal(body, face_normal)
+            .ok_or("its selected face has no resolved placed normal")?;
+        let tilted = flat_face(placed_face, normal, slanted)?;
         return surface
             .get("geometry")
             .and_then(|geometry| uv::point(ctx, face, geometry))
             .and_then(|point| placed(body, point))
-            .map(|point| (point, tilted))
+            .map(|point| (point, tilted, Some(placed_face)))
             .ok_or_else(|| {
                 if curved {
                     "its circular face boundary has no resolved planar interior point"
@@ -169,22 +178,31 @@ pub(super) fn pick(
     }
     let tilted = flat_face(face_normal, normal, slanted)?;
     point_on(ctx, face)
-        .map(|point| (point, tilted))
+        .map(|point| (point, tilted, placed_normal(body, face_normal)))
         .ok_or_else(|| "its face has no resolved planar interior point".to_owned())
+}
+
+/// The surface an extrude ends at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum EndSurface {
+    /// A flat face, with its unit normal in model space where the source gives one.
+    Flat(Option<V3>),
+    Curved,
 }
 
 /// To Object can terminate on analytic curved surfaces in SolidCraft 0.52.
 /// Unlike a start, an end needs no single flat start height. Never substitute
-/// the vertex-only appearance fallback for an unresolved curved trim.
+/// the vertex-only appearance fallback for an unresolved curved trim. The returned surface
+/// says what an offset from the face can be measured against.
 pub(super) fn end_pick(
     ctx: &Context,
     feature: &Value,
     selection: Option<&Value>,
     normal: V3,
     slanted: bool,
-) -> Result<V3, String> {
-    let why = match pick(ctx, feature, selection, normal, slanted) {
-        Ok((point, _)) => return Ok(point),
+) -> Result<(V3, EndSurface), String> {
+    let why = match planar_pick(ctx, feature, selection, normal, slanted) {
+        Ok((point, _, face)) => return Ok((point, EndSurface::Flat(face))),
         Err(why) => why,
     };
     let selection = selection.ok_or_else(|| why.clone())?;
@@ -240,7 +258,13 @@ pub(super) fn end_pick(
     }
     uv::point(ctx, face, geometry)
         .and_then(|point| placed(body, point))
+        .map(|point| (point, EndSurface::Curved))
         .ok_or_else(|| "its curved terminating face has no resolved interior trim point".to_owned())
+}
+
+/// A point inside the trim of the stored face `id`.
+pub(super) fn interior_point(ctx: &Context, id: &str) -> Option<V3> {
+    appearance_point(ctx, ctx.row("faces", id)?)
 }
 
 /// Whether `selection` names exactly one face whose surface the source states and is not a
@@ -286,7 +310,8 @@ pub(super) fn historical_surface<'a>(
         .as_str()
 }
 
-fn historical_carrier<'a>(
+/// The row that states the surface of the one face a historical selection `value` names.
+pub(super) fn historical_carrier<'a>(
     ctx: &'a Context,
     feature: &Value,
     value: Option<&Value>,
@@ -318,11 +343,9 @@ fn historical_carrier<'a>(
     if members.iter().filter(|member| *member == id).count() != 1 {
         return None;
     }
-    let rows = state
-        .get("face_geometry")?
-        .as_array()
+    let rows = dutchman_core::state_parts::list(ctx.model, state, "face_geometry")
         .filter(|rows| rows.len() <= 10_000)?;
-    let mut rows = rows.iter().filter(|row| row.get("face") == Some(id));
+    let mut rows = rows.into_iter().filter(|row| row.get("face") == Some(id));
     let row = rows.next()?;
     if rows.next().is_some() {
         return None;
@@ -393,6 +416,86 @@ pub(super) fn start_plane(
             normal
         },
     ))
+}
+
+/// The plane, as a point and a normal in model space, of the one target of an end that runs on
+/// to its whole surface. Only the stated surface is read, never the face's trim.
+pub(super) fn target_plane(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+) -> Result<(V3, V3), String> {
+    let curved = |kind: &str| {
+        format!(
+            "an extrude extended to a curved ({kind}) surface is not supported yet: SolidCraft \
+             has no end that runs past a curved face's bounds"
+        )
+    };
+    let ids =
+        match selection
+            .and_then(|s| s.get("kind"))
+            .and_then(Value::as_str)
+        {
+            Some("historical") => {
+                let value = selection.and_then(|s| s.get("value"));
+                if let Some(kind) =
+                    historical_surface(ctx, feature, value).filter(|kind| *kind != "plane")
+                {
+                    return Err(curved(kind));
+                }
+                return start_plane(ctx, feature, selection).map_err(|_| {
+                    "its extended target face has no one stated plane in its own input topology; \
+                 this is not supported yet"
+                        .to_owned()
+                });
+            }
+            Some("faces") => selection.and_then(|s| s.get("value")),
+            Some("resolved") => selection.and_then(|s| s.pointer("/value/faces")),
+            _ => return Err(
+                "its extended target is not a resolved face; a datum plane or an unread pick is \
+                 not supported yet"
+                    .to_owned(),
+            ),
+        };
+    let Some([id]) = ids.and_then(Value::as_array).map(Vec::as_slice) else {
+        return Err("an extended target without exactly one face is not supported yet".to_owned());
+    };
+    let id = id.as_str().ok_or("its face is missing")?;
+    let geometry = ctx
+        .row("faces", id)
+        .and_then(|face| face.get("surface"))
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("surfaces", id))
+        .and_then(|surface| surface.pointer("/geometry/value"))
+        .ok_or("its face surface is missing")?;
+    match geometry.get("kind").and_then(Value::as_str) {
+        Some("plane") => {}
+        Some(kind) => return Err(curved(kind)),
+        None => return Err("its face surface is missing".to_owned()),
+    }
+    let mut owners = ctx.named_bodies.iter().filter_map(|(body, _)| {
+        ctx.row("bodies", body).filter(|body| {
+            faces(ctx, body)
+                .iter()
+                .any(|f| f.get("id").and_then(Value::as_str) == Some(id))
+        })
+    });
+    let body = owners
+        .next()
+        .ok_or("its selected face is not on an earlier named body")?;
+    if owners.next().is_some() {
+        return Err(
+            "an extended target face shared by multiple earlier bodies is not supported yet"
+                .to_owned(),
+        );
+    }
+    let origin = v3(geometry.get("origin"))
+        .and_then(|origin| placed(body, origin))
+        .ok_or("its face plane origin is missing")?;
+    let normal = v3(geometry.get("normal"))
+        .and_then(|normal| placed_normal(body, normal))
+        .ok_or("its face plane normal is missing")?;
+    Ok((origin, normal))
 }
 
 /// A body's trim chart is local, while feature picks and sketch normals are in
@@ -534,10 +637,14 @@ pub(super) fn circular_start_candidates(feature: &Value, ctx: &Context) -> Optio
     Some(candidates)
 }
 
+/// How close to the sketch normal (as a cosine) a face's normal must be for the face to count as
+/// parallel to the sketch.
+pub(super) const PARALLEL_FACE: f64 = 1.0 - 1e-9;
+
 /// Whether a flat face is at a slant to the sketch, refusing what the target cannot reach.
 fn flat_face(face_normal: V3, normal: V3, slanted: bool) -> Result<bool, String> {
     let along = dot(face_normal, normal).abs();
-    if along >= 1.0 - 1e-9 {
+    if along >= PARALLEL_FACE {
         return Ok(false);
     }
     if !slanted {
@@ -1116,6 +1223,11 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
             regions.retain(|name, _| retained.contains(name.as_str()));
             ctx.unwritten_bodies.extend(omitted);
         }
+        // Unprovable order: no names is right, since each shape carries its own.
+        let Some(listed) = in_listed_order(&named, step) else {
+            return Vec::new();
+        };
+        named = listed;
     }
     if defaults {
         // These imports previously had no explicit CADIR names. Keep the STEP
@@ -1151,21 +1263,79 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
 }
 
 pub(crate) fn shape_count(step: &str) -> usize {
-    step.lines()
+    shape_ids(step).len()
+}
+
+/// The entity ids of `step`'s solids and surface models, ascending: the order their regions
+/// were written in.
+fn shape_ids(step: &str) -> Vec<u64> {
+    let mut ids: Vec<u64> = step
+        .lines()
         .filter_map(|line| line.split_once('='))
-        .filter(|(id, definition)| {
-            id.trim()
-                .strip_prefix('#')
-                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-                && [
-                    "MANIFOLD_SOLID_BREP(",
-                    "BREP_WITH_VOIDS(",
-                    "SHELL_BASED_SURFACE_MODEL(",
-                ]
-                .iter()
-                .any(|kind| definition.trim_start().starts_with(kind))
+        .filter(|(_, definition)| {
+            [
+                "MANIFOLD_SOLID_BREP(",
+                "BREP_WITH_VOIDS(",
+                "SHELL_BASED_SURFACE_MODEL(",
+            ]
+            .iter()
+            .any(|kind| definition.trim_start().starts_with(kind))
         })
-        .count()
+        .filter_map(|(id, _)| id.trim().strip_prefix('#')?.parse().ok())
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// Puts `named`, one per shape in the order the shapes were written, in the order SolidCraft
+/// gives `body_names` out: the order the representations list the shapes. A STEP whose
+/// representations list none of them is read in written order. `None` when they list only some.
+fn in_listed_order<T: Clone>(named: &[T], step: &str) -> Option<Vec<T>> {
+    let shapes = shape_ids(step);
+    let listed: Vec<T> = crate::step::listed_items(step)
+        .iter()
+        .filter_map(|id| named.get(shapes.binary_search(id).ok()?))
+        .cloned()
+        .collect();
+    match listed.len() {
+        0 => Some(named.to_vec()),
+        n if n == named.len() => Some(listed),
+        _ => None,
+    }
+}
+
+/// Whether each of `points` lies inside a planar face of the body records `records`. `true`
+/// too where the records can't settle it: a placed body, or a surface that may be flat without
+/// saying so.
+pub(super) fn hold_points(records: &cadmpeg_ir::document::Topology, points: &[V3]) -> bool {
+    let Ok(records) = serde_json::to_value(records) else {
+        return true;
+    };
+    let ctx = Context::new(&records).with_geometry(&records);
+    if ctx
+        .arena("bodies")
+        .iter()
+        .any(|body| body.get("transform").is_some_and(|t| !t.is_null()))
+    {
+        return true;
+    }
+    points.iter().all(|&point| {
+        ctx.arena("faces").iter().any(|face| {
+            let Some(geometry) = face
+                .get("surface")
+                .and_then(Value::as_str)
+                .and_then(|id| ctx.row("surfaces", id))
+                .and_then(|surface| surface.get("geometry"))
+            else {
+                return true;
+            };
+            match geometry.pointer("/value/kind").and_then(Value::as_str) {
+                Some("plane") => uv::holds(&ctx, face, geometry, point),
+                Some("cylinder" | "cone" | "sphere" | "torus") => false,
+                _ => true,
+            }
+        })
+    })
 }
 
 /// The faces of `body`.
@@ -1730,6 +1900,24 @@ mod flat_face_tests {
 }
 
 #[cfg(test)]
+mod hold_points_tests {
+    use super::hold_points;
+
+    #[test]
+    fn a_trim_that_cannot_be_sampled_refuses_only_a_point_off_its_plane() {
+        let mut records = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        let outside = [[20.0, 5.0, 0.0]];
+        let off = [[5.0, 5.0, 4.0]];
+        assert!(hold_points(&records, &[[5.0, 5.0, 0.0]]));
+        assert!(!hold_points(&records, &outside));
+        assert!(!hold_points(&records, &off));
+        records.coedges.clear();
+        assert!(hold_points(&records, &outside));
+        assert!(!hold_points(&records, &off));
+    }
+}
+
+#[cfg(test)]
 mod import_tests {
     use super::*;
 
@@ -1778,6 +1966,44 @@ mod import_tests {
             );
             assert!(ctx.default_bodies.is_empty());
         }
+    }
+
+    #[test]
+    fn body_names_follow_the_order_the_representation_lists_the_shapes() {
+        let model = json!({
+            "bodies": [{"id": "low", "name": "Low box", "kind": "solid"},
+                       {"id": "mid", "name": "Mid box", "kind": "solid"},
+                       {"id": "top", "name": "Top box", "kind": "solid"}],
+            "regions": [{"id": "rt", "body": "top", "shells": ["st"]},
+                        {"id": "rl", "body": "low", "shells": ["sl"]},
+                        {"id": "rm", "body": "mid", "shells": ["sm"]}]
+        });
+        let shapes = "#10=MANIFOLD_SOLID_BREP('Top box',#11);\n\
+                      #20=MANIFOLD_SOLID_BREP('Low box',#21);\n\
+                      #30=MANIFOLD_SOLID_BREP('Mid box',#31);\n";
+        let list = |items: &str| {
+            format!("{shapes}#40=ADVANCED_BREP_SHAPE_REPRESENTATION('(boxes)',({items}),#5);")
+        };
+        let step = list("#20,#30,#10,#50");
+        let mut ctx = Context::testing(&model);
+        assert_eq!(
+            import_names(&mut ctx, &["low", "mid", "top"], Some(&step)),
+            ["Low box", "Mid box", "Top box"]
+        );
+        // Looks are keyed by name, so each name keeps its own body's region.
+        assert_eq!(ctx.imported_regions["Top box"], "rt");
+        assert_eq!(ctx.imported_regions["Low box"], "rl");
+        let names: Vec<_> = crate::step::items(&format!(
+            "ISO-10303-21;\nDATA;\n{step}\nENDSEC;\nEND-ISO-10303-21;\n"
+        ))
+        .unwrap()
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
+        assert_eq!(names, ["Low box", "Mid box", "Top box"]);
+        let partial = list("#20,#30");
+        let mut ctx = Context::testing(&model);
+        assert!(import_names(&mut ctx, &["low", "mid", "top"], Some(&partial)).is_empty());
     }
 
     #[test]

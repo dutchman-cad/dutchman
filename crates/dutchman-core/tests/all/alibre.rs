@@ -130,13 +130,27 @@ fn a_two_part_assembly_places_both_components_from_the_files_beside_it() {
 #[test]
 fn a_missing_component_file_is_a_loss_not_a_failure() {
     let dir = tempfile::tempdir().unwrap();
-    // The assembly alone: neither part file is beside it.
+    // One of the two part files is beside the assembly.
+    for file in ["asm_two.AD_ASM", "asm_box.AD_PRT"] {
+        std::fs::copy(asm_fixtures().join(file), dir.path().join(file)).unwrap();
+    }
+    let mut report = Report::default();
+    let path = dir.path().join("asm_two.AD_ASM");
+    let model = dutchman_core::read(Format::AlibreAssembly, &path, &mut report).unwrap();
+    assert_eq!(model.ir.model.occurrences.len(), 2);
+    assert!(has_loss(&report, "alibre/assembly.member-unavailable"));
+}
+
+#[test]
+fn an_assembly_with_no_component_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("asm_two.AD_ASM");
     std::fs::copy(asm_fixtures().join("asm_two.AD_ASM"), &path).unwrap();
     let mut report = Report::default();
-    let model = dutchman_core::read(Format::AlibreAssembly, &path, &mut report).unwrap();
-    assert_eq!(model.ir.model.occurrences.len(), 2);
-    assert!(model.ir.geometry.bodies.is_empty());
+    let why = dutchman_core::read(Format::AlibreAssembly, &path, &mut report)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("(asm_box, asm_cylinder)"), "{why}");
     assert!(has_loss(&report, "alibre/assembly.member-unavailable"));
 }
 

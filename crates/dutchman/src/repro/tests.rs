@@ -79,7 +79,7 @@ fn seam_model(count: usize) -> Model {
         }
     }
     document["geometry"] = Value::Object(combined);
-    model.ir = dutchman_core::ir_wire::from_value(document).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(document).unwrap();
     // One failing body may contain several disjoint cube regions; this allows the
     // worked example to produce exactly 88 findings without changing the check.
     let extra_regions: Vec<_> = model
@@ -144,9 +144,8 @@ fn seam_model(count: usize) -> Model {
         })
         .collect();
     let prototype = model.ir.geometry.curves[0].clone();
-    for (i, coedge) in model
-        .ir
-        .geometry
+    let geometry = &mut model.ir.geometry;
+    for (i, coedge) in geometry
         .coedges
         .iter_mut()
         .skip(coedges_per_cube)
@@ -174,7 +173,7 @@ fn seam_model(count: usize) -> Model {
             serde_json::from_value(json!({"curve": curve.id, "parameter_range": [0.75, 1.80]}))
                 .unwrap(),
         );
-        model.ir.geometry.curves.push(curve);
+        geometry.curves.push(curve);
     }
     model.ir.geometry.curves.sort_by(|a, b| a.id.cmp(&b.id));
     model.name = "PrivateDesign 123.456".into();

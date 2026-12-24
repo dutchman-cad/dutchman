@@ -60,9 +60,13 @@ fn complete_design_bytes_do_not_depend_on_evaluator_speed() {
 #[test]
 fn verification_limits_keep_the_design_and_do_not_poison_the_next_conversion() {
     let model = historical_profiles::tests::model();
-    for reason in [
-        "SolidCraft timed out",
-        "History check stopped: the computer was running low on memory",
+    // A host's words for running out of time are replaced: they can name a file.
+    for (reason, said) in [
+        ("SolidCraft timed out", "SolidCraft ran out of time after "),
+        (
+            "History check stopped: the computer was running low on memory",
+            "History check stopped: the computer was running low on memory",
+        ),
     ] {
         let host = Arc::new(Host {
             delay: Duration::ZERO,
@@ -78,7 +82,7 @@ fn verification_limits_keep_the_design_and_do_not_poison_the_next_conversion() {
             assert!(report.verification_checks().last().unwrap()["reason"]
                 .as_str()
                 .unwrap()
-                .contains(reason));
+                .contains(said));
             let previous = bytes.clone();
             bytes.clear();
             host.stop.store(false, Ordering::Relaxed);
@@ -184,7 +188,7 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
             .unwrap()
             .push(feature);
     }
-    model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+    *model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
     let mut baseline = None;
     for slow in [false, true] {
         let host = Arc::new(DeadlineHost {
@@ -214,6 +218,10 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
                 .iter()
                 .skip(64)
                 .all(|row| row["status"] == "not_checked"));
+            let unchecked = report.unchecked_steps().unwrap();
+            assert_eq!(unchecked.count, rows.len() - 64);
+            assert_eq!(unchecked.total, rows.len());
+            assert_eq!(unchecked.limit, dutchman_core::CheckLimit::Time);
             assert!(report
                 .outcome()
                 .unwrap()
@@ -222,8 +230,85 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
                 .all(|f| f.status == FeatureStatus::Mapped));
         } else {
             assert_eq!(evidence["status"], "complete");
+            assert_eq!(report.unchecked_steps(), None);
         }
     }
+}
+
+/// Opens every design whole, except the finished one, where one step fails. It never answers
+/// about single steps in time.
+#[derive(Debug)]
+struct FailsWhenSaved {
+    fails: bool,
+}
+impl SolidCraftEvaluator for FailsWhenSaved {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        let mut answer = historical_profiles::tests::Measurement {
+            tie: true,
+            unavailable: false,
+        }
+        .evaluate(design, timeout, label)?;
+        if self.fails && label == "saved design opening" {
+            answer["timeline"] = serde_json::json!([
+                {"name": "Step 1"},
+                {"name": "Step 2", "error": "no face there"},
+                {"name": "Step 3", "error": "no body there", "suppressed": true},
+            ]);
+        }
+        Ok(answer)
+    }
+    fn run(
+        &self,
+        _: &[u8],
+        _: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if label == "saved design checkpoints" {
+            std::thread::sleep(timeout + Duration::from_millis(1));
+        }
+        Err("SolidCraft timed out during a checkpoint".to_owned())
+    }
+}
+
+#[test]
+fn a_step_that_fails_in_the_finished_design_makes_the_result_partial() {
+    let model = historical_profiles::tests::model();
+    let mut written = Vec::new();
+    for fails in [false, true] {
+        let writer = SolidCraftWriter::new()
+            .evaluator(Arc::new(FailsWhenSaved { fails }))
+            .opening_timeout(Duration::from_millis(500));
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        written.push(bytes);
+        let found = report.failed_steps();
+        let losses = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some("verification/step-failed"))
+            .count();
+        if fails {
+            // The suppressed step doesn't count, and running out of time on the single steps
+            // can't hide the one that fails.
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].name, "Step 2");
+            assert_eq!(found[0].reason, "no face there");
+            assert_eq!(losses, 1);
+            let why = report.incomplete_message().unwrap();
+            assert_eq!(report.outcome().unwrap().check, Check::Partial(why));
+        } else {
+            assert!(found.is_empty(), "{found:?}");
+            assert_eq!(losses, 0);
+            assert_eq!(report.incomplete_message(), None);
+        }
+    }
+    // Checking never changes what was written.
+    assert_eq!(written[0], written[1]);
 }
 
 #[derive(Debug)]
@@ -256,4 +341,102 @@ fn unavailable_proofs_do_not_discard_a_completed_fallback_archive() {
     let evidence = report.verification_checks().last().unwrap();
     assert_eq!(evidence["status"], "incomplete");
     assert!(evidence["reason"].as_str().unwrap().contains("time limit"));
+    // Whatever the proofs would have decided was left open for time, and says so.
+    let late: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some("verification/out-of-time"))
+        .collect();
+    assert_eq!(late.len(), 1);
+    assert!(late[0].detail.contains("SolidCraft ran out of time after "));
+    assert!(!matches!(
+        report.outcome().unwrap().check,
+        Check::Verified | Check::Differs(_)
+    ));
+}
+
+/// Answers construction at once, and never the check of the saved design, whose starts it counts.
+#[derive(Debug, Default)]
+struct SlowOpening(std::sync::atomic::AtomicUsize);
+impl SolidCraftEvaluator for SlowOpening {
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        if timeout != Duration::MAX {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(timeout);
+            return Err(evaluator::ran_out(timeout));
+        }
+        historical_profiles::tests::Measurement {
+            tie: false,
+            unavailable: false,
+        }
+        .evaluate(design, timeout, label)
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("synthetic host has no script transport".to_owned())
+    }
+}
+
+#[test]
+fn a_saved_design_that_opens_too_slowly_is_opened_once_and_stays_not_checked() {
+    let host = Arc::new(SlowOpening::default());
+    let writer = SolidCraftWriter::new()
+        .evaluator(host.clone())
+        .opening_timeout(Duration::from_millis(30));
+    let mut bytes = Vec::new();
+    let mut report = Report::default();
+    writer
+        .write(
+            &historical_profiles::tests::model(),
+            &mut bytes,
+            &mut report,
+        )
+        .unwrap();
+    assert!(!bytes.is_empty());
+    assert_eq!(host.0.load(Ordering::Relaxed), 1);
+    let evidence = report.verification_checks().last().unwrap();
+    assert_eq!(evidence["status"], "incomplete");
+    assert_eq!(evidence["checked"], 0);
+    let rows = evidence["features"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.iter().all(|row| row["status"] == "not_checked"));
+    let steps = rows.len();
+    assert_eq!(
+        report.unchecked_step_message().unwrap(),
+        format!(
+            "{steps} of {steps} {} not checked: time limit.",
+            if steps == 1 { "step" } else { "steps" }
+        )
+    );
+    // The design may well be right: that isn't a partial result.
+    assert_eq!(report.incomplete_message(), None);
+    let said = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some("verification/incomplete"))
+        .unwrap();
+    assert!(
+        said.detail.contains("SolidCraft ran out of time after ")
+            && said
+                .detail
+                .contains("on a faster or less busy computer it may convert")
+            && !said.detail.contains("not supported"),
+        "{}",
+        said.detail
+    );
+    assert!(!matches!(
+        report.outcome().unwrap().check,
+        Check::Verified | Check::Differs(_)
+    ));
+}
+
+#[test]
+fn a_part_left_closed_for_memory_is_not_reported_as_out_of_time() {
+    let budget = Duration::from_secs(120);
+    assert_eq!(
+        part_left_closed(true, budget, "no memory left"),
+        "no memory left"
+    );
+    assert_eq!(
+        part_left_closed(false, budget, "no memory left"),
+        evaluator::ran_out(budget)
+    );
 }

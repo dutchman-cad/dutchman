@@ -44,6 +44,46 @@ pub(super) fn independent_group_feature(feature: &Value) -> bool {
             == Some("tree_node"))
 }
 
+/// Whether the extra root is a `FreeCAD` body this history can build beside the first one:
+/// one extrusion that starts its own body, with nothing else that builds or moves geometry.
+/// No later step can then reach a body of another root.
+fn builds_one_new_body(
+    container: Option<&Value>,
+    members: &[String],
+    features: &BTreeMap<&str, &Value>,
+    plane_binders: &BTreeSet<&str>,
+) -> bool {
+    // A body the source moves as a whole is not placed yet.
+    if container.is_none_or(|row| {
+        payload(row)
+            .get("placement")
+            .is_some_and(|placement| !placement.is_null())
+    }) {
+        return false;
+    }
+    let mut extrusions = 0_usize;
+    members.iter().all(|member| {
+        let Some(feature) = features.get(member.as_str()) else {
+            return false;
+        };
+        if independent_group_feature(feature) || plane_binders.contains(member.as_str()) {
+            return true;
+        }
+        let new_body = member.starts_with("fcstd:")
+            && feature
+                .pointer("/definition/operation")
+                .is_some_and(|operation| {
+                    kind(operation) == Some("extrude")
+                        && payload(operation)
+                            .pointer("/output/boolean/kind")
+                            .and_then(Value::as_str)
+                            == Some("new_body")
+                });
+        extrusions = extrusions.saturating_add(usize::from(new_body));
+        new_body
+    }) && extrusions == 1
+}
+
 /// The order of every scope's history. A design of several scopes, one per product
 /// definition, states each component's own history; a scope with no root container has none.
 pub(super) fn order(design: &Value) -> Result<Order, String> {
@@ -107,7 +147,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                 // projection and the mapper validate the plane and its sketch consumers.
                 let plane_features = features
                     .iter()
-                    .map(|(id, row)| ((*id).to_owned(), (*row).clone()))
+                    .map(|(id, row)| ((*id).to_owned(), *row))
                     .collect();
                 let plane_binders: BTreeSet<&str> = features
                     .iter()
@@ -156,7 +196,13 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     }
                     let members = flat.members.get(start..).unwrap_or_default().to_vec();
                     if modelling.contains(&id) {
-                        for member in &members {
+                        let replayed = builds_one_new_body(
+                            containers.get(id).copied(),
+                            &members,
+                            &features,
+                            &plane_binders,
+                        );
+                        for member in members.iter().filter(|_| !replayed) {
                             if features.get(member.as_str()).is_some_and(|feature| {
                                 independent_group_feature(feature)
                                     || plane_binders.contains(member.as_str())
@@ -194,6 +240,11 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     {
                         for id in other {
                             if features.get(id.as_str()).is_some_and(|feature| {
+                                // A base feature comes over as the shape stored for it, so it
+                                // reads nothing of the Body it copies.
+                                if super::base_copy::is_base_copy(feature) {
+                                    return false;
+                                }
                                 // Datums and unsupported native recipes in an imported
                                 // secondary root cannot change the primary recipe.
                                 if feature
@@ -218,7 +269,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                                             .is_some_and(|value| references(value, &identities))
                                     })
                             }) {
-                                return Err(format!("the extra root consumes another root's result at {id}; cross-root modeling order is not supported yet"));
+                                flat.refusals.insert(id.clone(), format!("the extra root consumes another root's result at {id}; cross-root modeling order is not supported yet"));
                             }
                         }
                     }
@@ -248,7 +299,11 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
 
 // Names are structured IR data, never native bytes. An entry naming a producer
 // associates its entity identities with that producer for dependency checks.
-fn collect_named_identities(value: &Value, members: &[String], out: &mut BTreeSet<String>) {
+pub(super) fn collect_named_identities(
+    value: &Value,
+    members: &[String],
+    out: &mut BTreeSet<String>,
+) {
     match value {
         Value::Array(values) => {
             let producers = members.iter().cloned().collect();

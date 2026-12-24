@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::parameter::{DesignParameter, ParameterOwner};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Design;
 use cadmpeg_ir::ids::ProductDefinitionId;
@@ -16,13 +17,35 @@ use serde_json::{json, Value};
 
 use crate::placement::Placement3x4;
 
-/// Keep parameter bindings from the design itself even when the projected parameter table
-/// declines a scope. Parameter IDs are opaque: stream paths and member qualifiers remain part
-/// of the identity. Follow parameter expressions too, without copying unrelated parameters.
+/// Keep the parameters of the slice's features, and parameter bindings from the design itself
+/// even when the projected parameter table declines a scope. Parameter IDs are opaque: stream
+/// paths and member qualifiers remain part of the identity. Follow parameter expressions too,
+/// without copying unrelated parameters.
+///
+/// A Fusion parameter goes with the feature that owns it. A slice that holds no component of its
+/// own starts with every parameter, and one whose owner stayed in another component would make
+/// the parameter table decline the whole scope, so it is dropped here unless the slice names it.
+/// One that the slice names becomes a parameter of the scope. One of the slice's own that
+/// nothing names is added only where the parameter table can still be read with it.
 pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), String> {
     if source.parameters.len() > 100_000 {
         return Err("the design has too many parameter records".into());
     }
+    let features: BTreeSet<String> = slice
+        .features
+        .iter()
+        .map(|feature| feature.id.as_str().to_owned())
+        .collect();
+    // Whether the feature that owns a Fusion parameter is in the slice, when one owns it.
+    let held = |parameter: &DesignParameter| match &parameter.owner {
+        Some(ParameterOwner::Feature(owner)) if parameter.id.as_str().starts_with("f3d:") => {
+            Some(features.contains(owner.as_str()))
+        }
+        _ => None,
+    };
+    slice
+        .parameters
+        .retain(|parameter| held(parameter).is_none());
     let parameters: BTreeMap<_, _> = source
         .parameters
         .iter()
@@ -49,12 +72,112 @@ pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), Stri
             _ => {}
         }
     }
+    add_unnamed_owned(&mut kept, source, &parameters, &held)?;
     slice.parameters = source
         .parameters
         .iter()
         .filter(|parameter| kept.contains(parameter.id.as_str()))
         .cloned()
+        .map(|mut parameter| {
+            if held(&parameter) == Some(false) {
+                parameter.owner = None;
+                // Its place among its owner's parameters says nothing among the scope's.
+                parameter.position = None;
+            }
+            parameter
+        })
         .collect();
+    Ok(())
+}
+
+/// Adds to `kept` the parameters that the slice's features own and nothing in it names, each
+/// with what it names, where the complete read of the table still succeeds: every row added is
+/// one it can take, owned by a feature in a timeline, at a place no other row has.
+fn add_unnamed_owned(
+    kept: &mut BTreeSet<String>,
+    source: &Design,
+    parameters: &BTreeMap<&str, &DesignParameter>,
+    held: &dyn Fn(&DesignParameter) -> Option<bool>,
+) -> Result<(), String> {
+    let timed: BTreeSet<String> = crate::design_history::histories(source)
+        .into_iter()
+        .flatten()
+        .flat_map(|history| history.members)
+        .collect();
+    // The place of a row among its owner's. A row whose owner stayed outside loses its place.
+    let place = |parameter: &DesignParameter| {
+        let position = parameter
+            .position
+            .filter(|_| held(parameter) != Some(false))?;
+        Some((
+            format!("{:?} {:?}", parameter.scope, parameter.owner),
+            position,
+        ))
+    };
+    let mut places: BTreeSet<_> = kept
+        .iter()
+        .filter_map(|id| place(parameters.get(id.as_str()).copied()?))
+        .collect();
+    for candidate in &source.parameters {
+        if held(candidate) != Some(true) {
+            continue;
+        }
+        let mut pending = vec![candidate.id.as_str().to_owned()];
+        let mut added = BTreeSet::new();
+        let mut added_places = BTreeSet::new();
+        let mut reads = true;
+        while let Some(id) = pending.pop() {
+            if kept.contains(&id) || added.contains(&id) {
+                continue;
+            }
+            let Some(&parameter) = parameters.get(id.as_str()) else {
+                reads = false;
+                break;
+            };
+            let row = serde_json::to_value(parameter).map_err(|err| err.to_string())?;
+            let Some(named) = crate::design_history::readable_parameter(&row) else {
+                reads = false;
+                break;
+            };
+            let untimed = held(parameter) == Some(true)
+                && !matches!(&parameter.owner,
+                    Some(ParameterOwner::Feature(owner)) if timed.contains(owner.as_str()));
+            let taken =
+                place(parameter).is_some_and(|at| places.contains(&at) || !added_places.insert(at));
+            if untimed || taken {
+                reads = false;
+                break;
+            }
+            pending.extend(named);
+            added.insert(id);
+        }
+        if reads {
+            kept.extend(added);
+            places.extend(added_places);
+        }
+    }
+    Ok(())
+}
+
+/// Replaces the recipe of each step in `refused` with a refusal that states why. The step keeps
+/// its identity, name and position, and names nothing the slice may not hold.
+pub(super) fn refuse(
+    slice: &mut Design,
+    refused: &BTreeMap<String, &'static str>,
+) -> Result<(), String> {
+    for feature in &mut slice.features {
+        let Some(reason) = refused.get(feature.id.as_str()) else {
+            continue;
+        };
+        feature.definition =
+            serde_json::from_value(json!({"operation": {"kind": "native", "value": {
+            "kind": "dutchman:validation-refused", "native_options": {},
+            "source_settings": {"dutchman:validation_reason": {"kind": "text",
+                "value": {"kind": "literal", "value": reason}}}}}}))
+            .map_err(|err| err.to_string())?;
+        feature.placement = None;
+        feature.driven_by = None;
+    }
     Ok(())
 }
 

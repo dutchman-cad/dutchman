@@ -365,6 +365,50 @@ pub(crate) fn add_to_design(
     Ok(())
 }
 
+/// Moves the numbers of every mesh `doc` still spells out into parts of the container, and returns
+/// those parts. A saved design holds a mesh only as a part: SolidCraft refuses to open the whole
+/// file over one mesh whose numbers stand in the document.
+fn stow(doc: &mut Value) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    fn numbers<T: serde::de::DeserializeOwned>(mesh: &Value, key: &str) -> Result<Vec<T>, Error> {
+        match mesh.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(rows) => <Vec<T> as serde::Deserialize>::deserialize(rows)
+                .map_err(|err| Error::Encode(format!("cannot save the mesh's {key}: {err}"))),
+        }
+    }
+    let mut parts = Vec::new();
+    let meshes = doc
+        .get_mut("features")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("mesh_import"))
+        .filter_map(|feature| feature.get_mut("meshes").and_then(Value::as_array_mut))
+        .flatten();
+    for mesh in meshes {
+        if mesh.get("mesh_blob").is_some() {
+            continue;
+        }
+        let (name, bytes) = blob(&MeshBody {
+            source_id: String::new(),
+            name: String::new(),
+            positions: numbers(mesh, "positions")?,
+            triangles: numbers(mesh, "triangles")?,
+            corner_normals: numbers(mesh, "corner_normals")?,
+            color: None,
+            hidden: false,
+        });
+        if let Some(fields) = mesh.as_object_mut() {
+            for key in ["positions", "triangles", "corner_normals"] {
+                fields.insert(key.to_owned(), json!([]));
+            }
+            fields.insert("mesh_blob".to_owned(), json!(name));
+        }
+        parts.push((name, bytes));
+    }
+    Ok(parts)
+}
+
 /// A finished design container with `bodies` added to its document. Every other part of the
 /// container is copied as it is.
 pub(crate) fn add_to_container(
@@ -387,8 +431,8 @@ pub(crate) fn add_to_container(
         file.read_to_end(&mut text).map_err(|e| encode(&e))?;
         serde_json::from_slice(&text).map_err(|e| encode(&e))?
     };
-    // Timeline imports already carry their mesh data, including during CLI replay.
-    // Only append meshes that are absent from the retained timeline.
+    // Timeline imports already carry their mesh data, in the document or, once SolidCraft saved
+    // it, in a part. Only append meshes that are absent from the retained timeline.
     let mut retained: Vec<Value> = doc
         .get("features")
         .and_then(Value::as_array)
@@ -402,9 +446,11 @@ pub(crate) fn add_to_container(
     let remaining: Vec<MeshBody> = bodies
         .iter()
         .filter(|body| {
+            let part = blob(body).0;
             let found = retained.iter().position(|mesh| {
-                mesh.get("positions") == Some(&json!(body.positions))
-                    && mesh.get("triangles") == Some(&json!(body.triangles))
+                mesh.get("mesh_blob").and_then(Value::as_str) == Some(part.as_str())
+                    || (mesh.get("positions") == Some(&json!(body.positions))
+                        && mesh.get("triangles") == Some(&json!(body.triangles)))
             });
             if let Some(index) = found {
                 retained.remove(index);
@@ -418,6 +464,8 @@ pub(crate) fn add_to_container(
     if !remaining.is_empty() {
         add_to_design(&mut doc, model, &remaining, stand_up, report)?;
     }
+    let mut parts = stow(&mut doc)?;
+    parts.extend(bodies.iter().map(blob));
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..source.len() {
         let file = source.by_index_raw(index).map_err(|e| encode(&e))?;
@@ -427,8 +475,7 @@ pub(crate) fn add_to_container(
         out.raw_copy_file(file).map_err(|e| encode(&e))?;
     }
     let mut written = BTreeSet::new();
-    for body in bodies {
-        let (name, bytes) = blob(body);
+    for (name, bytes) in parts {
         if !written.insert(name.clone()) || source.by_name(&name).is_ok() {
             continue;
         }
@@ -480,13 +527,15 @@ mod tests {
         let mut ir = cadmpeg_ir::CadIr::empty();
         ir.model.tessellations = tessellations;
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Scan".to_owned(),
             source_file: Some("scan.f3d".to_owned()),
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -549,6 +598,28 @@ mod tests {
                     .count(),
                 1
             );
+            // SolidCraft opens a saved mesh only from its part.
+            let expected = blob(&bodies(&model, version)[0]);
+            let mesh = &doc["features"][0]["meshes"][0];
+            assert_eq!(mesh["mesh_blob"], json!(expected.0));
+            for key in ["positions", "triangles", "corner_normals"] {
+                assert_eq!(mesh[key], json!([]), "{key}");
+            }
+            let mut part = Vec::new();
+            zip.by_name(&expected.0)
+                .unwrap()
+                .read_to_end(&mut part)
+                .unwrap();
+            assert_eq!(part, expected.1);
+            // Adding the bodies to the saved design again finds the mesh in its part.
+            let saved = zip.into_inner().into_inner();
+            let again =
+                add_to_container(&saved, &model, &bodies(&model, version), false, &mut report)
+                    .unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(again)).unwrap();
+            let again: Value =
+                serde_json::from_reader(zip.by_name("document.json").unwrap()).unwrap();
+            assert_eq!(again["features"], doc["features"]);
         }
         // A history consisting entirely of the base mesh also retains one import.
         let single = designed(model.clone(), vec![mesh.clone()], vec![], vec![]);

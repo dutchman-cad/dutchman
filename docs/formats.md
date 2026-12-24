@@ -14,7 +14,7 @@ The **Designs** input row shows only the plain reader status.
 | Inventor part | `.ipt` | Reads geometry | L3 | Geometry; feature history when every feature maps |
 | Inventor assembly | `.iam` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
 | SolidWorks part | `.sldprt` | Reads geometry | L4 | Geometry; feature history editable up to the first feature that doesn't map yet |
-| SolidWorks assembly | `.sldasm` | Reads geometry | L4 | Placed parts and sub-assemblies, read from their files in the project |
+| SolidWorks assembly | `.sldasm` | Reads geometry | L4 | Placed parts and sub-assemblies, read from their files in the project; mates that together fix a rigid, revolute, or slider joint |
 | FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
 | CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
@@ -22,12 +22,12 @@ The **Designs** input row shows only the plain reader status.
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | eDrawings part | `.eprt` | Reads geometry | L2 | Flat-faceted solids rebuilt from the display mesh; no exact curved surfaces, no feature history |
 | eDrawings assembly | `.easm` | Reads geometry | L2 | Flat-faceted solids rebuilt from the display mesh, with part placements and names from the one file; no exact curved surfaces, no feature history |
-| Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Alibre Design assembly | `.AD_ASM` | Reads geometry | L4 | Placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet |
+| Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry; sketches and extrusions as editable history where they map |
+| Alibre Design assembly | `.AD_ASM` | Reads geometry | L4 | Placed components with their grounding, constraints as joints, and configurations, read from the part files beside the assembly; the parts' sketches and extrusions as editable history where they map |
 | Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet |
+| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; fastened, revolute, and slider mates as joints |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
 | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
@@ -40,7 +40,7 @@ The **Designs** input row shows only the plain reader status.
 | Solid Edge drawing | `.dft` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | Solid Edge part | `.par` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
 | Solid Edge sheet-metal part | `.psm` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
-| Solid Edge assembly | `.asm` | Reads geometry | L2 | The bodies the file holds; component placements aren't read yet, so none are written |
+| Solid Edge assembly | `.asm` | Reads geometry | L2 | Placed parts and sub-assemblies, read from their files beside the assembly or in the project; assembly relationships aren't supported yet, so no joints are written |
 
 FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
 
@@ -59,7 +59,8 @@ unresolved datum geometry is not supported yet.
 
 An extrude of a whole Creo sketch is rebuilt when the sketch's solved lines and arcs form a
 closed outline. Helper entities, such as the ends of reference axes, don't count as part of
-the outline. An outline with unsolved curves, or a sketch with text, stops that feature.
+the outline. An outline with unsolved curves, or one drawn together with text, stops
+that feature.
 
 ## How formats are recognized
 
@@ -123,8 +124,10 @@ contents and not only its suffix; a Solid Edge document under another program's 
 the reverse, is refused with a message saying so. The bodies the document stores arrive as
 geometry and convert the way any other format's bodies do. Solid Edge feature history is not
 read yet, so no sketches, features, or parameters are written, and the report says so. An
-assembly holds its parts in their own files and its component placements are not read yet:
-convert the part files, or expect the report to say that no placements were written.
+assembly holds its parts in their own files: keep them beside the assembly or in a project or
+search folder, and each part is placed where the assembly places it. A part whose file is
+missing keeps an empty component, named in the report. Assembly relationships are not
+supported yet, so no joints are written.
 
 ## Onshape bundles
 
@@ -162,7 +165,7 @@ revolution extents into the shared history mapper. Finite, symmetric, two-sided,
 through-all extrusion extents retain their source limits and Boolean (protrusion or
 cutout). Equal two-sided revolutions rebuild as symmetric sweeps; two sides covering
 one full turn rebuild as a full turn. Unequal partial revolutions retain a named
-refusal. Through-all revolutions report that material-search termination is not
-supported yet. Missing profiles, axes, directions, or limits are never inferred
+refusal. Through-all revolutions rebuild as one full turn. Through-next, to-first,
+and to-last revolutions report that material-search termination is not supported yet. Missing profiles, axes, directions, or limits are never inferred
 from the final geometry; Dutchman keeps the original geometry when replay is refused.
 This does not add native Solid Edge decoding or establish STEP agreement for real parts.

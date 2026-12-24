@@ -837,6 +837,12 @@ pub fn outcome(report: &Value) -> String {
     if let Some(message) = json::incomplete_message(report) {
         text.push_str(&format!(" {message}"));
     }
+    if let Some(message) = report
+        .pointer("/unchecked_steps/message")
+        .and_then(Value::as_str)
+    {
+        text.push_str(&format!(" {message}"));
+    }
     if report.get("retried_after_low_memory") == Some(&Value::Bool(true))
         && report.get("ok") == Some(&Value::Bool(true))
     {
@@ -1092,6 +1098,16 @@ fn identity_note(report: &Value) -> Option<String> {
     }
 }
 
+fn has_frozen_step(report: &Value) -> bool {
+    report
+        .pointer("/history/features")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.get("status").and_then(Value::as_str) == Some("frozen"))
+        })
+}
+
 /// Where the editable features of a partial history end and the imported body begins, from the
 /// report's feature rows.
 fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
@@ -1103,6 +1119,7 @@ fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
             "not_needed" => FeatureStatus::NotNeeded,
             "left_out" => FeatureStatus::LeftOut,
             "blocked" => FeatureStatus::Blocked,
+            "frozen" => FeatureStatus::Frozen,
             _ => return None,
         };
         Some((
@@ -1148,6 +1165,10 @@ fn outcome_without_memory_note(report: &Value) -> String {
     );
     match field("/mode") {
         Some("partial_history") => match (rest_imported(report), counts) {
+            (None, (Some(m), Some(t))) if has_frozen_step(report) => format!(
+                "Partial editable history, {}; one step is a frozen shape.",
+                history(m, t)
+            ),
             (Some(rest), _) => rest.sentence(),
             (None, (Some(m), Some(t))) => format!(
                 "Partial editable history, {}; the rest is one imported body.",
@@ -1156,6 +1177,17 @@ fn outcome_without_memory_note(report: &Value) -> String {
             _ => "Partial editable history; the rest is one imported body.".to_owned(),
         },
         Some("history") => {
+            // Edges off their faces and steps that don't rebuild are said once, after this
+            // sentence; they say nothing about the history's own check.
+            if (json::edge_gap_message(report).is_some()
+                || json::failed_step_message(report).is_some())
+                && field("/verification/reason") == json::incomplete_message(report).as_deref()
+            {
+                return match counts {
+                    (Some(m), Some(t)) => format!("Editable history, {}.", history(m, t)),
+                    _ => "Editable history.".to_owned(),
+                };
+            }
             let check = match (field("/verification/status"), field("/verification/reason")) {
                 (Some("verified"), _) => {
                     if field("/output/format").is_some_and(|format| format.starts_with("freecad-"))

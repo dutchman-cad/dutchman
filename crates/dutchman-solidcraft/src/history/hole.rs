@@ -6,8 +6,13 @@ use std::collections::BTreeSet;
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
+use super::live::Slot;
 use super::sketch::{cross, dot, number, synthesized, unit, v3, Mapped, Shape, V3};
 use super::{describe, name, Context};
+
+/// A recovered final entry must reproduce the source result before it can
+/// displace a previously retained prefix. Removed after replay proof.
+pub(super) const ENTRY_RESULT: &str = "_hole_entry_result";
 
 /// Maps a hole feature whose operation is `definition`.
 pub(crate) fn map(
@@ -16,21 +21,54 @@ pub(crate) fn map(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
+    let targets = definition
+        .get("targets")
+        .filter(|selection| !selection.is_null())
+        .map(|selection| {
+            if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+                return Err(
+                    "a hole that cuts only some of the bodies needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable"
+                        .to_owned(),
+                );
+            }
+            super::modify::body_names(feature, selection, ctx)
+        })
+        .transpose()?;
+    let earlier_proofs = ctx.blends.len();
     let normalized = datum_start(definition, ctx)?;
     let definition = &normalized;
     let (position, direction, points) = placement(feature, definition, ctx)?;
-    if definition.get("infer_target_body").and_then(Value::as_bool) == Some(true) {
+    // A hole to both sides settles the sides of its pair itself.
+    let side_unproven = definition.get("both_sides").is_none()
+        && side_unproven(feature, points.as_ref(), direction, ctx);
+    if side_unproven && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("a hole drilled along its sketch normal, with no proven material side, needs SolidCraft 0.60 or newer".to_owned());
+    }
+    let infers_body = definition.get("infer_target_body").and_then(Value::as_bool) == Some(true);
+    if infers_body {
         ctx.blends.push(super::face_profile::inferred_hole_body(
             position, direction,
         )?);
     }
+    let mut inferred_point_side = false;
     if definition.get("infer_target_face").and_then(Value::as_bool) == Some(true) {
         let placements = definition
             .get("placements")
             .and_then(Value::as_array)
             .ok_or("its unstated target needs resolved placed hole positions")?;
-        ctx.blends
-            .push(super::face_profile::inferred_hole_target(placements)?);
+        let mut pending = super::face_profile::inferred_hole_target(placements)?;
+        // A hole written with `flip` keeps a side that leaves the material, so
+        // its entry face may face along the stated direction.
+        inferred_point_side = placements.len() == 1
+            && points
+                .as_ref()
+                .and_then(|points| points.get("flip"))
+                .and_then(Value::as_bool)
+                == Some(true);
+        if let Some(proof) = &mut pending.face {
+            proof.inferred_point_side = inferred_point_side;
+        }
+        ctx.blends.push(pending);
     }
 
     let shape = definition.get("shape").unwrap_or(&Value::Null);
@@ -134,6 +172,9 @@ pub(crate) fn map(
         }
     }
 
+    // For a hole that ends at the first face: its depths, each with the positions that have it.
+    let mut first_faces = Vec::new();
+    let mut drilled_at = Vec::new();
     let mut depth = None;
     let mut to = None;
     match extent.get("kind").and_then(Value::as_str) {
@@ -184,7 +225,30 @@ pub(crate) fn map(
             return Err("a hole through the next material region is not mapped yet".to_owned())
         }
         Some("to_first") => {
-            return Err("a hole ending at the first encountered face is not mapped yet".to_owned())
+            if pointed || hole.get("type").and_then(Value::as_str) == Some("drilled") {
+                return Err("a hole ending at the first encountered face with a drill point is not supported yet: the file does not settle whether the point reaches past that face".to_owned());
+            }
+            if points
+                .as_ref()
+                .and_then(|points| points.get("flip"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                return Err("a hole ending at the first encountered face points away from the material; not supported yet".to_owned());
+            }
+            drilled_at = places(points.as_ref(), position, definition, ctx)
+                .ok_or("its hole positions are not resolved")?;
+            let ends = first_ends(
+                feature,
+                ctx,
+                &drilled_at,
+                direction,
+                diameter / 2.0,
+                recess_depth(form, diameter)?,
+                points.is_some(),
+            )?;
+            first_faces = by_depth(&ends)?;
+            depth = first_faces.first().map(|(depth, _)| *depth);
         }
         Some("to_last") => {
             return Err("a hole ending at the last encountered face is not mapped yet".to_owned())
@@ -200,28 +264,58 @@ pub(crate) fn map(
         }
         Some(other) => return Err(format!("a hole that ends {other} is not mapped yet")),
     }
-    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
-        && depth.is_some()
-        && hole.get("type").and_then(Value::as_str) == Some("simple")
-        && ctx.target_version < crate::SolidCraftVersion::V0_60_0
-    {
-        return Err("a blind hole starting on a datum needs SolidCraft 0.60 or newer to preserve its end position".to_owned());
-    }
-    // SolidCraft projects sketch-point holes onto the body's entry face. An
-    // absolute end point preserves a datum-referenced flat blind depth across
-    // the air gap between that datum and the material.
-    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
-        && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version)
-        && hole.get("type").and_then(Value::as_str) == Some("simple")
-    {
-        if let Some(length) = depth.take() {
-            to = Some(add(position, direction, length));
+    let from_datum = definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum");
+    // A selected entry face already proves the face a recess is cut from; a datum does not.
+    let entry_open = definition.get("face").is_none_or(Value::is_null);
+    let recessed = matches!(
+        hole.get("type").and_then(Value::as_str),
+        Some("counterbore" | "countersink")
+    );
+    let wall = depth;
+    // Whether a depth was replaced by the point where the bore ends.
+    let mut ends_at_point = false;
+    if from_datum && entry_open && recessed {
+        // SolidCraft cuts the recess from the face the hole enters, and an end point does
+        // not move it. Replay has to find that face on the datum.
+        if definition.get("infer_target_face").and_then(Value::as_bool) != Some(true) {
+            let placements = definition
+                .get("placements")
+                .and_then(Value::as_array)
+                .ok_or("its position is not given")?;
+            ctx.blends
+                .push(super::face_profile::datum_hole_entry(placements)?);
         }
+    } else if let Some(length) = depth.filter(|_| from_datum && !recessed) {
+        if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
+            && depth.is_some()
+            && hole.get("type").and_then(Value::as_str) == Some("simple")
+            && ctx.target_version < crate::SolidCraftVersion::V0_60_0
+        {
+            return Err("a blind hole starting on a datum needs SolidCraft 0.60 or newer to preserve its end position".to_owned());
+        }
+        if hole.get("type").and_then(Value::as_str) != Some("simple")
+            && !crate::VersionGate::DatumPointedHoleEnd.supported(ctx.target_version)
+        {
+            return Err("a blind hole with a drill point starting on a datum needs SolidCraft 0.69 or newer to preserve its end position".to_owned());
+        }
+        // SolidCraft measures a depth from the body's entry face. An absolute end point
+        // keeps the bore's end, or its shoulder when it has a drill point, across the gap
+        // between the datum and the material.
+        to = Some(add(position, direction, length));
+        depth = None;
+        ends_at_point = true;
+    }
+    // A kept open side removes nothing. That is the source's hole only where the source
+    // states the direction.
+    if direction_assumed(definition) && keeps_open_side(points.as_ref()) {
+        return Err(UNCONFIRMED_OPEN_SIDE.to_owned());
     }
     if definition.get("taper_angle").is_some_and(|t| !t.is_null()) {
         return Err("a tapered hole is not mapped yet".to_owned());
     }
 
+    // Without a finished check, an unconfirmed direction stays beside the original.
+    ctx.native_loft_replay_required |= direction_assumed(definition);
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
@@ -234,10 +328,200 @@ pub(crate) fn map(
         "hole": hole,
         "position": position,
     });
+    if inferred_point_side && last_body_change(feature, ctx) {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(ENTRY_RESULT.to_owned(), json!(true));
+        }
+    }
+    if let (Some(targets), Some(fields)) = (targets, out.as_object_mut()) {
+        // SolidCraft's hole has no `targets` of its own: it cuts the feature's participants, and
+        // without them every body of its component.
+        fields.insert("participants".to_owned(), json!(targets));
+    }
+    if let (true, Some(fields)) = (side_unproven, out.as_object_mut()) {
+        fields.insert(super::placed_start::PENDING.to_owned(), json!(true));
+    }
+    let plain = (first_faces.len() > 1).then(|| (out.clone(), tapped.clone()));
+    let end = HoleEnd { wall, depth, to };
+    let thread_note = finish(&mut out, end, points.clone(), tapped, form, ctx);
+    offer_parameters(&mut out, feature, diameter, depth, form, ctx);
+    if let Some((plain, tapped)) = plain {
+        let sketch_points = points
+            .as_ref()
+            .ok_or("its hole positions are not resolved")?;
+        // The proofs of this hole run on the body before the first hole that is written.
+        let proofs = earlier_proofs..ctx.blends.len();
+        super::extrude::prove_next_extra(ctx, proofs);
+        let label = out
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Hole")
+            .to_owned();
+        for (index, (length, members)) in first_faces.iter().enumerate() {
+            let own = Some(points_of(sketch_points, members)?);
+            if index == 0 {
+                // The hole of the first position is written last and keeps the source name.
+                if let (Some(fields), Some(own)) = (out.as_object_mut(), own) {
+                    fields.insert("points".to_owned(), own);
+                }
+                continue;
+            }
+            let start = *members
+                .first()
+                .and_then(|member| drilled_at.get(*member))
+                .ok_or("its hole positions are not resolved")?;
+            let mut row = plain.clone();
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("id".to_owned(), json!(ctx.id()));
+                let number = index.saturating_add(1);
+                fields.insert(
+                    "name".to_owned(),
+                    json!(format!("{label} (depth {number})")),
+                );
+                fields.insert("position".to_owned(), json!(start));
+            }
+            let end = HoleEnd {
+                wall: Some(*length),
+                depth: (!ends_at_point).then_some(*length),
+                to: ends_at_point.then(|| add(start, direction, *length)),
+            };
+            let note = finish(&mut row, end, own, tapped.clone(), form, ctx);
+            if let Some(note) = note.filter(|note| Some(note) != thread_note.as_ref()) {
+                report.push(Severity::Degraded, describe(feature), note);
+            }
+            if index > 1 && infers_body {
+                let before = ctx.blends.len();
+                ctx.blends
+                    .push(super::face_profile::inferred_hole_body(start, direction)?);
+                let proof = before..ctx.blends.len();
+                super::extrude::prove_next_extra(ctx, proof);
+            }
+            ctx.extra.push(row);
+        }
+        if infers_body {
+            ctx.blends.push(super::face_profile::inferred_hole_body(
+                position, direction,
+            )?);
+        }
+        report.push(
+            Severity::Info,
+            describe(feature),
+            format!(
+                "its positions end at {} different depths, so Dutchman wrote one hole for each depth",
+                first_faces.len()
+            ),
+        );
+    }
+    if !first_faces.is_empty() {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            first_face_note(feature, ctx),
+        );
+    }
+    // The other side of a hole to both sides can still have material.
+    if through_all
+        && definition.get("both_sides").is_none()
+        && out.pointer("/points/flip").and_then(Value::as_bool) == Some(true)
+    {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            "This hole points away from the material and changes nothing",
+        );
+    }
+    if definition.get("plane_end").and_then(Value::as_bool) == Some(true) {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            "it ends at a plane in the source; that end is now a fixed depth and no longer follows the plane",
+        );
+    }
+    if let Some(note) = thread_note {
+        report.push(Severity::Degraded, describe(feature), note);
+    }
+    Ok(out)
+}
+
+const UNCONFIRMED_OPEN_SIDE: &str = "its drilling direction is not confirmed by the file, and as \
+                                     read it points away from the body and would remove nothing";
+
+/// Whether nothing in the file confirms the sense the hole drills in.
+fn direction_assumed(definition: &Value) -> bool {
+    definition.get("direction_assumed").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether sketch locations are flipped to the side away from the body.
+fn keeps_open_side(points: Option<&Value>) -> bool {
+    points
+        .and_then(|points| points.get("flip"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// Offers the parameter that the design binds to each of the hole's written sizes.
+fn offer_parameters(
+    out: &mut Value,
+    feature: &Value,
+    diameter: f64,
+    depth: Option<f64>,
+    form: &Value,
+    ctx: &Context,
+) {
+    let recess = |key: &str| number(form.get(key));
+    let sizes = [
+        ("diameter", Slot::HoleDiameter, Some(diameter)),
+        ("depth", Slot::HoleDepth, depth),
+        (
+            "/hole/cb_diameter",
+            Slot::CounterboreDiameter,
+            recess("diameter"),
+        ),
+        ("/hole/cb_depth", Slot::CounterboreDepth, recess("depth")),
+    ];
+    for (key, slot, size) in sizes {
+        let Some(size) = size else { continue };
+        // Only a field that still holds that size can take its name.
+        let written = if key.starts_with('/') {
+            out.pointer(key)
+        } else {
+            out.get(key)
+        };
+        if written.and_then(Value::as_str) != Some(format!("{size} mm").as_str()) {
+            continue;
+        }
+        if let (Some(name), Some(fields)) = (
+            super::live::expression(ctx, feature, slot, size),
+            out.as_object_mut(),
+        ) {
+            super::live::offer(fields, key, name);
+        }
+    }
+}
+
+/// Where a hole ends: the depth of its bore to the shoulder, and how it is written, as a depth
+/// or as the point where it ends.
+struct HoleEnd {
+    wall: Option<f64>,
+    depth: Option<f64>,
+    to: Option<V3>,
+}
+
+/// Adds to `out` where the hole ends, its thread, and its sketch points. Returns the note on
+/// what of the thread does not survive.
+fn finish(
+    out: &mut Value,
+    end: HoleEnd,
+    points: Option<Value>,
+    tapped: Tapped,
+    form: &Value,
+    ctx: &Context,
+) -> Option<String> {
+    let HoleEnd { wall, depth, to } = end;
     if let (Some(depth), Some(fields)) = (depth, out.as_object_mut()) {
         fields.insert("depth".to_owned(), json!(format!("{depth} mm")));
     }
-    let thread_note = tapped.fields(form, depth, ctx, &mut out);
+    let note = tapped.fields(form, wall, depth.is_none(), ctx, out);
     if let Some(fields) = out.as_object_mut() {
         if let Some(points) = points {
             fields.insert("points".to_owned(), points);
@@ -246,17 +530,109 @@ pub(crate) fn map(
             fields.insert("to".to_owned(), json!(to));
         }
     }
-    if through_all && out.pointer("/points/flip").and_then(Value::as_bool) == Some(true) {
-        report.push(
-            Severity::Info,
-            describe(feature),
-            "This hole points away from the material and changes nothing",
-        );
+    note
+}
+
+/// `points` with only the sketch points at `members`.
+fn points_of(points: &Value, members: &[usize]) -> Result<Value, String> {
+    let ids = points
+        .get("ids")
+        .and_then(Value::as_array)
+        .and_then(|ids| {
+            members
+                .iter()
+                .map(|member| ids.get(*member))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or("its hole positions are not resolved")?;
+    let ids = json!(ids);
+    let mut own = points.clone();
+    if let Some(fields) = own.as_object_mut() {
+        fields.insert("ids".to_owned(), ids);
     }
-    if let Some(note) = thread_note {
-        report.push(Severity::Degraded, describe(feature), note);
+    Ok(own)
+}
+
+/// Every place a hole is drilled at, in model space and in the order of its sketch points.
+/// `position` is the place of a hole without sketch points.
+pub(super) fn places(
+    points: Option<&Value>,
+    position: V3,
+    definition: &Value,
+    ctx: &Context,
+) -> Option<Vec<V3>> {
+    let Some(points) = points else {
+        return Some(vec![position]);
+    };
+    let ids = points.get("ids")?.as_array()?;
+    let feature = points.get("sketch")?.as_u64()?;
+    if let Some(sketch) = ctx.sketches.values().find(|s| s.feature == feature) {
+        return ids
+            .iter()
+            .map(|id| {
+                let (_, at) = sketch
+                    .points
+                    .iter()
+                    .find(|(known, _)| Some(known.as_str()) == id.as_str())?;
+                Some(sketch.world(*at))
+            })
+            .collect();
     }
-    Ok(out)
+    // A helper sketch has one point for each placement, in their order.
+    definition
+        .get("placements")?
+        .as_array()
+        .filter(|rows| rows.len() == ids.len())?
+        .iter()
+        .map(|row| v3(row.get("position")))
+        .collect()
+}
+
+/// How far below the entry the cylindrical bore starts: the depth of a counterbore, or of the
+/// cone between a countersink's two diameters.
+fn recess_depth(form: &Value, diameter: f64) -> Result<f64, String> {
+    let depth = match form.get("kind").and_then(Value::as_str) {
+        Some("counterbore") => number(form.get("depth")),
+        Some("countersink" | "chamfer") => number(form.get("diameter"))
+            .zip(number(form.get("angle")))
+            .map(|(entry, angle)| (entry - diameter) / 2.0 / (angle / 2.0).tan()),
+        _ => Some(0.0),
+    };
+    depth
+        .filter(|depth| depth.is_finite() && *depth >= 0.0)
+        .ok_or_else(|| "the depth of its entry recess is not resolved".to_owned())
+}
+
+/// Groups positions by depth, in the order of the first position of each depth.
+fn by_depth(ends: &[f64]) -> Result<Vec<(f64, Vec<usize>)>, String> {
+    const DEPTHS: usize = 64;
+    let mut groups: Vec<(f64, Vec<usize>)> = Vec::new();
+    for (index, end) in ends.iter().enumerate() {
+        match groups
+            .iter_mut()
+            .find(|(depth, _)| (depth - end).abs() <= crate::tolerances::FACE_POSITION_MM)
+        {
+            Some((_, members)) => members.push(index),
+            None => groups.push((*end, vec![index])),
+        }
+    }
+    if groups.len() > DEPTHS {
+        return Err(format!(
+            "a hole ending at the first encountered face has {} different depths; not supported yet above {DEPTHS}",
+            groups.len()
+        ));
+    }
+    Ok(groups)
+}
+
+/// What the report says of a depth that a stored cylindrical wall proves.
+pub(super) fn first_face_note(feature: &Value, ctx: &Context) -> String {
+    let mut note = "The hole uses the depth proven by its stored cylindrical wall; the link to the terminating face is not kept".to_owned();
+    if shape_changes_after(feature, ctx) {
+        // The stored wall is the finished one.
+        note.push_str(". This assumes that no later feature shortened that wall: if one did, the hole was deeper in the source");
+    }
+    note
 }
 
 /// A datum supplies the start plane only when no entry face was selected.
@@ -324,6 +700,39 @@ fn datum_start(definition: &Value, ctx: &Context) -> Result<Value, String> {
         }
     }
     Ok(out)
+}
+
+/// Only the final body-changing source feature can be compared with final geometry.
+fn last_body_change(feature: &Value, ctx: &Context) -> bool {
+    let Some(ordinal) = feature.get("ordinal").and_then(Value::as_u64) else {
+        return false;
+    };
+    ctx.arena("features").iter().all(|row| {
+        if row
+            .get("ordinal")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n < ordinal)
+            || row
+                .get("id")
+                .is_some_and(|id| Some(id) == feature.get("id"))
+            || row.get("suppressed").and_then(Value::as_bool) == Some(true)
+        {
+            return true;
+        }
+        matches!(
+            super::operation_kind(row),
+            Some(
+                "sketch"
+                    | "spatial_sketch"
+                    | "datum_plane"
+                    | "datum_axis"
+                    | "datum_point"
+                    | "tree_node"
+                    | "cosmetic_thread"
+                    | "reference_image"
+            )
+        )
+    })
 }
 
 /// SolidCraft measures the cylindrical depth to the shoulder for every entry form.
@@ -394,7 +803,7 @@ fn bottom_depth(
 /// them; otherwise, and for details SolidCraft has no field for, they are reported rather than
 /// blocking a hole whose geometry maps exactly. A modeled (helical) thread changes the geometry
 /// and is refused.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Tapped {
     label: Option<String>,
     /// Why the thread is left out entirely.
@@ -404,7 +813,7 @@ struct Tapped {
     length: ThreadLength,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum ThreadLength {
     #[default]
     Full,
@@ -469,11 +878,13 @@ fn cosmetic_thread(specification: Option<&Value>, bore: f64) -> Result<Tapped, S
 
 impl Tapped {
     /// Writes the thread fields the target stores into `out` and returns the note on what of
-    /// the thread does not survive. `depth` is a blind hole's depth to the shoulder.
+    /// the thread does not survive. `depth` is a blind hole's depth to the shoulder, and
+    /// `gap` says that it may start above the material, where SolidCraft's thread starts.
     fn fields(
         self,
         form: &Value,
         depth: Option<f64>,
+        gap: bool,
         ctx: &Context,
         out: &mut Value,
     ) -> Option<String> {
@@ -513,7 +924,7 @@ impl Tapped {
                 );
                 match depth.filter(|_| plain) {
                     Some(wall) if length >= wall - 1e-9 => {}
-                    Some(_) if threads => {
+                    Some(_) if threads && !gap => {
                         fields.insert("thread_depth".to_owned(), json!(format!("{length} mm")));
                     }
                     _ => lost.push(format!("its {length} mm thread length")),
@@ -666,8 +1077,20 @@ fn placement(
                 // placement, which mirrors an outward direction into the body. Use the
                 // sketch-point side control when the preceding body proves this is a no-op.
                 // Datum starts are new work, so they take the window's side-control gate.
-                let datum_start =
+                let on_datum =
                     definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum");
+                // An inferred entry has only its direction to say which side it is on,
+                // so it takes the side control as soon as the target has it.
+                let inferred = definition.get("infer_target_face").and_then(Value::as_bool)
+                    == Some(true)
+                    && ctx.target_version >= crate::SolidCraftVersion::V0_69_0;
+                // Every release from 0.69 also has the side control the condition asks for.
+                let datum_start = on_datum || inferred;
+                // A start away from the sketch is written `from_position`, which keeps the
+                // stated direction and takes no sketch points.
+                if super::placed_start::applies(feature, definition) {
+                    return Ok((position, direction, None));
+                }
                 if (datum_start
                     && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version))
                     || (definition.pointer("/extent/kind").and_then(Value::as_str)
@@ -688,7 +1111,7 @@ fn placement(
                         synthesized(0, "Hole locations", (position, x, y), &entities)?;
                     let flip = material_side(feature, &mapped, ctx)
                         .is_some_and(|toward| dot(direction, toward) < -1e-9);
-                    if datum_start || flip {
+                    if on_datum || flip {
                         let id = ctx.id();
                         let (sketch, mapped) =
                             synthesized(id, "Hole locations", (position, x, y), &entities)?;
@@ -766,15 +1189,28 @@ fn spatial_placements(
     }
     let mut entries = Vec::new();
     let mut single = definition.clone();
+    // Each placement is read alone. The sketch it may add for its own side is dropped, as
+    // one sketch of all the locations replaces it, but the side it found still counts.
+    let sketches = ctx.extra.len();
+    let mut open_side = false;
     for item in placements {
-        if item.get("kind").and_then(Value::as_str) != Some("directed") {
+        // An axis takes its side from the entry face, as a single one does.
+        if !matches!(
+            item.get("kind").and_then(Value::as_str),
+            Some("directed" | "axis")
+        ) {
             return Err("multiple spatial hole placements are not mapped yet".to_owned());
         }
         *single
             .get_mut("placements")
             .ok_or("its placements are missing")? = json!([item]);
-        let (position, direction, _) = placement(feature, &single, ctx)?;
+        let (position, direction, points) = placement(feature, &single, ctx)?;
+        open_side |= keeps_open_side(points.as_ref());
         entries.push((position, direction));
+    }
+    ctx.extra.truncate(sketches);
+    if open_side && direction_assumed(definition) {
+        return Err(UNCONFIRMED_OPEN_SIDE.to_owned());
     }
     let &(origin, direction) = entries.first().ok_or("its placements are missing")?;
     // Match an entry sketch's outward-facing normal; drilling runs against it.
@@ -855,14 +1291,15 @@ fn sketch_placements(
     Ok((position, direction, points))
 }
 
-/// Sketch locations that keep following their sketch, the first one's position, the drill
-/// direction (`direction`, else against the sketch normal) and every location's position.
-fn sketch_locations(
-    feature: &Value,
+/// A mapped sketch and points of it: their ids and positions in the sketch.
+pub(super) type PickedLocations<'c> = (&'c Mapped, Vec<(String, [f64; 2])>);
+
+/// The earlier mapped sketch `definition`'s `profile` picks points of, and those points: their
+/// ids and positions in the sketch, in its order. Holes and point patterns both read picks here.
+pub(super) fn picked_locations<'c>(
     definition: &Value,
-    ctx: &Context,
-    direction: Option<V3>,
-) -> Result<(V3, V3, Option<Value>, Vec<V3>), String> {
+    ctx: &'c Context,
+) -> Result<PickedLocations<'c>, String> {
     let profile = definition.get("profile").unwrap_or(&Value::Null);
     let kind = profile.get("kind").and_then(Value::as_str);
     let value = profile.get("value").unwrap_or(&Value::Null);
@@ -922,6 +1359,18 @@ fn sketch_locations(
         )
     };
     let locations = locations(sketch, definition.get("profile_filter"), selected.as_ref())?;
+    Ok((sketch, locations))
+}
+
+/// Sketch locations that keep following their sketch, the first one's position, the drill
+/// direction (`direction`, else against the sketch normal) and every location's position.
+fn sketch_locations(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    direction: Option<V3>,
+) -> Result<(V3, V3, Option<Value>, Vec<V3>), String> {
+    let (sketch, locations) = picked_locations(definition, ctx)?;
     let first = locations
         .first()
         .ok_or("its sketch has no points to drill at")?;
@@ -968,6 +1417,27 @@ fn sketch_locations(
         }
     }
     Ok((position, direction, Some(points), worlds))
+}
+
+/// Whether a Solid Edge hole at sketch points drills along the sketch normal where no earlier
+/// step proves the material there. A sketch plane inside the material has SolidCraft drill the
+/// other way, so replay has to settle the side.
+fn side_unproven(feature: &Value, points: Option<&Value>, direction: V3, ctx: &Context) -> bool {
+    let solid_edge = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("solidedge:"));
+    let Some(points) = points.filter(|points| solid_edge && points.get("flip").is_none()) else {
+        return false;
+    };
+    let sketch = points.get("sketch").and_then(Value::as_u64);
+    // A helper sketch is not among these, and its side is chosen where it is written.
+    ctx.sketches
+        .values()
+        .find(|known| Some(known.feature) == sketch)
+        .is_some_and(|sketch| {
+            dot(direction, sketch.normal) > 0.0 && material_side(feature, sketch, ctx).is_none()
+        })
 }
 
 /// The way from `sketch`'s plane into the material, when the hole's sketch lies on or beyond
@@ -1129,6 +1599,284 @@ impl Round {
     }
 }
 
+/// Prove an entire outer wall from one filled circle extruded without draft.
+/// A saved surface only identifies the carrier; this builder establishes that the
+/// entry existed before the hole, independently of the saved result's trims.
+fn extruded_round(
+    previous: &Value,
+    origin: V3,
+    axis: V3,
+    radius: f64,
+    ctx: &Context,
+) -> Result<Round, &'static str> {
+    let op = super::operation(previous);
+    if radius <= 0.0
+        || op.get("op").and_then(Value::as_str) != Some("new_body")
+        || op.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+        || op
+            .pointer("/extent/side/termination/kind")
+            .and_then(Value::as_str)
+            != Some("blind")
+        || number(op.pointer("/extent/side/draft")).is_some_and(|a| a != 0.0)
+        || op.get("solid").and_then(Value::as_bool) == Some(false)
+        || op
+            .get("start")
+            .is_some_and(|s| s.get("kind").and_then(Value::as_str) != Some("profile_plane"))
+    {
+        return Err("extrusion_form");
+    }
+    // A typed thin extrusion is written from its own record, not from this row.
+    if !matches!(super::thin::map(previous, ctx), Ok(None)) {
+        return Err("extrusion_thin_wall");
+    }
+    let length =
+        number(op.pointer("/extent/side/termination/length")).ok_or("extrusion_length_missing")?;
+    if length <= 0.0 {
+        return Err("extrusion_positive_length");
+    }
+    let sign = match op.pointer("/direction/kind").and_then(Value::as_str) {
+        None | Some("profile_normal") => 1.0,
+        Some("reversed_profile_normal") => -1.0,
+        _ => return Err("extrusion_normal_direction"),
+    };
+    let (id, selection) = super::profile::profile(op.get("profile"), ctx)
+        .map_err(|_| "extrusion_profile_unresolved")?;
+    let sketch = ctx.sketches.get(&id).ok_or("mapped_sketch_missing")?;
+    let profiles = ctx
+        .row("sketches", &id)
+        .and_then(|r| r.get("profiles"))
+        .and_then(Value::as_array)
+        .ok_or("profile_loops_missing")?;
+    let [profile] = profiles.as_slice() else {
+        return Err("single_filled_profile");
+    };
+    let [entry] = profile.as_array().ok_or("profile_uses_missing")?.as_slice() else {
+        return Err("single_circle_use");
+    };
+    let entity = entry
+        .get("entity")
+        .and_then(Value::as_str)
+        .ok_or("profile_entity_missing")?;
+    let curve = sketch.curve(entity).ok_or("mapped_circle_missing")?;
+    if curve.kind != "circle" || dot(sketch.normal, axis).abs() < 1.0 - 1e-9 {
+        return Err("circle_and_parallel_axis");
+    }
+    let whole = match selection.get("type").and_then(Value::as_str) {
+        Some("all") => true,
+        Some("curves") => selection.get("loops") == Some(&json!([curve.ids()])),
+        _ => false,
+    };
+    if !whole {
+        return Err("profile_selection_whole_circle");
+    }
+    let source = ctx
+        .row("sketch_entities", entity)
+        .ok_or("source_circle_missing")?;
+    if source.get("sketch").and_then(Value::as_str) != Some(id.as_str())
+        || source.pointer("/geometry/kind").and_then(Value::as_str) != Some("circle")
+        || (number(source.pointer("/geometry/radius")).ok_or("source_radius_missing")? - radius)
+            .abs()
+            > ON
+    {
+        return Err("source_circle_matches");
+    }
+    let (_, center) = sketch
+        .points
+        .get(curve.center.ok_or("circle_center_missing")?)
+        .ok_or("circle_center_missing")?;
+    let base = sketch.world(*center);
+    let delta = sub(base, origin);
+    let low = dot(delta, axis);
+    let off = sub(delta, add([0.0; 3], axis, low));
+    if dot(off, off).sqrt() > ON {
+        return Err("extrusion_coaxial_axis");
+    }
+    let end = low + sign * length * dot(sketch.normal, axis);
+    Ok(Round {
+        origin,
+        axis,
+        radius,
+        low: low.min(end),
+        high: low.max(end),
+    })
+}
+
+/// Whether a timeline row neither makes nor changes a body.
+fn leaves_bodies(row: &Value) -> bool {
+    row.get("suppressed").and_then(Value::as_bool) == Some(true)
+        || super::unchanged_geometry(row)
+        || super::operation_kind(row).is_some_and(|kind| {
+            matches!(
+                kind,
+                "sketch" | "spatial_sketch" | "tree_node" | "reference_image"
+            ) || kind.starts_with("datum_")
+        })
+}
+
+/// A saved cylinder is usable only when the last mapped builder proves its carrier
+/// and finite extent. The saved result alone may contain faces made by the hole.
+fn saved_round_checked(
+    feature: &Value,
+    selection: &Value,
+    ctx: &Context,
+) -> Result<Round, &'static str> {
+    let ids = match selection
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or("saved_selection_kind")?
+    {
+        "faces" => selection.get("value").ok_or("saved_face_ids_missing")?,
+        "resolved" => selection
+            .pointer("/value/faces")
+            .ok_or("saved_face_ids_missing")?,
+        _ => return Err("saved_selection_kind"),
+    }
+    .as_array()
+    .ok_or("saved_face_ids_missing")?;
+    let [id] = ids.as_slice() else {
+        return Err("single_saved_face");
+    };
+    let face = ctx
+        .row("faces", id.as_str().ok_or("saved_face_id_missing")?)
+        .ok_or("saved_face_missing")?;
+    if face.get("sense").and_then(Value::as_str) != Some("forward") {
+        return Err("forward_face_sense");
+    }
+    let surface = ctx
+        .row(
+            "surfaces",
+            face.get("surface")
+                .and_then(Value::as_str)
+                .ok_or("saved_surface_missing")?,
+        )
+        .ok_or("saved_surface_missing")?;
+    if surface.pointer("/geometry/kind").and_then(Value::as_str) != Some("solved") {
+        return Err("saved_surface_unsolved");
+    }
+    let surface = surface
+        .pointer("/geometry/value")
+        .ok_or("saved_surface_geometry_missing")?;
+    if surface
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or("saved_surface_kind_missing")?
+        != "cylinder"
+    {
+        return Err("saved_surface_cylinder");
+    }
+    let origin = v3(surface.get("origin")).ok_or("saved_origin_missing")?;
+    let axis = v3(surface.get("axis"))
+        .and_then(unit)
+        .ok_or("saved_axis_missing")?;
+    let radius = number(surface.get("radius")).ok_or("saved_radius_missing")?;
+    let previous = ctx
+        .arena("features")
+        .iter()
+        .filter(|row| {
+            !leaves_bodies(row)
+                && row
+                    .get("ordinal")
+                    .and_then(Value::as_u64)
+                    .zip(feature.get("ordinal").and_then(Value::as_u64))
+                    .is_some_and(|(before, current)| before < current)
+        })
+        .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))
+        .ok_or("preceding_solid_missing")?;
+    if !previous
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| ctx.feature_names.contains_key(id))
+    {
+        return Err("preceding_solid_mapped");
+    }
+    if super::operation_kind(previous) == Some("extrude") {
+        return extruded_round(previous, origin, axis, radius, ctx);
+    }
+    if super::operation_kind(previous) != Some("primitive") {
+        return Err("preceding_builder_supported");
+    }
+    let op = super::operation(previous);
+    if op
+        .get("op")
+        .and_then(Value::as_str)
+        .ok_or("builder_operation_missing")?
+        != "new_body"
+        || op
+            .pointer("/solid/kind")
+            .and_then(Value::as_str)
+            .ok_or("primitive_kind_missing")?
+            != "cylinder"
+        || (number(op.pointer("/solid/angle")).ok_or("primitive_angle_missing")?
+            - std::f64::consts::TAU)
+            .abs()
+            > 1e-9
+        || (number(op.pointer("/solid/radius")).ok_or("primitive_radius_missing")? - radius).abs()
+            > ON
+        || radius <= 0.0
+    {
+        return Err("primitive_full_matching_cylinder");
+    }
+    let height = number(op.pointer("/solid/height")).ok_or("primitive_height_missing")?;
+    if height <= 0.0 {
+        return Err("primitive_positive_height");
+    }
+    let frame = op
+        .get("placement")
+        .and_then(Value::as_array)
+        .ok_or("primitive_frame_missing")?;
+    let component = |row: usize, column: usize| number(frame.get(row)?.get(column));
+    let base = [
+        component(0, 3).ok_or("primitive_frame_component_missing")?,
+        component(1, 3).ok_or("primitive_frame_component_missing")?,
+        component(2, 3).ok_or("primitive_frame_component_missing")?,
+    ];
+    let x = [
+        component(0, 0).ok_or("primitive_frame_component_missing")?,
+        component(1, 0).ok_or("primitive_frame_component_missing")?,
+        component(2, 0).ok_or("primitive_frame_component_missing")?,
+    ];
+    let y = [
+        component(0, 1).ok_or("primitive_frame_component_missing")?,
+        component(1, 1).ok_or("primitive_frame_component_missing")?,
+        component(2, 1).ok_or("primitive_frame_component_missing")?,
+    ];
+    let along = [
+        component(0, 2).ok_or("primitive_frame_component_missing")?,
+        component(1, 2).ok_or("primitive_frame_component_missing")?,
+        component(2, 2).ok_or("primitive_frame_component_missing")?,
+    ];
+    if [x, y, along]
+        .iter()
+        .any(|v| (dot(*v, *v) - 1.0).abs() > 1e-9)
+        || dot(x, y).abs() > 1e-9
+        || dot(x, along).abs() > 1e-9
+        || dot(y, along).abs() > 1e-9
+    {
+        return Err("primitive_rigid_frame");
+    }
+    if dot(along, axis).abs() < 1.0 - 1e-9 {
+        return Err("primitive_parallel_axis");
+    }
+    let delta = sub(base, origin);
+    let low = dot(delta, axis);
+    let off = sub(delta, add([0.0; 3], axis, low));
+    if dot(off, off).sqrt() > ON {
+        return Err("primitive_coaxial_axis");
+    }
+    let end = low + height * dot(along, axis);
+    Ok(Round {
+        origin,
+        axis,
+        radius,
+        low: low.min(end),
+        high: low.max(end),
+    })
+}
+
+fn saved_round(feature: &Value, selection: &Value, ctx: &Context) -> Option<Round> {
+    saved_round_checked(feature, selection, ctx).ok()
+}
+
 /// The whole cylinder a historical entry face is, when it is one; `None` for any other
 /// selection and for a historical plane, which the planar proof handles.
 fn round_face(
@@ -1136,6 +1884,9 @@ fn round_face(
     selection: Option<&Value>,
     ctx: &Context,
 ) -> Result<Option<Round>, String> {
+    if let Some(round) = selection.and_then(|s| saved_round(feature, s, ctx)) {
+        return Ok(Some(round));
+    }
     let Some(selection) =
         selection.filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
     else {
@@ -1176,6 +1927,10 @@ struct PlanarFace {
     u: V3,
     v: V3,
     corners: Vec<V3>,
+    /// The exact outline, when the source states it. `corners` then only approximates arcs.
+    edges: Option<Vec<super::face_profile::Edge>>,
+    /// The holes the face has before the hole feature, each a loop of exact edges.
+    holes: Vec<Vec<super::face_profile::Edge>>,
     entry: Option<super::face_profile::EntryFace>,
 }
 
@@ -1187,6 +1942,26 @@ impl PlanarFace {
         if self.corners.is_empty() {
             // A stated plane whose boundary the input does not carry: any point on it.
             return true;
+        }
+        let in_hole = |hole: &Vec<super::face_profile::Edge>| {
+            super::face_profile::outline_points(hole, self.normal, self.u, self.v).map_or(
+                true,
+                |corners| {
+                    super::face_profile::outline_contains(hole, &corners, self.u, self.v, point)
+                },
+            )
+        };
+        if self.holes.iter().any(in_hole) {
+            return false;
+        }
+        if let Some(edges) = &self.edges {
+            return super::face_profile::outline_contains(
+                edges,
+                &self.corners,
+                self.u,
+                self.v,
+                point,
+            );
         }
         let flat = |p: V3| [dot(p, self.u), dot(p, self.v)];
         let polygon: Vec<[f64; 2]> = self.corners.iter().map(|p| flat(*p)).collect();
@@ -1282,6 +2057,8 @@ fn start_face(
                 u,
                 v,
                 corners: Vec::new(),
+                edges: None,
+                holes: Vec::new(),
                 entry: None,
             })
         }
@@ -1297,6 +2074,8 @@ fn replayed(entry: super::face_profile::EntryFace) -> PlanarFace {
         u: [0.0; 3],
         v: [0.0; 3],
         corners: Vec::new(),
+        edges: None,
+        holes: Vec::new(),
         entry: Some(entry),
     }
 }
@@ -1324,6 +2103,8 @@ fn earlier_face(
                 u,
                 v,
                 corners,
+                edges: None,
+                holes: Vec::new(),
                 entry: None,
             },
             ctx,
@@ -1372,70 +2153,51 @@ fn earlier_face(
     let origin = v3(geometry.get("origin")).ok_or("its face's origin is missing")?;
     // Only the outer loop can be compared with an earlier extrusion cap. Inner
     // loops in the saved result may have been introduced by this very hole; the
-    // proven earlier cap has the single, filled profile reconstructed below.
+    // proven earlier cap has the profile's own holes, reconstructed below.
     let boundary = face.get("loops").ok_or("its face's boundary is missing")?;
-    let id = match boundary.get("kind").and_then(Value::as_str) {
-        Some("classified") => boundary.get("outer"),
-        _ => boundary
-            .get("loops")
-            .and_then(Value::as_array)
-            .and_then(|ids| ids.first()),
-    }
-    .ok_or("its face's outer boundary is missing")?;
-    let lp = id
-        .as_str()
-        .and_then(|id| ctx.row("loops", id))
-        .ok_or("its face's boundary is missing")?;
-    let coedges = lp
-        .pointer("/boundary/coedges")
-        .and_then(Value::as_array)
-        .filter(|rows| rows.len() <= 4096)
-        .ok_or("its face's polygonal boundary is not resolved")?;
-    let mut corners = Vec::new();
-    for id in coedges {
-        let coedge = id
-            .as_str()
-            .and_then(|id| ctx.row("coedges", id))
-            .ok_or("its face's boundary is missing")?;
-        let edge = coedge
-            .get("edge")
-            .and_then(Value::as_str)
-            .and_then(|id| ctx.row("edges", id))
-            .ok_or("its face's edge is missing")?;
-        // A curved edge's endpoints do not describe the boundary polygon.
-        let curve = edge
-            .pointer("/carrier/curve")
-            .and_then(Value::as_str)
-            .and_then(|id| ctx.row("curves", id));
-        if curve
-            .and_then(|row| row.pointer("/geometry/value/kind"))
-            .and_then(Value::as_str)
-            != Some("line")
-        {
-            return Err(
-                "a hole referring to a face with curved edges is not mapped yet".to_owned(),
-            );
+    let (edges, straight_corners) =
+        if boundary.get("kind").and_then(Value::as_str) == Some("classified") {
+            face_loop(boundary.get("outer"), ctx)?
+        } else {
+            let ids = boundary
+                .get("loops")
+                .and_then(Value::as_array)
+                .filter(|ids| ids.len() <= 4096)
+                .ok_or("its face's outer boundary is missing")?;
+            let first = face_loop(ids.first(), ctx)?;
+            if ids.len() == 1 {
+                first
+            } else {
+                // The source does not say which loop is the outer one: it encloses the most area.
+                let read = ids
+                    .iter()
+                    .map(|id| {
+                        let read = face_loop(Some(id), ctx)?;
+                        let area = super::face_profile::outline_area(&read.0, normal, u, v)?;
+                        Ok((area, read))
+                    })
+                    .collect::<Result<Vec<_>, String>>();
+                // A loop that cannot be measured leaves the first one, as the source lists it.
+                read.ok()
+                    .and_then(|read| read.into_iter().max_by(|(a, _), (b, _)| a.total_cmp(b)))
+                    .map_or(first, |(_, read)| read)
+            }
+        };
+    // Preserve the polygon path's chosen plane point and serialized placement.
+    let corners = if straight_corners.len() == edges.len() {
+        if straight_corners.len() < 3 {
+            return Err("its face has no polygonal boundary".to_owned());
         }
-        let reversed = coedge.get("sense").and_then(Value::as_str) == Some("reversed");
-        let vertex = edge
-            .get("ends")
-            .and_then(|ends| ends.get(if reversed { "end" } else { "start" }))
-            .and_then(Value::as_str)
-            .and_then(|id| ctx.row("vertices", id))
-            .ok_or("its face's vertex is missing")?;
-        let point = vertex
-            .get("point")
-            .and_then(Value::as_str)
-            .and_then(|id| ctx.row("points", id))
-            .and_then(|row| v3(row.get("position")))
-            .ok_or("its face's point is missing")?;
-        if dot(sub(point, origin), normal).abs() > 1e-7 {
-            return Err("its face's boundary is not on its plane".to_owned());
-        }
-        corners.push(point);
-    }
-    if corners.len() < 3 {
-        return Err("its face has no polygonal boundary".to_owned());
+        straight_corners
+    } else {
+        super::face_profile::circular_boundary_supported(ctx)?;
+        super::face_profile::outline_points(&edges, normal, u, v)?
+    };
+    if corners
+        .iter()
+        .any(|p| dot(sub(*p, origin), normal).abs() > 1e-7)
+    {
+        return Err("its face's boundary is not on its plane".to_owned());
     }
     let (mut planar, _) = interior(
         feature,
@@ -1445,6 +2207,8 @@ fn earlier_face(
             u,
             v,
             corners,
+            edges: Some(edges),
+            holes: Vec::new(),
             entry: None,
         },
         ctx,
@@ -1456,46 +2220,119 @@ fn earlier_face(
     Ok(planar)
 }
 
-/// `planar` with a point inside its outline, and the way its cap faces when it is the cap of
-/// the extrusion just before the hole.
+/// The edges of one loop of a face, and the start of each straight one along the loop.
+fn face_loop(
+    id: Option<&Value>,
+    ctx: &Context,
+) -> Result<(Vec<super::face_profile::Edge>, Vec<V3>), String> {
+    let lp = id
+        .ok_or("its face's outer boundary is missing")?
+        .as_str()
+        .and_then(|id| ctx.row("loops", id))
+        .ok_or("its face's boundary is missing")?;
+    let coedges = lp
+        .pointer("/boundary/coedges")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 4096)
+        .ok_or("its face's polygonal boundary is not resolved")?;
+    let mut edges = Vec::new();
+    let mut straight_corners = Vec::new();
+    for id in coedges {
+        let coedge = id
+            .as_str()
+            .and_then(|id| ctx.row("coedges", id))
+            .ok_or("its face's boundary is missing")?;
+        let row = coedge
+            .get("edge")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.row("edges", id))
+            .ok_or("its face's edge is missing")?;
+        let edge = super::face_profile::resolved_edge(row, ctx)?;
+        if let super::face_profile::Edge::Line { start, end } = &edge {
+            let reversed = coedge.get("sense").and_then(Value::as_str) == Some("reversed");
+            straight_corners.push(if reversed { *end } else { *start });
+        }
+        edges.push(edge);
+    }
+    Ok((edges, straight_corners))
+}
+
+/// `planar` with a point inside its outline and outside its holes, and the way its cap faces
+/// when it is the cap of the extrusion just before the hole.
 fn interior(
     feature: &Value,
     mut planar: PlanarFace,
     ctx: &Context,
 ) -> Result<(PlanarFace, V3), String> {
-    let outer = &planar.corners;
-    // As in faces.rs, choose the centroid of a nondegenerate corner triangle
-    // inside the earlier cap's filled outline.
-    let point = (0..outer.len())
-        .find_map(|i| {
-            let a = *outer.get((i + outer.len() - 1) % outer.len())?;
-            let b = *outer.get(i)?;
-            let c = *outer.get((i + 1) % outer.len())?;
-            let centre = [
-                (a[0] + b[0] + c[0]) / 3.0,
-                (a[1] + b[1] + c[1]) / 3.0,
-                (a[2] + b[2] + c[2]) / 3.0,
-            ];
-            let ab = sub(b, a);
-            let ac = sub(c, a);
-            let area = [
-                ab[1] * ac[2] - ab[2] * ac[1],
-                ab[2] * ac[0] - ab[0] * ac[2],
-                ab[0] * ac[1] - ab[1] * ac[0],
-            ];
-            (dot(area, area) > 1e-18 && planar.contains(centre)).then_some(centre)
-        })
-        .ok_or("its face has no resolved interior point")?;
-    planar.point = point;
-    let outward = earlier_cap(feature, &planar, ctx)
+    let (outward, holes) = earlier_cap_with_holes(feature, &planar, ctx)
         .ok_or("its face is not proven to exist before the hole")?;
+    planar.holes = holes;
+    let curved = planar
+        .edges
+        .as_deref()
+        .filter(|edges| super::face_profile::is_curved(edges));
+    let point = if let Some(edges) = curved {
+        // Triangles of neighboring arc samples hug the rim; take a point clear of it.
+        let all: Vec<_> = edges
+            .iter()
+            .chain(planar.holes.iter().flatten())
+            .cloned()
+            .collect();
+        super::face_profile::outline_interior(&all, planar.normal)?
+    } else if !planar.holes.is_empty() {
+        let outer = planar.corners.iter();
+        let mut all: Vec<_> = outer
+            .clone()
+            .zip(outer.cycle().skip(1))
+            .map(|(&start, &end)| super::face_profile::Edge::Line { start, end })
+            .collect();
+        all.extend(planar.holes.iter().flatten().cloned());
+        super::face_profile::outline_interior(&all, planar.normal)?
+    } else {
+        // As in faces.rs, choose the centroid of a nondegenerate corner triangle
+        // inside the earlier cap's filled outline.
+        let outer = &planar.corners;
+        (0..outer.len())
+            .find_map(|i| {
+                let a = *outer.get((i + outer.len() - 1) % outer.len())?;
+                let b = *outer.get(i)?;
+                let c = *outer.get((i + 1) % outer.len())?;
+                let centre = [
+                    (a[0] + b[0] + c[0]) / 3.0,
+                    (a[1] + b[1] + c[1]) / 3.0,
+                    (a[2] + b[2] + c[2]) / 3.0,
+                ];
+                let ab = sub(b, a);
+                let ac = sub(c, a);
+                let area = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                (dot(area, area) > 1e-18 && planar.contains(centre)).then_some(centre)
+            })
+            .ok_or("its face has no resolved interior point")?
+    };
+    planar.point = point;
     Ok((planar, outward))
 }
 
-/// A deliberately narrow proof: one polygonal profile, extruded as a new body,
-/// with no intervening solid operation. Matching the cap's entire outer boundary
+/// A deliberately narrow proof: one line/circular profile, extruded as a new body,
+/// with no intervening solid operation. Matching the cap's ordered outer edges
 /// rules out a blind bottom or shoulder introduced by this hole or a later cut.
 fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> {
+    earlier_cap_with_holes(feature, face, ctx)
+        .filter(|(_, holes)| holes.is_empty())
+        .map(|(outward, _)| outward)
+}
+
+/// [`earlier_cap`] of a profile that may have holes of its own, with those holes on the cap.
+fn earlier_cap_with_holes(
+    feature: &Value,
+    face: &PlanarFace,
+    ctx: &Context,
+) -> Option<(V3, Vec<Vec<super::face_profile::Edge>>)> {
+    use super::face_profile::{same_outline, Edge};
     let previous = ctx
         .arena("features")
         .iter()
@@ -1504,13 +2341,17 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
                 .and_then(Value::as_str)
                 .is_some_and(|id| ctx.feature_names.contains_key(id))
                 && super::operation_kind(row) != Some("sketch")
+                // Proven holes only remove material from the same bounded body;
+                // they cannot reverse the original extrusion's inward side.
+                && !(super::operation_kind(row) == Some("hole")
+                    && super::operation(row).get("prove_design_entry").and_then(Value::as_bool) == Some(true))
                 && row.get("ordinal").and_then(Value::as_u64)
                     < feature.get("ordinal").and_then(Value::as_u64)
         })
         .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))?;
     let op = super::operation(previous);
     if super::operation_kind(previous) == Some("block") {
-        return box_cap(op, face);
+        return box_cap(op, face).map(|outward| (outward, Vec::new()));
     }
     if super::operation_kind(previous) != Some("extrude")
         || op.get("op").and_then(Value::as_str) != Some("new_body")
@@ -1539,15 +2380,18 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
     let Ok((sketch_id, selection)) = super::profile::profile(op.get("profile"), ctx) else {
         return None;
     };
-    // A region can prove the same cap only when the mapper established that
-    // it takes the whole sketch. The single-loop and complete-boundary checks
-    // below still reject subdivisions, holes, and faces introduced later.
-    if op
-        .get("profile")
-        .map(super::profile::planar)
-        .and_then(|profile| profile.get("kind"))
-        .and_then(Value::as_str)
-        == Some("sketch_regions")
+    let region = stated_region(op);
+    // A region that does not state its loops can prove the same cap only when the
+    // mapper established that it takes the whole sketch. The single-loop and
+    // complete-boundary checks below still reject subdivisions, holes, and faces
+    // introduced later.
+    if region.is_none()
+        && op
+            .get("profile")
+            .map(super::profile::planar)
+            .and_then(|profile| profile.get("kind"))
+            .and_then(Value::as_str)
+            == Some("sketch_regions")
         && selection.get("type").and_then(Value::as_str) != Some("all")
     {
         return None;
@@ -1562,6 +2406,7 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
     // below still require a bijection onto the candidate face's straight edges.
     let inferred;
     let uses = match profiles.as_slice() {
+        _ if region.is_some() => profiles.get(region.as_ref()?.0)?.as_array()?,
         [profile] => profile.as_array()?,
         [] if selection.get("type").and_then(Value::as_str) == Some("all")
             || op
@@ -1601,7 +2446,8 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
         }
     }
     let outer = &face.corners;
-    if uses.len() != outer.len() || dot(face.normal, sketch.normal).abs() < 1.0 - 1e-9 {
+    let count = face.edges.as_ref().map_or(outer.len(), Vec::len);
+    if uses.len() != count || dot(face.normal, sketch.normal).abs() < 1.0 - 1e-9 {
         return None;
     }
     let unique: BTreeSet<_> = uses
@@ -1611,42 +2457,112 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
     if unique.len() != uses.len() {
         return None;
     }
-    let direction = extrusion_sign(op, sketch.normal)?;
-    [0.0, direction * length].into_iter().find_map(|height| {
-        let mut matched = BTreeSet::new();
-        let all = uses.iter().all(|entry| {
-            let Some(curve) = entry
-                .get("entity")
-                .and_then(Value::as_str)
-                .and_then(|id| sketch.curve(id))
-            else {
-                return false;
-            };
-            if curve.kind != "line" {
-                return false;
-            }
-            let Some((_, start)) = curve.start.and_then(|i| sketch.points.get(i)) else {
-                return false;
-            };
-            let Some((_, end)) = curve.end.and_then(|i| sketch.points.get(i)) else {
-                return false;
-            };
-            let start = add(sketch.world(*start), sketch.normal, height);
-            let end = add(sketch.world(*end), sketch.normal, height);
-            let close = |a: V3, b: V3| dot(sub(a, b), sub(a, b)) < 1e-16;
-            outer.iter().enumerate().any(|(i, a)| {
-                outer.get((i + 1) % outer.len()).is_some_and(|b| {
-                    ((close(start, *a) && close(end, *b)) || (close(start, *b) && close(end, *a)))
-                        && matched.insert(i)
-                })
-            })
-        });
-        // The cap at the start faces back against the extrusion, the one at the end ahead.
-        all.then(|| {
-            let along = if height == 0.0 { -direction } else { direction };
-            sketch.normal.map(|c| c * along)
+    let holes = region
+        .as_ref()
+        .map_or(&[][..], |(_, holes)| holes.as_slice())
+        .iter()
+        .map(|index| {
+            profiles
+                .get(*index)?
+                .as_array()
+                .filter(|ring| !ring.is_empty())
         })
-    })
+        .collect::<Option<Vec<_>>>()?;
+    let direction = extrusion_sign(op, sketch.normal)?;
+    let mut caps = [0.0, direction * length].into_iter().filter_map(|height| {
+        let lift = |p: [f64; 2]| add(sketch.world(p), sketch.normal, height);
+        let ring = |uses: &Vec<Value>| {
+            uses.iter()
+                .map(|entry| sketch_edge(entry.get("entity")?.as_str()?, sketch, lift, ctx))
+                .collect::<Option<Vec<Edge>>>()
+        };
+        let boundary = ring(uses)?;
+        let holes = holes
+            .iter()
+            .map(|uses| ring(uses))
+            .collect::<Option<Vec<_>>>()?;
+        let polygon: Vec<Edge>;
+        let expected = if let Some(edges) = &face.edges {
+            edges
+        } else {
+            polygon = outer
+                .iter()
+                .zip(outer.iter().cycle().skip(1))
+                .map(|(&start, &end)| Edge::Line { start, end })
+                .collect();
+            &polygon
+        };
+        same_outline(expected, &boundary).then(|| {
+            let along = if height == 0.0 { -direction } else { direction };
+            (sketch.normal.map(|c| c * along), holes)
+        })
+    });
+    let cap = caps.next()?;
+    caps.next().is_none().then_some(cap)
+}
+
+/// The outer loop and the holes of an extrusion's one profile region, as positions in its
+/// sketch's list of loops, when the profile states them all.
+fn stated_region(op: &Value) -> Option<(usize, Vec<usize>)> {
+    let profile = op.get("profile").map(super::profile::planar)?;
+    if profile.get("kind").and_then(Value::as_str) != Some("sketch_regions") {
+        return None;
+    }
+    let [region] = profile.pointer("/value/regions")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if region.get("kind").and_then(Value::as_str) != Some("loops") {
+        return None;
+    }
+    let index = |value: &Value| usize::try_from(value.as_u64()?).ok();
+    let holes = region.get("holes")?.as_array()?;
+    Some((
+        index(region.get("outer")?)?,
+        holes.iter().map(index).collect::<Option<_>>()?,
+    ))
+}
+
+/// One line, arc or circle of a sketch, placed in space by `lift`.
+fn sketch_edge(
+    id: &str,
+    sketch: &Mapped,
+    lift: impl Fn([f64; 2]) -> V3,
+    ctx: &Context,
+) -> Option<super::face_profile::Edge> {
+    use super::face_profile::Edge;
+    let curve = sketch.curve(id)?;
+    if curve.kind == "line" {
+        let point = |index: usize| sketch.points.get(index).map(|(_, p)| lift(*p));
+        let (start, end) = (point(curve.start?)?, point(curve.end?)?);
+        return Some(Edge::Line { start, end });
+    }
+    let geometry = ctx.row("sketch_entities", id)?.get("geometry")?;
+    let c = super::sketch::p2(geometry.get("center"))?;
+    let radius = number(geometry.get("radius"))?;
+    let at = |angle: f64| lift([c[0] + radius * angle.cos(), c[1] + radius * angle.sin()]);
+    match curve.kind {
+        "circle" => Some(Edge::Circle {
+            start: at(0.0),
+            mid: at(std::f64::consts::PI),
+            center: lift(c),
+            radius,
+            axis: sketch.normal,
+        }),
+        "arc" => {
+            // The angles keep their signed sweep, so their mean is on the arc's own side.
+            let a = number(geometry.get("start_angle"))?;
+            let b = number(geometry.get("end_angle"))?;
+            Some(Edge::Arc {
+                start: at(a),
+                mid: at((a + b) / 2.0),
+                end: at(b),
+                center: lift(c),
+                radius,
+                axis: sketch.normal.map(|n| n * (b - a).signum()),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Resolve the same perpendicular explicit directions the extrusion mapper accepts.
@@ -1811,7 +2727,12 @@ fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<Plana
         if entity.get("construction").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        let curve = base.curve(entity.get("id")?.as_str()?)?;
+        let entity_id = entity.get("id")?.as_str()?;
+        // Isolated sketch points locate geometry but do not bound an extrusion.
+        if matches!(base.shapes.get(entity_id), Some(Shape::Point(_))) {
+            continue;
+        }
+        let curve = base.curve(entity_id)?;
         if curve.kind != "line" {
             return None;
         }
@@ -1841,10 +2762,27 @@ fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<Plana
         u: sketch.x_dir,
         v: sketch.y_dir,
         corners,
+        edges: None,
+        holes: Vec::new(),
         entry: None,
     };
     face.normal = earlier_cap(feature, &face, ctx)?;
     Some(face)
+}
+
+/// Whether an active feature after `feature` can change the body.
+fn shape_changes_after(feature: &Value, ctx: &Context) -> bool {
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let Some(at) = ordinal(feature) else {
+        return true;
+    };
+    ctx.arena("features").iter().any(|row| {
+        ordinal(row).is_some_and(|n| n > at)
+            && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && !super::operation_kind(row).is_some_and(|kind| {
+                matches!(kind, "sketch" | "spatial_sketch") || kind.starts_with("datum")
+            })
+    })
 }
 
 #[cfg(test)]
@@ -1854,6 +2792,182 @@ mod tests {
 
     use super::super::sketch::Curve;
     use super::*;
+
+    #[test]
+    fn saved_cylinder_requires_an_earlier_matching_builder() {
+        let mut model = json!({
+            "features": [{"id":"base", "ordinal":0, "definition":{"kind":"operation", "value":{"kind":"primitive", "value":{
+                "solid":{"kind":"cylinder", "radius":4.0, "height":12.0, "angle":std::f64::consts::TAU},
+                "placement":[[1,0,0,0],[0,1,0,0],[0,0,1,0]], "op":"new_body"}}}}],
+            "faces":[{"id":"wall", "surface":"carrier", "sense":"forward"}],
+            "surfaces":[{"id":"carrier", "geometry":{"kind":"solved", "value":{
+                "kind":"cylinder", "origin":{"x":0,"y":0,"z":0},
+                "axis":{"x":0,"y":0,"z":1}, "radius":4.0}}}]
+        });
+        let feature = json!({"id":"hole", "ordinal":1});
+        let selection = json!({"kind":"faces", "value":["wall"]});
+        let mut ctx = Context::testing(&model);
+        // This is the precise stop from the saved-result selection path.
+        assert_eq!(
+            earlier_face(&feature, Some(&selection), &ctx)
+                .err()
+                .unwrap(),
+            "a hole referring to a curved face is not mapped yet"
+        );
+        assert!(saved_round(&feature, &selection, &ctx).is_none());
+        assert_eq!(
+            saved_round_checked(&feature, &selection, &ctx).err(),
+            Some("preceding_solid_mapped")
+        );
+        ctx.feature_names.insert("base".into(), "Cylinder".into());
+        let definition = hole(json!({"profile":null, "face":selection,
+            "placements":[{"kind":"directed", "position":{"x":4,"y":0,"z":6},
+                "direction":{"x":-1,"y":0,"z":0}}]}));
+        let (position, direction, _) = placement(&feature, &definition, &mut ctx).unwrap();
+        assert_eq!(position, [4.0, 0.0, 6.0]);
+        assert_eq!(direction, [-1.0, 0.0, 0.0]);
+        // A directed saved-face placement also retains main's oblique drilling support.
+        let mut oblique = definition.clone();
+        oblique["placements"][0]["direction"]["z"] = json!(1);
+        let (position, direction, _) = placement(&feature, &oblique, &mut ctx).unwrap();
+        assert_eq!(position, [4.0, 0.0, 6.0]);
+        let diagonal = 1.0 / 2.0_f64.sqrt();
+        assert_eq!(direction, [-diagonal, 0.0, diagonal]);
+        let mut unsigned = definition.clone();
+        unsigned["placements"] = json!([{"kind":"axis", "origin":{"x":9,"y":0,"z":6},
+            "axis":{"x":1,"y":0,"z":0}}]);
+        let (position, direction, _) = placement(&feature, &unsigned, &mut ctx).unwrap();
+        assert_eq!(position, [4.0, 0.0, 6.0]);
+        assert_eq!(direction, [-1.0, 0.0, 0.0]);
+        let mut outside = definition.clone();
+        outside["placements"][0]["position"]["z"] = json!(13);
+        assert!(placement(&feature, &outside, &mut ctx).is_err());
+        outside = definition.clone();
+        outside["placements"][0]["direction"]["x"] = json!(1);
+        assert!(placement(&feature, &outside, &mut ctx).is_err());
+        drop(ctx);
+        model["features"][0]["definition"]["value"]["value"]["solid"]["radius"] = json!(5);
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names.insert("base".into(), "Cylinder".into());
+        assert!(saved_round(&feature, &selection, &ctx).is_none());
+    }
+
+    #[test]
+    fn saved_circular_extrusion_proves_entries_without_using_final_trims() {
+        let mut model = json!({
+            "features": [{"id":"base", "ordinal":0, "definition":{"kind":"operation", "value":{"kind":"extrude", "value":{
+                "op":"new_body", "profile":{"kind":"sketch", "value":"s"},
+                "extent":{"kind":"one_sided", "side":{"termination":{"kind":"blind", "length":12.0}, "draft":0.0}}
+            }}}}],
+            "sketches":[{"id":"s", "profiles":[[{"entity":"circle"}]]}],
+            "sketch_entities":[{"id":"circle", "sketch":"s", "geometry":{"kind":"circle", "radius":4.0}}],
+            "faces":[{"id":"wall", "surface":"carrier", "sense":"forward"}],
+            "surfaces":[{"id":"carrier", "geometry":{"kind":"solved", "value":{
+                "kind":"cylinder", "origin":{"x":3,"y":4,"z":0},
+                "axis":{"x":0,"y":0,"z":-1}, "radius":4.0}}}]
+        });
+        let feature = json!({"id":"hole", "ordinal":2});
+        let definition = hole(
+            json!({"profile":null, "face":{"kind":"resolved", "value":{"faces":["wall"]}},
+            "placements":[{"kind":"directed", "position":{"x":7,"y":4,"z":16},
+                "direction":{"x":-1,"y":0,"z":0}}]}),
+        );
+        {
+            let mut ctx = Context::testing(&model);
+            ctx.sketches.insert("s".into(), sketch());
+            ctx.feature_names.insert("base".into(), "Extrude".into());
+            let (position, direction, _) = placement(&feature, &definition, &mut ctx).unwrap();
+            assert_eq!(position, [7.0, 4.0, 16.0]);
+            assert_eq!(direction, [-1.0, 0.0, 0.0]);
+            let mut outside = definition.clone();
+            outside["placements"][0]["position"]["z"] = json!(23);
+            assert!(placement(&feature, &outside, &mut ctx).is_err());
+        }
+        for (path, value) in [
+            (
+                "/features/0/definition/value/value/extent/side/draft",
+                json!(0.1),
+            ),
+            ("/sketch_entities/0/geometry/radius", json!(5)),
+            ("/faces/0/sense", json!("reversed")),
+            (
+                "/sketches/0/profiles",
+                json!([[{"entity":"circle"}], [{"entity":"other"}]]),
+            ),
+        ] {
+            let mut changed = model.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            let mut ctx = Context::testing(&changed);
+            ctx.sketches.insert("s".into(), sketch());
+            ctx.feature_names.insert("base".into(), "Extrude".into());
+            assert!(
+                placement(&feature, &definition, &mut ctx).is_err(),
+                "{path}"
+            );
+        }
+        // A region pick of the whole circle is the same filled wall.
+        let mut picked = model.clone();
+        picked["features"][0]["definition"]["value"]["value"]["profile"] =
+            json!({"kind":"sketch_profiles", "value":{"sketch":"s", "profiles":[0]}});
+        picked["sketch_entities"][0]["geometry"]["center"] = json!({"u":3, "v":4});
+        {
+            let mut ctx = Context::testing(&picked);
+            ctx.sketches.insert("s".into(), sketch());
+            ctx.feature_names.insert("base".into(), "Extrude".into());
+            assert!(saved_round_checked(&feature, &definition["face"], &ctx).is_ok());
+        }
+        // A sheet or a thin wall is not the filled circle this proof describes.
+        let mut sheet = model.clone();
+        sheet["features"][0]["definition"]["value"]["value"]["solid"] = json!(false);
+        {
+            let mut ctx = Context::testing(&sheet);
+            ctx.sketches.insert("s".into(), sketch());
+            ctx.feature_names.insert("base".into(), "Extrude".into());
+            assert_eq!(
+                saved_round_checked(&feature, &definition["face"], &ctx).err(),
+                Some("extrusion_form")
+            );
+        }
+        {
+            let design = json!({"features":[{"id":"base",
+                "definition":{"operation":{"value":{"output":{"body":{"kind":"thin"}}}}}}]});
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.sketches.insert("s".into(), sketch());
+            ctx.feature_names.insert("base".into(), "Extrude".into());
+            assert_eq!(
+                saved_round_checked(&feature, &definition["face"], &ctx).err(),
+                Some("extrusion_thin_wall")
+            );
+        }
+        // Reference geometry and suppressed rows make no body between wall and hole.
+        let mut inert = model.clone();
+        let rows = inert["features"].as_array_mut().unwrap();
+        rows.push(json!({"id":"plane", "ordinal":1,
+            "definition":{"kind":"operation", "value":{"kind":"datum_plane", "value":{}}}}));
+        rows.push(json!({"id":"off", "ordinal":1, "suppressed":true,
+            "definition":{"kind":"operation", "value":{"kind":"hole", "value":{}}}}));
+        {
+            let mut ctx = Context::testing(&inert);
+            ctx.sketches.insert("s".into(), sketch());
+            ctx.feature_names.insert("base".into(), "Extrude".into());
+            assert!(saved_round_checked(&feature, &definition["face"], &ctx).is_ok());
+        }
+        // An unmapped operation cannot be silently skipped when proving chronology.
+        model["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"cut", "ordinal":1,
+            "definition":{"kind":"operation", "value":{"kind":"hole", "value":{}}}}));
+        let mut ctx = Context::testing(&model);
+        ctx.sketches.insert("s".into(), sketch());
+        ctx.feature_names.insert("base".into(), "Extrude".into());
+        assert!(placement(&feature, &definition, &mut ctx).is_err());
+        assert_eq!(
+            saved_round_checked(&feature, &definition["face"], &ctx).err(),
+            Some("preceding_solid_mapped")
+        );
+    }
 
     /// A sketch 10 mm up on XY with a circle about (3, 4) and a lone point at (-1, 0).
     fn sketch() -> Mapped {
@@ -1909,6 +3023,290 @@ mod tests {
     }
 
     #[test]
+    fn a_solid_edge_hole_up_from_an_unproven_sketch_plane_waits_for_replay() {
+        let written = |id: &str, z: f64| {
+            let model = json!({});
+            let mut ctx = Context::testing(&model);
+            ctx.sketches.insert("s".to_owned(), sketch());
+            let definition = hole(json!({"direction": {"x": 0.0, "y": 0.0, "z": z},
+                "extent": {"kind": "blind", "length": 6.0}}));
+            map(
+                &json!({"id": id, "name": "Hole"}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap()
+        };
+        let mark = super::super::placed_start::PENDING;
+        assert_eq!(written("solidedge:model:feature#1", 1.0)[mark], true);
+        // Against the normal is the way SolidCraft drills from a plane inside the material.
+        assert!(written("solidedge:model:feature#1", -1.0)
+            .get(mark)
+            .is_none());
+        assert!(written("creo:model:feature#1", 1.0).get(mark).is_none());
+    }
+
+    #[test]
+    fn a_thread_on_a_plain_hole_keeps_the_tap_drill_as_its_bore() {
+        let definition = hole(
+            json!({"shape": {"diameter": 5.0, "construction": {"kind": "form",
+            "value": {"kind": {"kind": "simple"},
+                "specification": {"kind": "threaded", "designation": "M6"}}}}}),
+        );
+        let out = mapped(&definition).unwrap();
+        assert_eq!(out["diameter"], "5 mm");
+        assert_eq!(out["thread"], "M6x1");
+        assert_eq!(out["hole"], json!({"type": "simple"}));
+    }
+
+    /// A new body extruded 10 mm (or `length`) from the whole sketch `s`.
+    fn extruded(length: f64, profiles: &Value, entities: &Value) -> Value {
+        json!({"features": [{"id": "base", "ordinal": 0, "definition": {"kind": "operation",
+            "value": {"kind": "extrude", "value": {"op": "new_body",
+                "profile": {"kind": "sketch", "value": "s"},
+                "extent": {"kind": "one_sided", "side": {"termination": {
+                    "kind": "blind", "length": length}}}}}}}],
+            "sketches": [{"id": "s", "profiles": profiles}], "sketch_entities": entities})
+    }
+
+    fn flat_face(edges: Vec<super::super::face_profile::Edge>, corners: Vec<V3>) -> PlanarFace {
+        PlanarFace {
+            point: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            u: [1.0, 0.0, 0.0],
+            v: [0.0, 1.0, 0.0],
+            corners,
+            edges: Some(edges),
+            holes: Vec::new(),
+            entry: None,
+        }
+    }
+
+    #[test]
+    fn rounded_rectangle_face_matches_the_extruded_arc_profile() {
+        use super::super::face_profile::{outline_points, Edge};
+        use super::super::sketch::Curve;
+        use std::f64::consts::FRAC_PI_2;
+        let mut entities = Vec::new();
+        let mut uses = Vec::new();
+        let mut boundary = Vec::new();
+        let mut mapped = sketch();
+        mapped.origin = [0.0; 3];
+        mapped.points.clear();
+        mapped.shapes.clear();
+        for index in 0..8 {
+            let angle = f64::from(index / 2) * FRAC_PI_2;
+            let (sin, cos) = angle.sin_cos();
+            let rotate = |x: f64, y: f64| [x * cos - y * sin, x * sin + y * cos];
+            let world = |p: [f64; 2]| [p[0], p[1], 10.0];
+            let arc = index % 2 == 1;
+            let (start, end) = if arc {
+                (rotate(2.0, 1.0), rotate(1.0, 2.0))
+            } else {
+                (rotate(2.0, -1.0), rotate(2.0, 1.0))
+            };
+            let center = rotate(1.0, 1.0);
+            let id = format!("edge{index}");
+            let first = mapped.points.len();
+            for (n, p) in [start, end, center].into_iter().enumerate() {
+                mapped.points.push((format!("p{}", first + n), p));
+            }
+            let geometry = if arc {
+                json!({"kind": "arc", "center": {"u": center[0], "v": center[1]},
+                    "radius": 1.0, "start_angle": angle, "end_angle": angle + FRAC_PI_2})
+            } else {
+                json!({"kind": "line"})
+            };
+            entities.push(json!({"id": id, "sketch": "s", "geometry": geometry}));
+            uses.push(json!({"entity": id}));
+            let curve = Curve {
+                pieces: Vec::new(),
+                index: entities.len() - 1,
+                id: format!("c{index}"),
+                kind: if arc { "arc" } else { "line" },
+                start: Some(first),
+                end: Some(first + 1),
+                center: arc.then_some(first + 2),
+            };
+            mapped.shapes.insert(id, Shape::Curve(curve));
+            let (start, end) = (world(start), world(end));
+            let middle = 1.0 + 0.5_f64.sqrt();
+            boundary.push(if arc {
+                Edge::Arc {
+                    start,
+                    mid: world(rotate(middle, middle)),
+                    end,
+                    center: world(center),
+                    radius: 1.0,
+                    axis: [0.0, 0.0, 1.0],
+                }
+            } else {
+                Edge::Line { start, end }
+            });
+        }
+        let model = extruded(10.0, &json!([uses]), &json!(entities));
+        let mut ctx = Context::testing(&model);
+        ctx.sketches.insert("s".to_owned(), mapped);
+        ctx.feature_names
+            .insert("base".to_owned(), "Base".to_owned());
+        let (normal, u, v) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let corners = outline_points(&boundary, normal, u, v).unwrap();
+        let face = flat_face(boundary, corners);
+        let (face, outward) = interior(&json!({"ordinal": 1}), face, &ctx).unwrap();
+        assert_eq!(outward, normal);
+        assert!(face.contains([0.0, 0.0, 10.0]));
+    }
+
+    #[test]
+    fn circular_caps_match_uniquely_without_corners() {
+        use super::super::face_profile::Edge;
+        use super::super::sketch::Curve;
+        let rim = json!([{"id": "rim", "sketch": "s", "geometry": {"kind": "circle",
+            "center": {"u": 0.0, "v": 0.0}, "radius": 5.0}}]);
+        let once = json!([[{"entity": "rim"}]]);
+        let twice = json!([[{"entity": "rim"}], [{"entity": "rim"}]]);
+        // With no length both ends are the same face, so neither one is proven.
+        for (length, profiles, proven) in [
+            (0.0, &once, false),
+            (10.0, &once, true),
+            (10.0, &twice, false),
+        ] {
+            let model = extruded(length, profiles, &rim);
+            let mut ctx = Context::testing(&model);
+            ctx.feature_names
+                .insert("base".to_owned(), "Base".to_owned());
+            let mut mapped = sketch();
+            mapped.origin = [0.0; 3];
+            mapped.shapes.clear();
+            let curve = Curve {
+                pieces: Vec::new(),
+                index: 0,
+                id: "c0".to_owned(),
+                kind: "circle",
+                start: None,
+                end: None,
+                center: None,
+            };
+            mapped.shapes.insert("rim".to_owned(), Shape::Curve(curve));
+            ctx.sketches.insert("s".to_owned(), mapped);
+            let circle = Edge::Circle {
+                start: [5.0, 0.0, length],
+                mid: [-5.0, 0.0, length],
+                center: [0.0, 0.0, length],
+                radius: 5.0,
+                axis: [0.0, 0.0, 1.0],
+            };
+            let face = flat_face(vec![circle], Vec::new());
+            let cap = earlier_cap(&json!({"ordinal": 1}), &face, &ctx);
+            assert_eq!(cap.is_some(), proven, "{length} {profiles}");
+        }
+    }
+
+    #[test]
+    fn a_cap_keeps_the_holes_its_profile_states() {
+        use super::super::face_profile::{outline_area, Edge};
+        use super::super::sketch::Curve;
+        let circle = |id: &str, radius: f64| {
+            json!({"id": id, "sketch": "s", "geometry": {"kind": "circle",
+                "center": {"u": 0.0, "v": 0.0}, "radius": radius}})
+        };
+        let entities = json!([circle("rim", 5.0), circle("bore", 2.0)]);
+        let loops = json!([[{"entity": "rim"}], [{"entity": "bore"}]]);
+        let at = |radius: f64| Edge::Circle {
+            start: [radius, 0.0, 10.0],
+            mid: [-radius, 0.0, 10.0],
+            center: [0.0, 0.0, 10.0],
+            radius,
+            axis: [0.0, 0.0, 1.0],
+        };
+        // The region states both loops, or an outer one the face does not have.
+        for (outer, hole, proven) in [(0, 1, true), (1, 0, false)] {
+            let mut model = extruded(10.0, &loops, &entities);
+            *model
+                .pointer_mut("/features/0/definition/value/value/profile")
+                .unwrap() = json!({"kind": "sketch_regions", "value": {"sketch": "s",
+                "regions": [{"kind": "loops", "outer": outer, "holes": [hole]}]}});
+            let mut ctx = Context::testing(&model);
+            ctx.feature_names
+                .insert("base".to_owned(), "Base".to_owned());
+            let mut mapped = sketch();
+            mapped.origin = [0.0; 3];
+            mapped.shapes.clear();
+            for (index, id) in ["rim", "bore"].into_iter().enumerate() {
+                let curve = Curve {
+                    pieces: Vec::new(),
+                    index,
+                    id: format!("c{index}"),
+                    kind: "circle",
+                    start: None,
+                    end: None,
+                    center: None,
+                };
+                mapped.shapes.insert(id.to_owned(), Shape::Curve(curve));
+            }
+            ctx.sketches.insert("s".to_owned(), mapped);
+            let feature = json!({"ordinal": 1});
+            let found = interior(&feature, flat_face(vec![at(5.0)], Vec::new()), &ctx);
+            assert_eq!(found.is_ok(), proven);
+            if let Ok((mut face, outward)) = found {
+                assert_eq!(outward, [0.0, 0.0, 1.0]);
+                let from_axis = face.point[0].hypot(face.point[1]);
+                assert!(from_axis > 2.0 && from_axis < 5.0, "{:?}", face.point);
+                let edges = face.edges.clone().unwrap();
+                face.corners =
+                    super::super::face_profile::outline_points(&edges, face.normal, face.u, face.v)
+                        .unwrap();
+                assert!(face.contains([3.5, 0.0, 10.0]));
+                assert!(!face.contains([1.0, 0.0, 10.0]));
+            }
+        }
+        let area = |radius| {
+            outline_area(
+                &[at(radius)],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            )
+        };
+        assert!(area(5.0).unwrap() > area(2.0).unwrap());
+    }
+
+    fn mapped_for(version: &str, definition: &Value) -> Result<Value, String> {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = version.parse().unwrap();
+        ctx.sketches.insert("s".to_owned(), sketch());
+        ctx.named_bodies = vec![
+            ("first".to_owned(), "First".to_owned()),
+            ("second".to_owned(), "Second".to_owned()),
+        ];
+        map(
+            &json!({"name": "Hole"}),
+            definition,
+            &mut ctx,
+            &mut Report::default(),
+        )
+    }
+
+    #[test]
+    fn a_null_hole_target_list_is_an_omitted_one() {
+        for version in ["0.43.0", "0.60.0"] {
+            let omitted = mapped_for(version, &hole(json!({}))).unwrap();
+            let null = mapped_for(version, &hole(json!({"targets": null}))).unwrap();
+            assert_eq!(null, omitted, "{version}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_hole_target_list_names_only_its_bodies() {
+        let definition = hole(json!({"targets": {"kind": "bodies", "value": ["second"]}}));
+        let row = mapped_for("0.69.0", &definition).unwrap();
+        assert_eq!(row["participants"], json!(["Second"]));
+        assert!(row.get("targets").is_none());
+    }
+
+    #[test]
     fn explicit_extrusion_directions_prove_only_perpendicular_caps() {
         for (vector, expected) in [
             ([0.0, 0.0, 2.0], Some(1.0)),
@@ -1932,7 +3330,7 @@ mod tests {
     fn whole_sketch_caps_need_no_stored_regions_but_need_every_edge() {
         for (duplicate, selected) in [(false, false), (true, false), (false, true), (true, true)] {
             let ids = ["a", "b", "c", "d"];
-            let entities: Vec<_> = ids
+            let mut entities: Vec<_> = ids
                 .iter()
                 .map(|id| {
                     json!({
@@ -1941,6 +3339,13 @@ mod tests {
                     })
                 })
                 .collect();
+            // Some sources keep a line's end points as rows of their own, with no curve.
+            for id in ["a-start", "a-end"] {
+                entities.push(json!({
+                    "id": id, "sketch": "s", "construction": false,
+                    "geometry": {"kind": "point"}
+                }));
+            }
             let mut model = json!({
                 "features": [{"id":"base", "ordinal":0, "definition":{
                     "kind":"operation", "value":{"kind":"extrude", "value":{
@@ -1967,6 +3372,8 @@ mod tests {
                 ("p3".to_owned(), [0.0, 10.0]),
             ];
             mapped.shapes.clear();
+            mapped.shapes.insert("a-start".to_owned(), Shape::Point(0));
+            mapped.shapes.insert("a-end".to_owned(), Shape::Point(1));
             for (i, id) in ids.iter().enumerate() {
                 let start = if duplicate && i == 3 { 0 } else { i };
                 mapped.shapes.insert(
@@ -1989,6 +3396,8 @@ mod tests {
                 u: [1.0, 0.0, 0.0],
                 v: [0.0, 1.0, 0.0],
                 entry: None,
+                edges: None,
+                holes: Vec::new(),
                 corners: vec![
                     [0.0, 0.0, 10.0],
                     [10.0, 0.0, 10.0],
@@ -2015,6 +3424,124 @@ mod tests {
                 }
             );
         }
+    }
+
+    fn on_datum(extra: Value, target: &str) -> (Result<Value, String>, usize) {
+        on_datum_over(&json!({}), extra, target)
+    }
+
+    fn on_datum_over(model: &Value, extra: Value, target: &str) -> (Result<Value, String>, usize) {
+        let mut ctx = Context::testing(model);
+        ctx.feature_names
+            .insert("box".to_owned(), "Box1".to_owned());
+        ctx.target_version = target.parse().unwrap();
+        ctx.planes.insert(
+            "plane".to_owned(),
+            super::super::datum::Frame {
+                origin: [0.0, 0.0, 13.0],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        let mut definition = hole(json!({
+            "start": {"kind": "datum", "feature": "plane", "part": null},
+            "placements": [{"kind": "directed", "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": -1.0}}],
+            "extent": {"kind": "blind", "length": 6.0},
+        }));
+        for (key, value) in extra.as_object().unwrap() {
+            definition[key] = value.clone();
+        }
+        let mapped = map(
+            &json!({"name": "Hole", "ordinal": 1}),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        );
+        (mapped, ctx.blends.len())
+    }
+
+    #[test]
+    fn a_pointed_hole_from_a_datum_ends_at_its_shoulder() {
+        let angle = std::f64::consts::FRAC_PI_2;
+        for (to_tip, end) in [(false, 7.0), (true, 9.5)] {
+            let bottom = json!({"bottom": {"kind": "angled", "included_angle": angle,
+                "depth_to_tip": to_tip}});
+            let (mapped, _) = on_datum(bottom.clone(), "0.69.0");
+            let mapped = mapped.unwrap();
+            assert_eq!(mapped["hole"]["type"], "drilled");
+            assert!(mapped.get("depth").is_none(), "{mapped}");
+            let z = mapped["to"][2].as_f64().unwrap();
+            assert!((z - end).abs() < 1e-9, "{mapped}");
+            assert!(on_datum(bottom, "0.68.0")
+                .0
+                .unwrap_err()
+                .contains("needs SolidCraft 0.69 or newer"));
+        }
+    }
+
+    /// A 10 mm box at the origin whose top face, `entry`, is stored with its boundary.
+    fn box_with_top_face() -> Value {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let row = |kind: &str, n: usize| format!("{kind}{n}");
+        let each = |build: &dyn Fn(usize) -> Value| (0..4).map(build).collect::<Vec<_>>();
+        json!({
+            "features": [{"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}}],
+            "faces": [{"id": "entry", "surface": "top", "sense": "forward",
+                "loops": {"loops": ["rim"]}}],
+            "surfaces": [{"id": "top", "geometry": {"kind": "solved", "value": {"kind": "plane",
+                "origin": {"x": 0.0, "y": 0.0, "z": 10.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}],
+            "loops": [{"id": "rim", "boundary": {"coedges": each(&|n| json!(row("coedge", n)))}}],
+            "coedges": each(&|n| json!({"id": row("coedge", n), "edge": row("edge", n),
+                "sense": "forward"})),
+            "edges": each(&|n| json!({"id": row("edge", n), "carrier": {"curve": "straight"},
+                "ends": {"start": row("vertex", n), "end": row("vertex", (n + 1) % 4)}})),
+            "curves": [{"id": "straight", "geometry": {"kind": "solved",
+                "value": {"kind": "line"}}}],
+            "vertices": each(&|n| json!({"id": row("vertex", n), "point": row("point", n)})),
+            "points": corners.iter().enumerate().map(|(n, [x, y])| json!({"id": row("point", n),
+                "position": {"x": x, "y": y, "z": 10.0}})).collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn a_picked_entry_face_does_not_replace_the_end_of_a_hole_from_a_datum() {
+        let face = json!({"face": {"kind": "faces", "value": ["entry"]}});
+        let model = box_with_top_face();
+        // The picked face keeps the stated position, so the hole ends 6 below z = 10.
+        let mapped = on_datum_over(&model, face.clone(), "0.60.0").0.unwrap();
+        assert!(mapped.get("depth").is_none(), "{mapped}");
+        assert_eq!(mapped["to"], json!([3.0, 4.0, 4.0]));
+        assert!(on_datum_over(&model, face, "0.59.0")
+            .0
+            .unwrap_err()
+            .contains("preserve its end position"));
+    }
+
+    #[test]
+    fn a_stepped_hole_from_a_datum_waits_for_proof_of_its_entry_face() {
+        for kind in [
+            json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0}),
+            json!({"kind": "countersink", "diameter": 8.0, "angle": std::f64::consts::FRAC_PI_2}),
+        ] {
+            let shape = json!({"construction": {"kind": "form", "value": {"kind": kind}},
+                "diameter": 5.0});
+            for extent in [
+                json!({"kind": "blind", "length": 6.0}),
+                json!({"kind": "through_all"}),
+            ] {
+                let (mapped, proofs) =
+                    on_datum(json!({"shape": shape, "extent": extent}), "0.60.0");
+                assert!(mapped.unwrap().get("to").is_none());
+                assert_eq!(proofs, 1);
+            }
+        }
+        assert_eq!(on_datum(json!({}), "0.60.0").1, 0);
     }
 
     #[test]
@@ -2101,7 +3628,7 @@ mod tests {
         ]});
         let mut ctx = Context::testing(&model);
         // The outward forms need SolidCraft 0.54.0; never depend on the test machine's default.
-        ctx.target_version = "0.60.0".parse().unwrap();
+        ctx.target_version = "0.69.0".parse().unwrap();
         ctx.feature_names
             .insert("box".to_owned(), "Box1".to_owned());
         ctx.sketches.insert("s".to_owned(), sketch());
@@ -2112,6 +3639,88 @@ mod tests {
             &mut Report::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn inferred_single_placed_holes_keep_the_stated_side_without_a_source_sketch() {
+        for (z, outward) in [(1.0, true), (-1.0, false)] {
+            let definition = hole(json!({"profile":null,"infer_target_face":true,
+                "placements":[{"kind":"directed","position":{"x":3.0,"y":4.0,"z":10.0},
+                    "direction":{"x":0.0,"y":0.0,"z":z}}]}));
+            let out = mapped_on_box(&definition);
+            assert_eq!(out["direction"], json!([0.0, 0.0, z]));
+            // Only the outward hole needs the helper sketch and the result check.
+            assert_eq!(out.get(ENTRY_RESULT).is_some(), outward);
+            assert_eq!(out.get("points").is_some(), outward);
+            if outward {
+                assert_eq!(out["points"]["flip"], true);
+                assert_eq!(out["points"]["ids"].as_array().unwrap().len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn an_outward_inferred_hole_takes_the_side_control_from_0_69() {
+        // Only the inferred entry gives a blind hole the control. A directed through-all hole
+        // has it from the older gate of its own, inferred or not.
+        let (blind, through) = (
+            json!({"kind": "blind", "length": 6.0}),
+            json!({"kind": "through_all"}),
+        );
+        for (version, extent, outward) in [
+            ("0.68.0", &blind, false),
+            ("0.69.0", &blind, true),
+            ("0.59.0", &through, false),
+            ("0.68.0", &through, true),
+        ] {
+            let model = json!({"features": [
+                {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                    "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+                        "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                      [0.0, 0.0, 1.0, 0.0]]}}}},
+            ]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = version.parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            let definition = hole(
+                json!({"profile":null,"infer_target_face":true,"extent":extent,
+                "placements":[{"kind":"directed","position":{"x":3.0,"y":4.0,"z":10.0},
+                    "direction":{"x":0.0,"y":0.0,"z":1.0}}]}),
+            );
+            let out = map(
+                &json!({"name":"Hole","ordinal":1}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap();
+            assert_eq!(out.get("points").is_some(), outward, "{version}");
+            assert_eq!(ctx.extra.len(), usize::from(outward), "{version}");
+            assert_eq!(
+                ctx.blends[0].face.as_ref().unwrap().inferred_point_side,
+                outward,
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn later_body_operations_prevent_comparing_a_hole_with_the_final_result() {
+        let row = |kind: &str| json!({"id":"later","ordinal":2,"definition":{"kind":"operation","value":{"kind":kind,"value":{}}}});
+        for (kind, last) in [
+            ("datum_plane", true),
+            ("sketch", true),
+            ("fillet", false),
+            ("pattern", false),
+        ] {
+            let model = json!({"features":[row(kind)]});
+            let ctx = Context::testing(&model);
+            assert_eq!(
+                last_body_change(&json!({"id":"hole","ordinal":1}), &ctx),
+                last
+            );
+        }
     }
 
     #[test]
@@ -2137,6 +3746,80 @@ mod tests {
                 assert_eq!(out["points"]["flip"], true);
             } else {
                 assert!(out.get("points").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn an_assumed_direction_never_keeps_the_open_side() {
+        for (z, outward) in [(1.0, true), (-1.0, false)] {
+            let directed = hole(json!({"direction_assumed": true,
+                "placements": [{"kind": "directed",
+                    "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+                    "direction": {"x": 0.0, "y": 0.0, "z": z}}]}));
+            let model = json!({"features": [
+                {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                    "kind": "block", "value": {"op": "new_body",
+                        "dimensions": [10.0, 10.0, 10.0],
+                        "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                      [0.0, 0.0, 1.0, 0.0]]}}}},
+            ]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.69.0".parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            ctx.sketches.insert("s".to_owned(), sketch());
+            let out = map(
+                &json!({"name": "Hole", "ordinal": 2}),
+                &directed,
+                &mut ctx,
+                &mut Report::default(),
+            );
+            if outward {
+                assert!(out.unwrap_err().contains("would remove nothing"));
+            } else {
+                assert!(out.unwrap().get("points").is_none());
+                // Only a finished comparison may show this hole as the model.
+                assert!(ctx.native_loft_replay_required);
+            }
+        }
+    }
+
+    #[test]
+    fn an_assumed_direction_never_keeps_the_open_side_at_several_placements() {
+        let model = json!({"features": [
+            {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body",
+                    "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}},
+        ]});
+        for (assumed, z, refused) in [(true, 1.0, true), (true, -1.0, false), (false, 1.0, false)] {
+            let placements: Vec<_> = [3.0, 6.0]
+                .into_iter()
+                .map(|x| {
+                    json!({"kind": "directed", "position": {"x": x, "y": 4.0, "z": 10.0},
+                        "direction": {"x": 0.0, "y": 0.0, "z": z}})
+                })
+                .collect();
+            let definition = hole(json!({"profile": null, "direction_assumed": assumed,
+                "placements": placements}));
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.69.0".parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            let out = map(
+                &json!({"name": "Hole", "ordinal": 2}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            );
+            if refused {
+                assert!(out.unwrap_err().contains("would remove nothing"));
+            } else {
+                assert!(out.is_ok(), "{out:?}");
+                // The one sketch of both locations.
+                assert_eq!(ctx.extra.len(), 1);
             }
         }
     }
@@ -2428,3 +4111,486 @@ mod tests {
         assert_eq!(mapped(&to_face).unwrap_err(), "its face is not resolved");
     }
 }
+
+/// The depth at each of `places` of a hole that ends at the first face, measured from the entry
+/// to the end of the stored wall of its bore. That wall starts `recess` below the entry.
+///
+/// The walls are those of the finished body. With `strict`, a wall that a later feature can have
+/// cut proves nothing: one that is not whole, or one with another wall of the same bore behind it.
+/// A wall that ends on a slanted face counts only when no later feature changes the body, which
+/// could have made that face. The depth then runs [`SLANT_OVERRUN`] past the face.
+fn first_ends(
+    feature: &Value,
+    ctx: &Context,
+    places: &[V3],
+    direction: V3,
+    radius: f64,
+    recess: f64,
+    strict: bool,
+) -> Result<Vec<f64>, String> {
+    const NEEDS: &str = "a hole ending at the first encountered face needs a unique stored cylindrical wall on its axis and radius starting at the entry face or at the floor of its entry recess; not supported yet without that proof";
+    let body = StoredBody::new(ctx.geometry).ok_or(NEEDS)?;
+    let changes = shape_changes_after(feature, ctx);
+    let strict = strict || recess > 0.0;
+    let (mut ends, mut missing, mut cut) = (Vec::new(), 0_usize, 0_usize);
+    for place in places {
+        let walls = body.walls(*place, direction, radius);
+        let doubtful =
+            |end: f64| strict && (walls.partial || (changes && walls.goes_on_after(end)));
+        match walls.end_from(recess) {
+            Some((end, false)) if !doubtful(end) => ends.push(end),
+            Some((end, true)) if !walls.partial && !changes => {
+                ends.push(end + radius * SLANT_OVERRUN)
+            }
+            None if !walls.partial && walls.slanted.is_empty() => {
+                missing = missing.saturating_add(1)
+            }
+            _ => cut = cut.saturating_add(1),
+        }
+    }
+    if missing == 0 && cut == 0 {
+        return Ok(ends);
+    }
+    let mut why = NEEDS.to_owned();
+    for (count, state) in [
+        (missing, "without such a wall"),
+        (cut, "with a wall that is not whole"),
+    ] {
+        if count > 0 {
+            why.push_str(&format!("; positions {state}: {count} of {}", places.len()));
+        }
+    }
+    if changes {
+        why.push_str(if missing > 0 {
+            "; a later feature changes the body and may have removed the wall"
+        } else {
+            "; a later feature changes the body and may have cut the wall"
+        });
+    }
+    Err(why)
+}
+
+/// The depths a hole from `entry` to the next face reaches along `direction` and against it,
+/// `None` for a side without a bore. The stored walls must leave no doubt: every wall of this
+/// bore is complete, and no wall lies apart from the entry on a side where none starts there.
+pub(super) fn stored_first_depths(
+    body: &StoredBody,
+    entry: V3,
+    direction: V3,
+    radius: f64,
+) -> Option<(Option<f64>, Option<f64>)> {
+    let near = crate::tolerances::FACE_POSITION_MM;
+    let walls = body.walls(entry, direction, radius);
+    if walls.partial || !walls.slanted.is_empty() {
+        return None;
+    }
+    // One side: the heights of each wall, measured away from the entry.
+    let side = |heights: &[(f64, f64)]| -> Option<Option<f64>> {
+        let mut starting = heights
+            .iter()
+            .filter(|(low, high)| *low <= near && *high > near);
+        match (starting.next(), starting.next()) {
+            (Some((_, high)), None) => Some(Some(*high)),
+            (None, _) if heights.iter().all(|(_, high)| *high <= near) => Some(None),
+            _ => None,
+        }
+    };
+    let along = side(&walls.whole)?;
+    let mirrored: Vec<_> = walls
+        .whole
+        .iter()
+        .map(|(low, high)| (-high, -low))
+        .collect();
+    let against = side(&mirrored)?;
+    (along.is_some() || against.is_some()).then_some((along, against))
+}
+
+/// How far past the far end of a slanted face a hole runs, as a share of its radius. Nothing
+/// lies there, and a flat bottom that only touches the face would leave a degenerate solid.
+const SLANT_OVERRUN: f64 = 0.1;
+
+/// One rim of a bore wall, by its heights along the direction.
+enum Rim {
+    /// A whole circle.
+    Round(f64),
+    /// A whole ellipse on a flat face at a slant to the bore.
+    Slanted { near: f64, far: f64 },
+}
+
+/// The walls of a bore in the one stored solid.
+struct Walls {
+    /// Where each wall between two whole circular rims starts and ends along the direction.
+    whole: Vec<(f64, f64)>,
+    /// Walls from a whole circular rim to a flat face at a slant, which ends them at its
+    /// farthest point.
+    slanted: Vec<(f64, f64)>,
+    /// Whether the bore also has a wall of neither kind.
+    partial: bool,
+}
+
+impl Walls {
+    /// Where the one wall that starts at `start` ends, and whether it ends on a slanted face.
+    fn end_from(&self, start: f64) -> Option<(f64, bool)> {
+        let near = crate::tolerances::FACE_POSITION_MM;
+        let whole = self.whole.iter().map(|wall| (wall, false));
+        let slanted = self.slanted.iter().map(|wall| (wall, true));
+        let mut ends = whole
+            .chain(slanted)
+            .filter(|((low, high), _)| (low - start).abs() <= near && high - start > near)
+            .map(|((_, high), slant)| (*high, slant));
+        let end = ends.next()?;
+        ends.next().is_none().then_some(end)
+    }
+
+    /// Whether the bore has another wall behind `end`.
+    fn goes_on_after(&self, end: f64) -> bool {
+        let near = crate::tolerances::FACE_POSITION_MM;
+        self.whole
+            .iter()
+            .chain(&self.slanted)
+            .any(|(_, high)| *high > end + near)
+    }
+}
+
+/// The one stored solid, with its rows by arena and id.
+pub(super) struct StoredBody<'a> {
+    id: &'a str,
+    faces: &'a [Value],
+    /// `None` for an id two rows share.
+    rows: std::collections::HashMap<(&'static str, &'a str), Option<&'a Value>>,
+}
+
+impl<'a> StoredBody<'a> {
+    /// `None` unless `geometry` holds exactly one body, and that is a solid.
+    pub(super) fn new(geometry: &'a Value) -> Option<Self> {
+        let arena_rows = |arena: &str| {
+            geometry
+                .get(arena)?
+                .as_array()
+                .filter(|rows| rows.len() <= 10_000)
+        };
+        let mut rows: std::collections::HashMap<(&'static str, &'a str), Option<&'a Value>> =
+            Default::default();
+        for arena in [
+            "regions", "shells", "surfaces", "loops", "coedges", "edges", "curves",
+        ] {
+            for row in arena_rows(arena)? {
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    rows.entry((arena, id))
+                        .and_modify(|found| *found = None)
+                        .or_insert(Some(row));
+                }
+            }
+        }
+        let [body] = arena_rows("bodies")?.as_slice() else {
+            return None;
+        };
+        (body.get("kind")?.as_str()? == "solid").then_some(Self {
+            id: body.get("id")?.as_str()?,
+            faces: arena_rows("faces")?,
+            rows,
+        })
+    }
+
+    fn row(&self, arena: &'static str, id: &'a Value) -> Option<&'a Value> {
+        *self.rows.get(&(arena, id.as_str()?))?
+    }
+
+    /// Whether a face other than `face` that uses `edge` is flat, and every one of them is.
+    fn flat_beyond(&self, face: &Value, edge: &str) -> bool {
+        let uses = |other: &'a Value| {
+            let loops = other.pointer("/loops/loops").and_then(Value::as_array);
+            loops.into_iter().flatten().any(|lp| {
+                let coedges = self
+                    .row("loops", lp)
+                    .and_then(|lp| lp.pointer("/boundary/coedges")?.as_array());
+                coedges.into_iter().flatten().any(|coedge| {
+                    let used = self.row("coedges", coedge).and_then(|c| c.get("edge"));
+                    used.and_then(Value::as_str) == Some(edge)
+                })
+            })
+        };
+        let flat = |other: &'a Value| {
+            other
+                .get("surface")
+                .and_then(|id| self.row("surfaces", id))
+                .and_then(|surface| surface.pointer("/geometry/value/kind")?.as_str())
+                == Some("plane")
+        };
+        let mut beyond = self
+            .faces
+            .iter()
+            .filter(|other| other.get("id") != face.get("id") && uses(other))
+            .peekable();
+        beyond.peek().is_some() && beyond.all(flat)
+    }
+
+    /// The walls of the bore of `radius` about `direction` through `entry`. Two whole circular
+    /// rims give a length, and so does a whole circle with a whole ellipse on a flat face beyond
+    /// it: other partial and intersected walls need more proof.
+    fn walls(&self, entry: V3, direction: V3, radius: f64) -> Walls {
+        let row = |arena, id| self.row(arena, id);
+        let near = crate::tolerances::FACE_POSITION_MM;
+        let mut walls = Walls {
+            whole: Vec::new(),
+            slanted: Vec::new(),
+            partial: false,
+        };
+        for face in self.faces {
+            let on_bore = || -> Option<()> {
+                let shell = row("shells", face.get("shell")?)?;
+                let region = row("regions", shell.get("region")?)?;
+                if region.get("body")?.as_str()? != self.id
+                    || face.get("sense")?.as_str()? != "reversed"
+                {
+                    return None;
+                }
+                let surface = row("surfaces", face.get("surface")?)?.pointer("/geometry/value")?;
+                let axis = unit(v3(surface.get("axis"))?)?;
+                let origin = v3(surface.get("origin"))?;
+                if surface.get("kind")?.as_str()? != "cylinder"
+                    || (number(surface.get("radius"))? - radius).abs() > near
+                    || dot(axis, direction).abs() < 1.0 - 1e-9
+                    || dot(
+                        cross(sub(entry, origin), axis),
+                        cross(sub(entry, origin), axis),
+                    ) > near * near
+                {
+                    return None;
+                }
+                Some(())
+            };
+            if on_bore().is_none() {
+                continue;
+            }
+            let rims = || -> Option<(Rim, Rim)> {
+                let loops = face.pointer("/loops/loops")?.as_array()?;
+                let [first, second] = loops.as_slice() else {
+                    return None;
+                };
+                let rim = |lp| -> Option<Rim> {
+                    let lp = row("loops", lp)?;
+                    let coedges = lp.pointer("/boundary/coedges")?.as_array()?;
+                    let [coedge] = coedges.as_slice() else {
+                        return None;
+                    };
+                    let edge_id = row("coedges", coedge)?.get("edge")?;
+                    let edge = row("edges", edge_id)?;
+                    let curve = row("curves", edge.pointer("/carrier/curve")?)?
+                        .pointer("/geometry/value")?;
+                    let range = edge.pointer("/carrier/param_range")?.as_array()?;
+                    let span = number(range.get(1))? - number(range.first())?;
+                    let center = v3(curve.get("center"))?;
+                    let normal = unit(v3(curve.get("axis"))?)?;
+                    if (span.abs() - std::f64::consts::TAU).abs() > 1e-9
+                        || dot(sub(center, entry), sub(center, entry))
+                            - dot(sub(center, entry), direction).powi(2)
+                            > near * near
+                    {
+                        return None;
+                    }
+                    let height = dot(sub(center, entry), direction);
+                    let cosine = dot(normal, direction).abs();
+                    match curve.get("kind")?.as_str()? {
+                        "circle" => ((number(curve.get("radius"))? - radius).abs() <= near
+                            && cosine >= 1.0 - 1e-9)
+                            .then_some(Rim::Round(height)),
+                        // A plane at a slant cuts the cylinder in an ellipse with these radii.
+                        "ellipse" => {
+                            let major = number(curve.get("major_radius"))?;
+                            let section = (number(curve.get("minor_radius"))? - radius).abs()
+                                <= near
+                                && major - radius > near
+                                && (major * cosine - radius).abs() <= near
+                                && self.flat_beyond(face, edge_id.as_str()?);
+                            // How far the rim leaves the height of its center.
+                            let reach = (major * major - radius * radius).sqrt();
+                            section.then_some(Rim::Slanted {
+                                near: height - reach,
+                                far: height + reach,
+                            })
+                        }
+                        _ => None,
+                    }
+                };
+                Some((rim(first)?, rim(second)?))
+            };
+            match rims() {
+                Some((Rim::Round(a), Rim::Round(b))) if (a - b).abs() > near => {
+                    walls.whole.push((a.min(b), a.max(b)));
+                }
+                Some(
+                    (Rim::Round(start), Rim::Slanted { near: first, far })
+                    | (Rim::Slanted { near: first, far }, Rim::Round(start)),
+                ) if first - start > near => walls.slanted.push((start, far)),
+                _ => walls.partial = true,
+            }
+        }
+        walls
+    }
+}
+
+#[cfg(test)]
+mod stored_first_tests {
+    use super::*;
+
+    fn geometry() -> Value {
+        let vector = |z| json!({"x":0.0,"y":0.0,"z":z});
+        json!({
+            "bodies":[{"id":"body","kind":"solid"}],
+            "regions":[{"id":"region","body":"body"}],
+            "shells":[{"id":"shell","region":"region"}],
+            "faces":[{"id":"wall","shell":"shell","sense":"reversed","surface":"surface","loops":{"loops":["near","far"]}}],
+            "surfaces":[{"id":"surface","geometry":{"value":{"kind":"cylinder","radius":2.0,"origin":vector(0.0),"axis":vector(1.0)}}}],
+            "loops":[{"id":"near","boundary":{"coedges":["cn"]}},{"id":"far","boundary":{"coedges":["cf"]}}],
+            "coedges":[{"id":"cn","edge":"en"},{"id":"cf","edge":"ef"}],
+            "edges":[{"id":"en","carrier":{"curve":"rn","param_range":[0.0,std::f64::consts::TAU]}},
+                {"id":"ef","carrier":{"curve":"rf","param_range":[0.0,std::f64::consts::TAU]}}],
+            "curves":[{"id":"rn","geometry":{"value":{"kind":"circle","radius":2.0,"center":vector(0.0),"axis":vector(1.0)}}},
+                {"id":"rf","geometry":{"value":{"kind":"circle","radius":2.0,"center":vector(7.0),"axis":vector(1.0)}}}]
+        })
+    }
+
+    fn depth(entry: V3, radius: f64) -> Option<f64> {
+        let geometry = geometry();
+        let body = StoredBody::new(&geometry).unwrap();
+        let walls = body.walls(entry, [0.0, 0.0, 1.0], radius);
+        walls.end_from(0.0).map(|(end, _)| end)
+    }
+
+    /// The wall of [`geometry`] ended on a flat face at a slant: the normal of the face is
+    /// (0.6, 0, 0.8), so the rim is an ellipse of radii 2.5 and 2 that reaches from 5.5 to 8.5.
+    fn slanted() -> Value {
+        let mut model = geometry();
+        model["curves"][1]["geometry"]["value"] = json!({"kind":"ellipse",
+            "major_radius":2.5,"minor_radius":2.0,
+            "center":{"x":0.0,"y":0.0,"z":7.0},"axis":{"x":0.6,"y":0.0,"z":0.8},
+            "major_direction":{"x":0.8,"y":0.0,"z":-0.6}});
+        model["faces"].as_array_mut().unwrap().push(
+            json!({"id":"floor","shell":"shell","sense":"forward","surface":"flat","loops":{"loops":["rim"]}}));
+        model["surfaces"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"flat","geometry":{"value":{"kind":"plane"}}}));
+        model["loops"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"rim","boundary":{"coedges":["cr"]}}));
+        model["coedges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"cr","edge":"ef"}));
+        model
+    }
+
+    #[test]
+    fn a_hole_to_a_slanted_face_runs_past_the_far_side_of_the_face() {
+        let definition = json!({
+            "placements":[{"kind":"directed","position":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}}],
+            "shape":{"diameter":4.0,"construction":{"kind":"form","value":{"kind":{"kind":"simple"}}}},
+            "extent":{"kind":"to_first"}
+        });
+        let mut model = slanted();
+        let mut ctx = Context::testing(&model);
+        // Its place in the history is known, and nothing comes after it.
+        let out = map(
+            &json!({"name":"Bore","ordinal":1}),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap();
+        // The far side of the rim at 8.5 and a tenth of the radius past it.
+        assert_eq!(out["depth"], "8.7 mm");
+
+        // A later cut could have made the slanted face.
+        model["features"] = json!([{"id":"later","ordinal":2,"definition":{"kind":"operation","value":{"kind":"extrude","value":{}}}}]);
+        let mut ctx = Context::testing(&model);
+        let why = map(
+            &json!({"name":"Bore","ordinal":1}),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap_err();
+        assert!(why.contains("with a wall that is not whole"), "{why}");
+    }
+
+    #[test]
+    fn a_slanted_rim_needs_the_radii_of_its_slant_and_a_flat_face() {
+        let body = |model: &Value| {
+            let body = StoredBody::new(model).unwrap();
+            let walls = body.walls([0.0; 3], [0.0, 0.0, 1.0], 2.0);
+            (walls.end_from(0.0), walls.partial)
+        };
+        assert_eq!(body(&slanted()), (Some((8.5, true)), false));
+        let mut curved = slanted();
+        curved["surfaces"][1]["geometry"]["value"]["kind"] = json!("cylinder");
+        assert_eq!(body(&curved), (None, true));
+        let mut other = slanted();
+        other["curves"][1]["geometry"]["value"]["major_radius"] = json!(3.0);
+        assert_eq!(body(&other), (None, true));
+        // A pair of holes on both sides takes whole walls only.
+        let model = slanted();
+        let body = StoredBody::new(&model).unwrap();
+        assert_eq!(
+            stored_first_depths(&body, [0.0; 3], [0.0, 0.0, 1.0], 2.0),
+            None
+        );
+    }
+
+    #[test]
+    fn mapped_first_face_hole_reports_the_fixed_link() {
+        let geometry = geometry();
+        let mut ctx = Context::testing(&geometry);
+        let mut report = Report::default();
+        let definition = json!({
+            "placements":[{"kind":"directed","position":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}}],
+            "shape":{"diameter":4.0,"construction":{"kind":"form","value":{"kind":{"kind":"simple"}}}},
+            "extent":{"kind":"to_first"}
+        });
+        let out = map(&json!({"name":"Bore"}), &definition, &mut ctx, &mut report).unwrap();
+        assert_eq!(out["depth"], "7 mm");
+        assert!(report.losses().iter().any(|loss| loss
+            .detail
+            .contains("link to the terminating face is not kept")));
+    }
+
+    #[test]
+    fn proves_depth_from_two_complete_rims_on_the_bore_axis() {
+        assert_eq!(depth([0.0; 3], 2.0), Some(7.0));
+    }
+
+    #[test]
+    fn the_depth_note_names_its_assumption_only_when_later_steps_can_change_the_wall() {
+        let later = |kind: &str| json!({"id":"later","ordinal":2,"definition":{"kind":"operation","value":{"kind":kind,"value":{}}}});
+        for (kind, assumed) in [("extrude", true), ("sketch", false), ("datum_plane", false)] {
+            let mut model = geometry();
+            model["features"] = json!([later(kind)]);
+            let mut ctx = Context::testing(&model);
+            let mut report = Report::default();
+            let definition = json!({
+                "placements":[{"kind":"directed","position":{"x":0,"y":0,"z":0},"direction":{"x":0,"y":0,"z":1}}],
+                "shape":{"diameter":4.0,"construction":{"kind":"form","value":{"kind":{"kind":"simple"}}}},
+                "extent":{"kind":"to_first"}
+            });
+            let feature = json!({"name":"Bore","ordinal":1});
+            map(&feature, &definition, &mut ctx, &mut report).unwrap();
+            let noted = report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("no later feature shortened that wall"));
+            assert_eq!(noted, assumed, "{kind}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_wall_starting_beyond_the_entry_or_with_another_radius() {
+        assert_eq!(depth([0.0, 0.0, -1.0], 2.0), None);
+        assert_eq!(depth([0.0; 3], 3.0), None);
+    }
+}
+
+#[cfg(test)]
+#[path = "hole/first_face_tests.rs"]
+mod first_face_tests;

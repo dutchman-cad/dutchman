@@ -36,12 +36,18 @@ supplies final source geometry and verification, never historical selections.
 bundle. The `onshape` core feature includes the STEP codec and ZIP reader; it is
 part of the default `formats` set. See [Onshape](onshape.md).
 
+The history view states the sampled faces and edges of the state before each step that can
+pick one. Each distinct entry of the large lists (`edge_geometry`, `face_geometry`,
+`face_owners`, `entity_names`, `unsampled_faces`) is held once, in `model.input_topology_parts`, and a row's
+list names its entries. A reader of those lists takes the row whole with
+`dutchman_core::state_parts::whole`, one row at a time.
+
 ## Crates
 
 | Crate | Role | Depends on |
 |---|---|---|
 | `dutchman-launcher` | Discovers installed `dutchman-<tool>` commands and dispatches them; also supplies a small front command. | std only |
-| `dutchman-core` | Format gate, input caps, the `Writer` seam, the `Report`, the `convert` pipeline. Owns the cadmpeg decode call. | `cadmpeg-ir`, `cadmpeg-core`, `cadmpeg-registry` |
+| `dutchman-core` | Format gate, input caps, the `Writer` seam, the `Report`, the `convert` pipeline. Owns the cadmpeg decode call. | `cadmpeg-ir`, `cadmpeg-core`, `cadmpeg-measure`, `cadmpeg-registry` |
 | `dutchman-solidcraft` | Implements `Writer` for `.sc`. Knows the SolidCraft design format and nothing about native formats. | `dutchman-core`, cadmpeg's STEP encoder, `zip`, `sha2`, `serde_json` |
 | `dutchman` | The CLI (`dutchman convert <in> <out.sc>`) and the MCP server (`dutchman-mcp`), sharing one small library that sets up a conversion and builds the JSON reports both return. Front-end orchestration, printing, the MCP protocol, and plain presentation data. | both of the above, `clap` |
 | `dutchman-gui` | The desktop app (eframe/egui). Plans and converts through the `dutchman` library's batch code on background threads; draws the Dutchman design system's Day and Night themes. | `dutchman`, `eframe`, `rfd` |
@@ -177,9 +183,9 @@ explicitly for a plugin. Native advisory snapshot rendering remains native-only.
 conversion, history mapping, and component extraction.
 
 - From cadmpeg's git repository, pinned to one tested commit of its `main` (`cadmpeg-ir`,
-  `cadmpeg-core`, `cadmpeg-registry`, the same `rev` for each); Cargo fetches it, so CI and
-  `cargo install --git` work without a cadmpeg checkout. docs/releasing.md says when the pin
-  moves; the nightly build takes cadmpeg's `main` instead.
+  `cadmpeg-core`, `cadmpeg-measure`, `cadmpeg-registry`, the same `rev` for each); Cargo
+  fetches it, so CI and `cargo install --git` work without a cadmpeg checkout.
+  docs/releasing.md says when the pin moves; the nightly build takes cadmpeg's `main` instead.
 - `cadmpeg-registry` with `default-features = false`; each crate turns on the codecs it
   needs. `dutchman-core` has a feature per input format (`fusion`, `inventor`, `solidworks`,
   `catia`, `creo`, `nx`, `rhino`, `step`, `iges`, `sat`, `pvz`, `solidedge`, `edrawings`, `alibre`), all of them in its default
@@ -217,11 +223,11 @@ The adapter pins format `solidcraft/23`, the first in which an Import may name a
 source. SolidCraft upgrades older formats on open and refuses newer ones, so a pinned older
 format provides the 0.18.2 compatibility floor. This stays `solidcraft/23` for 0.28
 targets too: its format 45 additions (nested Browser groups, point cloud properties and
-filters, and print faces) are not used by Dutchman. SolidCraft 0.69 still opens format 23; Dutchman keeps
+filters, and print faces) are not used by Dutchman. SolidCraft 0.70 still opens format 23; Dutchman keeps
 its existing representation and header. Feature mapping also respects the writer's
 target SolidCraft release: the found CLI's version capped at the default, even with verification off, else
-`DEFAULT_SOLIDCRAFT` (currently 0.60, `NEWEST_SOLIDCRAFT` is 0.69 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
-`WINDOW_OLDEST` (currently 0.58.0) marks the oldest release in the rolling 14-day window;
+`DEFAULT_SOLIDCRAFT` (currently 0.69; `NEWEST_SOLIDCRAFT` is 0.70 and stays supported), unless an explicit target is supplied.
+`WINDOW_OLDEST` (currently 0.61.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
 Sketch-profile helical sweeps require a target of 0.25 patch 1 or newer; older targets block them
@@ -247,14 +253,18 @@ through the same index where needed. Name collection streams compact JSON, and F
 visibility filtering avoids expanding the model when no consumed or removed body needs
 to be omitted.
 
-Placement admission copies each model's own data once and prepares its children recursively;
-it does not keep a throwaway clone of the original child tree during that recursion.
+Placement admission shares each unchanged leaf with the source assembly: `Parts` holds each
+part until it is changed. It copies only a mirrored leaf, a leaf with configuration snapshots,
+and the own data of a model holding a sub-assembly, whose children it prepares recursively.
 Sketch ownership reads the admitted feature and definition records directly. Reference
 sketch mapping expands only the neutral model, once, without native records or a second
 copy of the geometry arenas.
 
 Assembly leaf parts prepare on bounded scoped workers: STEP restatement, history mapping,
 blend proving, and SolidCraft replay checks each own their reports and temporary data.
+Workers prepare a few parts for each worker at a time, so the memory held is that of the parts
+in that window, not of every component. Each worker also holds the JSON views of the part it is
+mapping, so two workers can hold two large parts' views at once.
 The builder consumes results in the original depth-first part order; only it allocates IDs,
 relocates histories, renames bodies, appends reports, and writes blobs. Worker failures and
 panics leave an empty result slot, retried serially by the builder before assembly.
@@ -297,7 +307,7 @@ Suppressed source features are left out and
 reported. Mapped today: principal datum planes; planar sketches (points, lines, circles, arcs,
 whole ellipses, elliptical arcs up to one turn (multi-piece curves require whole-sketch
 selection), bounded parabolas and hyperbolas, rational quadratic Béziers, clamped B-splines
-(including equal-weight rational curves and periodic curves clamped by exact knot insertion),
+(including equal-weight rational curves and periodic and unclamped curves clamped by exact knot insertion),
 reference lines, at their solved positions) with their constraints and dimensions, each
 dimension linked to its parameter (a constraint that does not map is dropped and reported,
 since the geometry is already exact). A clamped uniform spline stays one spline; other knot
@@ -330,6 +340,31 @@ rebuilt edges, from `prove_blends`.
 A join whose target body the file doesn't name takes it from the stored states just before and
 after the step, when exactly one body changed between them. Only such joins read the stored states
 for this; every other step skips them, because comparing them takes minutes in a large design.
+
+One projection serializes the design once and every reader borrows that copy. An evaluation is in it
+for what it evaluates only: the stored states of the whole history are read typed. The index over those states (`design_history/states.rs`) lists
+names, evaluations, and the faces of the final geometry by id only. It is built once for each
+projection and dropped with it.
+
+A model's document is a `ModelIr` (`model_ir.rs`): the CADIR document and the rows and messages of
+its last projection. The decode keeps them there, and the component slicer, the history mapper and
+the reference sketches use them instead of projecting again. The document can be changed only
+through `DerefMut`, which drops the kept rows, so they always belong to the document as it is; the
+next reader projects the changed one. Rows are shared or handed over, not copied: the slicer borrows
+them, the history mapper takes them, and a design split into components keeps only the arenas its
+sketches need. A part that waits while an assembly's other files are read keeps none, and is
+projected again when it is mapped.
+
+A stored state is the whole model after a step, composed from the state it was stored as a change
+of. Fusion stores the last one whole and each earlier one as a change of the next, so
+`design_history/state_pass.rs` reads all states in one pass that follows how they build on each
+other, not the timeline. It takes everything the rows need from a state while the state is in
+memory and keeps the answers: the input topologies with what a shell or a corner changed, the
+extent faces pinned to other states, the proven targets, and the ids of the bodies each step made. At
+most 64 composed states and one sampled state are held at a time, and none once the pass ends.
+Extrudes that pick unnamed parts of a sketch need the finished sketches, so
+`design_history/stored_profile.rs` reads their states afterwards, in the same order.
+
 Curves that bound a selected trimmed sketch region stay solid (not
 construction), so SolidCraft splits the sketch there and sweeps that region, not the merged
 area around it. Complete-loop extrudes whose regions those curves subdivide use an editable
@@ -350,20 +385,24 @@ face_surface`) uses the same point, since a pick of that face ends at the same p
 `to_plane` ends (a work plane or point) become a blind distance from the extrude's start to
 the plane (`VersionGate::WorkPlaneExtent`, 0.46): a To Object point there could be
 reinterpreted as a body face, and datum planes build no SolidCraft reference to end at. A parallel `from_plane` start
-becomes a start offset along the sketch normal. Two-sided extrudes may use a non-blind positive-normal end when
+becomes a start offset along the sketch normal. A `to_vertex` end with a resolved point becomes
+the blind distance from the start to the point (`fix_point_ends` in `history/extrude.rs`). Two-sided extrudes may use a non-blind positive-normal end when
 the negative-normal end is blind.
 Extrudes map as new body, join, cut or intersect (a new body keeps its source name and color);
 revolves about a line in the sketch plane (a line of the profile's sketch stays that line)
 that are symmetric, equal-angle two-sided or a full turn, including unequal sides that add up
 to one, as solids or, short of a full turn, as surfaces; one-sided partial solid revolves
 follow the oriented CADIR axis when bounds on the selected lines, circles, ellipses, or whole
-arc carriers prove the profile lies on one side of it. SolidCraft 0.18.2 and 0.26.0 both
+arc carriers prove the profile lies on one side of it, and unequal partial two-sided solid
+revolves do the same under the same proof (`angle` toward the sketch normal, `angle2` away from
+it; SolidCraft 0.69.0 and newer). SolidCraft 0.18.2 and 0.26.0 both
 sweep toward the sketch normal for a positive angle, independently of the axis direction;
-the writer signs the angle to preserve the source's right-hand sweep. Unproven sides and
-unequal partial two-sided revolves remain blockers;
+the writer signs the angle to preserve the source's right-hand sweep. Unproven sides remain
+blockers;
 lofts through two to fifty profile or terminal point sections (a section may be one face of
 the model as it was earlier, rebuilt as a sketch of its boundary and proven on the replay),
-open, smooth (or ruled through two sections without rails), solid or surface (a surface loft
+open, smooth (or ruled without rails; a solid ruled loft through more than two sections becomes
+one loft per pair of neighbors), solid or surface (a surface loft
 becomes a new surface body, without point ends), guided by up to two rails of sketch curves or
 one-curve whole sketches (sections can select separate regions of one sketch; resolved point and
 vertex ends become sketch points; closed, centerline, and degree-limited lofts and rails of
@@ -373,7 +412,7 @@ binormal, optionally twisted up to four turns and scaled at the end by 0.01–10
 one rail without other orientation, twist, or scale options; a whole-sketch path or rail maps
 when it has a single non-construction curve; taper, explicit corner transitions, changing
 sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, partial spheres and tori (as a sketch and a revolve), and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, traveling up or down it, of round or square section,
-turning either way (tapered coils, flat spirals, and triangular sections are not mapped);
+turning either way (tapered coils and triangular sections are not mapped; flat spiral sketch sections map to sweeps on SolidCraft 0.69 and newer);
 a new-body coil of hollow round section (a tube) as an outer coil and a coil of the inner
 diameter along the same center line, cut from that body only, on SolidCraft 0.60 and newer (one
 that joins, cuts, or intersects a body, or that a pattern repeats, is not mapped);
@@ -424,12 +463,20 @@ of time, blends are refused, saying why. SolidCraft reports each edge's ends, mi
 length but no tangent. For an open line or circular arc, its midpoint must
 lie on exactly one rebuilt edge across every body, and that edge must have the same ends (in
 either order) and length; a straight one must lie along the input tangent. Arcs SolidCraft
-splits into pieces and other non-circular curves are refused. Closed input circles map for
+splits into pieces and curves other than ellipses and splines are refused. An open ellipse
+arc or spline edge (not a straight line or a circular arc) maps when its stored curve can be
+evaluated over the edge's parameter range and passes through the edge's ends and midpoint.
+Exactly one rebuilt edge must have those ends and a midpoint at the curve's middle parameter or
+halfway along it, with a length above the chord, at least 99% of the curve's and no more than
+it; no other rebuilt edge may reach the pick or have its midpoint within 0.01 mm of the curve.
+The pick is the curve's point at its middle parameter. An edge SolidCraft splits, a variable
+radius, a 45-degree or offset-face chamfer and a sweep path are refused on these curves, and
+they are never inferred from the final shape. Closed input circles map for
 targets of SolidCraft 0.44.1 or newer. The selected source edge must reference a
 stored circle with exact center, axis, radius, and full-turn parameter range; historical
 samples cannot establish circularity. Stored topology must identify one earlier named owning
 body, and only that body supplies replay candidates. Missing carrier or ownership evidence,
-ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
+closed ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
 plane and radius, with mesh length between the sample chords and the circular arc. An extra
 `inspect.measure` pass confirms the circular carrier's center, axis, radius, and analytic
 length; it cannot certify a circle from its two seam samples alone. Sorted
@@ -524,9 +571,17 @@ output has no independent source measurements.
 An assembly is checked for warnings and bodies inside out, with sheets exempt as for parts.
 
 Sheet-metal edge flanges select only from their own input topology. Midpoints, tangents, and
-end vertices must match unique perimeter edges of an unchanged rectangular base sheet,
-reconstructed from the mapped sketch and thickness; other input bodies are refused. Fixed
-outer-face heights, full-edge widths, inside/outside placement, angles, and bend radii map.
+end vertices must match unique perimeter edges of a rectangular base sheet, reconstructed from the
+mapped sketch and thickness, or either edge of the free end of an earlier right-angle flange. Only
+earlier edge flanges, fillets, and chamfers may have changed that sheet: the input edge can then be
+part of the rebuilt one. A side that already has a flange, the end of an oblique or material-outside
+flange, and other input bodies are refused. Fixed
+outer-face heights, full-edge widths, material-inside placement, material-outside placement, angles, and
+bend radii map. Material outside is SolidCraft's `material_outside` (the inner faces meet at the
+edge), not its `outside` (the bend starts at the edge), and needs a 0.69 or newer target.
+A plain FreeCAD pad under a wall is replaced by a base sheet only after the wall on it is proven,
+for a 0.69 or newer target; an older one keeps the geometry, and names that release when 0.69
+proves the wall.
 Hems are refused because their developed lengths cannot be passed as SolidCraft outer-face lengths,
 and rolled, teardrop, and unresolved hems have no SolidCraft form.
 

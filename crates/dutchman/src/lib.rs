@@ -8,6 +8,12 @@
 /// candidate, a nightly's own version): see [`dutchman_launcher::BUILD_VERSION`].
 pub use dutchman_launcher::BUILD_VERSION;
 
+/// glibc keeps freed memory in one pool per thread. An assembly converted on many threads then
+/// holds several times the memory it uses; jemalloc gives that memory back.
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 pub mod addins;
 pub mod anon;
 pub mod batch;
@@ -29,6 +35,8 @@ pub mod json;
 pub mod link;
 pub mod mark;
 pub mod mcp;
+pub mod module_list;
+pub mod modules;
 pub mod numeric_options;
 pub mod onshape;
 pub mod preflight;
@@ -38,6 +46,7 @@ pub mod report_policy;
 pub mod report_send;
 pub mod repro;
 pub mod saved_report;
+mod sc_input;
 pub(crate) mod schedule;
 pub mod share_links;
 pub mod shutdown;
@@ -73,6 +82,9 @@ pub enum OutputFormat {
     /// A SolidWorks rebuild macro (`.swb`). Not supported yet.
     #[value(hide = true)]
     Solidworks,
+    /// A Fusion rebuild script (`.py`). Not supported yet.
+    #[value(hide = true)]
+    Fusion,
 }
 
 impl OutputFormat {
@@ -83,6 +95,7 @@ impl OutputFormat {
             Self::Fcstd => "FCStd",
             Self::Dxf => "dxf",
             Self::Solidworks => "swb",
+            Self::Fusion => "py",
         }
     }
 }
@@ -101,6 +114,7 @@ pub enum OutputWriter {
     FreeCad(dutchman_freecad::run::FreeCadRunner),
     Dxf,
     SolidWorks(dutchman_solidworks::SolidWorksWriter),
+    Fusion(dutchman_fusion::FusionWriter),
 }
 
 impl Writer for OutputWriter {
@@ -114,6 +128,7 @@ impl Writer for OutputWriter {
             Self::FreeCad(writer) => writer.companion_files(encoded),
             Self::Dxf => Ok(Vec::new()),
             Self::SolidWorks(writer) => writer.companion_files(encoded),
+            Self::Fusion(writer) => writer.companion_files(encoded),
         }
     }
 
@@ -124,6 +139,7 @@ impl Writer for OutputWriter {
             Self::FreeCad(writer) => writer.extension(),
             Self::Dxf => "dxf",
             Self::SolidWorks(writer) => writer.extension(),
+            Self::Fusion(writer) => writer.extension(),
         }
     }
 
@@ -134,6 +150,7 @@ impl Writer for OutputWriter {
             Self::FreeCad(writer) => writer.accepts_extension(extension),
             Self::Dxf => extension.eq_ignore_ascii_case(self.extension()),
             Self::SolidWorks(writer) => writer.accepts_extension(extension),
+            Self::Fusion(writer) => writer.accepts_extension(extension),
         }
     }
 
@@ -172,6 +189,15 @@ impl Writer for OutputWriter {
             Self::SolidWorks(writer) => {
                 if !crate::features::solidworks_macro() {
                     return Err(Error::Encode("SolidWorks macro output is not supported yet; convert to SolidCraft or FreeCAD instead".into()));
+                }
+                if let Some(refusal) = dutchman_core::mesh_only_refusal(&model.ir) {
+                    return Err(refusal);
+                }
+                writer.write_with_progress(model, out, report, progress)
+            }
+            Self::Fusion(writer) => {
+                if !crate::features::fusion_script() {
+                    return Err(Error::Encode("Fusion script output is not supported yet; convert to SolidCraft or FreeCAD instead".into()));
                 }
                 if let Some(refusal) = dutchman_core::mesh_only_refusal(&model.ir) {
                     return Err(refusal);
@@ -499,6 +525,9 @@ impl ConvertOptions {
             OutputFormat::Solidworks => {
                 OutputWriter::SolidWorks(dutchman_solidworks::SolidWorksWriter::new())
             }
+            OutputFormat::Fusion => OutputWriter::Fusion(
+                dutchman_fusion::FusionWriter::new().import_only(!self.choices().history),
+            ),
             OutputFormat::Solidcraft => OutputWriter::SolidCraft(
                 SolidCraftWriter::new()
                     .threads(self.threads)
@@ -913,6 +942,9 @@ pub(crate) fn convert_options_with_observer(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
     observer: Option<std::sync::Arc<dyn dutchman_core::MemberObserver>>,
 ) -> Value {
+    if features::sc_input() && sc_input::is_design(input) {
+        return sc_input::convert(input, output, options, replace);
+    }
     if let Err(message) = check_output_is_not_input(input, output) {
         return json::failure(json::CONVERT, json::input(input), &message);
     }
@@ -1100,6 +1132,12 @@ pub fn convert_success(input: &Path, output: &Path, report: &Report) -> Value {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("swb"))
     {
         dutchman_solidworks::FORMAT
+    } else if output
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("py"))
+    {
+        dutchman_fusion::FORMAT
     } else {
         dutchman_solidcraft::FORMAT
     };
@@ -1390,12 +1428,14 @@ mod option_tests {
             Ok(OutputFormat::Solidworks)
         );
         let model = Model {
-            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
             fidelity: None,
             name: "Synthetic".to_owned(),
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             assembly: None,
@@ -1423,6 +1463,49 @@ mod option_tests {
             &Report::default(),
         );
         assert_eq!(report["output"]["format"], dutchman_solidworks::FORMAT);
+    }
+
+    #[test]
+    fn fusion_output_stays_hidden_and_off_until_enabled() {
+        use clap::ValueEnum;
+        let hidden = OutputFormat::Fusion.to_possible_value().unwrap();
+        assert!(hidden.is_hide_set());
+        assert_eq!(
+            OutputFormat::from_str("fusion", true),
+            Ok(OutputFormat::Fusion)
+        );
+        let model = Model {
+            preview: None,
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
+            fidelity: None,
+            name: "Synthetic".to_owned(),
+            source_file: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            linked_copies: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+            assembly: None,
+        };
+        let writer = ConvertOptions {
+            to: OutputFormat::Fusion,
+            ..Default::default()
+        }
+        .writer();
+        assert_eq!(writer.extension(), "py");
+        let write = || {
+            let mut out = Vec::new();
+            writer.write(&model, &mut out, &mut Report::default())
+        };
+        let off = crate::features::with_fusion_script(false, write).unwrap_err();
+        assert!(
+            off.to_string()
+                .contains("Fusion script output is not supported yet"),
+            "{off}"
+        );
+        crate::features::with_fusion_script(true, write).unwrap();
+        let report = convert_success(Path::new("in.f3d"), Path::new("out.py"), &Report::default());
+        assert_eq!(report["output"]["format"], dutchman_fusion::FORMAT);
     }
 }
 

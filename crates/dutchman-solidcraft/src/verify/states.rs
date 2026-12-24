@@ -190,6 +190,26 @@ fn allowance(bounds: Corners) -> f64 {
     (diagonal(bounds) * share).max(minimum)
 }
 
+/// What tells the box around all `replayed` bodies apart from the box the file stores for a
+/// step, if anything does.
+pub(crate) fn step_box_differs(stored: Corners, replayed: &[Replayed]) -> Option<String> {
+    let around = replayed.iter().map(|body| body.bounds).reduce(
+        |(mut low, mut high), (other_low, other_high)| {
+            for (value, other) in low.iter_mut().zip(other_low) {
+                *value = value.min(other);
+            }
+            for (value, other) in high.iter_mut().zip(other_high) {
+                *value = value.max(other);
+            }
+            (low, high)
+        },
+    );
+    let differs = around.is_none_or(|around| furthest(stored, around) > allowance(stored));
+    differs.then(|| {
+        "the box of its rebuilt body is not the box the file stores for this step".to_owned()
+    })
+}
+
 /// The stored box, when it is known closely enough to prove where the body is: the box around
 /// the body and the box it reaches are the same within the allowance.
 pub(crate) fn exact_box(stored: &StoredBox) -> Option<Corners> {
@@ -329,6 +349,40 @@ fn diagonal((low, high): Corners) -> f64 {
         .map(|(low, high)| (high - low).powi(2))
         .sum::<f64>()
         .sqrt()
+}
+
+/// Whether the stored state proves that no hole was filled: every body agrees in shape, and
+/// both sides say its face count. A filled hole can be too small a volume to see. A count the
+/// source gives only as a range proves nothing: the missing face can be the hole's.
+pub(crate) fn proves_holes(stored: &StoredStep, replayed: &[Replayed]) -> bool {
+    // A state that may lack the step's last changes can lack the one that makes the hole.
+    !stored.may_be_short
+        && stored
+            .bodies
+            .iter()
+            .all(|body| body.faces.is_some_and(|(joined, stored)| joined == stored))
+        && replayed.iter().all(|body| body.faces.is_some())
+        && compare(stored, replayed) == Agreement::Matches { shape: true }
+}
+
+/// As [`proves_holes`] for two sets of solids SolidCraft evaluated: the same bodies, each with the
+/// same known face count, volume and box.
+pub(crate) fn equal_solids(want: &[Replayed], got: &[Replayed]) -> bool {
+    if want.is_empty() || want.len() != got.len() || want.len() > MAX_BODIES {
+        return false;
+    }
+    let mut free: Vec<&Replayed> = got.iter().collect();
+    want.iter().all(|want| {
+        let found = free.iter().position(|got| {
+            let most = VOLUME_TOLERANCE * want.volume.abs().max(got.volume.abs());
+            want.faces.is_some()
+                && got.faces == want.faces
+                && want.volume.abs() > 0.0
+                && within((want.volume - got.volume).abs(), most)
+                && furthest(want.bounds, got.bounds) <= allowance(want.bounds)
+        });
+        found.map(|index| free.swap_remove(index)).is_some()
+    })
 }
 
 /// Compares the bodies the source stores after a step with the replay's there. The source's
@@ -497,6 +551,85 @@ mod tests {
 
     const PLACE: Agreement = Agreement::Matches { shape: false };
     const SHAPE: Agreement = Agreement::Matches { shape: true };
+
+    #[test]
+    fn a_filled_hole_too_small_to_weigh_shows_in_the_face_count() {
+        // A 100 by 100 mm plate with a 1 mm hole, filled by the replay.
+        let (mut stored, mut replayed) = cube_at(0.0);
+        stored.volume = Some((99_999.2, 0.001));
+        replayed.volume = 100_000.0;
+        stored.faces = Some((7, 7));
+        let state = |body: &MeasuredBody| StoredStep {
+            bodies: vec![body.clone()],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        assert!(!proves_holes(&state(&stored), &[replayed]));
+        assert!(!equal_solids(
+            &[Replayed {
+                faces: Some(7),
+                ..replayed
+            }],
+            &[replayed]
+        ));
+        assert!(equal_solids(&[replayed], &[replayed]));
+        // A face count either side doesn't say proves nothing.
+        let unknown = Replayed {
+            faces: None,
+            ..replayed
+        };
+        assert!(!equal_solids(&[unknown], &[replayed]));
+        assert!(!equal_solids(&[replayed], &[unknown]));
+        stored.faces = None;
+        assert!(!proves_holes(&state(&stored), &[replayed]));
+        stored.faces = Some((6, 7));
+        assert!(!proves_holes(&state(&stored), &[replayed]));
+        stored.faces = Some((6, 6));
+        assert!(proves_holes(&state(&stored), &[replayed]));
+        // One that may lack the step's last changes can lack the hole.
+        let mut short = state(&stored);
+        short.may_be_short = true;
+        assert!(!proves_holes(&short, &[replayed]));
+    }
+
+    #[test]
+    fn a_pattern_of_unknown_compute_option_stays_only_where_a_stored_state_bears_it_out() {
+        // A through-all bolt circle is row 2, written as the pattern with id 7.
+        let mut history = crate::history::History::default();
+        history
+            .copies_unknown
+            .insert(7, "f3d:design:feature#3".to_owned());
+        history.sources.insert(7, 2);
+        let (stored, replayed) = cube_at(0.0);
+        let step = StoredStep {
+            bodies: vec![stored],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        let proven = |replay: &[Replayed]| -> std::collections::BTreeSet<usize> {
+            proves_holes(&step, replay)
+                .then_some(2)
+                .into_iter()
+                .collect()
+        };
+        assert!(history.unproven_copies(&proven(&[replayed])).is_empty());
+        // A to-next seed that ends elsewhere per instance leaves another volume.
+        let differs = Replayed {
+            volume: 900.0,
+            ..replayed
+        };
+        assert_eq!(
+            history.unproven_copies(&proven(&[differs])),
+            ["f3d:design:feature#3"]
+        );
+        // No state is stored after the step.
+        assert_eq!(
+            history.unproven_copies(&Default::default()),
+            ["f3d:design:feature#3"]
+        );
+    }
 
     fn cube_at(x: f64) -> (MeasuredBody, Replayed) {
         let bounds = ([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);

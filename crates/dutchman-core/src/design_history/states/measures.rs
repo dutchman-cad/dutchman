@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
+use cadmpeg_core::parallelism::serially;
 use cadmpeg_ir::design::edit::state_view::ResolvedState;
 use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, StateDelta};
 use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
@@ -224,8 +225,9 @@ impl<'a> DesignStates<'a> {
                 return Measured::default();
             }
             // Measuring is third-party code on file-controlled geometry, as decoding is.
+            // The passes are many and short: worker threads would keep the memory each one frees.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                measure_all(ir, &self.qualifiers, self.limits)
+                serially(|| measure_all(ir, &self.qualifiers, self.limits))
             }))
             .unwrap_or_default()
         })
@@ -576,7 +578,7 @@ impl Timeline {
 /// The kinds of a native timeline item that create, place, join or display occurrences, as
 /// cadmpeg names them. `CutPaste` and `CopyPaste` transfer occurrences; their relatives for
 /// bodies have kinds of their own.
-const OCCURRENCE_ITEMS: [&str; 8] = [
+pub(crate) const OCCURRENCE_ITEMS: [&str; 8] = [
     "f3d:NewComponent",
     "f3d:Ground",
     "f3d:MotionLink",
@@ -791,7 +793,8 @@ fn stated_size<'a>(
     size
 }
 
-/// Whether the source holds the evaluation, and every state it is stated from, to be up to date.
+/// Whether the source holds the evaluation, and every state it is stated from, to be up to date
+/// and under an id of its own.
 fn is_current<'a>(
     index: &StateIndex<'a>,
     evaluation: &'a Evaluation,
@@ -808,7 +811,10 @@ fn is_current<'a>(
         // Until the walk ends, so that a cycle of bases stops here as not current.
         known.insert(evaluation.id.as_str(), false);
         path.push(evaluation.id.as_str());
-        if evaluation.status != EvaluationStatus::Current {
+        // A doubled id reads as its first record, which can be another state.
+        if evaluation.status != EvaluationStatus::Current
+            || index.evaluations.repeated.contains(evaluation.id.as_str())
+        {
             answer = false;
             break;
         }
@@ -978,6 +984,20 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
                 pieces: pieces.get(id).copied().unwrap_or(0),
                 as_it_ends: false,
             }
+        })
+        .collect()
+}
+
+/// The box and volume of each body of `records`.
+pub(super) fn shapes(ir: &CadIr, records: Topology) -> super::Shapes {
+    measure(ir, records)
+        .into_iter()
+        .map(|body| {
+            let shape = super::Shape {
+                bounds: body.bounds,
+                volume: body.volume,
+            };
+            (body.id, shape)
         })
         .collect()
 }

@@ -2,17 +2,22 @@
 //!
 //! One-sided solid sweeps follow the oriented CADIR axis. SolidCraft instead sweeps toward
 //! the sketch normal, so their angle sign is proven from the selected profile placement.
-//! Symmetric, equal two-sided, and full turns need no direction proof.
+//! Symmetric, equal two-sided, and full turns need no direction proof. Unequal two-sided
+//! solid sweeps need the same proof, which says which angle goes toward the sketch normal
+//! (`angle`) and which the other way (`angle2`).
 
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 use serde_json::{json, Value};
 
-use super::extrude::{body_names, operation};
+use super::extrude::{body_names, first_body, operation};
+use super::live::Slot;
 use super::profile::profile;
 use super::sketch::{cross, dot, number, p2, unit, v3, Mapped};
 use super::{name, Context};
+
+pub(super) mod open;
 
 /// Marks a one-sided partial revolve of a face, whose angle was signed for the side its face
 /// sketch was assumed to be on: the replay that proves the face's side negates the angle when
@@ -20,13 +25,14 @@ use super::{name, Context};
 pub(super) const FACE_SIDE: &str = "_face_side";
 
 /// How far from a full turn (radians) a one-sided revolve may be and still be one.
-const FULL_TURN: f64 = 1e-9;
+pub(super) const FULL_TURN: f64 = 1e-9;
 
 /// How far from the sketch plane (mm, and as a cosine for the direction) the axis may lie.
 const IN_PLANE: f64 = 1e-6;
 
 /// Maps a revolve feature whose operation is `definition`.
 pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let scoped_targets = super::extrude::boolean_targets(feature, definition, ctx)?;
     let construction = definition.get("construction").unwrap_or(&Value::Null);
     if construction.get("kind").and_then(Value::as_str) != Some("resolved") {
         let missing = construction
@@ -50,6 +56,13 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     // The fuse order and the single-face policy do not change the result of a revolve that
     // was built: the order only swaps the fuse operands, and the policy only rejects a
     // profile of several faces.
+    if !surface {
+        if let Some(side) = definition.get("open_side") {
+            if open::applies(construction.get("profile"), ctx)? {
+                return open::map(feature, definition, construction, side, ctx);
+            }
+        }
+    }
     // A surface turned from open curve chains: SolidCraft takes them as `curves`, not as
     // profiles, which must be closed.
     let open = if surface {
@@ -94,7 +107,16 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 None,
             )?
         }
-        (None, None) => profile(construction.get("profile"), ctx)?,
+        (None, None) => {
+            let (sketch, mut selection) = profile(construction.get("profile"), ctx)?;
+            let reference = construction.get("profile").map(super::profile::planar);
+            if surface {
+                super::profile::settled(reference, &selection, ctx)?;
+            } else {
+                super::profile::keep_holes(reference, &sketch, &mut selection, ctx);
+            }
+            (sketch, selection)
+        }
     };
     let sketch = ctx
         .sketches
@@ -104,22 +126,32 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let placed = axis(construction.get("axis"), sketch.normal, sketch.origin)?;
     let axis =
         sketch_line(construction.get("axis"), &sketch_id, sketch).unwrap_or_else(|| placed.clone());
-    let extent = construction.get("extent");
-    if extent.is_some_and(|extent| {
-        ["termination", "first", "second"].iter().any(|key| {
-            extent
-                .get(key)
-                .and_then(|end| number(end.get("angle")))
-                .is_some_and(|angle| angle < 0.0)
-        })
-    }) && !crate::VersionGate::SignedRevolve.supported(ctx.target_version)
-    {
-        return Err("a negative revolve angle is not supported yet on targets before SolidCraft 0.60.0; kept the final geometry".to_owned());
-    }
-    let (mut angle, symmetric) = sweep(extent)?;
+    let (mut angle, symmetric, mut other_side) = turn(construction.get("extent"), ctx)?;
     let mut bound = None;
     let mut face_side = false;
-    if !symmetric && TAU - angle.abs() > FULL_TURN {
+    if let Some(second) = other_side {
+        if !crate::VersionGate::UnequalRevolve.supported(ctx.target_version) {
+            return Err("unequal two-sided revolves are not supported yet on targets before SolidCraft 0.69.0; kept the final geometry".to_owned());
+        }
+        if surface || face_profile.is_some() {
+            return Err("unequal two-sided revolves of a surface or a face are not mapped yet (their sweep side is not proven)".to_owned());
+        }
+        // The source turns the first angle by the right-hand rule about its axis and the
+        // second against it; SolidCraft turns `angle` toward the sketch normal and `angle2`
+        // away from it.
+        let sign = sweep_sign(
+            &placed,
+            sketch,
+            &sketch_id,
+            &profiles,
+            construction.get("profile"),
+            ctx,
+        )
+        .map_err(|reason| reason.replacen("one-sided", "two-sided", 1))?;
+        if sign < 0.0 {
+            other_side = Some(std::mem::replace(&mut angle, second));
+        }
+    } else if !symmetric && TAU - angle.abs() > FULL_TURN {
         if surface {
             return Err("one-sided partial surface revolves are not mapped yet (their sweep side is not proven)".to_owned());
         }
@@ -140,6 +172,17 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             .bound_parameter(feature, angle.abs())
             .or_else(|| ctx.owned_parameter(feature, "AlongAngle", angle.abs()));
     }
+    // Where names are compared before they are written, a binding found above is offered
+    // like any other. The stored angle's own comes first: it covers symmetric turns, and
+    // does not rest on two numbers being equal.
+    // Neither angle of an unequal revolve is known to be the parameter's.
+    let offered =
+        if other_side.is_none() && super::live::follows_parameters(ctx, Slot::RevolveAngle) {
+            let found = bound.take();
+            super::live::expression(ctx, feature, Slot::RevolveAngle, angle.abs()).or(found)
+        } else {
+            None
+        };
     if surface && TAU - angle.abs() <= FULL_TURN {
         return Err(
             "full-turn surface revolves are not supported yet (SolidCraft closes them into a solid)"
@@ -149,7 +192,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let operation = if surface {
         "new_body"
     } else {
-        operation(definition.get("op"))?
+        first_body(operation(definition.get("op"))?, ctx)
     };
     let body_names = body_names(feature, ctx, operation);
 
@@ -163,10 +206,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         "sketch": sketch_feature,
         "profiles": profiles,
         "axis": axis,
-        "angle": bound.map_or_else(
-            || format!("{} deg", angle.to_degrees()),
-            |name| if angle < 0.0 { format!("-({name})") } else { name },
-        ),
+        "angle": angle_text(angle, bound),
         "operation": operation,
         "convention": "sketch_normal",
     });
@@ -182,14 +222,63 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         if symmetric {
             fields.insert("symmetric".to_owned(), json!(true));
         }
+        if let Some(second) = other_side {
+            fields.insert(
+                "angle2".to_owned(),
+                json!(format!("{} deg", second.to_degrees())),
+            );
+        }
         if face_side {
             fields.insert(FACE_SIDE.to_owned(), json!(true));
+        }
+        if let Some(name) = offered {
+            let signed = if angle < 0.0 {
+                format!("-({name})")
+            } else {
+                name
+            };
+            super::live::offer(fields, "angle", signed);
         }
         if let Some(names) = body_names {
             fields.insert("body_names".to_owned(), json!(names));
         }
     }
+    if let Some(targets) = scoped_targets {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("targets".into(), json!(targets));
+        }
+    }
     Ok(out)
+}
+
+/// The angles of the revolve `extent` states, as [`sweep`] gives them.
+fn turn(extent: Option<&Value>, ctx: &Context) -> Result<(f64, bool, Option<f64>), String> {
+    if extent.is_some_and(|extent| {
+        ["termination", "first", "second"].iter().any(|key| {
+            extent
+                .get(key)
+                .and_then(|end| number(end.get("angle")))
+                .is_some_and(|angle| angle < 0.0)
+        })
+    }) && !crate::VersionGate::SignedRevolve.supported(ctx.target_version)
+    {
+        return Err("a negative revolve angle is not supported yet on targets before SolidCraft 0.60.0; kept the final geometry".to_owned());
+    }
+    sweep(extent)
+}
+
+/// The angle as the feature states it: the source's parameter when one holds it.
+fn angle_text(angle: f64, bound: Option<String>) -> String {
+    bound.map_or_else(
+        || format!("{} deg", angle.to_degrees()),
+        |name| {
+            if angle < 0.0 {
+                format!("-({name})")
+            } else {
+                name
+            }
+        },
+    )
 }
 
 /// The sweep sign of a face profile on the side its sketch was assumed to be on: the face's
@@ -438,8 +527,10 @@ fn axis(axis: Option<&Value>, normal: [f64; 3], plane_origin: [f64; 3]) -> Resul
     Ok(json!({"type": "line", "origin": origin, "dir": direction}))
 }
 
-/// The total angle (radians) and whether it is split evenly either side of the sketch.
-fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
+/// The angle (radians), whether it is the total split evenly either side of the sketch, and,
+/// for unequal sides short of a full turn, the angle turned against the axis (the first
+/// value is then the angle turned along it).
+fn sweep(extent: Option<&Value>) -> Result<(f64, bool, Option<f64>), String> {
     let extent = extent.ok_or("it has no extent")?;
     let angle = |termination: Option<&Value>| -> Result<f64, String> {
         let termination = termination.unwrap_or(&Value::Null);
@@ -470,7 +561,7 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
                 "to-shape revolves are not supported yet (SolidCraft cannot terminate a revolve at the first face of a target body)"
                     .to_owned(),
             ),
-            Some(kind @ ("through_all" | "through_next" | "to_first" | "to_last")) => Err(format!(
+            Some(kind @ ("through_next" | "to_first" | "to_last")) => Err(format!(
                 "{kind} revolve ends are not supported yet (SolidCraft has no material-search termination option)"
             )),
             Some("unresolved") => Err("its revolve termination is not resolved".to_owned()),
@@ -478,14 +569,27 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
             None => Err("its extent is malformed".to_owned()),
         }
     };
+    // CADIR states a through-all revolve end as a full turn.
+    let through_all = |key: &str| {
+        extent
+            .pointer(&format!("/{key}/kind"))
+            .and_then(Value::as_str)
+            == Some("through_all")
+    };
+    if ["termination", "first", "second"]
+        .into_iter()
+        .any(through_all)
+    {
+        return Ok((TAU, false, None));
+    }
     match extent.get("kind").and_then(Value::as_str) {
-        Some("symmetric") => Ok((angle(extent.get("termination"))?.abs(), true)),
+        Some("symmetric") => Ok((angle(extent.get("termination"))?.abs(), true, None)),
         Some("one_sided") => {
             let turn = angle(extent.get("termination"))?;
             if TAU - turn.abs() <= FULL_TURN {
-                Ok((TAU, false))
+                Ok((TAU, false, None))
             } else {
-                Ok((turn, false))
+                Ok((turn, false, None))
             }
         }
         Some("two_sided") => {
@@ -500,16 +604,12 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
                 );
             }
             if first == second {
-                Ok(((first + second).min(TAU), true))
+                Ok(((first + second).min(TAU), true, None))
             } else if TAU - (first + second) <= FULL_TURN {
                 // The angular start is immaterial once the two sides cover a full turn.
-                Ok((TAU, false))
+                Ok((TAU, false, None))
             } else {
-                Err(
-                    "unequal two-sided revolves are not mapped yet (CADIR does not state \
-                     which way each side turns)"
-                        .to_owned(),
-                )
+                Ok((first, false, Some(second)))
             }
         }
         Some(other) => Err(format!("its extent is {other}")),
@@ -538,17 +638,36 @@ mod tests {
     #[test]
     fn symmetric_and_full_turns_map() {
         let symmetric = json!({"kind": "symmetric", "termination": angle(PI / 2.0)});
-        assert_eq!(sweep(Some(&symmetric)), Ok((PI / 2.0, true)));
+        assert_eq!(sweep(Some(&symmetric)), Ok((PI / 2.0, true, None)));
         let full = json!({"kind": "one_sided", "termination": angle(TAU)});
-        assert_eq!(sweep(Some(&full)), Ok((TAU, false)));
+        assert_eq!(sweep(Some(&full)), Ok((TAU, false, None)));
+    }
+
+    #[test]
+    fn through_all_ends_map_to_a_full_turn() {
+        let through_all = json!({"kind": "through_all"});
+        for extent in [
+            json!({"kind": "one_sided", "termination": through_all}),
+            json!({"kind": "symmetric", "termination": through_all}),
+            json!({"kind": "two_sided", "first": through_all, "second": through_all}),
+            json!({"kind": "two_sided", "first": angle(1.0), "second": through_all}),
+        ] {
+            assert_eq!(sweep(Some(&extent)), Ok((TAU, false, None)), "{extent}");
+        }
+        for kind in ["through_next", "to_first", "to_last"] {
+            let extent = json!({"kind": "one_sided", "termination": {"kind": kind}});
+            assert!(sweep(Some(&extent))
+                .unwrap_err()
+                .contains("no material-search termination option"));
+        }
     }
 
     #[test]
     fn partial_angles_map_and_unproven_ends_stop_the_history() {
         let partial = json!({"kind": "one_sided", "termination": angle(PI)});
-        assert_eq!(sweep(Some(&partial)), Ok((PI, false)));
+        assert_eq!(sweep(Some(&partial)), Ok((PI, false, None)));
         let two = json!({"kind": "two_sided", "first": angle(1.0), "second": angle(2.0)});
-        assert!(sweep(Some(&two)).is_err());
+        assert_eq!(sweep(Some(&two)), Ok((1.0, false, Some(2.0))));
         let to_face = json!({"kind": "symmetric", "termination": {"kind": "to_face"}});
         assert!(sweep(Some(&to_face))
             .unwrap_err()
@@ -562,20 +681,20 @@ mod tests {
                 sweep(Some(
                     &json!({"kind":"one_sided", "termination":angle(turn)})
                 )),
-                Ok((turn, false))
+                Ok((turn, false, None))
             );
             assert_eq!(
                 sweep(Some(
                     &json!({"kind":"symmetric", "termination":angle(turn)})
                 )),
-                Ok((PI, true))
+                Ok((PI, true, None))
             );
         }
         assert_eq!(
             sweep(Some(
                 &json!({"kind":"one_sided", "termination":angle(-TAU)})
             )),
-            Ok((TAU, false))
+            Ok((TAU, false, None))
         );
         for turn in [0.0, TAU + 0.01, -TAU - 0.01] {
             assert!(sweep(Some(

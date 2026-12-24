@@ -34,16 +34,22 @@ fn model(kind: &str) -> Model {
     if kind == "revolve" {
         arena["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "revolve", "value": {"op": "new_body", "construction": {"kind": "resolved", "value": {"profile": {"kind": "sketch", "value": "synthetic:test:sketch#1"}, "axis": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "direction": {"x": 0.0, "y": 1.0, "z": 0.0}}, "extent": {"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}}}}}});
     }
+    if kind == "quarter" {
+        // A quarter turn about +Y of a circle at +X: its axis has to be flipped.
+        arena["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "revolve", "value": {"op": "new_body", "construction": {"kind": "resolved", "value": {"profile": {"kind": "sketch", "value": "synthetic:test:sketch#1"}, "axis": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "direction": {"x": 0.0, "y": 1.0, "z": 0.0}}, "extent": {"kind": "one_sided", "termination": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2}}}}}}});
+    }
     if kind == "pattern" {
         arena["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:feature#3", "ordinal": 2, "name": "Copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "synthetic:test:feature#2"}], "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 3, "omitted_instances": [], "symmetric": false}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     }
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         fidelity: None,
         name: "Synthetic".to_owned(),
         source_file: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: None,
@@ -86,12 +92,14 @@ fn two_bodies(second: &str) -> Model {
     bodies.push(other);
     wire["geometry"]["bodies"] = json!(bodies);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         fidelity: None,
         name: "Synthetic".to_owned(),
         source_file: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: None,
@@ -102,7 +110,122 @@ fn written(model: &Model, writer: FreeCadWriter) -> (String, Report) {
     let mut bytes = Vec::new();
     let mut report = Report::default();
     writer.write(model, &mut bytes, &mut report).unwrap();
+    python(
+        &["-c", "import ast, sys; ast.parse(sys.stdin.buffer.read())"],
+        &bytes,
+    );
     (String::from_utf8(bytes).unwrap(), report)
+}
+
+/// Runs Python over `input` and asserts that it succeeds. Without Python the check is skipped,
+/// except in CI, which always has it.
+fn python(arguments: &[&str], input: &[u8]) {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let started = ["python3", "python"].into_iter().find_map(|name| {
+        let mut command = dutchman_core::background_command(name);
+        command
+            .arg("-I")
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command.spawn().ok()
+    });
+    let Some(mut child) = started else {
+        assert!(std::env::var_os("CI").is_none(), "Python is not installed");
+        eprintln!("skipped: checking the macro needs Python 3");
+        return;
+    };
+    // A failed write means Python stopped early; its own message below says why.
+    let _ = child.stdin.take().unwrap().write_all(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_macro_reads_only_fields_the_history_writes() {
+    let table: Vec<Value> =
+        serde_json::from_str(include_str!("../tests/fields/rows.json")).unwrap();
+    let rows: Vec<Value> = table.iter().map(|entry| entry["row"].clone()).collect();
+    generate::history(&rows).unwrap();
+    generate::history_bodies(&rows).unwrap();
+    for kind in generate::KINDS {
+        assert!(
+            rows.iter().any(|row| row["type"] == kind),
+            "add a {kind} row to tests/fields/rows.json"
+        );
+    }
+    let krate = env!("CARGO_MANIFEST_DIR");
+    python(
+        &[
+            &format!("{krate}/tests/fields/check.py"),
+            &format!("{krate}/../.."),
+        ],
+        b"",
+    );
+}
+
+/// The unit cube's history as a square swept along a helix about Z.
+fn helix_model(change: impl FnOnce(&mut Value)) -> Model {
+    let mut source = model("pad");
+    let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+    let arena = &mut wire["model"];
+    arena["sketches"][0]["placement"]["frame"] = json!({
+        "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+        "normal": {"x": 0.0, "y": -1.0, "z": 0.0},
+        "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}
+    });
+    arena["features"][1]["definition"] = json!({"kind": "post_process", "value": {
+        "refine": true, "fuzzy_tolerance": {"kind": "kernel_default"},
+        "operation": {"kind": "helical_sweep", "value": {"op": "new_body", "construction": {
+            "profile": {"kind": "sketch", "value": "synthetic:test:sketch#1"},
+            "axis_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "axis_direction": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "law": "pitch_height_angle", "pitch": 5.0,
+            "travel": {"kind": "axial", "height": 20.0}, "turns": 4.0,
+            "cone_angle": 0.0, "left_handed": true, "reversed": false,
+            "tolerance": 0.0001, "allow_multi_profile_faces": false
+        }}}
+    }});
+    change(&mut arena["features"][1]["definition"]["value"]["operation"]["value"]["construction"]);
+    *source.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    source
+}
+
+#[test]
+fn a_helix_is_written_from_its_pitch_turns_and_hand() {
+    let model = helix_model(|_| {});
+    let mapped = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
+    let rows = mapped.features.unwrap();
+    let helix = rows.iter().find(|row| row["type"] == "coil").unwrap();
+    assert_eq!(helix["clockwise"], true);
+    assert!(helix.get("diameter").is_none());
+    let (script, report) = written(&model, FreeCadWriter::new());
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::History, "{outcome:?}");
+    assert!(script.contains(&generate::data(helix).unwrap()));
+}
+
+#[test]
+fn a_tapered_helix_is_left_out_and_named() {
+    let model = helix_model(|construction| construction["cone_angle"] = json!(0.1));
+    let (script, report) = written(&model, FreeCadWriter::new());
+    assert!(!script.contains("\\\"type\\\":\\\"coil\\\""));
+    let helix = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        // Named by the source: a refused step may be listed as `native`, not by its operation.
+        .find(|feature| feature.name.as_deref() == Some("Solid"))
+        .unwrap();
+    assert_ne!(helix.status, FeatureStatus::Mapped);
+    assert!(helix.reason.is_some());
 }
 
 #[test]
@@ -148,8 +271,37 @@ fn with_unmapped_suffix(mut model: Model) -> Model {
         .as_array_mut()
         .unwrap()
         .push(json!({"id": "synthetic:test:feature#3", "ordinal": 2, "name": "Unmapped", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported feature", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
+}
+
+/// The revolve row of `model("quarter")` as written: the axis reversed, the angle kept.
+fn turns_toward_the_sketch_normal(script: &str) {
+    let row = script
+        .lines()
+        .find(|line| line.contains("\\\"type\\\":\\\"revolve\\\""))
+        .unwrap();
+    assert!(
+        row.contains("\\\"dir\\\":[0.00000000000000000e0,-1.00000000000000000e0,"),
+        "{row}"
+    );
+    assert!(row.contains("-90 deg"), "{row}");
+}
+
+#[test]
+fn a_partial_revolve_is_aimed_in_a_whole_history() {
+    let (script, report) = written(&model("quarter"), FreeCadWriter::new());
+    assert_eq!(report.outcome().unwrap().mode, Mode::History);
+    turns_toward_the_sketch_normal(&script);
+}
+
+#[test]
+fn a_partial_revolve_is_aimed_in_a_partial_history() {
+    let model = with_unmapped_suffix(model("quarter"));
+    let (script, report) = written(&model, FreeCadWriter::new());
+    assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
+    assert!(script.contains("selected = partial_history("));
+    turns_toward_the_sketch_normal(&script);
 }
 
 #[test]
@@ -220,7 +372,7 @@ fn freecad_refusals_stop_the_prefix_and_keep_later_sketches() {
         .as_array_mut()
         .unwrap()
         .extend([tapered, sketch]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let mut design = serde_json::to_value(&model.ir).unwrap();
     // State the taper in the typed operation; the former view adapter does not
     // carry the nested extent-side draft field into design history.
@@ -280,7 +432,7 @@ fn freecad_refusals_stop_the_prefix_and_keep_later_sketches() {
         .as_array_mut()
         .unwrap()
         .extend(entities);
-    model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     let features = &report.outcome().unwrap().features;
     assert_eq!(features[1].status, FeatureStatus::Mapped);
@@ -386,7 +538,7 @@ fn shared_mapping_failure_keeps_later_sketches_but_no_later_solids() {
             json!({"kind":"feature","value":"synthetic:test:feature#4"}),
             json!({"kind":"feature","value":"synthetic:test:feature#5"}),
         ]);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     let features = &report.outcome().unwrap().features;
     assert_eq!(features[1].status, FeatureStatus::Mapped);
@@ -411,7 +563,7 @@ fn partial_prefix_uses_timeline_order_and_excludes_suppressed_features() {
     rows[2]["ordinal"] = json!(3);
     rows.push(suppressed);
     rows.reverse();
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model, FreeCadWriter::new());
     assert_eq!(
         report.outcome().unwrap().features[0].status,
@@ -492,7 +644,7 @@ fn import_only_and_unmapped_features_keep_step_and_report_each_feature() {
     let mut model = model;
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported feature", "parameters": {}}}});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model, FreeCadWriter::new());
     // No body-building prefix is kept (the sketch stops with the solid that reads it), so the
     // history is flattened, and the stop names the solid.
@@ -506,7 +658,7 @@ fn import_only_and_unmapped_features_keep_step_and_report_each_feature() {
     let mut none = model.clone();
     let mut wire = dutchman_core::ir_wire::to_value(&none.ir).unwrap();
     wire["model"]["features"][0]["definition"] = json!({"kind":"operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported sketch", "parameters": {}}}});
-    none.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *none.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&none, FreeCadWriter::new());
     assert!(
         matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("history stopped at feature")),
@@ -555,7 +707,7 @@ fn sketch_constraints_keep_their_evaluated_dimensions() {
         "id": "synthetic:test:sketch-constraint#1", "sketch": "synthetic:test:sketch#1",
         "definition": {"kind": "radius", "entity": "synthetic:test:sketch-entity#1", "parameter": "synthetic:test:parameter#1"}
     }]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let mapped = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
     let rows = mapped.features.unwrap();
     assert_eq!(rows[0]["sketch"]["constraints"][0]["type"], "radius");
@@ -570,7 +722,7 @@ fn a_dimension_named_by_a_parameter_gets_the_parameters_value() {
     let mut model = model("pad");
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["parameters"] = json!([{"id": "synthetic:test:parameter#1", "name": "Radius", "expression": "2 mm", "owner": "synthetic:test:feature#1", "value": {"kind": "length", "value": 2.0}, "ordinal": 0, "dependencies": [], "properties": {}}]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let mapped = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
     assert_eq!(
         mapped.parameter_values.get("Radius").map(String::as_str),
@@ -599,7 +751,7 @@ fn assembly_occurrences_keep_nested_placements_and_independent_bodies() {
     let assembly = Model {
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![placement.clone(), placement],
             joints: Vec::new(),
             left_out: Vec::new(),
@@ -652,17 +804,97 @@ fn options_the_script_would_ignore_are_refused_with_a_reason() {
     assert!(generate::history(&[counterbore])
         .unwrap_err()
         .contains("counterbored"));
-    let tilted = json!({"id": 4, "name": "C", "type": "coil", "axis": [1.0, 0.0, 0.0]});
+    let tilted = json!({"id": 4, "name": "C", "type": "coil", "section": "circular",
+        "axis": [1.0, 0.0, 0.0]});
     assert!(generate::history(&[tilted])
         .unwrap_err()
         .contains("other than Z"));
-    let scoped = json!({"id": 4, "name": "C", "type": "coil", "axis": [0.0, 0.0, 1.0],
-        "operation": "cut", "targets": ["Spring"]});
+    let scoped = json!({"id": 4, "name": "C", "type": "coil", "section": "circular",
+        "axis": [0.0, 0.0, 1.0], "operation": "cut", "targets": ["Spring"]});
     assert!(generate::history(&[scoped])
         .unwrap_err()
         .contains("hollow coils beside other bodies"));
     let scaled = json!({"id": 5, "name": "S", "type": "sweep", "scale": "2"});
     assert!(generate::history(&[scaled]).is_err());
+    for (row, named) in [
+        (
+            json!({"type": "coil", "sketch": 1, "operation": "cut", "targets": ["Spring"]}),
+            "helices limited to named bodies",
+        ),
+        (
+            json!({"type": "coil", "sketch": 1, "base": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0],
+                "turns": "4", "clockwise": false}),
+            "helices without a resolved pitch",
+        ),
+        (
+            json!({"type": "extrude", "thin": {}, "extent": {}}),
+            "thin-wall extrudes",
+        ),
+        (
+            json!({"type": "extrude", "extent": {}, "profiles": {"type": "points"}}),
+            "profiles picked by a point",
+        ),
+        (
+            json!({"type": "sweep", "path_sketch": 0, "path": [], "path_edges": [[]]}),
+            "sweeps along body edges",
+        ),
+        (
+            json!({"type": "sweep", "path_sketch": 1, "path": ["w1"]}),
+            "sweeps along a 3D sketch",
+        ),
+        (
+            json!({"type": "pattern", "bodies": ["B"], "pattern": {}}),
+            "patterns of bodies",
+        ),
+        (
+            json!({"type": "pattern", "pattern": {"type": "path"}}),
+            "patterns along a path",
+        ),
+        (
+            json!({"type": "pattern", "pattern": {"type": "circular", "alignment": "centered"}}),
+            "patterns centered on their original",
+        ),
+        (
+            json!({"type": "sketch", "sketch": {"curves": [{"type": "conic"}]}}),
+            "conic sketch curves",
+        ),
+        (
+            json!({"type": "sketch", "sketch": {"constraints": [{"type": "arc_sweep"}]}}),
+            "arc sweep sketch constraints",
+        ),
+        (
+            json!({"type": "sketch", "sketch": {"links": [{"kind": "text"}]}}),
+            "sketches with text",
+        ),
+    ] {
+        let reason = generate::history(&[row]).unwrap_err();
+        assert!(reason.contains(named), "{reason}");
+    }
+}
+
+#[test]
+fn a_sketch_is_drawn_without_the_constraints_the_script_leaves_out() {
+    let rows = [
+        json!({"type": "sketch", "name": "Ring", "sketch": {"constraints": [
+        {"type": "point_circle_distance"}, {"type": "pattern_point"}]}}),
+    ];
+    let left = generate::left_behind(&rows);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].1.contains("left out"), "{left:?}");
+    let script = generate::history(&rows).unwrap();
+    assert!(!script.contains("point_circle_distance"), "{script}");
+}
+
+#[test]
+fn what_a_rebuilt_feature_loses_is_reported() {
+    let rows = [
+        json!({"type": "hole", "name": "Tapped", "thread": "M4x0.7"}),
+        json!({"type": "hole", "name": "Plain"}),
+        json!({"type": "sketch", "name": "Route", "sketch": {"wires": [{}]}}),
+    ];
+    let lost = generate::left_behind(&rows);
+    let names: Vec<&str> = lost.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["Tapped", "Route"]);
 }
 
 fn joint_model() -> Model {
@@ -674,7 +906,7 @@ fn joint_model() -> Model {
         name: "Hinge".to_owned(),
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![
                 dutchman_core::Placement {
                     unproven: false,
@@ -786,7 +1018,7 @@ fn raw_joint_model(definition: Value) -> Model {
             connector("synthetic:test:occurrence#base", frame_a),
             connector("synthetic:test:occurrence#arm", joint.frame_b)
         ]}}, "drives": []}]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     // The core converts only these families; the others reach the writer through CADIR.
     let motion = match family.as_str() {
         "fixed" => Some(dutchman_core::Motion::Rigid),
@@ -794,7 +1026,10 @@ fn raw_joint_model(definition: Value) -> Model {
             angle: 0.0,
             limits: None,
         }),
-        "slider" => Some(dutchman_core::Motion::Slider { distance: 0.0 }),
+        "slider" => Some(dutchman_core::Motion::Slider {
+            distance: 0.0,
+            limits: None,
+        }),
         _ => None,
     };
     let assembly = model.assembly.as_mut().unwrap();
@@ -861,7 +1096,13 @@ fn converted_joint_families_flip_limits_ground_and_suppression_are_kept() {
     use dutchman_core::{placement::IDENTITY, Motion};
     for (motion, kind) in [
         (Motion::Rigid, "Fixed"),
-        (Motion::Slider { distance: 3.0 }, "Slider"),
+        (
+            Motion::Slider {
+                distance: 3.0,
+                limits: None,
+            },
+            "Slider",
+        ),
         (
             Motion::Revolute {
                 angle: 0.3,
@@ -1065,7 +1306,7 @@ fn joint_attachment_offsets_grounding_and_operand_refusals_are_explicit() {
     offset[0][3] = 5.0;
     wire["model"]["assembly_joints"][0]["operands"]["value"]["offset_frames"] =
         json!([offset, IDENTITY]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (script, _) = written(&model, FreeCadWriter::new());
     assert_eq!(assembly_data(&script)["joints"][0]["frame_a"][0][3], 5.0);
     assert_eq!(assembly_data(&script)["joints"][0]["frame_a"][2][3], 10.0);
@@ -1105,7 +1346,7 @@ fn joint_attachment_offsets_grounding_and_operand_refusals_are_explicit() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["assembly_joints"][0]["operands"]["value"]["connectors"][0]["operand"]
         ["container"]["occurrence_path"] = json!(["synthetic:test:occurrence#nested-part"]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     assert!(assembly_data(&script)["joints"]
         .as_array()
@@ -1201,7 +1442,7 @@ fn off_axis_model(definition: Value, ground: Option<usize>) -> Model {
                     "operand": {"container": {"kind": "occurrence", "occurrence": format!("synthetic:test:occurrence#{name}"), "occurrence_path": []}, "object": "Body", "subelements": []},
                     "frame": IDENTITY, "detached": false}}}, "drives": []}));
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
 
@@ -1328,7 +1569,7 @@ fn nested_model() -> Model {
         name: "Arm".to_owned(),
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![
                 placement("Lower", 0, at(10.0)),
                 placement("Upper", 0, at(20.0)),
@@ -1347,7 +1588,7 @@ fn nested_model() -> Model {
         name: "Nested".to_owned(),
         assembly: Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part.clone(), sub],
+            parts: vec![part.clone(), sub].into(),
             placements: vec![
                 placement("Base", 0, IDENTITY),
                 placement("Arm", 1, IDENTITY),
@@ -1457,7 +1698,7 @@ fn native_document_rebuilds_a_synthetic_pad_when_freecad_is_configured() {
     wire["model"]["sketches"][0]["profiles"] = json!([profile]);
     wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]["termination"]
         ["length"] = json!(10.0);
-    source.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *source.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let runner = super::run::FreeCadRunner::new(
         FreeCadWriter::new(),
         true,
@@ -1525,4 +1766,52 @@ fn a_join_after_several_bodies_is_placed_by_the_macro() {
 fn single_body_macros_do_not_carry_the_multi_body_helpers() {
     let (script, _) = written(&model("pad"), FreeCadWriter::new());
     assert!(!script.contains("rebuild_bodies"));
+}
+
+#[test]
+fn an_unreadable_quantity_stops_the_partial_history_there() {
+    let model = model("pad");
+    let mut mapped = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
+    let mut rows = mapped.features.unwrap();
+    rows[1]["extent"]["distance"] = json!("abs(Missing)");
+    let prefix = super::prefix::recover(
+        &model,
+        Some(rows),
+        mapped.sketches,
+        &mapped.parameter_values,
+        &mut mapped.outcomes,
+    );
+    assert!(prefix.is_some());
+    assert_eq!(mapped.outcomes[0].status, FeatureStatus::Mapped);
+    assert_eq!(mapped.outcomes[1].status, FeatureStatus::Blocked);
+    let reason = mapped.outcomes[1].reason.as_deref().unwrap();
+    assert!(
+        reason.contains("the quantity \"abs(Missing)\" is not supported yet"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_second_modeling_timeline_is_never_a_full_history() {
+    for consumer in [false, true] {
+        let model = common::with_second_timeline(model("pad"), consumer);
+        let (_, report) = written(&model, FreeCadWriter::new());
+        let outcome = report.outcome().unwrap();
+        let why = if consumer {
+            "cross-root modeling order"
+        } else {
+            "multiple modeling timelines"
+        };
+        assert_ne!(outcome.mode, Mode::History, "{consumer}");
+        assert!(
+            matches!(&outcome.check, Check::Partial(stop) | Check::Flattened(stop)
+                if stop.contains("Other pad") && stop.contains(why)),
+            "{consumer}: {:?}",
+            outcome.check
+        );
+        assert!(outcome
+            .features
+            .iter()
+            .any(|f| f.status == FeatureStatus::Blocked));
+    }
 }

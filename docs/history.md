@@ -3,6 +3,94 @@
 A feature whose source records that it changed no geometry is left out of the rebuilt
 history as a no-op and does not stop it.
 
+A step that makes construction geometry only, such as a surface offset from the faces of the
+part, is left out too, and the history goes on after it. The report names the step at Info
+level. Three conditions apply:
+
+- The design states that the step makes a body of its own and changes no other body: a copied
+  offset that is not combined with a body, a pattern or mirror of such steps only, or a step
+  the reader marks as making a construction body only. An offset that becomes a solid where its
+  faces close counts too when the design states that it makes a new body. A step whose effect
+  isn't stated still stops the history.
+- No later step uses the surface. An extent, a plane, a sketch or a selection that names it is
+  where the history stops, and the reason names the construction step. The steps before it are
+  kept. A construction step made from another one is left out with it.
+- The rebuilt part matches the original. Until that check passes, the history stays hidden
+  beside the original shape.
+
+The curve where two sets of faces meet is construction geometry as well: it is a wire and
+changes no body. A surface extruded into a body of its own is left out only when such a
+construction step reads it and no other step does; a surface that nothing reads stays a
+surface of the part.
+
+A Solid Edge body that the file marks as construction geometry is kept hidden. When a full
+rebuild lacks only such bodies because no step builds them, the history imports them as hidden
+shape and is compared with the original again. Its steps are kept only if every body then
+matches. A rebuild that lacks some of these bodies and builds others is not covered.
+
+A sweep path picked as edges of such a curve needs neither the curve nor its surfaces, because
+each pick states its own line or circular arc. The edges must be one unbranched chain, or one
+full circle. They become a 3D sketch in front of the sweep, and the
+rebuilt part is compared with the original as for any sweep. An arc runs counter-clockwise
+about its circle's axis from its first stated end to its second. Other edge shapes, a branch,
+a gap, and a guide rail picked this way keep the original geometry, with the reason.
+
+A cut, join, intersection, or hole can name its target bodies by the steps that made them, with
+no stored body between the steps. Dutchman follows those bodies through the timeline:
+
+- When the list names every body before the step, the step is written without a list.
+- When it names only some of them, an extrude or a sweep is written with the names of those
+  bodies. This needs SolidCraft 0.69 or newer. Other steps with such a list stop the history,
+  and so do open profile and outside cuts.
+- A body that a later step joined to another one is followed to the joined body. Choosing the
+  joined body beside a third one is not supported yet.
+- When the stored shape before the step holds several bodies, each picked body is named by the one
+  earlier step whose stored result lists it and that did not have it before. With no such step, or
+  with more than one, the history stops.
+- Copies that a pattern or mirror made of the only body count as that body, and the Info code
+  `design-history/target-with-copies` says so.
+- When the design does not state what an earlier step does to the bodies, the history stops at
+  the step with the list, and the reason names the earlier step.
+
+An offset surface is written as SolidCraft's Offset Surface when the source file stores exactly one
+surface body that the step makes, with plane, cylinder, sphere or torus faces. Each face of the
+new body is picked on the face it copies, and the body is hidden when the source hides it.
+SolidCraft keeps it a surface body, which no Join or Cut takes. An offset of several faces needs
+SolidCraft 0.69 or newer. Every other construction step is left out: an offset of a swept, blended
+or free-form face, or of another construction surface, is one of these. A design with an intersect
+step builds no offset surface, since SolidCraft would refuse the intersect. An offset surface that
+SolidCraft refuses is left out the same way, with an Info note, and the later steps stay.
+
+One case is not a use. An extrusion that ends at a surface body is rebuilt when the body is the
+offset of the faces that exactly one earlier step copies:
+
+- A flat copy ends at the plane of the body. The report says that the end no longer follows the
+  offset.
+- A copy of one cylindrical, spherical, or toroidal face ends at that face with the offset
+  distance (SolidCraft's To Object with an offset), so the end follows the face. This needs
+  SolidCraft 0.65 or newer. SolidCraft carries the offset surface on past the edges of the face,
+  and refuses only a profile the surface never crosses.
+
+An end at a surface body that no earlier offset makes, or at an offset copy of several different
+flat faces, ends at the plane of one face of the body when the profile lies over that face only:
+
+- Every face of the body is flat and bounded by one loop of straight edges.
+- The whole profile sketch is closed lines, arcs and circles. Its convex hull reaches over exactly
+  one face, lies wholly within that face, and that face is convex. A face that the hull only
+  touches does not count. A face behind the extrusion does count.
+- That face lies wholly ahead of the other end, in the direction of the extrusion. The other end
+  is the sketch plane or a plane parallel to it.
+- The extrusion starts on the sketch plane and has no draft, thin wall or outside cut.
+
+Both kinds of end read the surface body as the file stores it right before the extrusion. Without
+such a state, they use the finished body, and only when no later step may have moved or changed it.
+An offset from the surface body whose side the file does not state, an end at only a part of the
+body, and a body of a component that stands at another place are refused.
+
+The report says that the end no longer follows the surface. Every other end at a surface body is
+refused, and the reason names the condition that failed. SolidCraft ends an extrude on one face,
+not on a surface body, and Dutchman writes no end that splits the result by a surface.
+
 ## What maps
 
 A part that holds an imported solid becomes a base-body Import feature at its place in the
@@ -10,6 +98,26 @@ timeline. Later features keep editable history when they map. Stored geometry ha
 to lose: the report says, at Info level, “This part holds an imported solid; there is no
 feature history to bring over”. A part made only of stored geometry is geometry without
 history, with no flattened-history warning.
+
+A Fusion Base Feature is imported as its body stood right after it, when a later step moved
+faces of the body. Such a step keeps the identities of the faces, so their surfaces are compared.
+When no stored state shows the body before a step that moves it or its faces, the Base Feature
+is refused by name instead of importing the finished body. A pasted copy and a stored solid
+follow the same rule.
+
+A Fusion Base Feature holding several bodies becomes one Import at its timeline
+position when every body has a distinct, proven stored state, and later features
+can select each body. When the source stores no state of any of them, the bodies
+are imported as the design ends, under the same rules as one body. States of only
+some of them, conflicting topology ids, a body that would import open or without
+some faces, and bodies without one imported shape each are refused by name; no
+subset is imported.
+
+A solid with cavities is imported as one solid. Its outer shell is written first, wherever
+the source stores it: a shell is taken as a cavity only when another shell of the solid
+provably reaches farther. When the shapes don't settle which shell is the outer one, the
+stored order is kept. A sheet body in the same Base Feature stays a surface, and is not
+expected to have a volume.
 
 - When every feature in a design's history maps onto SolidCraft, the SolidCraft design keeps
   that history, editable, with the original geometry kept beside it. If `solidcraft-cli` is
@@ -29,13 +137,18 @@ history, with no flattened-history warning.
     drill points on plain drilled holes, and on counterbores and countersinks for SolidCraft
     0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
     when that face contains the hole's boundary and placements;
+    a hole that names only some of the bodies, on SolidCraft 0.69 or newer (an older target
+    keeps the final shape from that step on, and the report names the release); and a hole the
+    source drills through every body of the part;
   - sweeps, lofts, and coils; a coil of hollow round section that makes a new body becomes two
     features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer;
-  - linear, circular, and path patterns of features or bodies, body mirrors, and body
-    booleans;
+  - linear, circular, and path patterns of features or bodies, patterns at picked sketch
+    points, body mirrors, and body booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
-  - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces and
-    cylindrical faces, each written as a point inside the face, with the heal setting kept. A
+  - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces,
+    cylindrical faces, and cones and pieces of a sphere whose surface the input topology states
+    and whose boundary leaves only one possible face on it, each written as a point inside the
+    face, with the heal setting kept. A torus, and a sphere inside one circle, are refused. A
     delete-face selection cadmpeg leaves native is reported as such and stops the history there;
   - body translations and axis-angle rotations on SolidCraft 0.45 or newer, including
     explicit pivots, when selected bodies have proven earlier names. A move that makes one
@@ -46,8 +159,11 @@ history, with no flattened-history warning.
     input topology and moves along their normal, each written as a point inside the face with
     the signed distance. For SolidCraft 0.45 or newer, the selection also names the unique
     earlier body in the part’s history. When the input state holds several bodies, the body that
-    owns every selected face is the one moved; faces of two bodies, or faces with no recorded
-    owner, are refused. Circular trims
+    owns every selected face is the one moved. It is named by the one earlier step that made it,
+    or as the only body left when every other one is named; faces of two bodies, or faces with no
+    recorded owner, are refused. When neither names that body, it is the one body on SolidCraft's
+    replay that has every selected face with exactly its stored boundary; a face that two bodies
+    share names neither, and the history stops there. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
     point-only representation. SolidCraft 0.52 or newer also supports translation and rotation
@@ -73,10 +189,26 @@ history, with no flattened-history warning.
   is kept suppressed, so no part moves when SolidCraft opens the design. Inventor assemblies
   place their parts, without joints. Sketches in the assembly's own file are kept, hidden, for
   reference.
+- A step that works on a body its part does not name, such as a chamfer on a body the source
+  gives no name, would act on another part's body inside an assembly. Dutchman names the part's
+  body where it is certain which one is meant. Where it is not, that part's history stops before
+  the step and is kept hidden beside the original.
+- A step that mirrors components becomes SolidCraft's own mirrored occurrences (0.60 or newer),
+  which follow their sources and the plane, when each copy shows the same part as its source and
+  SolidCraft would put it where the file does: the part reversed along one of its axes, through
+  the middle of its box. Otherwise the copies stay placed components, and the report says
+  `mirrors components; they stay placed` with the reason. An opposite-hand copy stays placed.
+  The step changes no body and stops no later step.
 - FreeCAD output is experimental: `--to freecad` writes a self-contained rebuild macro,
   `--to fcstd` runs FreeCAD headlessly to save a native `.FCStd` document and checks its
   solids against the original, and `--to freecad --verify` runs the same check on a macro.
 - Every conversion lists what it could not carry across, as Info, Degraded, or Dropped.
+
+When the rebuilt final shape differs, Dutchman retains the longest prefix accepted by the partial-history proof within its replay bound and uses the stored shape as the finished body; without a proven prefix, it keeps imported geometry.
+When no step can be named as the cause, a kept prefix must match every measure the source records at
+its end: the body centers, and the box size, volume, and face count where the file gives them. If
+SolidCraft can't replay the shorter history, its edits are not kept. A source that records only
+centers can't show an error that leaves the center in place.
 
 ## How a history is checked
 
@@ -92,10 +224,17 @@ center, with volume breaking ties. When the evaluator gives no box for a pair, t
 | Status | Meaning |
 |---|---|
 | `verified` | The history replays in SolidCraft and matches the original. |
-| `unverified` | The history was written without the check: no `solidcraft-cli` was found, it timed out, or `--no-verify`. The reason is given. |
+| `unverified` | The history was written without the check: no `solidcraft-cli` was found, it ran out of time, or `--no-verify`. The reason is given. |
 | `partial` | An editable prefix and resolved sketches stay live in the part's timeline, then a Remove feature takes away the bodies they make and one Import named "Rest of the design" holds the imported final shape. The reason names the blocker, counts kept features, and says whether retained features replayed; this does not verify the full history. |
 | `flattened` | The source has a feature history and no body-building prefix of it could be retained, including a history cadmpeg keeps entirely in native form or holds only in its design layer. The reason says why. The design keeps the imported geometry and mapped sketches with resolved planes, hidden for reference. |
 | `not_applicable` | The source has no feature history to write (none, or only stored base bodies), or `--import-only`. A source with a history never reports this: when nothing of it is rebuilt, the status is `flattened`. |
+
+The check of the finished design has a time limit. To open the design, Dutchman first asks
+SolidCraft for its measurements alone, and opens it a second time only when that gave no usable
+answer. Both starts share one limit, and the design isn't opened again once the time has run out.
+The report then says "SolidCraft ran out of time after N s; on a faster or less busy computer it
+may convert". What wasn't checked stays `not_checked`: it isn't called verified, different, or not
+supported. The design is still written as built.
 
 When the source is one solid body with several disconnected regions, STEP imports
 those regions as separate solids. If history retains them in one body, verification
@@ -151,6 +290,16 @@ source's own body at that step): the source's body count must not exceed the rep
 stored body needs a replayed body whose box center is within the larger of 0.5 mm and 1% of the
 replayed box diagonal when the stored box is the solid's own, or 1 mm and 2% when it is a box
 over sampled points. More replayed bodies than the source lists is not a difference.
+
+**A retained prefix against the source's final shape:** when only cuts, holes, fillets, and
+chamfers follow, the final shape may not reach past the prefix by more than the larger of 0.5 mm
+and 1% of its box diagonal, nor, when none of them is a fillet or chamfer, hold over 5% more
+material. When a later feature may add material, the history stops only if no
+retained body's box shares any volume with the final shape; a touch of up to 1% of the thinner
+box and 0.01 mm counts as none. That cannot confirm a retained feature, and a body that is
+only partly out of place is not detected. Neither check runs when a later feature may move,
+split, combine, or delete a body, or when it was not read and its name in the source file does
+not say that it leaves earlier bodies in place, as `Sweep` does and a custom feature does not.
 
 **States a Fusion design stores after its steps** (a partial history against each of them):
 
@@ -208,12 +357,19 @@ none. For a single solid body with multiple regions, every imported region must 
 volume. There is no independent source measurement to compare with; SolidCraft's warnings
 also apply.
 
+**A part against the mesh its file keeps for the screen:** the part is incomplete when a side of
+the mesh's box is longer than the part's by more than 1% of the mesh's diagonal (at least
+0.01 mm), or when the mesh has over 2% more area. Only a smaller part counts. The mesh must go
+through most corners of the bodies that were read, within 0.01 mm, or it isn't compared. It isn't compared either when the
+mesh of a flat face is over 0.01 mm off that face: the mesh is then older than the part. See
+[Missing geometry](json.md#missing-geometry).
+
 **Proofs against the source before a feature maps** (a failed proof leaves the feature out or
 refuses the choice rather than failing the replay):
 
 | Proof | Allowed difference |
 |---|---|
-| Fillet and chamfer input edge | Exactly one rebuilt edge passes through the edge midpoint within 1e-6 mm, with ends and length within 1e-6 (of the larger, at least 1 mm), and direction within 1e-6 of parallel. A refusal says the nearest rebuilt edge is farther than 0.01 mm when the rebuilt body, not the tolerance, differs. |
+| Fillet and chamfer input edge | Exactly one rebuilt edge passes through the edge midpoint within 1e-6 mm, with ends and length within 1e-6 (of the larger, at least 1 mm), and direction within 1e-6 of parallel. Where the two midpoints agree, each end may also miss by the linear tolerance the source states, at most 1e-5 mm; not on a sweep path. An ellipse or spline edge instead needs a rebuilt midpoint within 1e-6 mm of its curve's middle-parameter or halfway point, a length of at least 99% of the curve's, and no other edge's midpoint within 0.01 mm of the curve. A refusal says the nearest rebuilt edge is farther than 0.01 mm when the rebuilt body, not the tolerance, differs. |
 | Inferred fillet and chamfer edges | When the midpoint proof finds no edge, each nearby straight rebuilt edge is a candidate and is picked at its own midpoint; a pick that also lies on another straight rebuilt edge is dropped, so two close parallel edges are never picked between. |
 | Profile face the source names | Positions within 1e-5 mm; directions within 1e-5 of parallel; the face's plane within 1e-4 mm of the sketch plane; area within 1e-4 (2e-2 when an edge is curved, as SolidCraft measures those from a mesh) of the face's, at least 1 mm². Its edges are covered within 1e-4 of a straight edge's length, within 1e-3 of the radius (at least 1 mm) from the circle, and within 2e-3 rad of a curved edge's turn. |
 | Extrude end cap | The swept profile's area within the larger of 1 mm² and 3% of the cap's area; a face's plane within 1e-4 mm of the end plane. |
@@ -272,7 +428,48 @@ Geometry-only output has no source measurements to compare against, so a solid i
 an open shell is still reported. Sheets remain exempt from volume and closed-shell checks.
 `--no-verify` skips these checks too.
 
+### A step that changes another component's body
+
+A step can be held by one component and change a body of another, such as an extrude in the top
+component that cuts a plate, or a fillet made from the assembly. Such a step goes into the part
+whose body it changes, at its place in the timeline, when all of this holds:
+
+- The stored states show what the step changes on its own, and that is only bodies of that one
+  part.
+- The step, the part's own steps, and their order are in one timeline.
+- Everything the step reads is in the part, apart from its sketch, which is copied in and moved
+  into the part's coordinates. The component that holds the sketch keeps its own.
+- Where the two components sit differently, the step is an extrude, fillet, or chamfer that
+  states no point or direction of its own.
+- The part's history with the step matches the bodies the source stores. If it doesn't, the part
+  is written as it would be without the step.
+
+A part placed several times keeps one history. A step with a sketch goes into it only when
+exactly one placement puts the sketch on the part.
+
+Steps that change bodies of several parts are not carried over. Neither are steps whose sketch
+sits in a component placed more than once, or other kinds of step between components that sit
+differently. The report names a step that is left out this way. This applies to SolidCraft
+designs; other outputs don't take these steps.
+
 ## Feature by feature
+
+A join, cut, intersection, or hole can name each target body by the feature that made it. When the
+source's stored states show which one body each of those features made, that body is the target.
+When they cannot (for example, no state is stored between two extrusions that each make a body), the
+feature still maps if every name is a different earlier feature, the names can be matched one to one
+to the bodies each of those features can have made, and together they account for every body the
+feature has to work on. It is then written without a target list. Otherwise the history stops at the
+feature and the report says why. An operation that needs one particular body is not mapped from such
+a match, because which body belongs to which feature stays unknown. A feature
+that only changed a body and made none does not name that body: the report says that it made no new
+body.
+
+An extrusion or revolution whose target names a feature that made several bodies takes the bodies that the
+source's stored states show it changed, when they are as many as its targets and each target names
+the feature of a different one. A body that appears or vanishes across the step, or a missing
+stored state, stops the history there. When the step changed only some of the bodies, it is written
+with a target list (SolidCraft 0.69 or newer).
 
 Sketch entity distances carry line lengths, point pairs, point-to-line distances, and
 spacing between parallel lines (a parallel relation plus a point-to-line dimension).
@@ -288,6 +485,14 @@ distance to the line. A value matching neither measurement is reported, without 
 the sketch to force it. Disjoint parallel segments can likewise retain a uniquely nearest
 endpoint pair when their source value identifies it. Infinite reference axes never gain
 artificial endpoint dimensions.
+
+Solid Edge states a driving sketch dimension as a number on the sketch. It becomes a
+SolidCraft dimension at the value the sketch has. One that the sketch does not measure, or
+that the other constraints already fix, is left out, as is one in a sketch with constraints
+Dutchman cannot check; one line per sketch says how many. The stored geometry does not move.
+A Solid Edge named variable keeps its name (made usable for SolidCraft where it must be), and
+a fillet radius, chamfer setback, shell thickness, hole size or counterbore size bound to it
+is written as that name where SolidCraft rebuilds the same bodies with it.
 
 A feature keeps the parameter that sets it: a blind extrude distance and a partial revolve
 angle take the parameter the source feature owns for that value (as `abs()` of it when the
@@ -365,12 +570,20 @@ lie on exactly one rebuilt edge across every body, and that edge must have the s
 either order) and length; a straight one must lie along the input tangent. SolidCraft measures
 a curved edge along the polyline it draws, so a rebuilt arc's length must lie between its chord
 and the input arc's length. Arcs SolidCraft
-splits into pieces and other non-circular curves are refused. Closed input circles map for
+splits into pieces and curves other than ellipses and splines are refused. An open ellipse
+arc or spline edge (not a straight line or a circular arc) maps when its stored curve can be
+evaluated over the edge's parameter range and passes through the edge's ends and midpoint.
+Exactly one rebuilt edge must have those ends and a midpoint at the curve's middle parameter or
+halfway along it, with a length above the chord, at least 99% of the curve's and no more than
+it; no other rebuilt edge may reach the pick or have its midpoint within 0.01 mm of the curve.
+The pick is the curve's point at its middle parameter. An edge SolidCraft splits, a variable
+radius, a 45-degree or offset-face chamfer and a sweep path are refused on these curves, and
+they are never inferred from the final shape. Closed input circles map for
 targets of SolidCraft 0.44.1 or newer. The selected source edge must reference a
 stored circle with exact center, axis, radius, and full-turn parameter range; historical
 samples cannot establish circularity. Stored topology must identify one earlier named owning
 body, and only that body supplies replay candidates. Missing carrier or ownership evidence,
-ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
+closed ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
 plane and radius, with mesh length between the sample chords and the circular arc. An extra
 `inspect.measure` pass confirms the circular carrier's center, axis, radius, and analytic
 length; it cannot certify a circle from its two seam samples alone. Sorted
@@ -392,7 +605,28 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. Variable fillets need a stated
+cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
+offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
+the faces, unless the faces meet at a right angle. It maps with equal or unequal distances where
+the right angle is proven as for a 45-degree chamfer above, and is refused otherwise. That holds
+with an angle too: the face that takes the distance has that setback along it, and the chamfer face
+makes the angle with it, so the other setback is the distance times the angle's tangent. Any other
+stated measure is refused.
+Inventor and Solid Edge chamfers
+that state a reference face map when both faces of each picked edge are planes the stored input
+topology proves and the reference face is exactly one of them: the first distance goes on the
+reference face (on the other face when the chamfer is flipped), and the order must still match the
+source's final body. A reference face the file does not identify (an unread or source-only
+record) leaves the order to the source's final body alone: the chamfer maps only when that body
+shows exactly one order. Edges of one chamfer that need different sides, or a reference face that
+is identified but not proven, keep the refusal.
+Edge sets of one Fusion chamfer that state
+different directions map when the sets whose cut depends on direction (unequal distances, or an
+angle other than 45 degrees) share no edge with one of another direction, and a corner only where
+straight edges between flat faces meet; each becomes
+a chamfer of its own, ordered from the source's final body. A set with one distance, two equal
+ones or 45 degrees, at the values its parameters hold now, never counts as differing.
+Sets of different directions where one of them states a reference face are refused. Variable fillets need a stated
 chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
 own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
 two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical
@@ -408,21 +642,49 @@ are supported; curved seed-side binding is not supported yet. Other tangency wei
 and faces that are not square still stop the history. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
-an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
+an earlier group rounded its end, and where an earlier group cut it in pieces, every piece is
+blended. Final-body edge selections never stand in for input geometry. A fillet whose decoder
 loss says it picked one of its edges as the likeliest of several possible edges
 (`history.fillet-edge-ambiguous`, named with that fillet's id) is refused before mapping with the
 Degraded loss `history/fillet-edge-ambiguous`: a mirror-image edge rounds to the same volume, area
 and bounds, so the final comparison cannot always catch a wrong pick. An edge inferred from its only
 candidate still maps and is proven as usual.
 
+A Fusion fillet or chamfer whose selection takes entities that its listed picks do not state one
+by one is refused when Dutchman's reader could not state them, also in a linked component. A fillet
+whose tangency weight reached none of its edge sets is refused too, unless every weight it holds is
+1. Rebuilding either from what was read could leave an edge sharp or give a set the wrong
+cross-section.
+
+A source that stores no body for each step can still give the straight edge, circle, or arc of
+each edge it picks. Dutchman then looks for it on SolidCraft's rebuilt body before the blend: it
+must match exactly one edge. A straight edge given by its ends must have both of them; where an
+arc's circle holds several edges, the arc's ends choose among them: the edge with those
+ends, or else the one edge that reaches both, when no other edge on the circle reaches either. A blend after such a one is proven on a new replay that has the earlier blend's
+edges. When some of the picks have no geometry that can be read, the blend stays editable only
+if the history runs to its end and the rebuilt part matches the original's final shape, with
+surfaces within the usual allowance and the same number of faces. Otherwise the history stops
+there, and the reason says how many of its edges could not be read.
+
 Fusion keeps each fillet and chamfer set's own flags beside its CADIR groups (`fillet:sets`,
-`chamfer:sets`). A set whose tangent chain is off becomes a blend of only its listed edges
+`chamfer:sets`). Other sources state the same in CADIR, as a selection rule with propagation off. A
+set whose tangent chain is off becomes a blend of only its listed edges
 (`tangent_chain: false`, SolidCraft 0.40 or newer), since SolidCraft would otherwise run the blend on
 along tangent edges the source leaves sharp; only groups that agree on it fold into one blend. A
 curvature-continuous fillet set stops the history there instead of becoming a circular fillet, as do
 set records that cannot be read or that disagree and do not pair with the groups. Variable-radius,
 curvature-continuous and weighted fillets that stop the history carry the Degraded loss
 `history/fillet-construction-unresolved`. A chamfer group with a tangency weight is refused.
+
+Solid Edge stores every edge a round or chamfer takes. When SolidCraft refuses such a blend
+because its tangent chains reach past those edges, the blend is tried again with only its listed
+edges (`tangent_chain: false`, SolidCraft 0.69 or newer) and reported with the Degraded loss
+`history/blend-listed-edges`. This needs more than one edge, and does not apply to a
+variable-radius fillet. The other blends of the same source step, one for each further body,
+take their listed edges only too. The replays that prove an earlier step, such as an outside cut
+or a cut to the next face, make the same retry. If the replay still differs after the retry and
+nothing names the step that differs, the history stops at the refused blend and keeps the steps
+before it.
 
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
@@ -450,15 +712,28 @@ resolved placement or binder source geometry remains a blocker, with its reason 
 These Info notes remain when another feature or a replay mismatch flattens the history.
 A body inside a hidden container is hidden even when its own flag says it is shown.
 
-Fusion Split Body keeps editable history when its tool is a resolved datum plane or
-input faces whose boundaries prove they lie on one plane. The faces' plane extends through
-the target body. Curved or noncoplanar tools, incomplete input selections, and final-body
-face selections receive specific refusal reasons; conversion keeps the original geometry.
+Fusion Split Body keeps editable history when its tool is one whole construction or origin
+plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
+no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
+source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
+too: their plane extends through the target body. With "Extend Splitting Tool"
+off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
+the faces reach across the body. A target body that the source names only by a surface of one of
+its faces is that face's body. With the setting on, a Split Body by flat
+faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
+it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
+as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
+body or a sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
+yet. Curved or noncoplanar tools, incomplete input selections, and
+final-body face selections receive specific refusal reasons; conversion keeps the original
+geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
+
+A Split that states a setting with an unknown meaning stops with a reason that names the setting.
 
 FreeCAD fillets and chamfers can supply input edges from their base feature's stored shape.
 Those edges must belong to one hidden result of an earlier dependency, and still pass the
@@ -494,7 +769,11 @@ yet, and the report says which.
 
 3D sketches (Fusion spatial sketches) become SolidCraft sketches with 3D Sketch on, written at
 their solved positions: lines, exact arcs, full circles (as two half arcs), NURBS splines and
-points. A spline is written as a dense curve through the source curve with fit points along
+points. Fusion curves and points projected, intersected, or included from model geometry, such
+as a model edge included in the sketch, are kept where the source last solved them and no longer
+follow the model; the report says how many. A curve projected onto a curved face comes in as a
+drawn curve, with no link to the model and no such note. A Fusion constraint that cannot be read is reported and does
+not drop the sketch. A spline is written as a dense curve through the source curve with fit points along
 it, so it keeps its shape but a moved fit point redraws it as a SolidCraft spline. Constraints,
 links to model edges and vertices, construction styling, surfaces, and source-native geometry
 are not carried; each is reported with the sketch, and a curve that cannot be written leaves
@@ -502,10 +781,25 @@ out only that curve. A sweep path or guide rail picked from the sketch's curves 
 its wires; one given by native selection records is reported and keeps the original geometry.
 
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
-sketch containing a single non-construction curve, for their path and optional guide rail. Taper, explicit right or round corners,
+sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
+may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.69
+or newer. Guide rails, surface sweeps, and 3D sketches across several sketches keep the original geometry.
+Taper, explicit right or round corners,
 changing sections, tangent-path extension, and post-sweep simplification keep the original
 geometry and report the unsupported option. Twist, end scale, and the supported orientations
 remain editable; a guide rail requires the default orientation without twist or scale.
+A sweep whose section keeps its angle to the path tangent is written with the default
+orientation when the path is drawn in one plane sketch; on any other path it is not mapped
+yet.
+An Onshape sweep that twists its profile, trims its ends, extends along the full path, or keeps
+its profile's orientation through the older setting keeps the original geometry and names the
+setting, also when it cuts or scales.
+
+Loft settings that state the plain loft keep the loft editable: trimming at the end sections,
+a position-only or default section condition, and smoothing that is off. A surface style,
+rebuild, reversed section start, chosen section start, condition that shapes the surface at a section,
+point end, or guide rail, chosen section coupling, and spine are not mapped yet; each is
+named in the report.
 
 Revolves keep one-sided partial solid sweeps about the oriented source axis when the selected
 profile curves can be bounded on one side of it: lines, arcs, and circles and ellipses that lie
@@ -519,7 +813,7 @@ the history. Unproven one-sided sweep sides, one-sided
 partial surface sweeps, unequal partial two-sided angles, ends at a face, vertex, or body,
 full-turn surface revolves, and faces built other than
 the way FreeCAD's default (bullseye) face maker builds them stop the history, and the report
-names which.
+names which. [Open profiles](#holes-and-open-profiles) describes revolves of open profiles.
 
 A piece of a sphere or torus, which SolidCraft's own sphere and torus cannot make, becomes a
 sketch of its section and a revolve of that sketch about the piece's axis, by the angle the
@@ -549,6 +843,13 @@ shared edge and the loop's own curves no longer bound one of its profiles. So is
 whose loops cross (a nut pocket drawn over a bolt hole, both holes of the region): its hole is
 their union, and the point lies outside both.
 
+Two selected straight-sided loops whose areas partly overlap (two rectangles taken whole, one
+over a corner of the other) cover their union. Every region the lines divide them into is
+selected once, and SolidCraft makes the regions that share edges one body. When those regions
+cannot be told apart, as for loops that also run along one line, the step is refused: its
+selected profile loops overlap each other, and the area they cover together cannot be picked
+yet. Loops with arcs or circles are not tested for this.
+
 A feature that takes a whole sketch, or a list of its profile loops, treats loops inside loops
 as holes (even-odd nesting), as Fusion does: two concentric circles are a ring, not a disc. The
 selection is written as whole boundaries (outer loop and its holes). Loops that touch or cross
@@ -558,9 +859,97 @@ well as that whole loop on its own, the whole loop is not a region of the sketch
 inside divide it), so it is written as the ring around them plus the disc of each: the same
 material, in regions SolidCraft knows.
 
+Some readers state the curves of a sketch and no profile loops. Where those curves are closed
+rings of lines, arcs, and circles, and one ring lies inside another, Dutchman states the rings, so
+the rules above apply.
+
+A whole-sketch selection needs a curve that can bound a profile. When a sketch holds only
+points and helper curves, the history stops and says so. An outline is not closed with a side
+the source does not state.
+
+An extrude, revolve, sweep, coil, loft, or base flange that takes a whole sketch must not fill a
+hole.
+Where the sketch states no loops, or not all of them, Dutchman follows its own solid curves: when
+they close into loops that do not touch or cross, each hole is written as a hole, and an island
+inside a hole as material again. Loops that touch beside each other (two rectangles with a common
+side, two circles touching from outside) enclose no hole and stay as they are. Where the curves can
+enclose a hole that they don't settle (a loop touching the one around it from inside, curves that
+cross or end partway along another, a spline that crosses itself, an outline whose ends stop just
+short of meeting, in one or more places, around another loop or inside one), the step is kept only
+when the source's bodies prove the result. Otherwise it is refused with `its sketch doesn't say
+which of its loops are holes, and nothing stored proves the result`. A sketch whose curves bound one
+region has no hole to fill. A gap here is between two loose ends, at most a hundredth of the
+outline's length apart; an end that stops short of the middle or a junction of other curves is not
+read as one. A loft section whose curves show a hole is refused like one that states several loops.
+
+Two things prove such a step, each with the same number of bodies, the same volumes, and the same
+face counts, all of them known:
+
+- The state stored right after the step.
+- The final shape of a complete history, when no later step changes a body. When one does, it could
+  cut the hole that was filled, and the final shape would look right either way. So Dutchman
+  also replays the history with each region that can be a hole left out, up to four of them. The
+  final shape proves the step only when it differs for each of those, or when the region changes
+  nothing even right after the step. The replay with every region taken has to give the source's
+  solids too. When the curves don't show the regions, or the section is a loft's, a later step
+  that changes a body leaves only the stored state as proof.
+
+A step past the rollback bar is not computed by SolidCraft, so no replay proves it. It changes no
+shape, so a doubt about it stops nothing: the step is kept where it is, and the report marks it
+`body_unchecked` with a Degraded `history/step-not-computed` loss that says what is in doubt. Check
+such a step before you turn it on.
+
+At most 32 replays are spent on this, in the order of the steps: enough for ten such steps with one
+possible hole each. A step that comes when they are used up needs the stored state, and its refusal
+says there were too many possible readings to check.
+
+The same proof is needed where a step takes several whole loops that share area. Loops with
+straight sides are split where they cross, and every part is taken once. Where one has an arc, a
+circle or another curve, or their sides run along each other, the parts can't be split yet, so the
+step is kept only when the source's bodies prove it, and otherwise refused with `its selected
+profile loops overlap each other, and it isn't known that every area they cover together is taken,
+and nothing stored proves the result`. When loops that cross are listed together with one inside
+them, the list doesn't say if the inner one is a hole, so that step needs the proof too. A loft or
+a surface that takes such loops is refused.
+
+For overlapping loops, for loops picked together that lie one inside another where the sketch
+doesn't say which are holes, and for a thin wall whose side around a hole the source does not
+settle, no other reading is tried: when a later step changes a body, only the stored state proves
+the step, and the refusal says `a later step changes a body, so only a state stored after this one
+could prove it`.
+
+An outside cut keeps the loops of its sketch, so it needs to know all of them. Where the sketch
+doesn't state them, they are read from its curves in the same way. When the curves don't show them,
+the cut is refused with `an outside cut needs to know which loops of its sketch it keeps`.
+
+Selected faces of two bodies can surround a hole together (two half rings around one hole), and
+each body lists the edge between them on its own. Where those edges are the same curve over the
+same stretch, the step takes the outline of the faces together: the shared edges are left out of
+its sketch, and the hole stays a hole. Edges that meet only in part, or run less than 0.001 mm
+apart, are refused. So are faces that touch only at points and may close off a hole between them.
+
 A cut or intersection that comes before any feature builds a body has nothing to cut, so it is
 not mapped: the report says so ("it cuts or intersects a body, and no earlier feature in the
 history builds one") instead of SolidCraft refusing the history when it replays it.
+
+A through-all cut can also follow joins, cuts, holes, fillets, chamfers, and patterns
+or mirrors of joins, cuts, holes, fillets, or chamfers, as long as the history has one original
+solid body. In a Solid Edge part that ends as one body it can also follow a pattern or mirror of
+the first protrusion, because the copies are all part of that body. It is not rebuilt after a
+second new body, a pattern of whole bodies, or a step that Dutchman cannot follow.
+An open profile cut of such a part that states no target takes from every one of those
+copies its region meets.
+
+An open profile cut that states no target, with several bodies before it, is otherwise written
+only when its sweep can reach exactly one of them. A body is out of reach when its box lies
+wholly before or past the sweep (a blind, symmetric, or one-sided through-all sweep without
+draft), wholly beside the single straight line of the profile, or, seen along the sweep, wholly
+outside a removed region whose outline is all straight lines. A two-sided or to-object sweep and
+a curved outline give no such proof. If more than one body can be met, or none, the step is
+refused and the report names the bodies the region may meet.
+
+An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
+with both. A pattern of such an extrude that makes a new body is not supported yet.
 
 A selection that takes several separate regions of a sketch can arrive as one loop that crosses
 itself (four openings around two crossing ribs given as one loop that follows both diagonals).
@@ -591,35 +980,100 @@ map to an ordered chain: each stage repeats the preceding stage's entire instanc
 Chained stages require a target of SolidCraft 0.25 patch 1 or newer; older targets report
 `needs SolidCraft 0.25 patch 1 or newer` and keep the original geometry. Single-stage mirrors
 and patterns still map on every supported target.
+A mirror of a pattern feature repeats the copies of that pattern and not its seed, as
+SolidCraft's mirror of a pattern does. Copies that a linear or circular pattern skips stay
+skipped in SolidCraft's pattern, counted from the original along each direction. This needs a
+target of SolidCraft 0.69 or newer and a replay that can finish; a skip in a centered
+direction is not supported yet. Circular angles that run against their axis are the same
+angles about the turned axis.
 Full-turn circular angles that repeat the seed endpoint keep only the distinct locations.
 Composite mirror chains allow up to 32 stages; patterns are limited to 10,000 instances,
 including the product of the counts in a chain. For mirror chains and repeated full-turn
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
-why; turning verification off, or having no usable CLI, still writes unverified history. Nonuniform or
-skipped instances, progressive scaling, face seeds, and unresolved body or path references
+why; turning verification off, or having no usable CLI, still writes unverified history. Nonuniform
+spacing, progressive scaling, face seeds, and unresolved body or path references
 stop editable body-building history with a specific reason. This CADIR version has no solid-pattern symmetry
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.
 
+A pattern that puts one instance on each picked sketch point becomes one two-instance
+SolidCraft pattern per point, because SolidCraft has no pattern over points. Each follows a
+construction line that Dutchman adds to the points' own sketch, from the seed's reference point
+to the picked point, for as long as a driven dimension measures the line. Moving a point in
+that sketch moves its instance. Every instance keeps the seed's orientation, and a point where
+the seed already is adds none. When the reference point is not in the sketch's plane, the
+instances keep fixed distances instead and do not follow the sketch. These patterns need
+SolidCraft 0.69 or newer and take up to 256 points. A reference point without a stated position
+(the seed's centroid, for example), a pick that is not a point of its sketch, points of several
+sketches, and skipped instances stop the history there with a reason that names them.
+
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
-polynomial control splines. Uniform periodic (closed) B-splines keep their exact shape
-through endpoint knot insertion, becoming clamped control splines with a shared seam point.
+polynomial control splines. Unclamped non-periodic and periodic (closed) polynomial B-splines keep their exact shape
+through endpoint knot insertion, becoming clamped control splines with a shared seam point for periodic curves.
 Weighted periodic splines with unequal weights are not supported yet because SolidCraft
 control splines have no weights. Clamped splines with nonuniform spacing or repeated interior knots become chains of exact
 Bézier spline pieces, up to 200 pieces, sharing their endpoints. Uniform splines stay one
 spline. Profiles and sweep paths select the entire chain; constraints that cannot apply to
 a chain are left out with an Info message. A loft whose section or guide rail uses such a
 chain is not mapped yet: more edges in a section would make a different lofted surface.
+A ruled solid loft through more than two sections is written as one two-section loft for each
+pair of neighboring sections, named "... segment N" but for the last, which keeps the feature's
+name. A later mirror or pattern of the loft repeats all of them. A FreeCAD solid loft section
+stored as one edge of a sketch is read as that sketch's one closed outline.
 A loft section that takes several loops of one sketch (the whole sketch, or a list of its
 profiles) is not mapped yet either: the source can loft the filled outer loop where the loops
 read as a ring, so whether an inner loop is a hole is not known.
 A loft section that is an open curve chain (a surface loft through arcs, for example) is not
 supported yet: SolidCraft lofts take closed profiles only.
-A loft section that states how the surface has to leave it (tangent, curvature continuous, or
-normal to its profile) is not supported yet either.
-Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
-and text without solved outlines still prevent history replay.
+A loft's free section or guide condition, sharp point end, unflipped section, and untrimmed
+support ask for nothing more than the section itself, so they are accepted. Merging tangent
+faces changes no shape and is left to SolidCraft. Other controls are not supported yet, and the
+reason names the control and the kind of value it states: tangent, curvature, direction,
+normal-to-profile, default (except Onshape's) and unread source conditions; tangent point
+ends; seams, flipped sections, support trimming, and spine points; guide tangency and
+influence; section coupling; style, rebuild, smoothing, and section law; extension past the
+end sections; spines; a second direction of sections; and source settings.
+An Inventor loft from a regular polygon to a circle centered on it (two sections, no rails) can
+differ slightly in volume in SolidCraft, which matches points around a circle differently; see the
+[Inventor page](inventor.md).
+A loft of a thin wall between two open sections, such as a Solid Edge lofted flange, rebuilds as a
+loft between two closed section sketches that Dutchman writes just before it. Each sketch is the
+outline of the wall: the section's lines, their copies one thickness to the stated side, and rounded
+corners with the inside radius on the inner face and that radius plus the thickness on the outer
+face. The stated side is relative to the direction of the first line the section lists; the other
+lines may be stored in either direction. The wall joins the part's only body where the source
+doesn't say which body it joins; with more bodies it stays as final geometry. The thickness and the
+inside radius are dimensions in each of the two sketches, so change both sketches to edit the wall;
+they don't follow later edits of the source's own sketches. Sections can have any number of corners
+up to 50 lines, but both need the same number, lie in parallel planes, and run in the same
+directions line by line. Other thin lofts keep the original geometry with the reason. The thickness
+is laid out in the section planes, so the rebuilt body must match the original; without that check
+the original stays visible. This needs SolidCraft 0.69 or newer. Where the two outlines differ (one
+leg is longer, for example), SolidCraft stores a bend that both share as a free-form face, not as a
+cylinder, so a check against an original with cylindrical bends can refuse the rebuild.
+Selected multi-piece elliptical arcs, unbounded conics, and other weighted splines still
+prevent history replay.
+Sketch text stays editable: SolidCraft sets the letters from the content, font, height,
+position, and angle the source states. A text that states no content, font, height, or position
+is left out of its sketch with a Degraded note that names the missing field, and a step that
+takes its letters is refused for the same reason. A step can take the letters when they are all
+its sketch draws. It is refused when it takes letters together with other curves, because the
+check against the original could miss missing letters, and when the letters would differ, as with
+width scaling or a medium weight. An extrude of a region picked beside a text uses a copy of the
+sketch without the text; other steps with such a pick are not supported yet. When the source
+draws the letters as curves, those curves are used in place of the text.
+When a text is left out, an extrude, revolve, sweep, loft, helical sweep, or emboss that takes the
+whole sketch as its profile stops with the text as the reason, and so does a split that uses the
+whole sketch. In a profile, letters could be holes. Some steps go on with the sketch's other curves,
+and the report says that the text is left out of the step: a sweep path, or a guide rail of a sweep
+or loft, when there is exactly one other curve, and a contour flange when the others form one open
+chain of lines and arcs. They do the same beside a written text; a split that uses the whole sketch
+stops there. Construction text stops nothing. A region that the file names beside a left-out text
+stops nothing either, except in a helical sweep, which also has to take every curve of its sketch.
+But a pick that the file doesn't resolve can be refused because it could be the letters. Thin
+extrudes and splits that pick curves beside a text keep those curves. A surface extrude of picked
+Onshape curves does so only when the text is left out.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
 relations carry across. Static sketch patterns retain point and radius associations;
 driving count or span parameters are not supported yet. Constraints that cannot carry
@@ -638,17 +1092,83 @@ When a typed thin extrusion disagrees with its model-history projection, its ref
 names the field (for example, profile/curves, direction, span/extent, boolean, or
 options). The final geometry is kept when that disagreement prevents editable history.
 
+### Emboss and engrave
+
+A Fusion Emboss is written as SolidCraft's Emboss on SolidCraft 0.68 and newer: the sketch
+profile, the depth (a positive depth raises it, a negative one sinks it), and a point on the
+one face it is on. The face is a plane, a whole cylinder wall, or a cylinder patch between two
+arcs and two straight edges, and the sketch plane must touch a cylinder it wraps onto. The
+body is the one that owns the face before the step.
+
+SolidCraft builds such an emboss only with its own name for the face, so the point is picked
+once more on SolidCraft's replay of the history up to the step, and the name it captures is
+written with the emboss. Without a SolidCraft command line to replay with, the emboss is refused.
+
+An emboss or deboss keeps the holes of its sketch as an extrude does: a hole that is stated or
+shown by the curves stays a hole, and an unclear one needs proof, or the step is refused.
+
+Which way the source measures its horizontal and vertical distances and its rotation is not
+established. The distances are written along the sketch's x and y only when the source states
+the bodies after the step, so the replay can compare them. A half turn is written; any other
+turn is refused.
+
+Also refused by name: a depth, profile, or face the source doesn't resolve, several faces,
+another kind of surface, a cylinder face with a window or a notch, an imprint, a projected
+profile, a stated projection direction, and any other stored setting. As with every step, an
+emboss that the replay did not compare with the source's bodies is reported as unchecked.
+
 ## Sheet metal
 
 You don't need to mark sheet-metal parts: Dutchman reads from the Inventor file whether a part is sheet metal, and converts it the same way as any other part.
 
 Sheet-metal history includes base flanges (not of symmetric thickness) and full-edge flanges
-on an unchanged rectangular base sheet. An edge flange needs its own CADIR input topology
-with edge midpoint, tangent, and end vertices; each midpoint must identify exactly one edge
-of the rebuilt base sheet. Fixed outer-face heights, angles between zero and 180 degrees,
-inside/outside bend placement, and positive bend radii map. Inner-face heights, partial widths,
-object-ended heights, adjacent/tangent bend placement, flanges flipped to the other side of the
-sheet, and picks on already modified sheets keep the geometry and report the reason. Final-body edges alone never select a flange.
+on a base sheet whose outline is one closed ring of lines and arcs, on a straight edge of it.
+Several flange steps can follow each other: each can use a free side
+of the sheet, or the free end of an earlier right-angle flange. A corner break becomes a fillet or
+an equal-distance chamfer of the sheet's corner. An edge flange needs its own CADIR input topology
+with edge midpoint, tangent, and end vertices, or a straight edge whose two end points the
+source stores with the pick, as Solid Edge does. Each edge must be exactly one whole edge
+of the rebuilt sheet, and a flange found by stored end points must also rebuild the original
+shape. Fixed heights, angles between zero and 180 degrees, material-inside bend placement, material-outside
+bend placement, and positive bend radii map. Material outside means that the wall's inner face
+is at the selected edge. It needs SolidCraft 0.69 or newer; older targets keep the geometry and
+report the reason, because their other placements put the wall somewhere else. SolidCraft
+measures a flange height from where the outer faces meet, so a height measured from the inner
+faces is written as the equal outer height, without a link to its parameter. A stated K-factor
+must be the base sheet's. A flange that stops a stated distance short of the ends of one edge of
+the base sheet maps too, on SolidCraft 0.69.0 or newer; the reliefs beside those ends are the ones
+SolidCraft cuts by the sheet's rule. An Onshape flange like that is not supported yet: Onshape
+also trims the rest of the edge back to the bend. After such a flange, a flange on a side that shares a corner with its side
+keeps the geometry. Other partial widths and tangent bend placement (except the FreeCAD walls
+below), object-ended heights, adjacent bend placement,
+flanges flipped to the other side of the sheet, and flanges after a cut or another shape change keep the
+geometry and report the reason. Final-body edges alone never select a flange.
+On a base that is not one plain rectangle, the whole outline must stay on the sheet's side of
+the flange's edge, so an edge that ends at an inward corner keeps the geometry. A bend that cuts
+the sheet back (material inside or outside, not one that starts at the edge) also needs a square
+corner with a straight edge at both ends, and a sheet at least that deep behind the whole edge.
+Two flanges on neighboring edges need a square corner between them. For an Onshape flange step
+on such edges, the sheet's minimal clearance becomes the gap of its SolidCraft rule (times the
+square root of 2, because SolidCraft measures across the corner's diagonal), and a round or
+rectangular corner relief keeps its size. This needs SolidCraft 0.69.0 or newer, right-angle walls
+with one face on the sheet's edges, the automatic miter, and sizes stated without variables. A
+round relief too small to reach the corner of the sheet is left out, as Onshape does. Any other
+corner keeps the flange as geometry and says why. Outlines with holes, other
+curves, or two edges end to end in one straight line aren't supported yet.
+A flange's height, angle, and radius can be read from a file whose edge for it was not. Dutchman
+then builds the flange along each edge of the base sheet's two faces. It tries every bend
+position the target SolidCraft can write if the position was not read either, and uses the whole edge if the width was not. It keeps a
+flange only when the source's final solid matches exactly one of them, so no later step may
+change the body, the body must be a single solid, and every candidate must be measured. The
+height, angle, radius, and the faces the height is measured from must have been read. The report
+says
+`history/flange-edge-inferred`. A narrower flange, two flanges made in one step, or a base with
+an edge that can't take the flange keeps the geometry and reports the reason.
+
+A flange whose edge was read can still leave out where its height is measured from. Dutchman then builds it from the outer and from the
+inner faces, and keeps it only when the source's final solid matches exactly one of the two, so
+no later step may change the body. The report says `history/flange-datum-inferred`.
+
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
 stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's
@@ -665,19 +1185,121 @@ and reports the unsupported shape. Hems keep geometry: CADIR specifies developed
 outer face, and rolled, teardrop, and unresolved hem forms are not supported yet. A sheet-metal
 corner that cadmpeg proves leaves its body unchanged (a single flange's corner, with nothing to
 relieve) needs no SolidCraft feature and is counted as not needed. Contour flanges map when
-cadmpeg supplies one open chain of sketch lines and arcs, one blind distance along the sketch
-normal, and material on the left or right. Thickness,
-inside bend radius and any supplied K-factor become a separate sheet rule. A flange that states its
+cadmpeg supplies one open chain of sketch lines and arcs (listed as curves, or as one whole
+sketch), blind distances along the sketch normal, and material on the left or right. For a whole
+sketch that side is relative to the first curve the sketch lists. Thickness,
+inside bend radius, and any supplied K-factor become a separate sheet rule. A flange that states its
 own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
 with SolidCraft's own bend radius in its rule.
-Centered,
-symmetric, two-sided, drafted, object-ended, oblique, and closed-profile contour flanges keep
-the source geometry and report the reason. Unfold/refold history and corner relief that
+
+A wall FreeCAD's sheet metal add-on made stands on an ordinary pad. When cadmpeg states such a
+wall as a flange and the target is SolidCraft 0.69 or newer, the pad is written as a base flange
+with the same profile and thickness, and the wall as an edge flange on it. This happens only when
+the pad is the one body so far, a plain rectangle with a one-way fixed or parameter-driven depth,
+and the wall's edge is proven to lie between its cap and its side. A pad depth driven by a
+parameter keeps it. The rebuilt shape must match the original. A wall that stops short of its
+edge's ends keeps both gaps and its rectangular relief; round reliefs that are cut, gaps narrower
+than the relief, and gaps on several edges are not supported yet. Walls mitered at a corner map at
+90 degrees inside the sheet's edges. The K-factor, a cut relief, and the miter gap become fixed
+numbers in the sheet's rule, and the report says so.
+
+A symmetric
+width is one sweep to both sides of the profile, on SolidCraft 0.69.0 or newer. A width that differs
+to each side is one sweep from a copy of the profile at the far side; editing the original profile
+sketch doesn't change the copy, and such a flange stays editable only when it rebuilds the
+original shape. When the file states no thickness side, or no side of the profile for it, the
+flange keeps the geometry and reports why; a source side code alone is not read.
+Before SolidCraft 0.69, a flange whose edge and bend position are both unread is not tried with its
+material outside the edge, and the refusal says so.
+A through-all cut can follow a contour flange when that flange made the only body so far.
+
+A contour flange attached to edges of a base sheet becomes one SolidCraft edge flange for each bend
+of its profile, on SolidCraft 0.69.0 or newer: the first on the picked edges, each next one on the end of
+the flange before it. The profile must be straight lines that start at an end of the first edge,
+square to it, and the flange must run along the whole of each edge, all on one face of the sheet. It bends
+with its own inside radius and unfolds by the rule of the sheet. The rebuilt shape must match the
+original. A profile with an arc, one that only extends the sheet, and one attached to the end of
+another flange aren't supported yet.
+
+Where a Solid Edge contour flange's edges meet, the base sheet's rule gets the gap that gives the
+stored corner, unless the source states a gap. Two upright walls outside their edges stop one bend
+radius before the corner: the gap is that radius times the square root of 2, a fixed number. A ring
+of walls, and walls in other positions, close the corner with 0.01 mm, the smallest gap SolidCraft
+takes. An open chain of three or more upright walls outside its edges is refused, because only its
+first and last walls stop short. SolidCraft doesn't miter the bends at a closed corner as Solid Edge
+does; the comparison with the original decides whether that matters. A flange on one edge, or on
+edges that don't meet, leaves the rule as it is, and so do other sources.
+
+A Solid Edge closed corner is written on SolidCraft 0.69.0 or newer, when its stored edge is one
+edge across the thickness at a corner of the base sheet and exactly two flanges meet there, both
+at 90 degrees. SolidCraft has no step for it. The gap becomes the gap of the sheet's rule, which
+SolidCraft measures across the corner's diagonal (the source's gap times the square root of 2),
+and the later flange takes the corner relief. A round relief is SolidCraft's round relief of the
+same diameter, and a square centered on the point where the bend centerlines meet is its
+rectangular relief. No relief, the intersect treatment, and a square with no offset cut nothing,
+and are written as a tear. These are fixed numbers, and the corner step can't be suppressed on its
+own. The rebuilt shape must match the original. A square with another offset, a U, V or mitered
+relief, overlapping walls, a second gap on one sheet and a second relief on one flange are refused
+with the reason. A corner seam from another program isn't written.
+
+A contour flange with its thickness centered
+on the profile, or a drafted, object-ended, oblique, or closed-profile one, keeps
+the source geometry and reports the reason. A sheet rule that doesn't say which bend radius it
+gives is read as giving the inside radius, and a bend relief is left out where the bend runs over a
+whole edge. The report notes each such reading, and the rebuilt shape must match the original. Unfold/refold history and other corner relief that
 changes geometry are not supported yet; sheet rules keep SolidCraft's defaults for relief
 settings. The report names the first feature that stops the history; the original geometry
 is still converted.
+
+SolidCraft keeps most cuts across a bend in the sheet. It refuses some: at a slant, on a roll,
+across a bend, or where the cut reaches a bend or a seam. When the history is otherwise whole,
+Dutchman then builds that cut another way and keeps the result only if the whole rebuilt part
+matches the original:
+
+- When no later step needs the sheet and the source states no flat pattern, the cut goes to a
+  plain solid. A box far larger than the part is intersected with the body just before the cut,
+  so every earlier step stays editable. The body is no sheet from this step on, which the report
+  says (`history/sheet-cut-solid`). The box has a fixed size of 20 m.
+- Otherwise, or if that does not match, the sheet is unfolded before the cut and folded back
+  after it (`history/sheet-cut-flat`).
+
+If neither matches, the history stops before the cut as for any other refused step.
+
+## A step kept as a frozen shape
+
+A part with one body can carry on past one step that can't be rebuilt, when the source stores
+that step's result (Fusion designs do for some steps). The step appears in the timeline under
+its own name as an Import of the body stored right after it, and the body built before it is
+removed. The report lists the step with status `frozen` and a Degraded `history/frozen-step`
+loss that says why. Parameters used before the step no longer change the shape after it.
+
+All of these must hold, and otherwise the history stops at the step as described below:
+
+- The part has exactly one body, the history before the step builds at most that body, and
+  SolidCraft is 0.40 or newer.
+- The source stores exactly one current state right after that step, holding exactly one body,
+  that the step made or changed. A state of another step, or one that repeats the final
+  geometry does not count.
+- Every later step maps, and its edges, faces, and profiles are proven against that body.
+- SolidCraft replays the whole history and it matches the original.
+
+Only one step per part is frozen. The part counts as partly converted: the frozen step is not
+counted as rebuilt.
+
+A custom Onshape feature follows wider rules, because the file never says how one is built:
+
+- Every custom feature of a part can be frozen, not only one, and the finished part may have
+  several bodies.
+- A later step that can't be rebuilt stops the history at that step; the custom feature's fixed
+  body and the steps up to there are kept.
+- When the replay could not run, or differs from the original, the original shape stays the
+  visible model and the history is not reported as verified.
+- Each earlier step whose body the fixed body replaces is named in a Degraded
+  `history/cut-off-by-custom-feature` loss.
+- Without a complete stored body right after it, the history stops there and the reason says
+  whether that state is missing or incomplete. See [Onshape](onshape.md).
 
 ## Partial history
 
@@ -690,18 +1312,56 @@ this from full verified history. The reason says whether retained features repla
 remain unverified. Later sketches with unresolved planes or external geometry are
 reported and left out. A sketch that fails replay is retried without constraints, with
 the loss reported. If there is no body-building prefix, resolved sketches remain hidden
-beside the imported shape for reference. A measured shape mismatch removes unconfirmed body-building features from the
+beside the imported shape for reference. Such sketches are checked only for replaying without an
+error: they build no body, so nothing about them is compared with the source's final shape, and the
+report does not call them verified. A measured shape mismatch removes unconfirmed body-building features from the
 written design. The imported final shape remains visible, and the report names
 the failed check and its measured difference. Earlier source imports and independent
 sketches remain available; a successfully replayed body cannot stay merely because
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
 
+A replay that makes fewer bodies than the original keeps every step when each body it makes is
+one of the original's, no two the same one, and no step took a body away without the source
+saying so. A missing body means that some step is wrong, so none of the steps counts as
+confirmed. The part then shows the imported final shape, and the report says how many bodies
+only that shape holds. An original that opens as an open shell proves nothing against a replay:
+the steps stay as not checked, and the part shows the imported shape.
+
+Each kept step comes after what it uses. A sketch that a kept step uses for its profile, path,
+guide rail, loft section, hole points, or pattern path stays before that step; when it would come
+later, Dutchman moves it to right before the first step that uses it. Steps keep their names, and
+the report keeps the order of the source. When a step uses a later step that cannot move, such as
+a pattern of a later extrude, the history stops there and the reason names both steps.
+
+### Steps before an assumed one
+
+Some steps rest on an assumption: a whole sketch with several profiles, or a region or starting face
+inferred by measurement. When the finished shape differs from the original and the file stores no
+body states, the history can stop before the first such step. The error can also lie before it, so
+an earlier step stays only when its result was compared:
+
+- Dutchman replays the earlier steps and finds the bodies each one changes. Every body that no
+  left-out step changes must match a finished body of the original, each its own: in place, box,
+  volume, area, face count, and center of mass. One that differs keeps no step.
+- A body that the assumed step or a later one changes can't be compared. The steps on it are left
+  out, and so are steps on other bodies that share a step with it.
+- A step that no finished body shows is left out: one that changes nothing measurable, or one whose
+  body is later deleted or cut away.
+- The remaining steps are replayed alone, and every body they leave must match again.
+
+When nothing can be confirmed, no edit is kept, and the report says why: for example, the part has
+one body and the assumed step changes it. The same applies when more than 32 steps come before
+the assumed one, or when SolidCraft can't measure and name the bodies. A file that stores body
+states is checked against those instead.
+
+### Stored bodies and SolidCraft versions
+
 When a partial history is checked against the source's stored bodies, each kept body must
 sit where the source has it: within the larger of 1 mm and 2% of its box diagonal when the
 source's position is approximate, or 0.5 mm and 1% when it is exact.
 
-Dutchman targets SolidCraft 0.60 by default with the writer capabilities available for that target and
+Dutchman targets SolidCraft 0.69 by default with the writer capabilities available for that target and
 keeps design format 23, as for earlier targets. SolidCraft 0.50 opens every earlier
 design format. Saving in SolidCraft 0.50 upgrades a design to format 69 (drawing format 8);
 SolidCraft 0.49 warns about a design saved in 0.50, opens what it can read and keeps the rest.
@@ -725,10 +1385,39 @@ hidden **Editable history (unverified)** component beside the visible original, 
 `mode: partial_history` and verification `unverified`. In an assembly each part with a mapped
 history is written that way, inside the part's own component.
 
+Fusion profile picks on different line or circle carriers can share one complete stretch.
+When both ends and the path between them agree, reconstruction keeps one boundary edge,
+including a shared whole circle; separate hole boundaries remain separate. A hole picked as
+two coinciding circles is one circle and runs against its outline. Picked lines or arcs on one
+line or circle that overlap only partly are divided where each other ends, and each stretch is
+used once when the result is one closed outline. A gap or more than one outline is refused by
+name, as are such picks on different carriers that state
+opposite directions; a direction stated by only one of them is kept. Complementary arcs of one
+circle stay two edges. Identical whole ellipses give one edge, but ellipses that coincide where
+intersections are needed are refused. The existing native selection
+proof still applies; no tolerance or budget changes.
+
+An extrude or cut that names only its sketch, when that sketch has several separate profiles, is
+first written with all of them. When SolidCraft's check rejects that, Dutchman rebuilds the step
+with each profile alone (with its holes) and with all but one, in at most 32 trials. It compares
+each with the exact bodies the source stores right after the step, or with the final shape when no
+later step changes the geometry. Exactly one matching solid keeps the step editable, and the note
+`history/sketch-profiles-measured` names the sketch and how many profiles were taken. No match,
+several, an unmeasured trial, or nothing to compare with keeps the refusal. All such steps of one
+design, or of one part in an assembly, share two minutes from the first one measured; nothing new
+is started after that, and a step still unmeasured keeps the refusal.
+
 A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
 region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
 side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
-newer; older targets pick the hole too, so they keep the refusal. When a
+newer; older targets pick the hole too, so they keep the refusal. When the target is SolidCraft 0.60 or
+newer, so is a region whose boundary several holes touch at one point each, one with holes that touch each
+other, and one whose boundary runs along a line both ways because the line ends inside the region or
+joins a hole to its edge; pieces whose ends miss each other by at most 0.001 mm are then joined at the
+point between them. Everything else is refused,
+and the reason ends with the case: a gap, pieces that run along each other, pieces that cross where
+they aren't divided, loops that touch in more than one point, separate areas that touch in a point,
+or no point clear of the border. When a
 native profile selection can't be resolved, Dutchman tries the selected curves and then the whole
 sketch, and keeps the feature only when SolidCraft's body check confirms it; the loss
 `history/profile-region-inferred` says so. Otherwise the feature stays blocked with its reason.
@@ -763,15 +1452,37 @@ history body for that feature, or its final body when no later feature changes i
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts, and extrudes with no stored result still stop there.
 
-A sketch whose plane or 3D curves the source does not state (a Fusion sketch on a non-planar
-face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
-of stopping the history. Later features that name the sketch's curves directly still map with
-them; one that needs curves the source does not give stops with its own reason.
+A part copy whose body the file stores comes over as that solid. Its link to the other file is
+severed, and the report says so on the step.
+
+A Solid Edge contour flange that states miters at the ends of its walls stops the history.
+SolidCraft would get walls with uncut ends.
+
+A Solid Edge part copy whose own body the part does not store can start from the body in the
+linked file instead, with the placement or mirror the copy states. A copy whose placement is not
+stated stops the history, and so does a linked file with several design bodies; its construction
+bodies do not count. See [Part copies](solidedge.md#part-copies).
+
+A sketch whose plane or 3D curves the source does not state, or a Fusion Sketch item with no
+plane or curves that could be read, is left out with the Degraded loss `history/sketch-unresolved` instead
+of stopping the history. Where only the plane or 3D curves are not stated, later features that
+name the sketch's curves directly still map with them; one that needs curves the source does not
+give stops with its own reason. A Fusion Sketch item with nothing readable leaves later features
+no curves of its own.
 
 When no final source shape is available, conversion keeps the editable history before the
 failed feature, leaves out its dependent suffix, and checks the remaining design again.
 The report names the omitted features and the rebuild reason. Conversion stops only if
 no usable history remains or the remaining design cannot be made to open.
+
+SolidCraft numbers the bodies a design leaves unnamed through the whole design. A part whose
+source does not name a body can still hold a round, a chamfer, or another step on it, proven
+on a replay of the part alone. Before such a part joins an assembly, Dutchman replays the part
+up to the feature that makes the body, writes the name on that feature (`Body 1`, `Body 2`,
+...), and makes every later step use it. So one part's steps never depend on the parts before
+it, and the cleanup of a part whose history stops removes only that part's bodies. When a
+replay does not show which feature makes the body, the history stays as it was, and the final
+opening check decides.
 
 When SolidCraft reports a feature that fails to rebuild, conversion removes that feature and
 its dependent body history and keeps the final source shape with the editable prefix before the
@@ -823,12 +1534,38 @@ The input face must be found on replay, and the resulting body must positively m
 source feature checkpoint or final body before the reduction is kept. Missing evidence or
 an inconclusive replay keeps the original geometry.
 
+Some sources run an extrude end on past the target face's bounds, to its whole surface
+(Onshape Up to face, NX until extended). Where the target face is resolved and that surface is a plane parallel to the sketch, Dutchman writes a
+blind distance from the start to the plane, plus the source's offset along the end's travel. It
+is the distance to the plane wherever the profile lies, so the face's trim does not matter; a
+later edit that moves the face does not move the end. Any other target
+(a curved face, a plane at a slant to the sketch) is read as a `to_face` end at the bounded face,
+with the same replay checks, and keeps a named stop where that end is not supported. An Onshape target that cadmpeg states only as a native pick, without a resolved
+face or its surface, also still stops.
+
 Stepped targets whose profile rays end on multiple faces keep a named stop: SolidCraft has no extent for this yet (tangency-labs/solidcraft#24404).
 The one-sided reduction currently requires resolved historical planar target boundaries, a sampled
 planar sketch profile, no draft, and a profile-plane start (optionally offset). Native or
 unresolved selections remain named stops. CADIR's current shape termination has no offset
 or flip fields; face offsets continue to use `to_face`, and sweep reversal follows the
 source's explicit extrude direction.
+
+An extrude's end can be moved by an offset from its end face. Both kinds of offset are positive
+farther along that side's own travel, whichever way the face looks, so a negative one ends short
+of the face. They differ in what the length is measured along:
+
+| Offset | Flat end face | Curved end face |
+| --- | --- | --- |
+| `distance`: along the face's normals (Fusion) | Written as stated. At a slant, with `cos` between the face's normal and the travel, the end moves `offset / cos` along the travel. | Refused by name unless the source's body proves the result. |
+| `translated`: along the extrude direction (Onshape and FreeCAD) | Written as `offset * cos`, so that the end moves by `offset` along the travel. A face perpendicular to it keeps the number. | Refused by name unless the source's body proves the result. |
+| any other, such as an angle | Refused by name. | Refused by name. |
+
+SolidCraft's To Object offset runs along the face's own normal, which is why only `translated`
+is scaled. A curved end is kept when SolidCraft's result matches the source's stored or finished
+body; without SolidCraft or such a body it stops. A flat end is compared like every rebuilt
+feature: a result that differs is not kept as a complete history, and without a body or
+SolidCraft the report says that the rebuilt history was not checked. An offset from a pinned
+face moves a plane that is parallel to the sketch, where both kinds give the same length.
 
 On SolidCraft 0.52 or newer, planar extrude start and end face selections can use
 circular boundaries or mixed line and circular boundaries. Dutchman evaluates the
@@ -843,8 +1580,16 @@ faces, unresolved trims, planar faces with holes and other surface kinds retain
 a named unsupported reason. SolidCraft 0.52 starts at a level on a curved starting
 face rather than following its surface. Straight polygon selections retain their
 existing picks.
-An extrusion parallel to its terminal cylinder axis has no unique intersection depth; it
-retains the original geometry with `history/terminal-cylinder-axis`.
+An extrusion parallel to its terminal cylinder axis has no unique surface-intersection
+depth. A one-sided, undrafted historical to-face end with no terminal offset can instead
+use a blind distance when the feature's own stored body has exactly one fresh planar cap
+matching the selected profile area and one of the cylinder's two rim planes. Either rim
+can supply the distance; Dutchman does not assume the near or far rim. The report notes
+the reduction. The complete cylinder boundary must still match uniquely in the replay
+before the extrude, and the reduced feature must pass a source-result replay check.
+Input-state ownership alone does not establish that the face existed before the feature.
+A missing, later, ambiguous, or unmatched cap keeps `history/terminal-cylinder-axis`
+and the original geometry.
 Older targets preserve the original geometry with a named version reason.
 
 A planar face profile is matched to a rebuilt face by its outline, not by how its
@@ -917,7 +1662,7 @@ ellipse profiles whole, which can change replay face counts.
 SolidCraft 0.60.0 saves design format 85 and drawing format 22 (0.59.0 is
 supported as well). Dutchman still writes design format 23; drawings are created
 through SolidCraft's drawing commands, so SolidCraft writes its own drawing
-format. Dutchman targets SolidCraft 0.60 by default. The release notes announce
+format. The release notes announce
 Joints capturing position on their own, STEP import fixes, and Thin Extrude
 following a picked area's outline, without changing the commands Dutchman calls,
 so writer settings stay unchanged. Designs saved by 0.59 rebuild
@@ -926,7 +1671,7 @@ their fillets, booleans, shells, lofts, splits, and imports once on first open i
 
 SolidCraft 0.61.0 saves design format 88; drawings stay at format 23. Dutchman
 still writes design format 23, and SolidCraft writes drawings through its own
-drawing commands. The default Dutchman target is 0.60. No command or CLI
+drawing commands. No command or CLI
 changes affect what Dutchman writes, so writer settings and version gates stay
 unchanged. Designs saved by 0.60 rebuild features whose kernel results changed
 once on first open in 0.61, which can make that first open slower.
@@ -938,7 +1683,7 @@ with a stated sketch carrier still require the existing region and source-body c
 
 SolidCraft 0.62.0 saves design format 89 and drawings format 24. Dutchman
 still writes design format 23; SolidCraft writes drawings through its own drawing
-commands. The default target is 0.60. Joint origins use explicit coordinate
+commands. Joint origins use explicit coordinate
 frames, so the new refusal of ambiguous plane names does not affect Dutchman.
 Existing writer settings and version gates stay unchanged. Designs saved by 0.61
 rebuild features whose kernel results changed once on first open in 0.62.
@@ -948,7 +1693,8 @@ Unresolved rules and unsupported relief or bend allowances keep the original geo
 with a specific reason.
 
 The internal Corner Join mapper accepts only fully known, unassumed seam controls.
-Native Inventor corner seams remain unsupported until cadmpeg supplies those controls.
+Native Inventor corner seams remain unsupported until cadmpeg supplies those controls; the
+report says "Inventor corner seams aren't supported yet".
 
 When projecting design history, trimmed selected region boundaries retain their curve
 parameter ranges on each consuming feature. They are not treated as loops of whole
@@ -956,7 +1702,7 @@ sketch curves: several regions may share those curves without making a self-cros
 whole profile.
 
 SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
-format 23, keeps the default target at 0.60, and preserves all existing writer
+format 23 and preserves all existing writer
 settings and version gates.
 
 A nested unordered group containing modeling features stops editable history at
@@ -980,8 +1726,8 @@ Several validation issues on one feature share a single refusal recipe. Its
 reason retains each distinct issue text. Diagnostics and recovery consume the
 same attribution results, so the reported owning features are the ones refused.
 
-SolidCraft 0.64.0 lists no design-format change. Dutchman keeps design format 23,
-the default target at 0.60, and all existing writer settings and version gates.
+SolidCraft 0.64.0 lists no design-format change. Dutchman keeps design format 23
+and all existing writer settings and version gates.
 STEP import now places Onshape assembly parts where the file puts them and keeps
 part names; the release also fixes fillet, chamfer, shell, and Boolean kernel
 operations. These fixes do not relax Dutchman's existing history refusals.
@@ -995,21 +1741,21 @@ is retained. Existing complete-face history mappings keep their current behavior
 SolidCraft 0.65.0 folds the design format at the release bump (#32844) and saves
 `solidcraft/92`, confirmed with the 0.65.0 release CLI. The CLI also reopens an
 empty format 23 design. Dutchman keeps writing `solidcraft/23` for its existing
-representation, preserves the 0.18.2 floor and the default target at 0.60, and
+representation, preserves the 0.18.2 floor, and
 keeps all existing writer gates and history refusals. The release's STEP shell
 and face-operation fixes do not require a writer command change.
 
 SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
-We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+We keep the 0.18.2 floor and every writer gate.
 No command we write changed.
 
 A variable-radius fillet set whose source states its chain start becomes a SolidCraft variable
-fillet (0.60 or newer). None of the source readers records a chain start yet, so converted files
-keep their source geometry until one does. One edge of the chain is written, with `radius` at
-the stated start, `radius2` at the other end, `start` at the start vertex, and `mid` for the
-stations between, at positions from 0 to 1 along the whole chain. A smooth radius law sets
-`smooth`; a linear law leaves it out. One end radius may be 0, where the round closes to the
-corner. The selected edges are ordered from the start by their ends and tangents, whatever
+fillet (0.60 or newer). A set that picks one edge and places its stations along that edge, as an
+Onshape variable fillet does, starts where the edge itself starts. One edge of the chain is
+written, with `radius` at the stated start, `radius2` at the other end, `start` at the start
+vertex, and `mid` for the stations between, at positions from 0 to 1 along the whole chain. A
+smooth radius law sets `smooth`; a linear law leaves it out. One end radius may be 0, where the
+round closes to the corner. The selected edges are ordered from the start by their ends and tangents, whatever
 their stored directions, and SolidCraft's replay must show no other edge running on from them.
 
 We keep the original geometry and name the reason when:
@@ -1025,17 +1771,468 @@ We keep the original geometry and name the reason when:
 - the target is older than SolidCraft 0.60.
 
 A station's fraction of the whole chain is read as a fraction of the chain's length. Stations
-along single edges or at constructed points are not converted. Each radius set stays its own
-SolidCraft fillet.
+along one edge of a set with several edges, or at constructed points, are not converted. Each
+radius set stays its own SolidCraft fillet.
 
 SolidCraft 0.67.0 saves `solidcraft/95` and still opens our format 23 designs.
-We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+We keep the 0.18.2 floor and every writer gate.
 No command we write changed.
 
 SolidCraft 0.68.0 still opens our format 23 designs.
-We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+We keep the 0.18.2 floor and every writer gate.
 No command we write changed.
 
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
-format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
-writer gate. No command we write changed.
+format 23 designs. We keep the 0.18.2 floor and every writer gate. No command we
+write changed.
+
+SolidCraft 0.70.0 still opens our format 23 designs. We keep the 0.18.2 floor and every
+writer gate. No command we write changed. SolidCraft lists very large designs saved by
+earlier versions, with large sketches, as not opening in 0.70.0
+([tangency-labs/solidcraft#36938](https://github.com/tangency-labs/solidcraft/issues/36938)).
+
+The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
+No existing threshold moved. The found version is capped at the default, so an installed
+SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. Some
+features differ between those targets: extrusions ending at an offset of a curved face stay
+editable from 0.65, fillets with a different size on each face from 0.68, and the history steps
+added since 0.60 left the window from 0.69.
+
+A blind hole that starts on a datum is written to end at its stated position, on SolidCraft 0.60
+and newer when its bottom is flat and on 0.69 and newer when it has a drill point. An older target
+keeps the original geometry and the report names the release.
+
+Through-next profile bounds can use stored spline control points when the knot domain is resolved and every rational weight is positive. Projected curves and text without resolved bounded geometry remain unsupported. Existing profile enclosures and next-face proofs are preserved.
+
+The faces before an up-to-next extrude can include plain round walls: whole cylinders, and parts
+of one between two arcs and two straight edges, as on bores and rounded corners. A wall along
+the extrude never stops it. SolidCraft's check must find every stored face in the rebuilt body.
+Other curved faces stop the step, and the reason names the kind of face when the source states it.
+
+An extrusion along the axis of its selected terminal cylinder can retain an exact
+length when a unique body captured immediately after the step proves one new cap
+plane perpendicular to travel. That plane must also agree with a stored input
+plane or a stated distance. The length is measured from the extrusion's start,
+including a sketch-plane offset. Cylinder rim heights alone never establish an
+end. Missing, stale, or failed captures, multiple cap heights, and unclassified
+new curved or slanted faces remain unsupported.
+
+An extrusion that ends at a vertex becomes a fixed length, measured from the
+profile plane, or from a stated offset start, to the stored point, and the report
+says so. It is not rebuilt when the point lies on that start or on the other side
+of it, when the limit names more than one point, or when the limit has an offset
+or a taper. An extrusion can run to the next face on one side or on both.
+
+An extrusion that ends at a plane made from other geometry or placement steps uses the
+plane's stored position. The report then carries the Info code
+`design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.
+When the source stores no position but names one earlier plane, or one flat face of the shape
+before the step, Dutchman takes the position from there. An Onshape end can also name a vertex:
+the plane then runs through it, parallel to the sketch. A positive Onshape offset lies farther
+along the extrusion's travel, whichever way the plane or face looks. An extrusion can start at
+such a plane too, without an offset. A plane whose position depends on the configuration still
+stops the history, and so does a plane that nothing places.
+
+The two ends of an extrusion can be planes parallel to the sketch, vertices, or lengths, in
+any pair. When both are on the same side of the sketch, the extrusion becomes the slab between
+their stored positions. When one lies there and the other end runs to a face or through the
+whole part, the extrusion starts at that position. An end on the sketch plane leaves a
+one-sided extrusion. An extrusion to both sides that ends at a plane becomes a fixed length of
+twice the distance to the plane. The report says that these ends no longer follow the plane or
+vertex. A stored position fixes these pairs only for a plane parallel to the sketch. Two ends
+that give no length are not supported.
+
+A plane at a slant to the sketch stays a plane. An extrusion to one such plane becomes To Object
+on a construction plane, and an extrusion between two planes, one or both at a slant, becomes
+From Object and To Object. The two planes can meet at the edge of the profile.
+An open profile cut or join can end at such planes too. Its planes are measured over the whole
+region the profile is closed to, and must not cross there. A cut's region is its helper
+rectangle, so planes that cross outside the body but inside that rectangle are refused. A join's
+closing edge must be in the material at every height from the lowest to the highest that the
+planes reach over its region; the box the file stores can only refuse it, at the heights over
+each point. These are not
+rebuilt: planes that cross over the profile, a plane that runs almost along the extrusion, a
+taper, a start away from the sketch, a cut of everything outside its profile, and thin, surface,
+or face-profile extrusions. SolidCraft 0.69
+or newer is needed.
+
+### Cuts to the next face
+
+A cut to the next face often has no stored body before it, so nothing states which face comes
+first. Dutchman then writes the cut as through all on that side and keeps it only when the
+result matches the bodies the source stores after the step, or the finished body once every
+later step is rebuilt. The two cuts are the same when the sweep leaves the material once and
+meets nothing behind it. The Info code `history/next-end-as-all` says that the link to the next
+face is not kept: material added behind the cut later is cut too.
+
+When no measured body is stored after the cut, and the comparison with the finished body fails or
+a later step stops the history, the body rebuilt before the step can still prove the end.
+Dutchman replays the step a second time as SolidCraft's To Next. To Next refuses a profile that
+the next face covers only in part. It removes a part of what through all removes, so equal
+volumes are equal bodies. The cut is then written as To Next and keeps its link to the next face.
+This applies to a cut on one side only, over one sketch or several.
+
+SolidCraft refuses To Next for a sketch that starts outside the bodies, where the source's cut
+goes on to the first stretch of material ahead. For such a cut over one sketch, Dutchman finds
+the face by replaying the cut through all from farther and farther along its direction, then
+replays it from just past that face as through all and as To Next. Equal volumes show that
+nothing lies behind the first stretch, and the cut stays written as through all. A first face
+that is slanted or curved, or not reached by the whole profile at once, proves nothing.
+
+Where material does lie behind the first face, the body before the step can still give the end.
+Dutchman takes the one plane that faces along the cut and loses face area to the replayed To Next:
+the flat face the whole profile leaves through. It writes the cut To Object at that face and keeps
+it only when both leave the same bodies, with the same volume, center, box, and number of faces.
+For a sketch outside the bodies the two are compared from just past the first face. The Info code
+`history/next-end-as-object` says that material added in front of that face later is cut up to
+it. A profile that leaves through two planes or a curved face, or that does not enter through one
+flat face square to the cut, stays refused with that condition, and so do the cuts of one step
+over several sketches.
+
+A cut that removes what lies outside its profile can also end where the source's stored faces
+before it show. When one flat face comes first across the whole region and more of the body lies
+behind it, through all would cut too much. The cut then gets the distance to that face, and
+SolidCraft's check must find every stored face before the cut. The profile must be separate
+closed loops of lines, arcs, and circles.
+
+The history stops at the cut, with the reason, when nothing proves it: other material lies behind
+the first face and no face gives the end, To Next can't be built there, or nothing can be compared. A join to the next face without a stored body before it is never written
+as through all, because it would add material past that face. Targets older than
+SolidCraft 0.69 keep the original geometry at such a cut.
+
+### Profiles from several whole sketches
+
+An extrude or a revolve can take two or more whole sketches as its profile. Dutchman writes
+one sweep for each sketch. They share the depth parameters, and the report counts them as the
+one source feature that they come from. Their areas are added together, also where one sketch
+lies inside another, and the report says so. The last sweep keeps the source name. A new body
+becomes one new body that the later sweeps join. A pattern or a mirror of the source feature
+repeats all of its sweeps, except when the feature makes a new body: that is not supported
+yet.
+
+The sketches must lie in one plane with the same normal, and an extrude needs a blind,
+symmetric, or through-all end. A cut can also end at the next face on one side or on both. Each
+sketch and each side can then meet a face at a depth of its own. Dutchman writes these cuts as
+through all, as in [Cuts to the next face](#cuts-to-the-next-face), and proves them as one step:
+it compares the result once, after the last cut. Before that, it replays each cut alone. The
+step stops the history when a cut meets no material, when two cuts remove the same material
+(one could then open the wall where the other ends), or when it writes more than 32 cuts.
+
+The history also stops there, with the reason, for:
+
+- an intersection, a thin or sheet result, a taper, a join to the next face, or an end at an
+  object;
+- whole sketches picked together with regions or curves;
+- a cut of everything outside a profile, because one cut for each sketch would also remove the
+  inside of the others;
+- a new body beside earlier bodies when the source does not name it, and any such revolve;
+- a later step, other than a pattern or a mirror, that names the whole feature.
+
+A cut or a join can mix sketches with open and closed profiles. The source states one material
+side for the whole feature. Dutchman uses it for each open sketch, sweeps a closed sketch inside
+its loops, and takes all areas together, also where they overlap or touch; the report says so.
+Each open cut gets its own helper region, which must hold the body as it is just before that cut
+and is rebuilt when it is too small. If one region fails, the whole feature is refused. The
+stored result of the feature, when the file has one, is compared after the last sweep only.
+Without one, the cuts must leave a body. Open joins then wait for a later comparison when the
+last sweep is a join, and are refused otherwise.
+
+### Holes and open profiles
+
+A hole that ends at the first face it meets gets a fixed depth when the stored cylindrical
+walls of the finished body prove it. At every place of the hole, one wall must have the hole's
+radius and axis, start at the entry face, and have two complete circular rims. Below a
+counterbore or a countersink, the wall must start at the floor of that recess, and the recess
+depth is added. The wall can also end on a flat face at a slant to the hole, where its far rim
+is one complete ellipse. The depth then reaches the farthest point of that ellipse and a tenth
+of the radius past it, where nothing lies. This applies only when no later step changes the
+body, because a later cut can make such a face. When the places end at different depths, Dutchman writes one hole for each depth:
+the hole of the first place keeps the name, and the others add `(depth 2)`, `(depth 3)`, and so
+on. A pattern or a mirror repeats all of them. A place without such a wall, or with a wall that
+a later step may have removed or cut, keeps the original geometry, with the reason. So does a
+drill point, because the file does not settle whether it reaches past the face. The report says
+that the link to the face is not kept, and the replay must match the stored result. When later
+steps can change the body, the report also says that the depth assumes none of them shortened
+that wall. The sketch that holds a hole's places stays before the hole when the history stops
+at a later step.
+
+A hole that drills to both sides of its sketch plane becomes two holes at the same points, one
+for each side, for SolidCraft 0.69 and newer. The side that the source states keeps the
+counterbore, countersink, or thread; the other side is a plain bore. A pattern or a mirror of
+the hole repeats both. SolidCraft picks the side of a hole at sketch points itself, so
+Dutchman replays the two holes and turns one when it drilled the wrong side. A counterbore or
+countersink that still does not start at the sketch plane stops the history with a reason, and
+so does a counterbore, countersink, or thread when no replay shows the side it drills. Both
+sides can run through all, or to the next face when the stored cylindrical walls prove where
+each side ends; a side without a wall gets no hole. A plain hole of a fixed depth whose
+positions the file states at one end is one hole from there. Any other fixed depth to both
+sides, an end at a chosen face, and older targets keep the original geometry, with a reason.
+
+A Solid Edge hole that starts away from its sketch starts at the point the file states, for
+SolidCraft 0.60 and newer: Dutchman writes one hole for each point and measures its depth from
+there. Where a point already lies on a face, the replay shows it and the hole is written as a
+plain hole there. Without a replay the history stops at the hole. A hole that ends on a plane
+square to its axis gets the depth to that plane, which then no longer follows the plane; a
+slanted plane keeps the original geometry. When such a hole also starts on a datum plane, the
+depth counts from where its axis meets that datum, also when its stated position lies off it.
+
+A hole at sketch points starts on its sketch plane, also inside the material, and SolidCraft
+drills it against the sketch normal there. Where a Solid Edge hole drills along the normal and
+no earlier step proves the material side, the replay shows the side and Dutchman flips the hole
+where needed; without a replay the history stops at the hole. A Solid Edge hole of fixed depth
+to both sides without a counterbore or countersink is one hole from the start the reader states,
+with the whole length. A thread on it keeps no stated thread length.
+
+A hole at sketch points that ends at a stated point, on one side or both, reaches that point on
+one side only, and SolidCraft refuses it on the other ("the hole's To object is not ahead of the
+hole"). Dutchman turns such a hole on the replay and keeps the turn only where SolidCraft then
+accepts it. A hole that SolidCraft refuses both ways stops the history with that reason. Without
+a replay the hole stays as written.
+
+Planar solid cuts with a stated left or right open profile material side use extensions
+and helper boundary lines to close one chain of lines, arcs, and splines. A
+profile with separate lines or chains becomes one cut for each of them: every chain cuts
+along its own extensions on the stated side, also where the extensions cross, and the cuts
+are taken together. An elliptical arc counts as a curve of a chain, under
+the proofs of a spline. The stated side belongs to the first listed curve
+of a chain, and the curves may be stored in any direction and order. A spline must be clamped and nonperiodic
+with equal weights, and its control points must prove that it stays clear of itself, of
+every other curve, and of the helper rectangle; an unproven spline is refused. Extension
+and boundary lines are helper lines, and the source curves are written unchanged.
+Points in the profile sketch, such as hole centers, are ignored.
+A line or a spline at a free end runs on straight, along its tangent. An arc runs on along
+its circle until it is clear of the box of the body, and straight from there. For a profile
+of one arc whose two ends meet on the circle before that, the outline is the whole circle;
+when the file stores no result for the step, a part of that circle must lie outside the box
+of the measured body. A chain of several curves whose end arc does not get clear of the body
+is refused. The body before the cut is always measured on the replay for a profile with an arc
+at a free end; an estimate of its size decides nothing. The report cannot compare a wall that follows a circle with a second part of the
+body, and says so.
+
+The helper region is rebuilt when the input body grows, with the same containment
+check as an outside cut. A cut that runs to both sides checks each half on its own region
+and its own input body. An open profile cut, or a cut outside a profile, that ends at the next
+face is always written as through all and needs the comparison in
+[Cuts to the next face](#cuts-to-the-next-face): a stored body before the
+cut proves the first face only over the drawn profile. Where the file stores no result for the step, a cut that names no
+target body is refused when several bodies exist before it. Ambiguous chains retain the
+original geometry with a reason.
+
+An extension can leave the body and meet a second part of it, such as the other leg of a U.
+The file does not say whether the cut stops at the first exit. Dutchman compares the edges of
+the replayed bodies before and after the cut: a wall of the cut that begins beyond the first
+exit belongs to a second part. Without one, both readings give the same solid, and the report
+says nothing. With one, the stored result of the step decides, or the final body when no later
+step builds geometry: the cut takes both parts, or ends at the first exit, whichever matches.
+When neither exists, or both readings match it, the cut takes both parts and the report names that
+assumption. The comparison of the final body still runs. The report also says when the edges
+could not be compared, for example for a cut with draft.
+
+When the two straight extensions of one open chain meet, their meeting point can
+close the cut. The stated material side selects the enclosed region or its
+complement. The rebuilt cut must agree with the stored result of the step. When the
+file stores no result there, the meeting point must lie outside the measured body
+before the cut. Otherwise the original geometry stays, with a reason.
+
+An open profile join uses no helper rectangle. It closes on the material that earlier rebuilt
+extrudes, cuts, flat base sheets, and base contour flanges left. A flat base sheet counts when
+it states the side of its sketch that it lies on. The copies that a pattern or mirror made of
+these steps count too: a linear pattern that is not symmetric, a full-turn circular pattern, and
+a mirror, with no skipped position and at most 64 places. Sheets and copies need SolidCraft 0.69
+or newer. Extrudes and cuts have closed profiles of lines,
+arcs, and circles, and have no draft and no thin wall. An extrude has a straight fixed depth,
+and a cut has a fixed depth or runs through everything. A contour flange's section is its chain
+of lines, with the stated thickness on the stated side and a bend at each corner, over the width
+of the flange; a flange attached to edges or with arcs in its section is not read, and the
+reason says so. A step runs along the join or square to it. Of a step square to the join,
+material counts where it fills the join's whole depth, and a cut counts where it reaches any of
+that depth. The material is taken in the order of the history at every height of the join, so
+the closing edge can lie on walls of several steps, including walls that a later cut made.
+When that material does not close the profile, the join
+closes inside one of those extrudes as it was made, which must hold the join's whole depth. The
+open ends run on along their own direction until they are inside the material, and the closing
+edge is straight or on a line parallel to the chord of the profile. The whole closing edge must
+be in the material or on its surface, holes excluded. The closed region must lie on the stated
+side, except between two parallel lines. When another step can have removed material, the
+report says so. A join always needs a comparison with the source, because the region it adds
+can also fill a hole or a gap that the profile spans. When the file stores no result for the
+step, the step is kept for a later comparison: with the bodies stored after the first later
+step that has them, or else with the final body. Joins that share a comparison stay or go
+together. When the history stops before both, the replayed bodies before and after the join are
+compared with the original body face by face. Every face the join makes or changes must be a
+face of the original, on the same plane or cylinder with the same area and edges, and no face
+the join removes may remain. A join whose faces a later step changed stays unproven. An open
+profile that makes a new body retains the original geometry.
+
+A solid revolve of an open profile with a stated material side cuts or joins the same way,
+in the half plane of the axis that holds the profile. The axis bounds the region: an
+extension stops there, a profile that ends on the axis closes along it, and a profile that
+reaches both sides of the axis is refused. A cut closes against a helper rectangle that holds
+the body measured around the axis (its largest radius and axial range), and the replay proves
+that size. A region that is too small is rebuilt around the axis from the measured body. An arc
+at a free end runs on along its circle until it leaves the measured body or meets the axis, and
+a circle that never leaves the body is refused. When the circle stays inside the corners of the
+body's box and leaves only a round body, the source's own result has to agree. Extensions that cross each other are refused. A join closes
+inside one earlier rebuilt body of revolution about the same axis: a full revolve, or an
+extrusion along the axis of circles centered on it. Full and partial turns keep their angle.
+A revolve of selected open curves is not supported.
+
+For an open join of an older Solid Edge part, the file can state the box of the body after the
+step. With a stored box, a closing counts only when the whole region that the join sweeps lies
+in it, and two different closings on single earlier steps that both fit are refused. After the replay, the box around the rebuilt bodies after the step
+must be the stored one. A box that matches proves no join: other shapes can fill the same box.
+Without these values the rules above are unchanged.
+
+An extrusion that runs to both sides of its sketch and names one vertex reaches
+that vertex on one side and goes equally far on the other. It becomes a fixed
+length of twice the distance from the profile plane to the point, whichever side
+the point is on, and the report says so.
+
+A face pick that states only its plane takes a face of the rebuilt body on that plane. Picks
+that match the same faces take one each when there are as many picks as faces; any other count
+keeps the original geometry.
+
+A design that stores no state of the body before a step, as a Solid Edge thin wall does, states
+each picked planar face by its plane, its outward side and its outline. Dutchman takes the rebuilt
+face on that plane that faces that way and has that outline, holes included, so several open faces
+on one plane are told apart. Only lines and circles of the outline are compared; a spline or another
+curve is left out, and the rest must still leave one face for each pick. A pick that fits more faces
+than there are picks like it stops the history with a reason that says so.
+
+Shell face overrides equal to the default thickness use the uniform wall only
+after proving every selected face in the feature's input topology. SolidCraft's
+shell takes one thickness, so a face with another thickness is written as the
+shell at the default thickness followed by an Offset Face of that wall's inner
+face by the difference. This maps only where it is the same solid: every face of
+the input body is planar with straight edges, the face with its own thickness is
+on the outside of the body, the faces beside it are square to it, and the shell
+grows to one side. The default thickness is then written as a number, not as a
+parameter name, because editing it would also move the walls with their own
+thickness. Any other such shell stops the history with a reason, and
+`dutchman.history/1` has no description for one. Face and full-round fillet sets receive a named refusal before
+edge operands are read; their support faces cannot be inferred from final geometry.
+
+A tapered extrusion of one selected region that states no hole, or of one whole
+sketch loop, can map when the source leaves its inner-loop taper policy unstated:
+there is no inner loop to taper. Several regions or loops, a region with holes,
+and whole-sketch or native picks still need a stated policy. The neutral plane and
+travel span must remain supported.
+
+An Inventor extrude can start or end on a stored work plane, or on the plane the
+file stores for a face's surface. The stored frame is the geometry and the native
+name of its one input is provenance only; an end on a face's surface may instead
+pick one proven input face. Method options, post steps, configured values, further
+constraints, nonparallel planes, and work point planes still stop the history with
+a reason. Replay and geometry verification still apply.
+
+A fixed constraint on a 3D sketch with stored solved geometry is reported
+as not supported yet and left out; its solved curve is retained. A fixed operand
+without stored solved geometry still stops that sketch. Replay and geometry
+verification continue to apply.
+
+A first solid sweep, loft, or revolve recorded as a join with unread input targets
+creates a new body only when the shared extrusion timeline proof rules out every
+earlier possible body producer and every stored input body. Earlier shape,
+unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
+their existing handling. Section and path support and replay verification still apply.
+
+Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
+including a parameter resolved to zero. The report records the parameter binding;
+later changes to that taper parameter do not carry over. Non-zero taper, unread
+angles and growth taper remain unsupported.
+
+Flat spirals that state pitch and turns map to an editable equation-curve sweep on
+SolidCraft 0.69 and newer. Pitch and turns retain their feature parameter bindings. The
+section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
+Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
+axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
+0.01 mm. The point count is fixed when the file is written, so a large later increase of
+turns or pitch loosens the curve. The sweep keeps its section normal to the path rather than
+radial. Geometry verification uses the existing tolerances; without source geometry, the
+estimated wall thickness error must fit the existing length tolerance.
+
+Inventor's flat start and end options must be off and its flat and transition angles zero;
+options of other namespaces stay unread. A join with unread input targets joins the one body
+that a stored input state holds. It can make a new body only when its scope has no earlier
+possible body-producing step and no stored input state holds a body. Earlier unread steps or
+imported bodies keep the refusal, as do cut and intersect with unread targets. Replay and
+geometry verification still apply.
+
+An unread hole target in a multibody input can map when the hole's own stored input
+and output states prove exactly one changed body and preserve every body identity.
+The hole names only that earlier body on targets supporting scoped bodies (SolidCraft
+0.44 or newer). Missing, duplicated, or non-current states, unchanged bodies, several changed bodies, and bodies
+appearing or vanishing retain the original geometry with a named reason. Stored
+evaluation bases are storage dependencies, not the hole's input state.
+
+Inventor feature-scoped sketch-generated blend picks use the same producer,
+sketch-entity, and role proof as the released generated-edge representation.
+Projection retains that representation for replay; a native name alone without
+that resolved form does not establish an edge.
+
+Native picks from any design reader first pass through the shared input-state
+resolver. Every resolved edge, face, or body must belong to the consuming
+feature's own input state. Witnesses must match unique input geometry; a body
+witness also needs a unique recorded owner. When a pick states both, the witness
+must describe the resolved member: an edge by its ends, interior point, and curve,
+a plane by its position and direction from any origin and side. A resolved name
+from another state counts for nothing, and the witness alone must then match one
+input member. The pick is refused as a conflict only when both were compared and
+differ. If the input state lacks the geometry to compare them, or the pick names
+something else, such as a sketch point, it stays as it was for its reader. Unresolved resolutions, qualified
+picks, missing members, and ambiguous matches retain their refusal. Missing input
+topology retains operation types and dimensions for the history mapper to report.
+
+A fillet or chamfer with no stored input state is found by its edge witnesses on
+the rebuilt body. A spline witness takes a rebuilt edge only when the edge has
+the spline's two ends, its halfway point and its length. On SolidCraft 0.69 and newer the
+halfway point and the length may differ by 0.001 mm, because a source stores the edge where
+two curved faces meet as a spline near it; the ends may not, and two edges that fit are
+refused. A closed spline witness is not supported yet. A straight witness that the rebuilt body holds in several
+edges takes all of them only when they cover it exactly on one body, with no gap,
+overlap or run past its ends.
+
+Extrude and revolve joins, cuts, and intersections can name a strict subset of their
+input bodies on SolidCraft 0.69 and newer. Each selected body must resolve through the
+shared input-state proof to an earlier named replay body. A state that holds bodies by
+the ids earlier features output them under is matched by id. Missing or ambiguous input
+states and unresolved body names stop the history with a reason; older targets keep
+the original geometry. Selecting the complete input set keeps the previous mapping.
+
+Inventor splits by one earlier coincident datum plane retain stated kept pieces.
+All keeps both pieces; a literal side flag keeps the normal side when false and
+its opposite when true (CADIR's oriented-side convention). The known Inventor
+Boolean must complement a stated side; either Boolean is accepted for all pieces.
+Contradicting controls, unread tools, and unproven body targets stop history.
+Replay and geometry verification still decide whether the rebuilt history stays.
+A stated all-pieces form must request separate bodies; grouped regions and face
+forms remain not supported yet.
+
+Inventor attached-plate and attached-bend native options are accepted only when
+they exactly repeat their typed operands. Attachment-edge comparisons include
+selection order, native provenance, and witnesses, as the source states them. A
+bend's attachment label must match its single native attachment label; its
+paired-plate, relief dimensions, and transition radius must match their
+corresponding typed fields. Missing typed counterparts and differing options
+stop history with the option's name. This check does not establish edge identity
+or bend equivalence: all existing input edge, construction, target-version,
+replay, and geometry checks still apply. A native attachment pick is taken only
+when its identity and witness agree with one edge of the feature's input state.
+Native `inventor:SheetMetalCorner` operations remain unsupported.
+
+## Loft sections that name only their sketch
+
+A loft section that names a sketch through an opaque native pick can use the same complete
+geometry proof as an extrude profile when exactly one closed region is possible. The pick
+stays a sketch section even when a body face shares its plane, unless the source itself
+states the selected face. Multiple possible regions,
+open or unread curves, text, and regions with holes remain unsupported for these picks;
+the refusal explains the missing proof. Loft holes and Boolean targets keep their existing
+restrictions.
+
+Where the sketch alone leaves several regions, two things can still settle which one is meant. The
+pick can state the lines and circles around its region: Dutchman takes the one closed region whose
+whole boundary, holes included, runs along them within 0.0001 mm and uses each of them. Or the
+stored model right after the loft shows its flat end face in the sketch's plane (see
+[fusion.md](fusion.md)). When several regions fit, or none does, the section is refused and the
+report gives the number of regions where it can be counted.

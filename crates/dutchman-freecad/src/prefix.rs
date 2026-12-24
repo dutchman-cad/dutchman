@@ -1,10 +1,10 @@
 //! Preserve editable references without replacing the final embedded geometry.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dutchman_core::{Error, FeatureOutcome, FeatureStatus, Model, Report, Severity};
 use serde_json::Value;
 
-use crate::generate;
+use crate::{generate, rows};
 
 pub(crate) struct Prefix {
     rows: Vec<Value>,
@@ -17,6 +17,7 @@ pub(crate) fn recover(
     model: &Model,
     rows: Option<Vec<Value>>,
     sketches: Vec<Value>,
+    parameter_values: &BTreeMap<String, String>,
     outcomes: &mut [FeatureOutcome],
 ) -> Option<Prefix> {
     if outcomes.len() > 100_000 || sketches.len() > 100_000 {
@@ -55,21 +56,23 @@ pub(crate) fn recover(
             }
         }
         let mut prefix = model.clone();
-        prefix.ir = dutchman_core::ir_wire::from_value(wire).ok()?;
+        *prefix.ir = dutchman_core::ir_wire::from_value(wire).ok()?;
         let mapping = dutchman_solidcraft::mapped_history(&prefix, &mut Report::default());
         mapping.features.unwrap_or(mapping.sketches)
     };
     let mut accepted = Vec::new();
     let mut names = BTreeSet::new();
     let mut refusal = None;
-    for row in rows {
+    let mut profiles = HashMap::new();
+    for mut row in rows {
         if accepted.len() == 100_000 {
             refusal = Some("more than 100000 mapped features are not supported yet".to_owned());
             break;
         }
+        let ready = rows::prepare(&mut row, &mut profiles, parameter_values);
         let name = row.get("name").and_then(Value::as_str).unwrap_or("");
         let result = if names.insert(name.to_owned()) {
-            generate::history(std::slice::from_ref(&row))
+            ready.and_then(|()| generate::history(std::slice::from_ref(&row)))
         } else {
             Err(format!(
                 "feature {name:?}: duplicate feature names are not supported yet"

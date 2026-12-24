@@ -5,7 +5,8 @@
 //! names a body by the feature that made it; a selection in the feature's own input state
 //! names the one body that state holds. A generated result can also resolve through its
 //! producer's single named output, or captured result identities with unique earlier mapped
-//! names. Native selections and ambiguous or unproven identities are refused.
+//! names. In a state of several bodies, a body is named by the one earlier step that made it.
+//! Native selections and ambiguous or unproven identities are refused.
 
 use serde_json::{json, Value};
 
@@ -62,7 +63,11 @@ fn bodies(
             .named_bodies
             .iter()
             .find(|(known, _)| known == id)
-            .ok_or("it selects a body that an earlier feature has not named")?;
+            .ok_or(if ctx.removed_bodies.contains(id) {
+                "it selects a body that an earlier step removed"
+            } else {
+                "it selects a body that an earlier feature has not named"
+            })?;
         if ctx.body_name_shared(id, name) {
             return Err("its body name is not unique".to_owned());
         }
@@ -154,6 +159,22 @@ fn generated_names(
         ) else {
             return Err("its generated body reference is malformed".to_owned());
         };
+        if ctx.unnamed_mirror_copies.iter().any(|id| id == feature) {
+            return Err(
+                "it selects a mirrored copy, and naming that copy needs SolidCraft 0.69 or newer"
+                    .to_owned(),
+            );
+        }
+        // A decoded input identity can alias an already named final body.
+        // Legacy whole-body naming needs no scoped-body feature, but still
+        // requires the sole-result proof below and a globally unique name.
+        let named_alias = source.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with("onshape:"))
+            && ctx.row("features", feature).and_then(|row| row.get("outputs"))
+                .and_then(Value::as_array).is_some_and(|outputs| {
+                    matches!(outputs.as_slice(), [output] if output.as_str().is_some_and(|id| {
+                        ctx.named_bodies.iter().any(|(known, name)| known == id && !ctx.body_name_shared(id, name))
+                    }))
+                });
         let resolved = if let Some((_, name)) = ctx
             .generated_bodies
             .iter()
@@ -173,15 +194,14 @@ fn generated_names(
                 .next()
                 .ok_or("it selects no generated bodies")?
         } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
-            let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
-            generated_output_bodies(source, &selected, ctx)?
-                .into_iter()
-                .next()
-                .ok_or("its generated body has no single named output")?
+            sole_output_body(source, body, ctx)?
         } else {
-            return Err(
-                "it selects a body made by an earlier feature that did not name it".to_owned(),
-            );
+            if !named_alias {
+                return Err(
+                    "it selects a body made by an earlier feature that did not name it".to_owned(),
+                );
+            }
+            sole_output_body(source, body, ctx)?
         };
         if names.iter().any(|(_, known)| known == &resolved.1) {
             return Err("it selects one body twice".to_owned());
@@ -195,8 +215,8 @@ fn generated_names(
 /// one body and the history so far has named exactly one: the two are then the same body.
 /// A captured import can register final and historical ids under the same body name;
 /// these aliases describe one live SolidCraft body, not two input candidates.
-/// A state with several bodies says nothing about which named body each one is.
-fn input_state_body(
+/// In a state with several bodies, a history slot or the one step that made a body names it.
+pub(super) fn input_state_body(
     source: &Value,
     selection: &Value,
     ctx: &Context,
@@ -217,9 +237,25 @@ fn input_state_body(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    // Exact live identities need no inferred correspondence between stored slots.
+    if let Some(selected) = selection.pointer("/value/bodies").and_then(Value::as_array) {
+        let direct = json!({"kind":"bodies","value":selected});
+        if !selected.is_empty() && selected.iter().all(|body| held_bodies.contains(body)) {
+            if let Ok(named) = bodies(source, &direct, ctx) {
+                return Ok(named);
+            }
+            if let Some(named) = held_bodies_by_id(selected, ctx) {
+                return Ok(named);
+            }
+        }
+    }
     if held_bodies.len() > 1 {
         return slot_bodies(source, held_bodies, selection, ctx)
-            .ok_or_else(|| UNSUPPORTED.to_owned());
+            .or_else(|| made_bodies(source, held_bodies, selection, ctx))
+            .ok_or_else(|| match made_together(source, selection, ctx) {
+                Some(which) => format!("{UNSUPPORTED}: {which}"),
+                None => UNSUPPORTED.to_owned(),
+            });
     }
     let [held] = held_bodies else {
         return Err(UNSUPPORTED.to_owned());
@@ -235,7 +271,7 @@ fn input_state_body(
     if selected != held {
         return Err("it selects a body its input state does not hold".to_owned());
     }
-    if ctx.unnamed_bodies {
+    if ctx.unnamed() {
         return Err(
             "its one input body cannot be matched to a named body: an earlier feature made a body the history could not name"
                 .to_owned(),
@@ -256,6 +292,272 @@ fn input_state_body(
         (Some(body), None) => Ok(vec![body]),
         _ => Err("its one input body is not the one body an earlier feature named".to_owned()),
     }
+}
+
+/// The selected bodies of a several-body input state, each named by the one earlier step that
+/// made it. Other bodies in the state don't matter: the step's own stored result lists the
+/// picked body by the same id. `None` when a body has no such step, or more than one.
+fn made_bodies(
+    source: &Value,
+    held: &[Value],
+    selection: &Value,
+    ctx: &Context,
+) -> Option<Vec<(Option<String>, String)>> {
+    let selected = selection
+        .pointer("/value/bodies")?
+        .as_array()
+        .filter(|bodies| !bodies.is_empty() && bodies.len() <= 256)?;
+    let mut found: Vec<(Option<String>, String)> = Vec::new();
+    for body in selected {
+        if !held.contains(body) {
+            return None;
+        }
+        let id = body.as_str()?;
+        let names: std::collections::BTreeSet<_> = ctx
+            .generated_bodies
+            .iter()
+            .filter(|((_, local), _)| local == id)
+            .map(|(_, name)| name)
+            .collect();
+        let named = match (names.len(), names.first()) {
+            // A body with a name of its own was refused above because that name is shared.
+            _ if ctx.named_bodies.iter().any(|(known, _)| known == id) => return None,
+            (1, Some(name)) if !ctx.named_bodies.iter().any(|(_, known)| known == *name) => {
+                (None, (*name).clone())
+            }
+            (0, _) => {
+                let made = json!({"kind": "generated", "value": {"bodies": [
+                    {"feature": maker(source, id, ctx)?, "local_id": id}]}});
+                generated_names(source, &made, ctx)
+                    .ok()?
+                    .into_iter()
+                    .next()?
+            }
+            _ => return None,
+        };
+        if found.iter().any(|(_, name)| name == &named.1) {
+            return None;
+        }
+        found.push(named);
+    }
+    Some(found)
+}
+
+/// Which selected body is one of several that an earlier step made at once, for the refusal:
+/// nothing then says which of the step's solids it is. A body that has a name is not the one.
+pub(super) fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
+    let selected = selection.pointer("/value/bodies")?.as_array()?;
+    selected.iter().take(MAX_HELD).find_map(|body| {
+        let body = body.as_str()?;
+        if ctx.named_bodies.iter().any(|(known, _)| known == body)
+            || ctx.generated_bodies.iter().any(|((_, local), _)| local == body)
+        {
+            return None;
+        }
+        let step = maker(source, body, ctx)?;
+        let row = ctx.row("features", step)?;
+        // The step's result also lists the bodies it only changed.
+        let made: std::collections::BTreeSet<&str> = ctx
+            .arena("feature_result_topologies")
+            .iter()
+            .filter(|state| state.get("output_of").and_then(Value::as_str) == Some(step))
+            .flat_map(|state| {
+                state
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
+            .filter_map(|member| member.get("id").and_then(Value::as_str))
+            .filter(|id| !had_body(row, id, ctx))
+            .collect();
+        let name = ctx.feature_names.get(step)?;
+        (made.len() > 1).then(|| {
+            format!(
+                "it picks one of the {} bodies {name} made together, and the source does not say which is which",
+                made.len()
+            )
+        })
+    })
+}
+
+/// Whether `body` was there before the step `row` ran.
+fn had_body(row: &Value, body: &str, ctx: &Context) -> bool {
+    ctx.implicit_input_states(row).any(|input| {
+        input
+            .get("bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|held| held.as_str() == Some(body))
+    })
+}
+
+/// Bodies of one input state that are named one by one to find the one left over.
+const MAX_HELD: usize = 256;
+
+/// The name of `body`, one of the several bodies `state` holds as the input of `source`: the
+/// name its own id, its history slot or the one step that made it gives, or else the only live
+/// name left once every other held body has one. `None` when two names remain possible.
+pub(super) fn held_body_name(
+    source: &Value,
+    state: &Value,
+    held: &[Value],
+    body: &Value,
+    ctx: &Context,
+) -> Option<String> {
+    let named = |body: &Value| -> Option<String> {
+        let selection = json!({"kind": "historical",
+            "value": {"state": state.get("id"), "bodies": [body]}});
+        // The body's own id, then its history slot, then the one step that made it.
+        let names = input_state_body(source, &selection, ctx)
+            .ok()
+            .or_else(|| slot_bodies(source, held, &selection, ctx))?;
+        match names.as_slice() {
+            [(_, name)] => Some(name.clone()),
+            _ => None,
+        }
+    };
+    named(body).or_else(|| remaining_name(source, held, body, &named, ctx))
+}
+
+/// The one live name that no other held body has. Every held body must be live, and every live
+/// name must be of a held body, so a body the history left out or could not name proves nothing.
+fn remaining_name(
+    source: &Value,
+    held: &[Value],
+    body: &Value,
+    named: &dyn Fn(&Value) -> Option<String>,
+    ctx: &Context,
+) -> Option<String> {
+    if ctx.unnamed()
+        || !ctx.unnamed_mirror_copies.is_empty()
+        || held.len() > MAX_HELD
+        || held.iter().filter(|other| *other == body).count() != 1
+        || held.iter().any(|other| {
+            other
+                .as_str()
+                .is_none_or(|id| ctx.unwritten_bodies.contains(id))
+        })
+    {
+        return None;
+    }
+    let mut live: std::collections::BTreeSet<&str> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .chain(ctx.generated_bodies.iter().map(|(_, name)| name.as_str()))
+        .collect();
+    if live.len() != held.len() {
+        return None;
+    }
+    for other in held.iter().filter(|other| *other != body) {
+        // Two held bodies of one name leave a name too many.
+        if !live.remove(named(other)?.as_str()) {
+            return None;
+        }
+    }
+    let name = live.pop_first().filter(|_| live.is_empty())?;
+    // What is stored about the two must not tell them apart.
+    let id = body.as_str()?;
+    let known = |other: &str| held.iter().any(|held| held.as_str() == Some(other));
+    let mut makers: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for ((step, local), _) in ctx.generated_bodies.iter().filter(|(_, own)| own == name) {
+        if known(local) {
+            return None;
+        }
+        makers.insert(step);
+    }
+    for (output, _) in ctx.named_bodies.iter().filter(|(_, own)| own == name) {
+        if known(output) {
+            return None;
+        }
+        let first = ctx
+            .arena("features")
+            .iter()
+            .filter(|row| {
+                row.get("outputs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(output)))
+            })
+            .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
+        makers.extend(first.and_then(|row| row.get("id")?.as_str()));
+    }
+    if maker(source, id, ctx).is_some_and(|step| !makers.is_empty() && !makers.contains(step)) {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+/// The one step before `source` whose stored result lists `body` and that did not have it
+/// before.
+fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
+    let own = source.get("ordinal").and_then(Value::as_u64)?;
+    let mut makers = std::collections::BTreeSet::new();
+    for state in ctx.arena("feature_result_topologies") {
+        let lists = state
+            .get("members")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|member| {
+                member.get("kind").and_then(Value::as_str) == Some("body")
+                    && member.get("id").and_then(Value::as_str) == Some(body)
+            });
+        let Some(step) = state
+            .get("output_of")
+            .and_then(Value::as_str)
+            .filter(|_| lists)
+        else {
+            continue;
+        };
+        let Some(row) = ctx.row("features", step) else {
+            continue;
+        };
+        let earlier = row
+            .get("ordinal")
+            .and_then(Value::as_u64)
+            .is_some_and(|ordinal| ordinal < own);
+        // A step's result also lists the bodies it only changed.
+        if earlier && !had_body(row, body, ctx) {
+            makers.insert(step);
+        }
+    }
+    let first = makers.pop_first()?;
+    makers.is_empty().then_some(first)
+}
+
+/// The names of bodies an input state holds under the ids their producers' results list: a body
+/// a later step consumes has no other name. An id two producers list, or a name two ids share,
+/// leaves the whole selection unresolved.
+fn held_bodies_by_id(selected: &[Value], ctx: &Context) -> Option<Vec<(Option<String>, String)>> {
+    let mut found: Vec<(Option<String>, String)> = Vec::new();
+    for body in selected {
+        let id = body.as_str()?;
+        let mut named = ctx.named_bodies.iter().filter(|(known, _)| known == id);
+        let one = if let Some((_, name)) = named.next() {
+            if named.next().is_some() || ctx.body_name_shared(id, name) {
+                return None;
+            }
+            (Some(id.to_owned()), name.clone())
+        } else {
+            let mut made = ctx
+                .generated_bodies
+                .iter()
+                .filter(|((_, local), _)| local == id);
+            let (_, name) = made.next()?;
+            if made.next().is_some() || ctx.named_bodies.iter().any(|(_, known)| known == name) {
+                return None;
+            }
+            (None, name.clone())
+        };
+        if found.iter().any(|(_, name)| *name == one.1) {
+            return None;
+        }
+        found.push(one);
+    }
+    (!found.is_empty()).then_some(found)
 }
 
 /// The earlier-named bodies that the selected bodies of a several-body input state are.
@@ -346,10 +648,28 @@ pub(super) fn remove(
         ctx,
     )?;
     let out = feature(source, ctx, "remove", json!({"bodies": bodies}));
-    ctx.named_bodies.retain(|(_, name)| !bodies.contains(name));
+    let (gone, live): (Vec<_>, Vec<_>) = std::mem::take(&mut ctx.named_bodies)
+        .into_iter()
+        .partition(|(_, name)| bodies.contains(name));
+    ctx.named_bodies = live;
+    ctx.removed_bodies
+        .extend(gone.into_iter().map(|(id, _)| id));
     ctx.generated_bodies
         .retain(|(_, name)| !bodies.contains(name));
     Ok(out)
+}
+
+/// The named output of the feature that made one generated body.
+fn sole_output_body(
+    source: &Value,
+    body: &Value,
+    ctx: &Context,
+) -> Result<(Option<String>, String), String> {
+    let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
+    generated_output_bodies(source, &selected, ctx)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "its generated body has no single named output".to_owned())
 }
 
 /// A single generated body can be identified with its producer's single named output.
@@ -417,7 +737,7 @@ fn generated_output_bodies(
     Ok(names)
 }
 
-fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Value {
+pub(super) fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Value {
     let id = ctx.id();
     let mut out = serde_json::Map::new();
     out.insert("id".to_owned(), json!(id));
@@ -436,7 +756,7 @@ fn feature(source: &Value, ctx: &mut Context, kind: &str, fields: Value) -> Valu
 }
 
 /// Builds the stored custom plane, whose in-plane axes do not affect a reflection.
-fn plane(origin: [f64; 3], normal: [f64; 3]) -> Result<Value, String> {
+pub(super) fn plane(origin: [f64; 3], normal: [f64; 3]) -> Result<Value, String> {
     let normal = unit(normal).ok_or("its plane normal is not resolved")?;
     let away = if normal[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
@@ -460,6 +780,26 @@ pub(super) fn combine(
     definition: &Value,
     ctx: &mut Context,
 ) -> Result<Value, String> {
+    let named = ctx.named_bodies.clone();
+    let generated = ctx.generated_bodies.clone();
+    let groups = ctx.body_groups.clone();
+    let released = super::body_groups::release(definition, ctx);
+    let out = combine_named(source, definition, ctx);
+    match &out {
+        Ok(built) => {
+            let id = built.get("id").and_then(Value::as_u64);
+            super::body_groups::consumed_by(&released, id, ctx);
+        }
+        Err(_) => {
+            ctx.named_bodies = named;
+            ctx.generated_bodies = generated;
+            ctx.body_groups = groups;
+        }
+    }
+    out
+}
+
+fn combine_named(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let operands = definition
         .get("operands")
         .ok_or("its boolean operands are missing")?;
@@ -468,10 +808,6 @@ pub(super) fn combine(
         [target] => target.clone(),
         _ => return Err("combining several target bodies is not supported yet".to_owned()),
     };
-    let tools = body_names(source, operands.get("tools").unwrap_or(&Value::Null), ctx)?;
-    if tools.contains(&target) {
-        return Err("its target is also a tool body".to_owned());
-    }
     let operation = definition
         .get("op")
         .and_then(Value::as_str)
@@ -481,6 +817,19 @@ pub(super) fn combine(
         .get("keep_tools")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let selection = operands.get("tools").unwrap_or(&Value::Null);
+    let tools = match body_names(source, selection, ctx) {
+        Ok(names) => names,
+        // A tool the step keeps stays a body of the part that made it, so it is not imported.
+        Err(why) if keep_tools => return Err(why),
+        Err(why) => super::base::import_tools(source, selection, ctx)?.ok_or(why)?,
+    };
+    if tools.contains(&target) {
+        return Err(
+            "it uses one body as both the target and a tool, and a body cannot be combined with itself"
+                .to_owned(),
+        );
+    }
     let out = feature(
         source,
         ctx,
@@ -517,12 +866,21 @@ pub(super) fn mirror(
                 )?);
             }
             Some("feature") => {
-                let mapped = seed
-                    .get("value")
-                    .and_then(Value::as_str)
+                let id = seed.get("value").and_then(Value::as_str);
+                let mapped = id
                     .and_then(|id| ctx.feature_names.get(id))
                     .ok_or("it mirrors a feature that did not map")?;
-                features.push(mapped.clone());
+                // A fillet written as several, for the order its edges were picked in.
+                let fillets = id.and_then(|id| ctx.pattern_features.get(id)).filter(|_| {
+                    ctx.arena("features").iter().any(|feature| {
+                        feature.get("id").and_then(Value::as_str) == id
+                            && super::operation_kind(feature) == Some("fillet")
+                    })
+                });
+                match fillets {
+                    Some(fillets) => features.extend(fillets.iter().cloned()),
+                    None => features.push(mapped.clone()),
+                }
             }
             _ => {
                 return Err("mirrors of faces or unresolved seeds are not supported yet".to_owned());
@@ -540,7 +898,8 @@ pub(super) fn mirror(
     let normal =
         v3(pattern.get("plane_normal")).ok_or("its mirror plane normal is not resolved")?;
     let plane = plane(origin, normal)?;
-    let combine = joins_its_seeds(source, &seeds_found);
+    let combine =
+        joins_its_seeds(source, &seeds_found) || joined_in_its_states(source, &seeds_found, ctx);
     let bodies: Vec<String> = seeds_found.into_iter().map(|(_, name)| name).collect();
     // One copied body and one new output have an unambiguous correspondence. A result
     // already named before this mirror is not a new copy, and duplicate display names
@@ -570,21 +929,93 @@ pub(super) fn mirror(
     } else {
         None
     };
+    let names = names.or_else(|| {
+        (ctx.target_version >= crate::SolidCraftVersion::V0_69_0
+            && !combine
+            && bodies.len() == 1
+            && source
+                .get("outputs")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty))
+        .then(|| super::extrude::body_names(source, ctx, "new_body"))
+        .flatten()
+    });
+    // Whether only the target's age keeps the copy from being named, for the step that selects it.
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0
+        && names.is_none()
+        && !combine
+        && bodies.len() == 1
+        && source
+            .get("outputs")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+        && super::extrude::body_names(source, &mut ctx.clone(), "new_body").is_some()
+    {
+        if let Some(id) = source.get("id").and_then(Value::as_str) {
+            ctx.unnamed_mirror_copies.push(id.to_owned());
+        }
+    }
+    // A copy kept beside its seed is a body the history did not name.
+    if names.is_none() && !combine {
+        ctx.unnamed_bodies = true;
+    }
+    Ok(mirror_feature(source, ctx, &bodies, &plane, combine, names))
+}
+
+/// SolidCraft's mirror of `bodies` about `plane`, its copies named `names`.
+fn mirror_feature(
+    source: &Value,
+    ctx: &mut Context,
+    bodies: &[String],
+    plane: &Value,
+    combine: bool,
+    names: Option<Vec<String>>,
+) -> Value {
     let mut mapped = feature(
         source,
         ctx,
         "mirror",
         json!({"features": [], "bodies": bodies, "plane": plane, "combine": combine}),
     );
-    match (names, mapped.as_object_mut()) {
-        (Some(names), Some(fields)) => {
-            fields.insert("body_names".to_owned(), json!(names));
-        }
-        // A copy kept beside its seed is a body the history did not name.
-        (None, _) if !combine => ctx.unnamed_bodies = true,
-        _ => {}
+    if let (Some(names), Some(fields)) = (names, mapped.as_object_mut()) {
+        fields.insert("body_names".to_owned(), json!(names));
     }
-    Ok(mapped)
+    mapped
+}
+
+/// Replaces the body named `seed` with its mirror image, named `image`, for the step named
+/// `step`: a mirror, then the removal of `seed`, which SolidCraft's mirror keeps.
+pub(super) fn replace_with_mirror(
+    step: &str,
+    ctx: &mut Context,
+    seed: &str,
+    image: &str,
+    mirror: &dutchman_core::MirrorPlane,
+) -> Result<[Value; 2], String> {
+    if !crate::VersionGate::MirroredPartCopy.supported(ctx.target_version) {
+        return Err(format!(
+            "a mirrored part copy needs SolidCraft 0.69 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let plane = plane(mirror.origin, mirror.normal)?;
+    let seeds = [seed.to_owned()];
+    let named = |what: &str| json!({"name": format!("{step} {what}")});
+    let mirrored = mirror_feature(
+        &named("mirror"),
+        ctx,
+        &seeds,
+        &plane,
+        false,
+        Some(vec![image.to_owned()]),
+    );
+    let removed = feature(
+        &named("unmirrored body"),
+        ctx,
+        "remove",
+        json!({"bodies": seeds}),
+    );
+    Ok([mirrored, removed])
 }
 
 /// Whether a body mirror joins its copies to the bodies it mirrors: the bodies it outputs
@@ -607,6 +1038,23 @@ fn joins_its_seeds(source: &Value, seeds: &[(Option<String>, String)]) -> bool {
     !outputs.is_empty()
         && outputs.len() == seeds.len()
         && seeds.iter().all(|id| outputs.contains(id))
+}
+
+/// Whether the source's own states show a mirror that joined its copy to the one body there
+/// was: one body before it and the same one after it, with new faces beside its own. A body the
+/// final design no longer holds this way has no outputs to say so.
+fn joined_in_its_states(source: &Value, seeds: &[(Option<String>, String)], ctx: &Context) -> bool {
+    let joined = || -> Option<bool> {
+        let id = source.get("id")?.as_str()?;
+        let mut inputs = ctx.implicit_input_states(source);
+        let input = inputs.next().filter(|_| inputs.next().is_none())?;
+        let [held] = input.get("bodies")?.as_array()?.as_slice() else {
+            return None;
+        };
+        let body = ctx.states()?.unique_join(id)?;
+        Some(seeds.len() == 1 && held.as_str() == Some(body.as_str()))
+    };
+    joined() == Some(true)
 }
 
 /// The topology arenas a body's vertices are reached through.
@@ -632,13 +1080,23 @@ fn vertices(ctx: &Context, body: &str) -> Option<Vec<[f64; 3]>> {
             return None;
         }
     }
+    let points = topology(ctx, body_row)
+        .0
+        .into_iter()
+        .filter_map(|row| super::sketch::v3(row.get("position")))
+        .map(|position| super::faces::placed(body_row, position))
+        .collect::<Option<Vec<_>>>()?;
+    (!points.is_empty()).then_some(points)
+}
+
+/// The rows of [`TOPOLOGY`] a body reaches, itself included, and whether the walk ended before
+/// its limit.
+fn topology<'a>(ctx: &Context<'a>, body: &'a Value) -> (Vec<&'a Value>, bool) {
     let mut seen = std::collections::BTreeSet::new();
-    let mut queue = vec![body_row];
-    let mut points = Vec::new();
+    let mut queue = vec![body];
+    let mut rows = Vec::new();
     while let Some(row) = queue.pop() {
-        if let Some(position) = super::sketch::v3(row.get("position")) {
-            points.push(super::faces::placed(body_row, position)?);
-        }
+        rows.push(row);
         let mut refs = Vec::new();
         strings(row, &mut refs);
         if let Some(id) = row.get("id").and_then(Value::as_str) {
@@ -659,7 +1117,40 @@ fn vertices(ctx: &Context, body: &str) -> Option<Vec<[f64; 3]>> {
             }
         }
     }
-    (!points.is_empty()).then_some(points)
+    (rows, seen.len() < VERTEX_LIMIT)
+}
+
+/// Whether every face of a body is flat and every edge straight, so that the body reaches no
+/// further than its vertices. `false` when its faces are not all known.
+fn flat_sided(ctx: &Context, body: &str) -> bool {
+    let Some(body) = ctx.row("bodies", body) else {
+        return false;
+    };
+    let (rows, complete) = topology(ctx, body);
+    let is = |arena: &str, id: Option<&Value>, kind: &str| {
+        id.and_then(Value::as_str)
+            .and_then(|id| ctx.row(arena, id))
+            .and_then(|row| row.pointer("/geometry/value/kind"))
+            .and_then(Value::as_str)
+            == Some(kind)
+    };
+    let mut faces = 0usize;
+    for row in rows {
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
+            return false;
+        };
+        if ctx.row("faces", id).is_some() {
+            faces += 1;
+            if !is("surfaces", row.get("surface"), "plane") {
+                return false;
+            }
+        } else if ctx.row("edges", id).is_some()
+            && !is("curves", row.pointer("/carrier/curve"), "line")
+        {
+            return false;
+        }
+    }
+    complete && faces > 0
 }
 
 /// Every string inside `value`.
@@ -672,12 +1163,13 @@ fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
     }
 }
 
-/// Which side of the plane through `origin` with `normal` a body lies on: `Some(true)` on the
-/// side the normal points to, `Some(false)` on the other, `None` when it is on both or unknown.
-fn side(ctx: &Context, body: &str, origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
-    const TOLERANCE: f64 = 1e-6;
-    let distances: Vec<f64> = vertices(ctx, body)?
-        .into_iter()
+/// How far (mm) a vertex or a flat face may lie from a splitting plane and still be on it.
+const ON_PLANE: f64 = 1e-6;
+
+/// The side of a plane all `points` lie on: true where its normal points.
+fn side_of(points: &[[f64; 3]], origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
+    let distances: Vec<f64> = points
+        .iter()
         .map(|p| {
             dot(
                 [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]],
@@ -685,14 +1177,19 @@ fn side(ctx: &Context, body: &str, origin: [f64; 3], normal: [f64; 3]) -> Option
             )
         })
         .collect();
-    if distances.iter().all(|d| *d >= -TOLERANCE) && distances.iter().any(|d| *d > TOLERANCE) {
+    if distances.iter().all(|d| *d >= -ON_PLANE) && distances.iter().any(|d| *d > ON_PLANE) {
         Some(true)
-    } else if distances.iter().all(|d| *d <= TOLERANCE) && distances.iter().any(|d| *d < -TOLERANCE)
-    {
+    } else if distances.iter().all(|d| *d <= ON_PLANE) && distances.iter().any(|d| *d < -ON_PLANE) {
         Some(false)
     } else {
         None
     }
+}
+
+/// Which side of the plane through `origin` with `normal` a body lies on: `Some(true)` on the
+/// side the normal points to, `Some(false)` on the other, `None` when it is on both or unknown.
+pub(super) fn side(ctx: &Context, body: &str, origin: [f64; 3], normal: [f64; 3]) -> Option<bool> {
+    side_of(&vertices(ctx, body)?, origin, normal)
 }
 
 /// The body a split works on when it exists only earlier in the timeline (a historical
@@ -742,18 +1239,42 @@ pub(super) fn split_face(
         return Err("splitting input faces needs SolidCraft 0.52 or newer; not supported yet on this target".to_owned());
     }
     const METHOD: &str = "splitting input faces requires a resolved surface intersection with an extended tool; other projection methods are not supported yet";
-    if definition.pointer("/method/kind").and_then(Value::as_str) != Some("surface_intersection") {
-        return Err(METHOD.to_owned());
-    }
-    let extend = definition
-        .pointer("/method/extend")
-        .and_then(Value::as_bool)
-        .ok_or(METHOD)?;
+    const UNEXTENDED: &str = "\"Extend Splitting Tool\" is off for its splitting tool, so the tool cuts only where it is; splitting input faces that way is not supported yet, and neither are other projection methods";
+    let extend = match definition.pointer("/method/kind").and_then(Value::as_str) {
+        Some("surface_intersection") => definition
+            .pointer("/method/extend")
+            .and_then(Value::as_bool)
+            .ok_or(METHOD)?,
+        // A sketch projected along its normal is what SolidCraft sweeps, as long as the source's
+        // one-way projection and SolidCraft's two-way sweep meet the face in the same place.
+        Some("sketch_projection") => {
+            if !crate::VersionGate::StoredResultSplit.supported(ctx.target_version) {
+                return Err(format!(
+                    "a projected split line needs SolidCraft 0.69 or newer (target {})",
+                    ctx.target_version.minor()
+                ));
+            }
+            let targets = definition.pointer("/targets/kind").and_then(Value::as_str);
+            let flat = definition
+                .pointer("/method/flat_targets")
+                .and_then(Value::as_bool);
+            if targets == Some("historical") && flat != Some(true) {
+                return Err("projecting a sketch onto a face that is not flat is not supported yet: the source does not say whether it projects one way or both".to_owned());
+            }
+            false
+        }
+        _ => return Err(METHOD.to_owned()),
+    };
     let tool = definition.get("tool").unwrap_or(&Value::Null);
     // An unextended tool cuts only where it is; that is the extended cut only for a tool of
     // closed sketch loops, which has no ends to extend.
-    if !extend && tool.get("kind").and_then(Value::as_str) != Some("path") {
-        return Err(METHOD.to_owned());
+    let tool_kind = tool.get("kind").and_then(Value::as_str);
+    if !extend && tool_kind != Some("path") {
+        return Err(match tool_kind {
+            Some("faces" | "body") => UNEXTENDED,
+            _ => METHOD,
+        }
+        .to_owned());
     }
     let selection = definition.get("targets").unwrap_or(&Value::Null);
     let points = match selection.get("kind").and_then(Value::as_str) {
@@ -767,34 +1288,35 @@ pub(super) fn split_face(
         }
         found => return Err(super::unsupported_selection("split input face", found)),
     };
-    let names: std::collections::BTreeSet<_> =
+    // A split the source states with its pieces stopped the history before; every other one keeps
+    // its outcome.
+    let all = keeps_all(definition);
+    let mut names: std::collections::BTreeSet<_> =
         ctx.named_bodies.iter().map(|(_, name)| name).collect();
+    if all {
+        // The split changes the faces of the body, so the extrude that made it can have named
+        // it as its own result only.
+        names.extend(ctx.generated_bodies.iter().map(|(_, name)| name));
+    }
     let body = match names.into_iter().collect::<Vec<_>>().as_slice() {
-        [name] if !ctx.unnamed_bodies => (*name).clone(),
-        _ => return Err("its split faces are not on a unique earlier named body".to_owned()),
-    };
+        [name] if !ctx.unnamed() => Some((*name).clone()),
+        _ if all => face_owner(source, selection.get("value"), ctx),
+        _ => None,
+    }
+    .ok_or("its split faces are not on a unique earlier named body")?;
     let mut by_sketch = None;
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
-        Some("plane") => {
-            let datum = tool
-                .pointer("/value/plane")
-                .and_then(Value::as_str)
-                .and_then(|id| ctx.planes.get(id))
-                .ok_or("its face splitting plane is not an earlier resolved datum plane")?;
-            let frame = super::datum::value(datum);
-            let origin =
-                v3(frame.get("origin")).ok_or("its face splitting plane is not placed")?;
-            let normal =
-                v3(frame.get("normal")).ok_or("its face splitting plane is not placed")?;
-            (origin, normal)
-        }
+        Some("plane") => plane_tool(tool, ctx, "face splitting plane")?,
         // The tool surface, extended, is the plane its flat faces lie on.
         Some("faces") => face_tool(
             source,
             tool.get("value").unwrap_or(&Value::Null),
             ctx,
             "input faces",
-        )?,
+        )
+        .map_err(|why| {
+            format!("{why}; with \"Extend Splitting Tool\" on, only flat faces on one plane are supported")
+        })?,
         // SolidCraft sweeps the sketch's curves along its normal; its plane is written too.
         Some("path") => {
             let found = sketch_tool(tool.get("value"), extend, ctx, preceding)?;
@@ -802,6 +1324,8 @@ pub(super) fn split_face(
             by_sketch = Some(found);
             at
         }
+        // The extension of a surface body is not a plane that is proven by its stored faces.
+        Some("body") => return Err("splitting input faces by a surface body with \"Extend Splitting Tool\" on is not supported yet, only by one datum plane, flat faces, or sketch curves".to_owned()),
         _ => return Err("splitting input faces by tools other than one datum plane, flat faces, or sketch curves is not supported yet".to_owned()),
     };
     let plane = plane(origin, normal)?;
@@ -829,7 +1353,56 @@ pub(super) fn split_face(
         // extended past its ends only, as the source's extended tool surface is.
         fields.insert("loops".to_owned(), json!(true));
     }
+    if let Some(name) = source_name(&body, ctx).filter(|_| all) {
+        ctx.split_names.push(super::SplitName {
+            feature: id,
+            made: body,
+            given: name,
+        });
+    }
     Ok(out)
+}
+
+/// The name of the one live body that holds every face `value` selects, as the split's own
+/// input state states it.
+fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<String> {
+    let value = value?;
+    let state = value.get("state")?;
+    let row = ctx.whole(ctx.row("feature_input_topologies", state.as_str()?)?);
+    let owners = row.get("face_owners")?.as_array()?;
+    let mut owner: Option<&Value> = None;
+    for face in value.get("faces")?.as_array()? {
+        let mut found = owners.iter().filter(|row| row.get("face") == Some(face));
+        let (Some(row), None) = (found.next(), found.next()) else {
+            return None;
+        };
+        let body = row.get("body")?;
+        if owner.is_some_and(|known| known != body) {
+            return None;
+        }
+        owner = Some(body);
+    }
+    let picked = json!({"kind": "historical", "value": {"state": state, "bodies": [owner?]}});
+    body_by_id(source, &picked, ctx)
+}
+
+/// Whether the source states that a split keeps every piece.
+fn keeps_all(definition: &Value) -> bool {
+    definition.get("pieces").and_then(Value::as_str) == Some("all")
+}
+
+/// The source's name for a body its extrude could only number, from the final model's body of
+/// the same id.
+fn source_name(numbered: &str, ctx: &Context) -> Option<String> {
+    let ((_, local), _) = ctx
+        .generated_bodies
+        .iter()
+        .find(|(_, name)| name == numbered)?;
+    ctx.row("bodies", local)?
+        .get("name")?
+        .as_str()
+        .filter(|name| !name.trim().is_empty() && !ctx.body_name_taken(name))
+        .map(str::to_owned)
 }
 
 /// A Split Face tool of sketch curves, as SolidCraft writes it: the sketch whose solid curves
@@ -889,7 +1462,12 @@ fn sketch_tool(
         Some("spatial_sketch_curves" | "spatial_sketch_selection") => {
             return Err(format!("a {what} in a 3D sketch is not mapped yet"))
         }
-        Some("unresolved") => return Err(format!("its {what} is not resolved")),
+        Some("unresolved") => {
+            return Err(path
+                .get("reason")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("its {what} is not resolved"), str::to_owned))
+        }
         Some("native") => {
             return Err(format!(
                 "a {what} given by a native reference is not mapped yet"
@@ -1057,23 +1635,57 @@ fn sketch_tool(
 }
 
 /// Splits one body by a plane or coplanar input faces. SolidCraft keeps the body's name for the piece
-/// on the side the plane's normal points to and names the piece on the other side; the
-/// source's two result bodies are matched to them by the side their vertices lie on. When they
-/// cannot be, neither piece keeps a source identity, so a later feature selecting one is
-/// refused rather than given the wrong piece.
+/// on the side the plane's normal points to and names the piece on the other side, so a plane
+/// is turned round when the source keeps every piece and the split body, by its id or else by its
+/// name, on that other side. The source's two result bodies are matched to them by the side
+/// their vertices lie on. When they cannot be, neither piece keeps a source identity, so a later
+/// feature selecting one is refused rather than given the wrong piece.
 pub(super) fn split(
     source: &Value,
     definition: &Value,
     ctx: &mut Context,
 ) -> Result<Value, String> {
+    // Only the measured trial, which takes this field off its copy, may map such a split.
+    if definition.get("unread_options").is_some() {
+        return Err(super::infer::split_refusal(definition));
+    }
     let names = ctx.named_bodies.clone();
     let generated = ctx.generated_bodies.clone();
-    let mapped = split_bodies(source, definition, ctx);
+    let onshape = source
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("onshape:"));
+    let by_result =
+        definition.pointer("/kept/kind").and_then(Value::as_str) == Some("stored_result");
+    let mapped = if by_result {
+        split_by_stored_result(source, definition, ctx)
+    } else if onshape {
+        super::part_split::map(source, definition, ctx)
+    } else {
+        split_bodies(source, definition, ctx)
+    };
     if mapped.is_err() {
         ctx.named_bodies = names;
         ctx.generated_bodies = generated;
     }
     mapped
+}
+
+/// The plane of a splitting tool given as a plane, as a point on it and its unit normal: an
+/// earlier datum feature, or an origin plane by its own frame. `what` names it in reasons.
+fn plane_tool(tool: &Value, ctx: &Context, what: &str) -> Result<([f64; 3], [f64; 3]), String> {
+    let frame = match tool.pointer("/value/frame") {
+        Some(frame) => frame.clone(),
+        None => tool
+            .pointer("/value/plane")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.planes.get(id))
+            .map(super::datum::value)
+            .ok_or_else(|| format!("its {what} is not an earlier resolved datum plane"))?,
+    };
+    v3(frame.get("origin"))
+        .zip(v3(frame.get("normal")).and_then(unit))
+        .ok_or_else(|| format!("its {what} is not placed"))
 }
 
 /// The plane of a splitting tool given as faces, as a point on it and its unit normal. SolidCraft
@@ -1133,31 +1745,157 @@ fn face_tool(
     Ok((origin, normal))
 }
 
-fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
-    let selection = definition.get("targets").unwrap_or(&Value::Null);
-    let targets = match consumed_target(source, selection, ctx)? {
-        Some(name) => vec![name],
-        None => body_names(source, selection, ctx)?,
+/// The source id of the one body a selection names.
+fn selected_id(selection: &Value) -> Option<&str> {
+    let ids = match selection.get("kind").and_then(Value::as_str) {
+        Some("historical") => selection.pointer("/value/bodies"),
+        Some("bodies") => selection.get("value"),
+        _ => None,
+    }?;
+    match ids.as_array()?.as_slice() {
+        [id] => id.as_str(),
+        _ => None,
+    }
+}
+
+/// The name of the one body picked from the feature's own input state, when that state holds
+/// several and each is one live body by its id. A body divided or merged by an earlier feature
+/// leaves more bodies than names, or more names than bodies, and proves nothing.
+fn body_by_id(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
+    if selection.get("kind").and_then(Value::as_str) != Some("historical") || ctx.unnamed() {
+        return None;
+    }
+    let state = ctx.row(
+        "feature_input_topologies",
+        selection.pointer("/value/state")?.as_str()?,
+    )?;
+    if state.get("input_of")?.as_str()? != source.get("id")?.as_str()? {
+        return None;
+    }
+    let live: std::collections::BTreeSet<(&str, &str)> = ctx
+        .named_bodies
+        .iter()
+        .map(|(id, name)| (id.as_str(), name.as_str()))
+        .chain(
+            ctx.generated_bodies
+                .iter()
+                .map(|((_, local), name)| (local.as_str(), name.as_str())),
+        )
+        .collect();
+    let names: std::collections::BTreeSet<&str> = live.iter().map(|(_, name)| *name).collect();
+    let held = state.get("bodies")?.as_array()?;
+    let matched = held.len() > 1
+        && live.len() == held.len()
+        && names.len() == held.len()
+        && live
+            .iter()
+            .all(|(id, _)| held.iter().any(|body| body.as_str() == Some(id)));
+    let picked = selected_id(selection).filter(|_| matched)?;
+    live.iter()
+        .find(|(id, _)| *id == picked)
+        .map(|(_, name)| (*name).to_owned())
+}
+
+/// The plane a sketch of one straight line sweeps along the sketch's normal.
+fn sketch_line_plane(sketch: &str, ctx: &Context) -> Result<([f64; 3], [f64; 3]), String> {
+    const LINE: &str =
+        "splitting a body by a sketch that is not one straight line is not supported yet";
+    let mapped = ctx
+        .sketches
+        .get(sketch)
+        .ok_or("its splitting sketch is not an earlier mapped sketch")?;
+    let mut curves = ctx.arena("sketch_entities").iter().filter(|entity| {
+        entity.get("sketch").and_then(Value::as_str) == Some(sketch)
+            && entity.get("construction").and_then(Value::as_bool) != Some(true)
+            && !matches!(
+                entity.pointer("/geometry/kind").and_then(Value::as_str),
+                None | Some("point")
+            )
+    });
+    let (Some(entity), None) = (curves.next(), curves.next()) else {
+        return Err(LINE.to_owned());
     };
-    let target = match targets.as_slice() {
-        [target] => target.clone(),
-        _ => return Err("splitting several bodies at once is not supported yet".to_owned()),
+    let curve = entity
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| mapped.curve(id))
+        .filter(|curve| curve.kind == "line" && curve.pieces.is_empty())
+        .ok_or(LINE)?;
+    let end = |index: Option<usize>| {
+        index
+            .and_then(|index| mapped.points.get(index))
+            .map(|(_, at)| *at)
     };
-    let tool = definition.get("tool").unwrap_or(&Value::Null);
-    let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
-        Some("plane") => {
-            let datum = tool
-                .pointer("/value/plane")
-                .and_then(Value::as_str)
-                .and_then(|id| ctx.planes.get(id))
-                .ok_or("its splitting plane is not an earlier resolved datum plane")?;
-            let frame = super::datum::value(datum);
-            let origin = v3(frame.get("origin")).ok_or("its splitting plane is not placed")?;
-            let normal = v3(frame.get("normal"))
-                .and_then(unit)
-                .ok_or("its splitting plane is not placed")?;
-            (origin, normal)
+    let ([u0, v0], [u1, v1]) = end(curve.start)
+        .zip(end(curve.end))
+        .ok_or("its splitting line is not placed")?;
+    let ([ox, oy, oz], [xx, xy, xz], [yx, yy, yz]) = (mapped.origin, mapped.x_dir, mapped.y_dir);
+    let origin = [
+        ox + u0 * xx + v0 * yx,
+        oy + u0 * xy + v0 * yy,
+        oz + u0 * xz + v0 * yz,
+    ];
+    let (du, dv) = (u1 - u0, v1 - v0);
+    let along = [du * xx + dv * yx, du * xy + dv * yy, du * xz + dv * yz];
+    let normal = unit(cross(along, mapped.normal)).ok_or("its splitting line has no length")?;
+    Ok((origin, normal))
+}
+
+/// The stored id and the name of the one body a stored-result split works on: the body an
+/// earlier feature named by that id, or the one body the input state and the history both hold.
+/// It is never imported, because the features before it already build it.
+fn stored_target(
+    source: &Value,
+    selection: &Value,
+    ctx: &Context,
+) -> Result<(String, String), String> {
+    let Some([Value::String(id)]) = selection
+        .pointer("/value/bodies")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return Err("splitting several bodies at once is not supported yet".to_owned());
+    };
+    if let Some((_, name)) = ctx.named_bodies.iter().find(|(known, _)| known == id) {
+        if ctx.body_name_shared(id, name) {
+            return Err("its body name is not unique".to_owned());
         }
+        return Ok((id.clone(), name.clone()));
+    }
+    match body_names(source, selection, ctx)?.as_slice() {
+        [name] => Ok((id.clone(), name.clone())),
+        _ => Err("splitting several bodies at once is not supported yet".to_owned()),
+    }
+}
+
+/// Splits one body by a plane, and removes the piece the source removed. The source states the
+/// body and the tool but not what it keeps, so the state after the step proves it: each piece
+/// there must lie on one side of the plane with a flat face on it, and no side may hold two.
+/// One piece on each side keeps both. A piece on one side only is a cut: SolidCraft's Split
+/// keeps both sides, so a Remove follows it. The plane is turned so that the kept piece is on
+/// the side that keeps the body's name.
+fn split_by_stored_result(
+    source: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    if !crate::VersionGate::StoredResultSplit.supported(ctx.target_version) {
+        return Err(format!(
+            "splitting a body whose kept pieces come from the stored result needs SolidCraft 0.69 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let selection = definition.get("targets").unwrap_or(&Value::Null);
+    let (body, target) = stored_target(source, selection, ctx)?;
+    let tool = definition.get("tool").unwrap_or(&Value::Null);
+    let (origin, mut normal) = match tool.get("kind").and_then(Value::as_str) {
+        Some("sketch") => sketch_line_plane(
+            tool.get("value")
+                .and_then(Value::as_str)
+                .ok_or("its splitting sketch is not resolved")?,
+            ctx,
+        )?,
+        Some("plane") => plane_tool(tool, ctx, "splitting plane")?,
         Some("faces") => face_tool(
             source,
             tool.get("value").unwrap_or(&Value::Null),
@@ -1166,8 +1904,160 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         )?,
         _ => return Err("its splitting tool is not resolved".to_owned()),
     };
+    let unproven = |why: &str| {
+        format!("which pieces it keeps is not stated, and the stored result does not show it: {why}; this is not supported yet")
+    };
+    let pieces = source
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states().map(|states| states.pieces_of(id, &body)))
+        .ok_or_else(|| unproven("the source does not store the bodies before and after it"))?
+        .map_err(|why| unproven(&why))?;
+    let (mut front, mut behind) = (Vec::new(), Vec::new());
+    for piece in &pieces {
+        let on_plane = piece.flat_faces.iter().any(|(at, facing)| {
+            let off = [at[0] - origin[0], at[1] - origin[1], at[2] - origin[2]];
+            dot(off, normal).abs() <= ON_PLANE
+                && unit(*facing).is_some_and(|facing| dot(facing, normal).abs() >= 1.0 - 1e-9)
+        });
+        if !on_plane {
+            return Err(unproven("a piece has no flat face on the splitting plane"));
+        }
+        match side_of(&piece.vertices, origin, normal) {
+            Some(true) => front.push(piece),
+            Some(false) => behind.push(piece),
+            None => {
+                return Err(unproven(
+                    "a piece does not lie on one side of the splitting plane",
+                ))
+            }
+        }
+    }
+    if front.is_empty() {
+        std::mem::swap(&mut front, &mut behind);
+        normal = normal.map(|v| 0.0 - v);
+    }
+    let (kept, other) =
+        match (front.as_slice(), behind.as_slice()) {
+            ([kept], []) => (*kept, None),
+            ([kept], [other]) => (*kept, Some(*other)),
+            _ => return Err(
+                "a split that leaves several pieces on one side of its plane is not supported yet"
+                    .to_owned(),
+            ),
+        };
     let plane = plane(origin, normal)?;
-    let outputs: Vec<String> = source
+    let stated = other.and_then(|other| other.name.as_deref());
+    let base = stated
+        .filter(|name| !name.trim().is_empty() && *name != target)
+        .map_or_else(|| format!("{target} (split)"), str::to_owned);
+    let mut piece = base.clone();
+    let mut n = 2;
+    while ctx.body_name_taken(&piece) {
+        piece = format!("{base} ({n})");
+        n += 1;
+    }
+    ctx.named_bodies.retain(|(_, name)| *name != target);
+    ctx.generated_bodies.retain(|(_, name)| *name != target);
+    ctx.named_bodies.push((kept.id.clone(), target.clone()));
+    let split = feature(
+        source,
+        ctx,
+        "split",
+        json!({"body": target, "plane": plane, "body_names": [piece]}),
+    );
+    if let Some(other) = other {
+        ctx.named_bodies.push((other.id.clone(), piece));
+        return Ok(split);
+    }
+    ctx.extra.push(split);
+    let mut removed = feature(source, ctx, "remove", json!({"bodies": [piece]}));
+    if let Some(fields) = removed.as_object_mut() {
+        let label = format!("{} remove", name(source).unwrap_or("Split"));
+        fields.insert("name".to_owned(), json!(label));
+    }
+    Ok(removed)
+}
+
+fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let selection = definition.get("targets").unwrap_or(&Value::Null);
+    let all = keeps_all(definition);
+    let targets = if selection.get("kind").and_then(Value::as_str) == Some("only_body") {
+        let names: std::collections::BTreeSet<_> = ctx
+            .named_bodies
+            .iter()
+            .map(|(_, name)| name.clone())
+            .chain(ctx.generated_bodies.iter().map(|(_, name)| name.clone()))
+            .collect();
+        if ctx.unnamed() || names.len() != 1 {
+            return Err("its split target is not the only earlier named body".into());
+        }
+        names.into_iter().collect::<Vec<_>>()
+    } else {
+        match consumed_target(source, selection, ctx)? {
+            Some(name) => vec![name],
+            // Only for splits that stopped the history before; every other one keeps its outcome.
+            None => match body_by_id(source, selection, ctx).filter(|_| all) {
+                Some(name) => vec![name],
+                None => body_names(source, selection, ctx)?,
+            },
+        }
+    };
+    let target = match targets.as_slice() {
+        [target] => target.clone(),
+        _ => return Err("splitting several bodies at once is not supported yet".to_owned()),
+    };
+    let given_name = source_name(&target, ctx).filter(|_| all);
+    // The name the body is shown by, which an earlier split may have asked for.
+    let shown = given_name
+        .clone()
+        .or_else(|| {
+            let mut known = ctx.split_names.iter().filter(|_| all);
+            known
+                .find(|name| name.made == target)
+                .map(|name| name.given.clone())
+        })
+        .unwrap_or_else(|| target.clone());
+    let tool = definition.get("tool").unwrap_or(&Value::Null);
+    // The source states this only for a face tool whose "Extend Splitting Tool" is on.
+    let extend = definition.get("extend").and_then(Value::as_bool) == Some(true);
+    let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
+        Some("plane") => plane_tool(tool, ctx, "splitting plane")?,
+        Some("faces") => face_tool(
+            source,
+            tool.get("value").unwrap_or(&Value::Null),
+            ctx,
+            "a body",
+        )
+        .map_err(|why| {
+            if extend {
+                format!("{why}; with \"Extend Splitting Tool\" on, only flat faces on one plane are supported; the final shape is kept")
+            } else {
+                why
+            }
+        })?,
+        _ => return Err("its splitting tool is not resolved".to_owned()),
+    };
+    let kept_side = match definition.get("kept").filter(|v| !v.is_null()) {
+        None => None,
+        Some(kept) if kept.get("kind").and_then(Value::as_str) == Some("all") => None,
+        Some(kept) if kept.get("kind").and_then(Value::as_str) == Some("side") => {
+            if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+                return Err("keeping one split side needs SolidCraft 0.69 or newer".into());
+            }
+            let flag = kept
+                .pointer("/value/side/value")
+                .and_then(Value::as_bool)
+                .filter(|_| {
+                    kept.pointer("/value/side/kind").and_then(Value::as_str) == Some("literal")
+                })
+                .ok_or("its split kept side is not a literal Boolean")?;
+            // CADIR design/ops/body.rs: true means the OTHER side of the normal.
+            Some(!flag)
+        }
+        _ => return Err("its split kept pieces are not supported yet".into()),
+    };
+    let mut outputs: Vec<String> = source
         .get("outputs")
         .and_then(Value::as_array)
         .into_iter()
@@ -1175,6 +2065,37 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
+    // One piece can keep the id of the body that was split, so the split did not make it. When
+    // the pieces are not stated, that holds where the outputs name the other piece alone.
+    let split = selected_id(selection).filter(|id| {
+        (all || (kept_side.is_none() && outputs.len() == 1)) && ctx.row("bodies", id).is_some()
+    });
+    let made = outputs.len();
+    if let Some(id) = split.filter(|id| !outputs.iter().any(|out| out == id)) {
+        outputs.push(id.to_owned());
+    }
+    // The outputs leave out a piece that a later feature changes or consumes; the bodies of the
+    // split's own result state do not.
+    let pieces = if all {
+        let changed = ctx
+            .arena("feature_result_topologies")
+            .iter()
+            .filter(|state| {
+                state.get("output_of").is_some() && state.get("output_of") == source.get("id")
+            })
+            .filter_map(|state| state.get("members").and_then(Value::as_array))
+            .flatten()
+            .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
+            .filter_map(|member| member.get("id").and_then(Value::as_str));
+        outputs
+            .iter()
+            .map(String::as_str)
+            .chain(changed)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    } else {
+        outputs.len()
+    };
     let sides: Vec<Option<bool>> = outputs
         .iter()
         .map(|body| side(ctx, body, origin, normal))
@@ -1187,35 +2108,1005 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .iter()
         .zip(&sides)
         .find(|(_, side)| **side == Some(false));
+    // Turn the plane round when the source left the split body, or without its id the body's
+    // name, behind it.
+    let on = |front: bool| {
+        let sides = outputs.iter().zip(&sides);
+        sides.filter(move |(_, side)| **side == Some(front))
+    };
+    let is_split = |front: bool| on(front).any(|(body, _)| Some(body.as_str()) == split);
+    let is_named = |front: bool| {
+        on(front).any(|(body, _)| {
+            ctx.row("bodies", body)
+                .and_then(|row| row.get("name"))
+                .and_then(Value::as_str)
+                == Some(shown.as_str())
+        })
+    };
+    let behind = match (is_split(true), is_split(false)) {
+        (true, false) => false,
+        (false, true) => true,
+        _ => is_named(false) && !is_named(true),
+    };
+    let turned = all && behind;
+    let (kept, cut, normal) = if turned {
+        (cut, kept, normal.map(|v| 0.0 - v))
+    } else {
+        (kept, cut, normal)
+    };
+    let plane = plane(origin, normal)?;
+    // An extended flat face cuts along its whole plane. One that is not extended cuts only as
+    // far as it reaches: two unchanged pieces with flat sides, one on each side of the plane,
+    // show that it cut as the plane does; otherwise SolidCraft has to confirm the result.
+    let by_faces = tool.get("kind").and_then(Value::as_str) == Some("faces");
+    let apart = pieces == 2
+        && made == 2
+        && kept.is_some()
+        && cut.is_some()
+        && outputs.iter().all(|body| flat_sided(ctx, body));
+    if all && by_faces && !extend && !apart {
+        ctx.topological_replay_required = true;
+    }
+    // Only one piece can be named, so which it is has to be sure.
     let base = cut
+        .filter(|_| !all || pieces == 2)
         .and_then(|(body, _)| ctx.row("bodies", body))
         .and_then(|row| row.get("name"))
         .and_then(Value::as_str)
-        .filter(|name| !name.trim().is_empty() && *name != target)
-        .map_or_else(|| format!("{target} (split)"), str::to_owned);
+        .filter(|name| !name.trim().is_empty() && *name != target && *name != shown)
+        .map_or_else(|| format!("{shown} (split)"), str::to_owned);
     let mut piece = base.clone();
     let mut n = 2;
     while ctx.body_name_taken(&piece) {
         piece = format!("{base} ({n})");
         n += 1;
     }
+    let prior: Vec<String> = ctx
+        .named_bodies
+        .iter()
+        .filter(|(_, name)| *name == target)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let prior_generated: Vec<(String, String)> = ctx
+        .generated_bodies
+        .iter()
+        .filter(|(_, name)| *name == target)
+        .map(|(id, _)| id.clone())
+        .collect();
     ctx.named_bodies.retain(|(_, name)| *name != target);
     ctx.generated_bodies.retain(|(_, name)| *name != target);
-    if let (2, Some((kept, _)), Some((cut, _))) = (outputs.len(), kept, cut) {
-        ctx.named_bodies.push((kept.clone(), target.clone()));
-        ctx.named_bodies.push((cut.clone(), piece.clone()));
+    match (outputs.len(), pieces, kept, cut) {
+        (2, 2, Some((kept, _)), Some((cut, _))) => {
+            ctx.named_bodies.push((kept.clone(), target.clone()));
+            ctx.named_bodies.push((cut.clone(), piece.clone()));
+        }
+        // The bodies still named are not all there are.
+        _ if all => ctx.unnamed_bodies = true,
+        _ => {}
     }
-    Ok(feature(
+    let out = feature(
         source,
         ctx,
         "split",
         json!({"body": target, "plane": plane, "body_names": [piece]}),
-    ))
+    );
+    if let (Some(given), Some(feature)) = (given_name, out.get("id").and_then(Value::as_u64)) {
+        ctx.split_names.push(super::SplitName {
+            feature,
+            made: target.clone(),
+            given,
+        });
+    }
+    if let Some(positive) = kept_side {
+        let (keep, discard) = if positive {
+            (&target, &piece)
+        } else {
+            (&piece, &target)
+        };
+        ctx.named_bodies.retain(|(_, name)| name != discard);
+        ctx.generated_bodies.retain(|(_, name)| name != discard);
+        // One piece is left, so it is the target: it keeps a name even when its outputs
+        // do not say which side it lies on.
+        if !ctx.named_bodies.iter().any(|(_, name)| name == keep) {
+            match outputs.as_slice() {
+                [output] => ctx.named_bodies.push((output.clone(), keep.clone())),
+                _ => ctx
+                    .named_bodies
+                    .extend(prior.into_iter().map(|id| (id, keep.clone()))),
+            }
+        }
+        ctx.generated_bodies
+            .extend(prior_generated.into_iter().map(|id| (id, keep.clone())));
+        ctx.extra.push(out);
+        Ok(feature(source, ctx, "remove", json!({"bodies":[discard]})))
+    } else {
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_combine_refuses_one_body_as_target_and_tool() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("body".into(), "Block".into()));
+        let body = json!({"kind": "bodies", "value": ["body"]});
+        let definition = json!({"operands": {"target": body, "tools": body}, "op": "join"});
+        let error = combine(&json!({}), &definition, &mut ctx).unwrap_err();
+        assert!(error.contains("both the target and a tool"), "{error}");
+    }
+
+    /// The step before the Combine belongs to another component, so this part has no name for
+    /// the body it made. The stored states show the Combine using that body up.
+    #[test]
+    fn a_tool_another_component_made_is_imported_as_the_combine_used_it() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Before", native_operation()),
+                design_feature(2, "Join", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let after = wire["geometry"].clone();
+        let tool: Value =
+            serde_json::from_str(&after.to_string().replace("f3d:brep:", "f3d:tool:")).unwrap();
+        let mut before = after.clone();
+        for (arena, rows) in tool.as_object().unwrap() {
+            if let (Some(rows), Some(held)) = (rows.as_array(), before[arena].as_array_mut()) {
+                held.extend(rows.iter().cloned());
+            }
+        }
+        wire["design"]["evaluations"] = json!([(1, before), (2, after)].map(|(n, records)| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let id = "test:design:feature#2";
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology(id).unwrap();
+        let (cube, tool) = ("f3d:brep:entity#1", "f3d:tool:entity#1");
+        let row = json!({"id": id, "name": "Join", "ordinal": 2, "outputs": []});
+        let operand = |body: &str| json!({"kind": "historical", "value": {"state": input["id"], "bodies": [body]}});
+        let join = |tool: &str, keep: bool| {
+            json!({"operands": {"target": operand(cube), "tools": operand(tool)},
+                "op": "join", "keep_tools": keep})
+        };
+        let model = json!({"feature_input_topologies": [input.clone()]});
+        let start = |model| {
+            let mut ctx = Context::testing(model);
+            ctx.set_source(&source);
+            ctx.named_bodies.push((cube.into(), "Seed body".into()));
+            ctx
+        };
+
+        let mut ctx = start(&model);
+        let mapped = combine(&row, &join(tool, false), &mut ctx).unwrap();
+        let [import] = ctx.extra.as_slice() else {
+            panic!("{:?}", ctx.extra)
+        };
+        assert_eq!(import["type"], "import");
+        assert!(import["_step"].as_str().unwrap().contains("ISO-10303-21"));
+        assert_eq!(mapped["target"], "Seed body");
+        assert_eq!(mapped["tools"], import["body_names"]);
+        assert_ne!(mapped["tools"][0], mapped["target"]);
+        // The report says once that the tool is a stored shape.
+        let mut fields = import.as_object().unwrap().clone();
+        let mut report = dutchman_core::Report::default();
+        let mut note =
+            || super::super::base::report_tool_import(&mut fields, "feature", &mut report);
+        assert_eq!(note(), import["id"].as_u64());
+        assert_eq!(note(), None);
+        let [loss] = report.losses() else {
+            panic!("{:?}", report.losses())
+        };
+        assert_eq!(loss.code.as_deref(), Some("history/combine-tool-imported"));
+        // The history stays hidden until a replay confirms it, and the tool is gone after it.
+        assert!(ctx.topological_replay_required);
+        assert_eq!(
+            ctx.named_bodies,
+            vec![(cube.to_owned(), "Seed body".to_owned())]
+        );
+
+        // One body in both places is still refused, and so is a tool the step keeps.
+        let error = combine(&row, &join(cube, false), &mut start(&model)).unwrap_err();
+        assert!(error.contains("both the target and a tool"), "{error}");
+        let mut ctx = start(&model);
+        assert!(combine(&row, &join(tool, true), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty());
+
+        // With a body without a name in this part, the tool could be that one.
+        for mirrored in [false, true] {
+            let mut ctx = start(&model);
+            if mirrored {
+                ctx.unnamed_mirror_copies.push("mirror".into());
+            } else {
+                ctx.unnamed_bodies = true;
+            }
+            assert!(combine(&row, &join(tool, false), &mut ctx).is_err());
+            assert!(ctx.extra.is_empty());
+        }
+
+        // Bodies one step made together, taken all at once beside the other component's tool.
+        let mut wide = input.clone();
+        wide["bodies"] = json!([cube, tool, "g1", "g2"]);
+        let step = |id: &str, ordinal: u64, kind: &str, value: Value| {
+            json!({"id": id, "ordinal": ordinal, "name": id,
+                "definition": {"kind": "operation", "value": {"kind": kind, "value": value}}})
+        };
+        let all = |tools: &[&str]| {
+            json!({"operands": {"target": operand(cube), "tools":
+                {"kind": "historical", "value": {"state": input["id"], "bodies": tools}}},
+                "op": "join", "keep_tools": false})
+        };
+        let maker = step("many", 1, "extrude", json!({}));
+        let grouped = json!({"feature_input_topologies": [wide], "features":
+            [maker.clone(), step(id, 2, "combine", all(&["g1", "g2", tool]))]});
+        let formed = |ctx: &mut Context| {
+            super::super::body_groups::form(&maker, &["g1", "g2"], ctx).unwrap()
+        };
+        let mut ctx = start(&grouped);
+        let names = formed(&mut ctx);
+        let mapped = combine(&row, &all(&["g1", "g2", tool]), &mut ctx).unwrap();
+        let imported = ctx.extra[0]["body_names"][0].clone();
+        assert_eq!(mapped["tools"], json!([names[0], names[1], imported]));
+        assert!(!names.iter().any(|name| imported == json!(name)));
+        // While the group is held back, one of its bodies could be the tool.
+        let mut ctx = start(&grouped);
+        formed(&mut ctx);
+        assert!(combine(&row, &all(&[tool]), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty() && ctx.unnamed());
+
+        // A step of this part made it: importing it would leave it there twice.
+        let model = json!({"feature_input_topologies": [input], "features": [
+            {"id": "maker", "name": "Maker", "ordinal": 1, "outputs": [tool]}]});
+        let mut ctx = start(&model);
+        assert!(combine(&row, &join(tool, false), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty());
+    }
+
+    /// The final design holds the mirrored body under another shape, so the mirror states no
+    /// outputs: only the states before and after it show one body that gained faces.
+    #[test]
+    fn a_mirror_joins_when_its_states_show_one_body_that_gained_faces() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        for joins in [true, false] {
+            let mut source = designed(
+                cube(),
+                vec![
+                    design_feature(1, "Seed", native_operation()),
+                    design_feature(2, "Mirror", native_operation()),
+                ],
+                vec![],
+                vec![],
+            );
+            let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+            let scope = wire["design"]["scopes"][0]["definition"].clone();
+            let before = wire["geometry"].clone();
+            let mut after = before.clone();
+            if joins {
+                let mut face = after["faces"][0].clone();
+                face["id"] = json!("synthetic:cube:face#mirrored");
+                after["faces"].as_array_mut().unwrap().push(face);
+            }
+            wire["design"]["evaluations"] = json!([(1, before), (2, after)].map(|(n, records)| json!({
+                "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+                "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+            })));
+            *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            let id = "test:design:feature#2";
+            let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+            let input = states.input_topology(id).unwrap();
+            let seed = json!({"kind": "historical", "value": {
+                "state": input["id"], "bodies": input["bodies"]}});
+            let model = json!({"feature_input_topologies": [input]});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            // The seed is known only as what its extrude made.
+            ctx.generated_bodies
+                .push((("maker".into(), "local".into()), "Body 1".into()));
+            let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+            let definition = json!({"seeds": [{"kind": "bodies", "value": seed}],
+                "pattern": {"kind": "mirror", "plane_origin": point([0.0; 3]),
+                    "plane_normal": point([0.0, 1.0, 0.0])}});
+            let row = json!({"id": id, "name": "Mirror", "outputs": []});
+            let mapped = mirror(&row, &definition, &mut ctx).unwrap();
+            assert_eq!(mapped["bodies"], json!(["Body 1"]));
+            assert_eq!(mapped["combine"], json!(joins));
+        }
+    }
+
+    #[test]
+    fn a_split_takes_a_datum_or_an_origin_plane() {
+        let model = json!({});
+        let source = json!({"id": "split", "name": "Split1", "outputs": []});
+        let split_by = |tool: Value, planes: &[(&str, [f64; 3])]| {
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("body".into(), "Block".into()));
+            for (id, origin) in planes {
+                ctx.planes.insert(
+                    (*id).to_owned(),
+                    super::super::datum::Frame {
+                        origin: *origin,
+                        normal: [1.0, 0.0, 0.0],
+                        x: [0.0, 1.0, 0.0],
+                    },
+                );
+            }
+            let definition = json!({"targets": {"kind": "bodies", "value": ["body"]},
+                "tool": {"kind": "plane", "value": tool}});
+            split(&source, &definition, &mut ctx)
+        };
+        let datum = json!({"plane": "p"});
+        let out = split_by(datum.clone(), &[("p", [15.0, 0.0, 0.0])]).unwrap();
+        assert_eq!(out["body"], "Block");
+        assert_eq!(out["plane"]["plane"]["origin"], json!([15.0, 0.0, 0.0]));
+        assert!(split_by(datum, &[])
+            .unwrap_err()
+            .contains("not an earlier resolved datum plane"));
+        // XZ through the origin: its normal is Y, so the written axes span X and Z.
+        let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+        let frame = json!({"frame": {"origin": point([0.0; 3]),
+            "normal": point([0.0, 1.0, 0.0]), "u_axis": point([1.0, 0.0, 0.0])}});
+        let out = split_by(frame, &[]).unwrap();
+        let written = &out["plane"]["plane"];
+        let axis = |key: &str| {
+            let v = written[key].as_array().unwrap();
+            [0, 1, 2].map(|i| v[i].as_f64().unwrap())
+        };
+        assert_eq!(axis("origin"), [0.0; 3]);
+        assert_eq!(cross(axis("x_dir"), axis("y_dir")), [0.0, 1.0, 0.0]);
+        assert!(split_by(json!({"frame": {}}), &[])
+            .unwrap_err()
+            .contains("not placed"));
+    }
+
+    #[test]
+    fn the_piece_that_keeps_the_name_lies_in_front_of_the_plane() {
+        let row = |id: &str, name: &str| json!({"id": id, "name": name});
+        let point = |x: f64| json!({"position": {"x": x, "y": 0.0, "z": 0.0}});
+        let split_body = |front: &str, behind: &str, pieces: Value, id: &str, outputs: Value| {
+            // One vertex stands for each piece: 5 mm in front of the plane, 5 mm behind it.
+            let mut model = json!({"bodies": [row("front", front), row("behind", behind)],
+                "regions": [], "faces": [], "vertices": [], "points": []});
+            for (id, x) in [("front", 20.0), ("behind", 10.0)] {
+                for (n, dx) in [(0, 0.0), (1, if x > 15.0 { -5.0 } else { 5.0 })] {
+                    let mut at = point(x + dx);
+                    at["id"] = json!(format!("{id}-p{n}"));
+                    model["points"].as_array_mut().unwrap().push(at);
+                    model["vertices"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id": format!("{id}-v{n}"), "point": format!("{id}-p{n}")}));
+                }
+            }
+            for (at, id) in ["front", "behind"].into_iter().enumerate() {
+                model["bodies"][at]["regions"] = json!([format!("{id}-v0"), format!("{id}-v1")]);
+            }
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push((id.into(), "Base".into()));
+            let source = json!({"id": "split", "outputs": outputs});
+            let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+            let definition = json!({"targets": {"kind": "bodies", "value": [id]},
+                "pieces": pieces,
+                "tool": {"kind": "plane", "value": {"frame": {"origin": point([15.0, 0.0, 0.0]),
+                    "normal": point([1.0, 0.0, 0.0]), "u_axis": point([0.0, 1.0, 0.0])}}}});
+            let out = split(&source, &definition, &mut ctx).unwrap();
+            let axis = |key: &str| {
+                let v = out["plane"]["plane"][key].as_array().unwrap();
+                [0, 1, 2].map(|i| v[i].as_f64().unwrap())
+            };
+            (
+                cross(axis("x_dir"), axis("y_dir"))[0],
+                out["body_names"][0].as_str().unwrap().to_owned(),
+                ctx.named_bodies,
+            )
+        };
+        // A split that makes two new bodies.
+        let split_into = |front: &str, behind: &str, pieces: Value| {
+            split_body(front, behind, pieces, "before", json!(["front", "behind"]))
+        };
+        let names = |rows: [(&str, &str); 2]| rows.map(|(a, b)| (a.to_owned(), b.to_owned()));
+        // Fusion keeps "Base" behind the plane here, so the written plane faces that way.
+        let (normal, piece, named) = split_into("Base (1)", "Base", json!("all"));
+        assert_eq!((normal, piece.as_str()), (-1.0, "Base (1)"));
+        assert_eq!(named, names([("behind", "Base"), ("front", "Base (1)")]));
+        let (normal, piece, named) = split_into("Base", "Base (1)", json!("all"));
+        assert_eq!((normal, piece.as_str()), (1.0, "Base (1)"));
+        assert_eq!(named, names([("front", "Base"), ("behind", "Base (1)")]));
+        // A piece that keeps the id of the split body is that body, whatever it was named here,
+        // and also when the split does not count as its maker.
+        for outputs in [json!(["front", "behind"]), json!(["front"])] {
+            let (normal, piece, named) =
+                split_body("Lid (1)", "Lid", json!("all"), "behind", outputs);
+            assert_eq!((normal, piece.as_str()), (-1.0, "Lid (1)"));
+            assert_eq!(named, names([("behind", "Base"), ("front", "Lid (1)")]));
+        }
+        // Its id outweighs its name, and alone it still turns the plane.
+        let front = split_body("Lid", "Base", json!("all"), "front", json!(["behind"]));
+        assert_eq!(front.0, 1.0);
+        let (normal, piece, named) = split_body("Lid", "Lid", json!("all"), "behind", json!([]));
+        assert_eq!((normal, piece.as_str()), (-1.0, "Base (split)"));
+        assert!(named.is_empty());
+        // Names that don't tell the pieces apart, and a source that states no pieces.
+        assert_eq!(split_into("Base", "Base", json!("all")).0, 1.0);
+        assert_eq!(split_into("Base (1)", "Base", Value::Null).0, 1.0);
+    }
+
+    #[test]
+    fn three_pieces_turn_the_plane_for_the_split_body_and_name_no_piece() {
+        // The plane is X = 0. Each body has two vertices on its own side.
+        let split_into = |bodies: &[(&str, f64)], outputs: Value, changed: Value| {
+            let mut rows = json!({"bodies": [], "vertices": [], "points": [],
+                "regions": [], "faces": []});
+            let mut add = |arena: &str, row: Value| {
+                rows[arena].as_array_mut().unwrap().push(row);
+            };
+            for (id, x) in bodies {
+                let vertex = |n: usize| format!("{id}-v{n}");
+                add(
+                    "bodies",
+                    json!({"id": id, "name": format!("Name {id}"), "regions": [vertex(0), vertex(1)]}),
+                );
+                for (n, x) in [*x, 2.0 * x].into_iter().enumerate() {
+                    let point = format!("{id}-p{n}");
+                    add("vertices", json!({"id": vertex(n), "point": point}));
+                    add(
+                        "points",
+                        json!({"id": point, "position": {"x": x, "y": 0.0, "z": 0.0}}),
+                    );
+                }
+            }
+            rows["feature_result_topologies"] = json!([{"id": "r", "output_of": "split", "members": changed},
+                    {"id": "o", "output_of": "other", "members": [{"kind": "body", "id": "x"}]}]);
+            let mut ctx = Context::testing(&rows);
+            ctx.named_bodies.push(("base".into(), "Base".into()));
+            ctx.named_bodies.push(("other".into(), "Other".into()));
+            let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+            let definition = json!({"pieces": "all",
+                "targets": {"kind": "bodies", "value": ["base"]},
+                "tool": {"kind": "plane", "value": {"frame": {"origin": point([0.0; 3]),
+                    "normal": point([1.0, 0.0, 0.0]), "u_axis": point([0.0, 1.0, 0.0])}}}});
+            let source = json!({"id": "split", "outputs": outputs});
+            let out = split(&source, &definition, &mut ctx).unwrap();
+            assert_eq!(out["body"], "Base");
+            let axis = |key: &str| {
+                let v = out["plane"]["plane"][key].as_array().unwrap();
+                [0, 1, 2].map(|i| v[i].as_f64().unwrap())
+            };
+            (
+                cross(axis("x_dir"), axis("y_dir"))[0],
+                out["body_names"][0].as_str().unwrap().to_owned(),
+                ctx.named_bodies.len(),
+                ctx.unnamed_bodies,
+            )
+        };
+        // The split body is not among the outputs, and lies alone or beside another piece.
+        for (base, a, b, normal) in [
+            (-1.0, 1.0, 2.0, -1.0),
+            (1.0, -1.0, -2.0, 1.0),
+            (-1.0, -2.0, 1.0, -1.0),
+            (1.0, 2.0, -1.0, 1.0),
+        ] {
+            let bodies = [("base", base), ("a", a), ("b", b)];
+            for outputs in [json!(["a", "b"]), json!(["a", "b", "base"])] {
+                assert_eq!(
+                    split_into(&bodies, outputs, json!([])),
+                    (normal, "Base (split)".to_owned(), 1, true),
+                    "{bodies:?}"
+                );
+            }
+        }
+        // The outputs hold two pieces; a third, changed later, is only in the result state.
+        let two = [("base", 1.0), ("a", -1.0)];
+        let outputs = || json!(["base", "a"]);
+        let third = json!([{"kind": "body", "id": "c"}]);
+        assert_eq!(
+            split_into(&two, outputs(), third),
+            (1.0, "Base (split)".to_owned(), 1, true)
+        );
+        // Without it, or with a state of the same two, both are named.
+        for state in [json!([]), json!([{"kind": "body", "id": "a"}])] {
+            assert_eq!(
+                split_into(&two, outputs(), state),
+                (1.0, "Name a".to_owned(), 3, false)
+            );
+        }
+    }
+
+    #[test]
+    fn a_face_split_is_written_on_the_body_that_holds_the_faces() {
+        let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        // The square top face of each of two boxes: T, whose extrude could only number it, and B.
+        let mut edges = Vec::new();
+        for (face, z) in [("t-top", 10.0), ("b-top", 30.0)] {
+            for (n, (a, b)) in corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .enumerate()
+            {
+                edges.push(
+                    json!({"edge": format!("{face}-{n}"), "faces": [face], "supports": [],
+                    "start": at(a.0, a.1, z), "end": at(b.0, b.1, z),
+                    "interior": at((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, z),
+                    "tangent": at((b.0 - a.0) / 10.0, (b.1 - a.1) / 10.0, 0.0)}),
+                );
+            }
+        }
+        let split_on = |faces: Value, owners: Value, beside: bool| {
+            let model = json!({"bodies": [{"id": "t", "name": "T"}, {"id": "b", "name": "B"}],
+                "feature_input_topologies": [{"id": "s", "input_of": "split",
+                    "bodies": ["t", "b"], "faces": ["t-top", "b-top"],
+                    "face_owners": owners, "edge_geometry": edges}]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+            let made = ("extrude".to_owned(), "t".to_owned());
+            ctx.generated_bodies.push((made, "Body 1".into()));
+            if beside {
+                ctx.named_bodies.push(("b".into(), "B".into()));
+            }
+            let definition = json!({"pieces": "all",
+                "method": {"kind": "surface_intersection", "extend": true},
+                "targets": {"kind": "historical", "value": {"state": "s", "faces": faces}},
+                "tool": {"kind": "plane", "value": {"frame": {"origin": at(5.0, 0.0, 0.0),
+                    "normal": at(1.0, 0.0, 0.0), "u_axis": at(0.0, 1.0, 0.0)}}}});
+            let out = split_face(&json!({"id": "split"}), &definition, &mut ctx, &[])?;
+            let names: Vec<_> = ctx
+                .split_names
+                .iter()
+                .map(|name| (name.made.clone(), name.given.clone()))
+                .collect();
+            Ok::<_, String>((out["body"].clone(), names))
+        };
+        let owners = || json!([{"face": "t-top", "body": "t"}, {"face": "b-top", "body": "b"}]);
+        let numbered = || (json!("Body 1"), vec![("Body 1".to_owned(), "T".to_owned())]);
+        let on_t = split_on(json!(["t-top"]), owners(), true).unwrap();
+        assert_eq!(on_t, numbered());
+        let on_b = split_on(json!(["b-top"]), owners(), true).unwrap();
+        assert_eq!(on_b, (json!("B"), Vec::new()));
+        // The only live body needs no owner.
+        let alone = split_on(json!(["t-top"]), json!([]), false).unwrap();
+        assert_eq!(alone, numbered());
+        // Faces of two bodies, and faces no body or two bodies hold.
+        let twice = json!([{"face": "t-top", "body": "t"}, {"face": "t-top", "body": "b"}]);
+        for (faces, owners) in [
+            (json!(["t-top", "b-top"]), owners()),
+            (json!(["t-top"]), json!([])),
+            (json!(["t-top"]), twice),
+        ] {
+            assert!(split_on(faces, owners, true)
+                .unwrap_err()
+                .contains("not on a unique earlier named body"));
+        }
+    }
+
+    #[test]
+    fn a_second_split_names_its_piece_after_the_name_the_body_is_shown_by() {
+        let model = json!({"bodies": [{"id": "t"}]});
+        let split_again = |pieces: Value| {
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("t".into(), "Body 1".into()));
+            ctx.split_names.push(super::super::SplitName {
+                feature: 1,
+                made: "Body 1".into(),
+                given: "T".into(),
+            });
+            let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+            let definition = json!({"pieces": pieces,
+                "targets": {"kind": "bodies", "value": ["t"]},
+                "tool": {"kind": "plane", "value": {"frame": {"origin": point([0.0; 3]),
+                    "normal": point([1.0, 0.0, 0.0]), "u_axis": point([0.0, 1.0, 0.0])}}}});
+            let out = split(&json!({"id": "split"}), &definition, &mut ctx).unwrap();
+            assert_eq!(out["body"], "Body 1");
+            out["body_names"][0].clone()
+        };
+        assert_eq!(split_again(json!("all")), "T (split)");
+        assert_eq!(split_again(Value::Null), "Body 1 (split)");
+    }
+
+    #[test]
+    fn a_face_that_may_end_inside_the_body_needs_a_replay() {
+        let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        // A square tool face on x = 15, and result bodies with one vertex at each of two X.
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let edges: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(n, (a, b))| {
+                json!({"edge": format!("e{n}"), "faces": ["tool"], "supports": [],
+                    "start": at(15.0, a.0, a.1), "end": at(15.0, b.0, b.1),
+                    "interior": at(15.0, (a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
+                    "tangent": at(0.0, (b.0 - a.0) / 10.0, (b.1 - a.1) / 10.0)})
+            })
+            .collect();
+        // `side` is the face and the edge each result body has beside its vertices.
+        let with = |tool: &str,
+                    pieces: Value,
+                    behind: [f64; 2],
+                    side: [&str; 2],
+                    outputs: Value| {
+            let geometry = |kind: &str| json!({"id": kind, "geometry": {"value": {"kind": kind}}});
+            let mut model = json!({"bodies": [], "regions": [],
+                "faces": [{"id": "flat", "surface": "plane"}, {"id": "round", "surface": "cylinder"}],
+                "surfaces": [geometry("plane"), geometry("cylinder")],
+                "edges": [{"id": "straight", "carrier": {"curve": "line"}},
+                    {"id": "bent", "carrier": {"curve": "circle"}}],
+                "curves": [geometry("line"), geometry("circle")],
+                "vertices": [], "points": [],
+                "feature_input_topologies": [{"id": "s", "input_of": "split",
+                    "faces": ["tool"], "edge_geometry": edges}]});
+            for (id, ends) in [("front", [15.0, 20.0]), ("behind", behind)] {
+                let vertex = |n: usize| format!("{id}-v{n}");
+                let add = |model: &mut Value, arena: &str, row: Value| {
+                    model[arena].as_array_mut().unwrap().push(row);
+                };
+                add(
+                    &mut model,
+                    "bodies",
+                    json!({"id": id, "name": id,
+                        "regions": [vertex(0), vertex(1), side[0], side[1]]}),
+                );
+                for (n, x) in ends.into_iter().enumerate() {
+                    let point = format!("{id}-p{n}");
+                    add(
+                        &mut model,
+                        "vertices",
+                        json!({"id": vertex(n), "point": point}),
+                    );
+                    add(
+                        &mut model,
+                        "points",
+                        json!({"id": point, "position": at(x, 0.0, 0.0)}),
+                    );
+                }
+            }
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_40_0;
+            ctx.named_bodies.push(("before".into(), "Base".into()));
+            let tool = if tool == "faces" {
+                json!({"kind": "faces", "value": {"kind": "historical",
+                    "value": {"state": "s", "faces": ["tool"]}}})
+            } else {
+                json!({"kind": "plane", "value": {"frame": {"origin": at(15.0, 0.0, 0.0),
+                    "normal": at(1.0, 0.0, 0.0), "u_axis": at(0.0, 1.0, 0.0)}}})
+            };
+            let definition = json!({"targets": {"kind": "bodies", "value": ["before"]},
+                "pieces": pieces, "tool": tool});
+            let source = json!({"id": "split", "outputs": outputs});
+            let out = split(&source, &definition, &mut ctx).unwrap();
+            assert_eq!(out["body"], "Base");
+            ctx.topological_replay_required
+        };
+        let both = || json!(["front", "behind"]);
+        let replay = |tool: &str, pieces: Value, behind: [f64; 2]| {
+            with(tool, pieces, behind, ["flat", "straight"], both())
+        };
+        let apart = [10.0, 15.0];
+        // This piece reaches past the face, on the other side of its plane.
+        let across = [10.0, 20.0];
+        assert!(!replay("faces", json!("all"), apart));
+        assert!(replay("faces", json!("all"), across));
+        // A curved side can cross the plane between vertices that do not, and a piece the
+        // split does not count as made is not known to be as the split left it.
+        for side in [
+            ["round", "straight"],
+            ["flat", "bent"],
+            ["straight", "straight"],
+        ] {
+            assert!(with("faces", json!("all"), apart, side, both()), "{side:?}");
+        }
+        let flat = ["flat", "straight"];
+        assert!(with("faces", json!("all"), apart, flat, json!(["front"])));
+        assert!(!with(
+            "plane",
+            json!("all"),
+            apart,
+            ["round", "bent"],
+            both()
+        ));
+        // A plane has no end, and a source that states no pieces keeps its outcome.
+        assert!(!replay("plane", json!("all"), across));
+        assert!(!replay("faces", Value::Null, across));
+    }
+
+    #[test]
+    fn an_extended_flat_face_splits_along_its_plane_whatever_the_pieces() {
+        let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        // A square tool face on x = 15 that ends at y = 10; the pieces reach y = 30.
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let edges: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(n, (a, b))| {
+                json!({"edge": format!("e{n}"), "faces": ["tool"], "supports": [],
+                    "start": at(15.0, a.0, a.1), "end": at(15.0, b.0, b.1),
+                    "interior": at(15.0, (a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
+                    "tangent": at(0.0, (b.0 - a.0) / 10.0, (b.1 - a.1) / 10.0)})
+            })
+            .collect();
+        let geometry = |kind: &str| json!({"id": kind, "geometry": {"value": {"kind": kind}}});
+        // Each result body has one face of the kind `side` and two vertices, at its X ends.
+        // `lift` raises one corner of the tool face off its plane.
+        let split_with = |pieces: &[(&str, [f64; 2])], side: &str, extend: bool, lift: f64| {
+            let mut model = json!({"bodies": [], "regions": [], "vertices": [], "points": [],
+                "faces": [{"id": "flat", "surface": "plane"}, {"id": "round", "surface": "cylinder"}],
+                "surfaces": [geometry("plane"), geometry("cylinder")],
+                "feature_input_topologies": [{"id": "s", "input_of": "split",
+                    "faces": ["tool"], "edge_geometry": edges}]});
+            for (id, ends) in pieces {
+                let mut held = vec![json!(side)];
+                for (n, x) in ends.iter().enumerate() {
+                    let (vertex, point) = (format!("{id}-v{n}"), format!("{id}-p{n}"));
+                    for (arena, row) in [
+                        ("vertices", json!({"id": vertex, "point": point})),
+                        (
+                            "points",
+                            json!({"id": point, "position": at(*x, 30.0, 0.0)}),
+                        ),
+                    ] {
+                        model[arena].as_array_mut().unwrap().push(row);
+                    }
+                    held.push(json!(vertex));
+                }
+                let row = json!({"id": id, "name": id, "regions": held});
+                model["bodies"].as_array_mut().unwrap().push(row);
+            }
+            if lift != 0.0 {
+                let edges = &mut model["feature_input_topologies"][0]["edge_geometry"];
+                edges[1]["end"]["x"] = json!(15.0 + lift);
+                edges[2]["start"]["x"] = json!(15.0 + lift);
+            }
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_40_0;
+            ctx.named_bodies.push(("before".into(), "Base".into()));
+            let definition = json!({"pieces": "all", "extend": extend,
+                "targets": {"kind": "bodies", "value": ["before"]},
+                "tool": {"kind": "faces", "value": {"kind": "historical",
+                    "value": {"state": "s", "faces": ["tool"]}}}});
+            let outputs: Vec<&str> = pieces.iter().map(|(id, _)| *id).collect();
+            let source = json!({"id": "split", "outputs": outputs});
+            split(&source, &definition, &mut ctx).map(|out| {
+                assert_eq!(out["plane"]["plane"]["origin"][0], json!(15.0));
+                ctx.topological_replay_required
+            })
+        };
+        // The face ends short of two plain pieces.
+        let two = [("front", [15.0, 20.0]), ("behind", [10.0, 15.0])];
+        assert_eq!(split_with(&two, "flat", true, 0.0), Ok(false));
+        // Two posts cut off a base: three pieces.
+        let posts = [
+            ("left", [15.0, 20.0]),
+            ("right", [15.0, 25.0]),
+            ("base", [10.0, 15.0]),
+        ];
+        assert_eq!(split_with(&posts, "flat", true, 0.0), Ok(false));
+        // A curved piece, and one the plane leaves on both sides of itself.
+        assert_eq!(split_with(&two, "round", true, 0.0), Ok(false));
+        let across = [("front", [15.0, 20.0]), ("behind", [10.0, 20.0])];
+        assert_eq!(split_with(&across, "flat", true, 0.0), Ok(false));
+        // Not extended, the face may have cut less than its plane: SolidCraft has to confirm.
+        assert_eq!(split_with(&across, "flat", false, 0.0), Ok(true));
+        assert_eq!(split_with(&posts, "flat", false, 0.0), Ok(true));
+        // A face that is not flat has no plane to extend along.
+        let why = split_with(&two, "flat", true, 2.0).unwrap_err();
+        assert!(why.contains("\"Extend Splitting Tool\" on"), "{why}");
+        assert!(why.contains("the final shape is kept"), "{why}");
+        let off = split_with(&two, "flat", false, 2.0).unwrap_err();
+        assert!(!off.contains("Extend Splitting Tool"), "{off}");
+    }
+
+    #[test]
+    fn only_a_split_that_states_its_pieces_names_or_finds_a_body_anew() {
+        // An extrude could only number the body, and the state before the split holds two.
+        let model = json!({"bodies": [{"id": "t", "name": "T"}, {"id": "b", "name": "B"}],
+            "feature_input_topologies": [
+                {"id": "s", "input_of": "split", "bodies": ["t", "b"]},
+                {"id": "one", "input_of": "split", "bodies": ["t"]}]});
+        let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+        let split_by = |state: &str, pieces: Value, beside: bool| {
+            let mut ctx = Context::testing(&model);
+            let made = ("extrude".to_owned(), "t".to_owned());
+            ctx.generated_bodies.push((made, "Body 1".into()));
+            if beside {
+                ctx.named_bodies.push(("b".into(), "B".into()));
+            }
+            let definition = json!({"pieces": pieces,
+                "targets": {"kind": "historical", "value": {"state": state, "bodies": ["t"]}},
+                "tool": {"kind": "plane", "value": {"frame": {"origin": point([0.0; 3]),
+                    "normal": point([1.0, 0.0, 0.0]), "u_axis": point([0.0, 1.0, 0.0])}}}});
+            let out = split(&json!({"id": "split"}), &definition, &mut ctx)?;
+            let names: Vec<_> = ctx
+                .split_names
+                .iter()
+                .map(|name| (name.made.clone(), name.given.clone()))
+                .collect();
+            Ok::<_, String>((out["body"].clone(), out["body_names"][0].clone(), names))
+        };
+        let (body, piece, names) = split_by("s", json!("all"), true).unwrap();
+        assert_eq!((body, piece), (json!("Body 1"), json!("T (split)")));
+        assert_eq!(names, [("Body 1".to_owned(), "T".to_owned())]);
+        // The extrude's result lists the picked body's id, so it is found by that id, but a
+        // split that does not state its pieces gives it no new name.
+        let (body, piece, names) = split_by("s", Value::Null, true).unwrap();
+        assert_eq!((body, piece), (json!("Body 1"), json!("Body 1 (split)")));
+        assert!(names.is_empty());
+        let (body, piece, names) = split_by("one", Value::Null, false).unwrap();
+        assert_eq!((body, piece), (json!("Body 1"), json!("Body 1 (split)")));
+        assert!(names.is_empty());
+    }
+
+    #[test]
+    fn a_body_of_a_state_with_several_is_picked_by_its_id() {
+        let state = |bodies: Value| json!({"id": "s", "input_of": "split", "bodies": bodies});
+        let pick = json!({"kind": "historical", "value": {"state": "s", "bodies": ["t"]}});
+        let source = json!({"id": "split"});
+        let picked = |bodies: Value, named: &[(&str, &str)], made: &[(&str, &str)]| {
+            let model = json!({"feature_input_topologies": [state(bodies)]});
+            let mut ctx = Context::testing(&model);
+            for (id, name) in named {
+                ctx.named_bodies.push(((*id).into(), (*name).into()));
+            }
+            for (id, name) in made {
+                ctx.generated_bodies
+                    .push((("extrude".into(), (*id).into()), (*name).into()));
+            }
+            body_by_id(&source, &pick, &ctx)
+        };
+        let two = || json!(["t", "b"]);
+        let found = picked(two(), &[("b", "B")], &[("t", "T")]);
+        assert_eq!(found.as_deref(), Some("T"));
+        // An earlier cut left a third body, or a join left one body fewer than names.
+        assert!(picked(json!(["t", "b", "c"]), &[("b", "B")], &[("t", "T")]).is_none());
+        assert!(picked(two(), &[("b", "B"), ("c", "C")], &[("t", "T")]).is_none());
+        assert!(picked(two(), &[("b", "T")], &[("t", "T")]).is_none());
+    }
+
+    #[test]
+    fn a_several_body_state_resolves_a_body_by_the_one_step_that_made_it() {
+        // Two blocks, a step that changes the first one, then a cut of the first one only.
+        let step = |id: &str, ordinal: u64, outputs: Value| json!({"id": id, "ordinal": ordinal, "outputs": outputs});
+        let made = |by: &str, bodies: &[&str]| {
+            let members: Vec<Value> = bodies
+                .iter()
+                .map(|id| json!({"kind": "body", "id": id}))
+                .collect();
+            json!({"id": format!("r:{by}"), "output_of": by, "members": members})
+        };
+        let model = |results: Value| {
+            json!({"features": [step("f:one", 1, json!(["end-one"])),
+                    step("f:two", 2, json!(["end-two"])), step("f:change", 3, json!([])),
+                    step("f:cut", 4, json!([]))],
+                "bodies": [{"id": "end-one"}, {"id": "end-two"}],
+                "feature_input_topologies": [
+                    {"id": "s:change", "input_of": "f:change", "bodies": ["one", "two"]},
+                    {"id": "s:cut", "input_of": "f:cut", "bodies": ["one", "two"]}],
+                "feature_result_topologies": results})
+        };
+        let picked = |model: &Value, body: &str| {
+            let mut ctx = Context::testing(model);
+            for (step, body, name) in [
+                ("f:one", "end-one", "Body 1"),
+                ("f:two", "end-two", "Body 2"),
+            ] {
+                ctx.feature_names.insert(step.into(), step.into());
+                ctx.named_bodies.push((body.into(), name.into()));
+            }
+            let selection = json!({"kind": "historical",
+                "value": {"state": "s:cut", "bodies": [body], "native": "n"}});
+            input_state_body(&json!({"id": "f:cut", "ordinal": 4}), &selection, &ctx)
+                .map(|names| names.into_iter().map(|(_, name)| name).collect::<Vec<_>>())
+        };
+        // The changing step lists the body it already had, so it didn't make it.
+        let known = model(json!([
+            made("f:one", &["one"]),
+            made("f:two", &["two"]),
+            made("f:change", &["one"])
+        ]));
+        assert_eq!(picked(&known, "one").unwrap(), ["Body 1"]);
+        assert_eq!(picked(&known, "two").unwrap(), ["Body 2"]);
+        // Two possible makers, or none, prove nothing.
+        let twice = model(json!([made("f:one", &["one"]), made("f:two", &["one"])]));
+        assert!(picked(&twice, "one")
+            .unwrap_err()
+            .contains("several bodies"));
+        let never = model(json!([made("f:two", &["two"])]));
+        assert!(picked(&never, "one")
+            .unwrap_err()
+            .contains("several bodies"));
+    }
+
+    #[test]
+    fn a_cut_picks_one_or_two_of_three_live_bodies_by_what_made_each() {
+        let ids = ["one", "two", "three"];
+        let members = |bodies: &[&str]| -> Vec<Value> {
+            bodies
+                .iter()
+                .map(|id| json!({"kind": "body", "id": id}))
+                .collect()
+        };
+        let picked = |results: Value, pick: &[&str]| {
+            let model = json!({"features": [
+                    {"id": "f:one", "ordinal": 1, "outputs": []},
+                    {"id": "f:two", "ordinal": 2, "outputs": []},
+                    {"id": "f:three", "ordinal": 3, "outputs": []},
+                    {"id": "f:cut", "ordinal": 4, "outputs": []}],
+                "feature_input_topologies": [{"id": "s", "input_of": "f:cut", "bodies": ids}],
+                "feature_result_topologies": results});
+            let mut ctx = Context::testing(&model);
+            // Only a producer with one result body gives that body its name.
+            for (step, body, name) in [
+                ("f:one", "one", "Body 1"),
+                ("f:two", "two", "Body 2"),
+                ("f:three", "three", "Body 3"),
+            ] {
+                let sole = model["feature_result_topologies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| {
+                        row["output_of"] == step
+                            && row["members"] == json!([{"kind": "body", "id": body}])
+                    });
+                if sole {
+                    ctx.generated_bodies
+                        .push(((step.into(), body.into()), name.into()));
+                }
+            }
+            let selection = json!({"kind": "historical",
+                "value": {"state": "s", "bodies": pick, "native": "n"}});
+            input_state_body(&json!({"id": "f:cut", "ordinal": 4}), &selection, &ctx)
+                .map(|names| names.into_iter().map(|(_, name)| name).collect::<Vec<_>>())
+        };
+        let result = |by: &str, bodies: &[&str]| json!({"id": format!("r:{by}"), "output_of": by, "members": members(bodies)});
+        let apart = json!([
+            result("f:one", &["one"]),
+            result("f:two", &["two"]),
+            result("f:three", &["three"])
+        ]);
+        assert_eq!(picked(apart.clone(), &["two"]).unwrap(), ["Body 2"]);
+        assert_eq!(
+            picked(apart, &["three", "one"]).unwrap(),
+            ["Body 3", "Body 1"]
+        );
+        // One step that made two bodies does not say which of them is which.
+        let pair = json!([
+            result("f:one", &["one", "two"]),
+            result("f:three", &["three"])
+        ]);
+        assert!(picked(pair, &["two"])
+            .unwrap_err()
+            .contains("several bodies"));
+    }
+
+    #[test]
+    fn a_piece_of_a_split_is_picked_by_the_name_the_split_gave_it() {
+        let model = json!({"features": [{"id": "f:split", "ordinal": 1, "outputs": []},
+                {"id": "f:cut", "ordinal": 2, "outputs": []}],
+            "feature_input_topologies": [
+                {"id": "s", "input_of": "f:cut", "bodies": ["left", "right"]}]});
+        let mut ctx = Context::testing(&model);
+        for (local, name) in [("left", "Body 1"), ("right", "Body 1 (split)")] {
+            ctx.generated_bodies
+                .push((("f:split".into(), local.into()), name.into()));
+        }
+        let selection = json!({"kind": "historical",
+            "value": {"state": "s", "bodies": ["right"], "native": "n"}});
+        let source = json!({"id": "f:cut", "ordinal": 2});
+        let names = input_state_body(&source, &selection, &ctx).unwrap();
+        assert_eq!(names, vec![(None, "Body 1 (split)".to_owned())]);
+    }
 
     #[test]
     fn a_several_body_state_resolves_a_body_by_its_history_slot() {
@@ -1327,5 +3218,170 @@ mod tests {
         assert_eq!(removed["bodies"], json!(["Kept", "Omitted"]));
         assert!(ctx.named_bodies.is_empty());
         assert!(ctx.generated_bodies.is_empty());
+    }
+
+    #[test]
+    fn selecting_a_mirrored_copy_names_the_release_below_0_69() {
+        let model = json!({
+            "feature_result_topologies": [{"id": "result", "output_of": "mirror",
+                "members": [{"kind": "body", "id": "copy"}]}]
+        });
+        let definition = json!({
+            "seeds": [{"kind": "bodies", "value": {"kind": "bodies", "value": ["seed"]}}],
+            "pattern": {"plane_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}
+        });
+        let selected = json!({"kind": "generated", "value": {"bodies": [
+            {"feature": "mirror", "local_id": "copy"}]}});
+        for (target, named) in [("0.68.0", false), ("0.69.0", true)] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            ctx.named_bodies.push(("seed".into(), "Block".into()));
+            mirror(
+                &json!({"id": "mirror", "name": "Mirror"}),
+                &definition,
+                &mut ctx,
+            )
+            .unwrap();
+            ctx.feature_names.insert("mirror".into(), "Mirror".into());
+            let found = body_names(&json!({"id": "use"}), &selected, &ctx);
+            if named {
+                assert_eq!(found.unwrap(), ["Body 1"]);
+            } else {
+                assert!(found
+                    .unwrap_err()
+                    .contains("needs SolidCraft 0.69 or newer"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod kept_split_tests {
+    use super::*;
+
+    fn run(ctx: &mut Context, targets: Value, kept: Value) -> Result<Value, String> {
+        ctx.planes.insert(
+            "datum".into(),
+            super::super::datum::Frame {
+                origin: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        split(
+            &json!({"id":"split","outputs":[]}),
+            &json!({"targets":targets,"tool":{"kind":"plane","value":{"plane":"datum"}},"kept":kept}),
+            ctx,
+        )
+    }
+
+    #[test]
+    fn the_kept_piece_stays_named_without_outputs() {
+        for (flag, name) in [(false, "Block"), (true, "Block (split)")] {
+            let model = json!({});
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("input".into(), "Block".into()));
+            run(
+                &mut ctx,
+                json!({"kind":"bodies","value":["input"]}),
+                json!({"kind":"side","value":{"side":{"kind":"literal","value":flag}}}),
+            )
+            .unwrap();
+            assert_eq!(
+                ctx.named_bodies,
+                vec![("input".to_owned(), name.to_owned())]
+            );
+        }
+    }
+
+    #[test]
+    fn the_only_body_must_be_the_one_named_body() {
+        let only = json!({"kind":"only_body"});
+        let all = json!({"kind":"all","value":{}});
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("input".into(), "Block".into()));
+        let out = run(&mut ctx, only.clone(), all.clone()).unwrap();
+        assert_eq!(out["body"], "Block");
+        for unnamed in [false, true] {
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("input".into(), "Block".into()));
+            ctx.unnamed_bodies = unnamed;
+            if !unnamed {
+                ctx.named_bodies.push(("other".into(), "Plate".into()));
+            }
+            let why = run(&mut ctx, only.clone(), all.clone()).unwrap_err();
+            assert!(why.contains("only earlier named body"), "{why}");
+        }
+    }
+
+    #[test]
+    fn kept_sides_follow_cadir_orientation_and_all_keeps_both() {
+        for flag in [None, Some(false), Some(true)] {
+            let model = json!({});
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("input".into(), "Block".into()));
+            ctx.planes.insert(
+                "datum".into(),
+                super::super::datum::Frame {
+                    origin: [0.0; 3],
+                    normal: [0.0, 0.0, 1.0],
+                    x: [1.0, 0.0, 0.0],
+                },
+            );
+            let kept = flag.map_or_else(
+                || json!({"kind":"all","value":{}}),
+                |flag| json!({"kind":"side","value":{"side":{"kind":"literal","value":flag}}}),
+            );
+            let out = split(&json!({"id":"split","outputs":["result"]}), &json!({"targets":{"kind":"bodies","value":["input"]},"tool":{"kind":"plane","value":{"plane":"datum"}},"kept":kept}), &mut ctx).unwrap();
+            match flag {
+                None => {
+                    assert_eq!(out["type"], "split");
+                    assert!(ctx.extra.is_empty());
+                }
+                Some(flag) => {
+                    assert_eq!(ctx.extra.last().unwrap()["type"], "split");
+                    assert_eq!(out["type"], "remove");
+                    assert_eq!(
+                        out["bodies"],
+                        if flag {
+                            json!(["Block"])
+                        } else {
+                            json!(["Block (split)"])
+                        }
+                    );
+                    assert_eq!(
+                        ctx.named_bodies.last().unwrap().1,
+                        if flag { "Block (split)" } else { "Block" }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keeping_one_split_side_needs_069() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.68.0".parse().unwrap();
+        ctx.named_bodies.push(("input".into(), "Block".into()));
+        ctx.planes.insert(
+            "datum".into(),
+            super::super::datum::Frame {
+                origin: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        let why = split(
+            &json!({"id":"split","outputs":["result"]}),
+            &json!({"targets":{"kind":"bodies","value":["input"]},
+                "tool":{"kind":"plane","value":{"plane":"datum"}},
+                "kept":{"kind":"side","value":{"side":{"kind":"literal","value":true}}}}),
+            &mut ctx,
+        )
+        .unwrap_err();
+        assert!(why.contains("needs SolidCraft 0.69 or newer"), "{why}");
     }
 }

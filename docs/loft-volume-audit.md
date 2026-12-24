@@ -4,9 +4,14 @@ The synthetic controls in `crates/dutchman-solidcraft/tests/all/history.rs` comp
 CADIR section order with the written SolidCraft sketch references, in both
 forward and reverse order. For two unrailed sections, CADIR `ruled=false` and
 `ruled=true` produce the same SolidCraft loft: the target's two-section
-interpolation is ruled. Closed lofts, degree limits, ruled lofts with more than
-two sections, and ruled lofts with rails retain their existing refusal checks.
+interpolation is ruled. A solid ruled loft with more than two sections is written
+as one two-section loft per pair of neighbors. Closed lofts, degree limits, ruled
+surface or intersecting lofts with more than two sections, and ruled lofts with
+rails are refused.
 No conversion defaults or tolerances change.
+
+Settings aside, the two programs match a circle to a polygon differently. See
+"Lofts from a polygon to a circle" in the [Inventor page](inventor.md).
 
 This audit covers decoded settings. It does not establish the native Inventor
 end tangency or continuity of the files reported in #792. The synthetic CADIR

@@ -40,12 +40,12 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
         for property in properties {
             let property_name = property.field("name").unwrap_or(Value::Null);
             // Empty default properties do not imply an omitted relationship.
-            let populated = property
-                .field("links")
-                .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-                || property
-                    .field("values")
-                    .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+            let list = |field: &str| match property.field(field) {
+                Some(Value::Array(items)) => items,
+                _ => Vec::new(),
+            };
+            let populated =
+                !list("links").is_empty() || list("values").iter().any(states_something);
             if !populated {
                 continue;
             }
@@ -57,4 +57,14 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
             }
         }
     }
+}
+
+/// Whether a property value holds anything. FreeCAD writes an empty list as one element whose
+/// count is zero, so that element alone states nothing.
+fn states_something(value: &Value) -> bool {
+    let attributes = value.get("attributes").and_then(Value::as_object);
+    let count = attributes
+        .and_then(|attributes| attributes.get("count").or_else(|| attributes.get("Count")))
+        .and_then(Value::as_str);
+    count.is_none_or(|count| count.trim() != "0")
 }

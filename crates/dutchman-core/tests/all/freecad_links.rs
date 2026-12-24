@@ -263,20 +263,26 @@ fn repeated_external_targets_share_a_component_and_keep_both_occurrences() {
 }
 
 #[test]
-fn an_assembly_with_all_linked_files_missing_still_reports_each_omission() {
+fn an_assembly_with_all_linked_files_missing_is_refused_and_reports_each_omission() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(fixtures().join("A01a.FCStd"), dir.path().join("A01a.FCStd")).unwrap();
-    let model = read_in(
+    let mut report = Report::default();
+    let why = read_in(
         Format::FreeCadDocument,
         &dir.path().join("A01a.FCStd"),
         &PartSearch::project(dir.path()),
-        &mut Report::default(),
+        &mut report,
     )
-    .unwrap();
-    let mut parts = Vec::new();
-    leaves(&model, 0.0, &mut parts);
-    assert!(parts.is_empty());
-    let completeness = model.assembly.unwrap().completeness();
-    assert_eq!(completeness.left_out.len(), 2);
-    assert!(completeness.left_out.iter().all(|left| left.count == 1));
+    .unwrap_err()
+    .to_string();
+    assert!(why.contains("(P01a.FCStd, P02a.FCStd)"), "{why}");
+    for file in ["P01a.FCStd", "P02a.FCStd"] {
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(file)),
+            "{file}"
+        );
+    }
 }

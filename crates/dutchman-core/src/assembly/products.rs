@@ -137,7 +137,7 @@ pub(super) fn is_member_identity(id: &str) -> bool {
             .is_some_and(|scope| scope.contains('@'))
 }
 
-/// Fusion and SolidWorks file roots are now the components themselves. Keep
+/// Fusion file roots are now the components themselves. Keep
 /// the document containers Dutchman wrote around them before cadmpeg #1465.
 /// Component identities survive the fold; Fusion archive document identities
 /// use the separate `f3d:archive:product-definition` namespace. This is a placed
@@ -197,10 +197,8 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
                 .get("occurrences")
                 .and_then(Value::as_array)
                 .is_some_and(|children| children.iter().any(|child| !stays_in_file(child)));
-        (fusion_scope(namespace) == Some("model:component")
-            || namespace == "sldprt:assembly:model"
-            || member_root)
-            && file
+        // SolidWorks already uses the file as its assembly container.
+        (fusion_scope(namespace) == Some("model:component") || member_root) && file
     };
     if !definitions.iter().any(component_file) {
         return Ok(());
@@ -331,6 +329,30 @@ impl<'a> Uses<'a> {
 /// Marks a placed row whose occurrence states no transform, its overrides included.
 pub(super) const UNSTATED: &str = "placement_unstated";
 
+/// Marks a placed occurrence whose definition the decoder could not resolve: the source names
+/// the component, but what it holds is not stated, and it holds no bodies, parts or children.
+pub(super) const UNRESOLVED_REFERENCE: &str = "reference_unresolved";
+
+/// Whether a definition is an Onshape reference the decoder left unresolved: its members are
+/// marked unstated and it holds nothing the assembly could place. In another format the mark
+/// alone doesn't say that a file is missing, so its component stays, empty.
+fn is_unresolved_reference(definition: &Value) -> bool {
+    let empty = |key: &str| {
+        definition
+            .get(key)
+            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty) || value.is_null())
+    };
+    let onshape = definition
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("onshape:"));
+    onshape
+        && definition.get("unstated").and_then(Value::as_str) == Some("members")
+        && empty("bodies")
+        && empty("occurrences")
+        && empty("representations")
+}
+
 /// The placed view always carries a transform; [`UNSTATED`] tells a stand-in apart from a
 /// stated identity, so the assembly can use a displayed pose or refuse the occurrence.
 fn place_at_identity_if_unstated(fields: &mut serde_json::Map<String, Value>) {
@@ -338,6 +360,18 @@ fn place_at_identity_if_unstated(fields: &mut serde_json::Map<String, Value>) {
         fields.insert("transform".to_owned(), json!(IDENTITY));
         fields.insert(UNSTATED.to_owned(), json!(true));
     }
+}
+
+/// The id the source gives the occurrence of the placed row `id`: a component placed inside
+/// several copies of another gets a new id for each further copy (see `Products::fresh_id`).
+pub(crate) fn source_occurrence_id(id: &str) -> std::borrow::Cow<'_, str> {
+    if id.starts_with('[') {
+        let mut values = serde_json::Deserializer::from_str(id).into_iter::<(String, usize)>();
+        if let Some(Ok((original, _))) = values.next() {
+            return original.into();
+        }
+    }
+    id.into()
 }
 
 struct Products<'a> {
@@ -510,6 +544,9 @@ impl Products<'_> {
                 .as_object_mut()
                 .ok_or("a component placement has no fields")?;
             place_at_identity_if_unstated(fields);
+            if is_unresolved_reference(prototype) {
+                fields.insert(UNRESOLVED_REFERENCE.to_owned(), json!(true));
+            }
             fields.insert("id".to_owned(), json!(id));
             fields.insert("ordinal".to_owned(), json!(self.out.len()));
             fields.insert("parent".to_owned(), self.parent_value(parent));
@@ -544,6 +581,30 @@ impl Products<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solidworks_file_root_does_not_add_an_occurrence() {
+        // Synthetic definition-owned products, with two independent part insertions.
+        // The file is the assembly container, not an additional source occurrence.
+        let mut model = json!({"product_definitions":[
+            {"id":"sldprt:assembly:model#1", "storage":{"kind":"file"},
+             "occurrences":["left","right"], "bodies":[]},
+            {"id":"part", "storage":{"kind":"external", "path":"Pin.sldprt"},
+             "occurrences":[]}
+        ], "occurrences":[
+            {"id":"left", "prototype":"part", "transform":IDENTITY},
+            {"id":"right", "prototype":"part",
+             "transform":[[1,0,0,17],[0,1,0,0],[0,0,1,0]]}
+        ]});
+        project(&mut model).unwrap();
+        let rows = model["occurrences"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row["parent"], json!({"kind":"root"}));
+            assert!(row.get("file_root_component").is_none());
+        }
+        assert_eq!(rows[1]["transform"][0][3], 17);
+    }
 
     #[test]
     fn an_occurrence_used_again_is_known_by_its_source_id() {
@@ -809,6 +870,29 @@ mod tests {
         ]});
         model["occurrences"][0]["representation"] = json!("x");
         project(&mut model).unwrap();
+    }
+
+    #[test]
+    fn only_an_unstated_onshape_definition_is_an_unresolved_reference() {
+        for (part, unresolved) in [
+            ("onshape:model:product-definition#lost", true),
+            ("f3d:model:component#lost", false),
+            ("sldprt:assembly:model#lost", false),
+        ] {
+            let mut model = json!({"product_definitions":[
+                {"id":"root", "storage":{"kind":"file", "document":{}}, "occurrences":["a"]},
+                {"id":part, "storage":{"kind":"embedded"}, "unstated":"members",
+                 "bodies":[], "occurrences":[]}
+            ], "occurrences":[{"id":"a", "prototype":part, "transform":IDENTITY}]});
+            project(&mut model).unwrap();
+            let row = &model["occurrences"][0];
+            assert_eq!(row["prototype"]["definition"], part);
+            assert_eq!(
+                row.get(UNRESOLVED_REFERENCE).is_some(),
+                unresolved,
+                "{part}"
+            );
+        }
     }
 
     #[test]
