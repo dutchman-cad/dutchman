@@ -222,8 +222,8 @@ pub(crate) struct History {
     /// the source doesn't settle which body it changes.
     pub(crate) only_bodies: BTreeMap<u64, &'static str>,
     /// Why a feature of `unconfirmed` is there, when it is written on an assumption: how a sweep
-    /// turns its profile along the path, or that a join meets only its own target. Without a
-    /// check it is refused.
+    /// turns its profile along the path, that a join meets only its own target, or which loops of
+    /// a profile are holes. Without a check it is refused.
     pub(crate) assumed: BTreeMap<u64, &'static str>,
     /// Ids of flat sheets whose source does not state on which side of the sketch the
     /// thickness lies, each with that thickness (mm; zero when unread). Dutchman takes the
@@ -4513,7 +4513,10 @@ fn map_into(
                     .then_some(extrude::UNLISTED_TARGET);
                 let start =
                     (start_unproven && Some(id) == last_emitted).then_some(extrude::UNPROVEN_START);
-                let assumed = unlisted.or(start).or_else(|| assumed_turn(feature));
+                let assumed = unlisted
+                    .or(start)
+                    .or_else(|| assumed_turn(feature))
+                    .or_else(|| base::assumed_loop_holes(feature, source_losses));
                 if let Some(why) = assumed.filter(|_| !imported_body) {
                     history.unconfirmed.insert(id);
                     history.assumed.insert(id, why);

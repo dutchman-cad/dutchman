@@ -538,6 +538,49 @@ fn a_sweep_that_follows_a_3d_path_stays_only_where_the_finished_shape_confirms_i
     }
 }
 
+#[test]
+fn a_step_with_assumed_profile_holes_stays_only_where_the_finished_shape_confirms_it() {
+    let _integration_test = crate::parallel_test();
+    let model = spatial_sweep_history(|_, _| {});
+    let host = |swept, faces| {
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(SweptBox { swept, faces }))
+    };
+    let unchecked = || SolidCraftWriter::new().verification(Verification::Off);
+    let holes = Some("which loops of its profile are holes");
+    let own = "f3d:model:feature#2";
+    for (named, writer, refusal) in [
+        (own, host(10.0, None), None),
+        (own, host(12.0, None), Some("replay differs")),
+        // The bodies match, but nothing compared their surfaces.
+        (own, host(10.0, Some("timed out")), holes),
+        (own, unchecked(), holes),
+        // The assumption is about another step.
+        ("f3d:model:feature#20", unchecked(), None),
+    ] {
+        let mut decoded = Report::default();
+        decoded.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.profile-loop-holes-assumed",
+            format!("Feature {named} names the profile loops [1, 0] of its Sketch."),
+        );
+        let (_, report) = convert_reporting(&model, &writer, decoded);
+        let step = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|feature| feature.kind == "sweep")
+            .unwrap();
+        let kept = step.status == dutchman_core::FeatureStatus::Mapped;
+        assert_eq!(kept, refusal.is_none(), "{named}: {step:?}");
+        if let Some(refusal) = refusal {
+            let why = step.reason.as_deref().unwrap();
+            assert!(why.contains(refusal), "{why}");
+        }
+    }
+}
+
 /// The 10 mm cube, then a join of the same square from through all to an end of the kind `end`.
 /// `stored` are the lists of the state stored before the join, beside its body.
 fn a_last_join_ending(end: &str, stored: &[&str]) -> Model {

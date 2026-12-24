@@ -602,6 +602,10 @@ crosses a selected loop as construction geometry. Trimmed selections
 continue to use the shared sketch. Each selected boundary must still match exactly one
 SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
 
+Some profiles name several loops without saying which ones are holes. A loop inside another named
+loop is then read as its hole. The step stays only when SolidCraft's comparison confirms the
+finished shape; otherwise the history stops before it.
+
 Resolved `to_plane` extrude ends map before any body-building feature when the terminating
 plane is parallel to the sketch. The plane origin becomes a fixed SolidCraft To Object point;
 a construction plane or body face need not exist there. After earlier geometry, a `to_plane`

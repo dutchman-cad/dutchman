@@ -395,6 +395,16 @@ fn named_picks(value: &Value, entity: &str) -> bool {
     }
 }
 
+/// Why a step can't stay unless the finished shape confirms it, when the decoder assumed which
+/// loops of its profile are holes.
+pub(super) fn assumed_loop_holes(
+    feature: &Value,
+    losses: &[dutchman_core::Loss],
+) -> Option<&'static str> {
+    named_loss(feature, losses, "/feature.profile-loop-holes-assumed")
+        .then_some("the source doesn't say which loops of its profile are holes; not confirmed")
+}
+
 /// Whether a decoder loss whose code ends with `suffix` names this exact feature, as its
 /// subject or as a word of its detail.
 fn named_loss(feature: &Value, losses: &[dutchman_core::Loss], suffix: &str) -> bool {
