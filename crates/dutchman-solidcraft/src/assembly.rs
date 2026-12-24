@@ -1180,8 +1180,28 @@ fn prepare_sliced_history(
     if let Ok(history) = &mut mapping.result {
         state_body_names(writer, part, history, step);
     }
-    let one_body =
+    let mut one_body =
         part.ir.geometry.bodies.len() == 1 && matches!(checked, Some(verify::Outcome::Matches));
+    if let Ok(history) = &mut mapping.result {
+        // A name stated without a replay is measured before it is written.
+        if one_body && history.only_unstated_body().is_some() {
+            // A part's history holds its stored STEP text, so only this case copies it.
+            let before = history.clone();
+            history.state_only_body();
+            match measured_bodies(writer, part, history, step) {
+                // With no bodies to take away again, a match is all there is to know.
+                Some(_) if history.replayed_bodies.is_none() => {}
+                Some(Some(bodies)) => {
+                    history.replayed_bodies =
+                        Some(bodies.into_iter().map(|(name, _)| name).collect());
+                }
+                _ => {
+                    *history = before;
+                    one_body = false;
+                }
+            }
+        }
+    }
     match history::automatic::keep_own_bodies(&mut mapping, one_body) {
         history::automatic::OwnBodies::Kept => {}
         history::automatic::OwnBodies::CleanupDropped => part_report.push(
@@ -1232,37 +1252,46 @@ fn state_body_names(
     history: &mut history::History,
     step: &str,
 ) {
+    let replay =
+        |history: &history::History| measured_bodies(writer, part, history, step).flatten();
+    // What was stated is measured once more: the bodies to take away again are those this
+    // replay gives, and none where it does not match.
+    if history.state_automatic_names(replay) && history.replayed_bodies.is_some() {
+        history.replayed_bodies = measured_bodies(writer, part, history, step)
+            .flatten()
+            .map(|bodies| bodies.into_iter().map(|(name, _)| name).collect());
+    }
+}
+
+/// The bodies of a replay of `history` that matches its part, by name. `None` where none does,
+/// and `Some(None)` where it matches without saying what its bodies are called.
+fn measured_bodies(
+    writer: &SolidCraftWriter,
+    part: &Model,
+    history: &history::History,
+    step: &str,
+) -> Option<Option<history::automatic::NamedBodies>> {
     if writer.memory_refusal().is_some() {
-        return;
+        return None;
     }
     // The proof of a blend may be the only check that runs, and is what names its body.
-    let Ok(cli) = writer
+    let cli = writer
         .selected_evaluator(&writer.verification)
         .or_else(|_| writer.selected_evaluator(&writer.replay))
-    else {
-        return;
-    };
+        .ok()?;
     let work = crate::work::Budget::calls(writer.timeout, "assembly body names");
     let counted = crate::evaluator::Counted {
         evaluator: cli.as_ref(),
         work: &work,
     };
-    let replay = |history: &history::History| {
-        let design = writer
-            .history_design(part, history, step, Live::History, false)
-            .ok()?;
-        match verify::replay_named(&counted, writer.timeout, &design) {
-            (verify::Outcome::Matches, Some(bodies), Some(names)) => {
-                Some(names.into_iter().zip(bodies).collect())
-            }
-            _ => None,
+    let design = writer
+        .history_design(part, history, step, Live::History, false)
+        .ok()?;
+    match verify::replay_named(&counted, writer.timeout, &design) {
+        (verify::Outcome::Matches, Some(bodies), names) => {
+            Some(names.map(|names| names.into_iter().zip(bodies).collect()))
         }
-    };
-    // An automatic suffix follows the name it is put after, so it must be measured again.
-    if history.state_automatic_names(replay) && history.unstated_cleanup() {
-        history.replayed_bodies = replay(history).map(|bodies: history::automatic::NamedBodies| {
-            bodies.into_iter().map(|(name, _)| name).collect()
-        });
+        _ => None,
     }
 }
 
@@ -2043,6 +2072,21 @@ impl Builder<'_> {
         Some((occurrence, world))
     }
 
+    /// Holds the names the bodies of a live Import of `part` have: the ones it `stated`, else
+    /// those its STEP gives them. Every body of the part counts, also one the STEP may not
+    /// write: a name held for nothing only adds the part's name to a later repeat.
+    fn reserve_import_names(&mut self, part: &Model, stated: Option<&Value>) {
+        if let Some(names) = stated.and_then(Value::as_array) {
+            for name in names.iter().filter_map(Value::as_str) {
+                self.bodies.hold_imported(name);
+            }
+            return;
+        }
+        for body in &part.ir.geometry.bodies {
+            self.bodies.reserve(body.name.as_deref().unwrap_or("Body"));
+        }
+    }
+
     /// The component a part or sub-assembly becomes, with its name; `None` when it has
     /// geometry SolidCraft cannot show and is left out. A part with no bodies at all, as a
     /// component empty in its source, becomes an empty component, so joints to it still hold.
@@ -2145,6 +2189,7 @@ impl Builder<'_> {
                     {
                         fields.insert("body_names".to_owned(), names.clone());
                     }
+                    self.reserve_import_names(part, looks.import_body_names());
                     self.hidden_bodies.extend(
                         looks
                             .hidden_bodies
@@ -2410,7 +2455,6 @@ impl Builder<'_> {
                     matches!(outcome, verify::Outcome::Matches)
                         .then_some(names)
                         .flatten()
-                        .filter(|names| history.owns_bodies(names))
                 }
                 Err(_) => None,
             };
@@ -2421,9 +2465,34 @@ impl Builder<'_> {
             }
             history.replayed_bodies = names;
         }
+        // A numbered suffix of a stated name is the part's own unless another body has it.
+        let foreign = history
+            .replayed_bodies
+            .as_ref()
+            .is_some_and(|names| !history.owns_bodies(names, |name| self.bodies.holds(name)));
+        if foreign {
+            let held = history
+                .replayed_bodies
+                .iter()
+                .flatten()
+                .any(|name| self.bodies.holds(name));
+            let why = if held {
+                "has a name another part's body has"
+            } else {
+                "has a name SolidCraft picked, which can be another part's inside an assembly"
+            };
+            self.report.push(Severity::Degraded, HISTORY, format!(
+                "{file}: a body to take away again {why}; editable history kept hidden beside the original"
+            ));
+            history.replayed_bodies = None;
+        }
         let rest = partial && self.writer.writes_rest_visibly(&history);
         let hidden = (partial && !rest) || unverified_hidden;
         let whole = !hidden && !rest && history::base::whole(&history, part);
+        if !hidden && history.features.iter().any(|f| f["type"] == "import") {
+            // An Import of a history may state no names either.
+            self.reserve_import_names(part, None);
+        }
         let component = if hidden {
             let child = self.id();
             let occurrence = self.id();

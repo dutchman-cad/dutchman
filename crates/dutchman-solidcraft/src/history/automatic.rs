@@ -17,6 +17,10 @@ use crate::verify::Placed;
 pub(crate) const UNNAMED_BODY: &str = "this step works on a body that no step of its part names, \
      so inside an assembly it could change another part's body";
 
+/// Why a history stops before a step that works on a name two of its bodies were given.
+pub(crate) const DOUBLED_BODY: &str = "two bodies of this part are given the same name, so it is \
+     not certain which one this step works on";
+
 /// What a part's history needed before it could join an assembly.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum OwnBodies {
@@ -38,8 +42,14 @@ pub(crate) fn keep_own_bodies(mapping: &mut Mapping, one_body: bool) -> OwnBodie
     if one_body {
         history.state_only_body();
     }
-    if let Some(row) = history.first_unstated_row() {
-        super::shorten(mapping, row, UNNAMED_BODY.to_owned());
+    let unclear = history
+        .first_unstated_row()
+        .map(|row| (row, UNNAMED_BODY))
+        .into_iter()
+        .chain(history.first_doubled_row().map(|row| (row, DOUBLED_BODY)))
+        .min_by_key(|(row, _)| *row);
+    if let Some((row, why)) = unclear {
+        super::shorten(mapping, row, why.to_owned());
         if let Ok(history) = &mut mapping.result {
             history.replayed_bodies = None;
         }
@@ -48,7 +58,7 @@ pub(crate) fn keep_own_bodies(mapping: &mut Mapping, one_body: bool) -> OwnBodie
     let own = history
         .replayed_bodies
         .as_ref()
-        .is_none_or(|names| history.owns_bodies(names));
+        .is_none_or(|names| history.owns_bodies(names, |_| false));
     if own {
         OwnBodies::Kept
     } else {
@@ -108,17 +118,19 @@ impl History {
     }
 
     /// Whether each of `names`, measured in a replay of the part alone, is a stated name or
-    /// SolidCraft's numbered suffix of one, as in "Body 1 (2)".
-    pub(crate) fn owns_bodies(&self, names: &[String]) -> bool {
+    /// SolidCraft's numbered suffix of one, as in "Body 1 (2)", that no body `held` elsewhere
+    /// in the design has.
+    pub(crate) fn owns_bodies(&self, names: &[String], held: impl Fn(&str) -> bool) -> bool {
         let stated = self.stated_bodies();
         names.iter().all(|name| {
             stated.contains(name)
-                || name
-                    .strip_suffix(')')
-                    .and_then(|name| name.rsplit_once(" ("))
-                    .is_some_and(|(base, count)| {
-                        count.parse::<u32>().is_ok() && stated.contains(base)
-                    })
+                || !held(name)
+                    && name
+                        .strip_suffix(')')
+                        .and_then(|name| name.rsplit_once(" ("))
+                        .is_some_and(|(base, count)| {
+                            count.parse::<u32>().is_ok() && stated.contains(base)
+                        })
         })
     }
 
@@ -130,25 +142,75 @@ impl History {
                 matches!(reference, super::order::Reference::Body(name) if !stated.contains(*name))
             })
         })?;
-        // A step with no row of its own stops the whole history.
-        Some(
-            step.get("id")
-                .and_then(Value::as_u64)
-                .and_then(|id| self.sources.get(&id))
-                .copied()
-                .unwrap_or(0),
-        )
+        Some(self.row_of(step))
     }
 
-    /// States the name of a part's only body without a replay. Where one step makes the body
-    /// and every other step only reshapes it, the one automatic name used can mean no other.
-    fn state_only_body(&mut self) -> bool {
+    /// The source row of `step`. A step with no row of its own stops the whole history.
+    fn row_of(&self, step: &Value) -> usize {
+        step.get("id")
+            .and_then(Value::as_u64)
+            .and_then(|id| self.sources.get(&id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The source row of the first step that works on a name given to a second body while the
+    /// first still had it. SolidCraft renames the second, and a step that names it cannot say
+    /// which of the two it means.
+    fn first_doubled_row(&self) -> Option<usize> {
+        let mut live = BTreeSet::new();
+        let mut doubled = BTreeSet::new();
+        for step in &self.features {
+            if step.get("suppressed").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let meant = super::order::references(step).iter().any(|reference| {
+                matches!(reference, super::order::Reference::Body(name) if doubled.contains(*name))
+            });
+            if meant {
+                return Some(self.row_of(step));
+            }
+            let kind = step.get("type").and_then(Value::as_str);
+            let gone = match kind {
+                Some("remove") => step.get("bodies"),
+                Some("combine") if step.get("keep_tools") != Some(&Value::Bool(true)) => {
+                    step.get("tools")
+                }
+                _ => None,
+            };
+            for name in gone.and_then(Value::as_array).into_iter().flatten() {
+                if let Some(name) = name.as_str() {
+                    live.remove(name);
+                }
+            }
+            let makes = step.get("operation").and_then(Value::as_str) == Some("new_body")
+                || matches!(kind, Some("sheet_base" | "import"));
+            let names: Vec<&str> = step
+                .get("body_names")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            for name in names {
+                if !live.insert(name.to_owned()) && makes {
+                    doubled.insert(name.to_owned());
+                }
+            }
+        }
+        None
+    }
+
+    /// The step that makes a part's only body, and the automatic name other steps use for it,
+    /// where that name can be stated without a replay: one step makes the body and every other
+    /// step only reshapes it, so the one automatic name used can mean no other.
+    pub(crate) fn only_unstated_body(&self) -> Option<(usize, String)> {
         let open = self.unstated_operands();
         let (Some(old), 1) = (open.first(), open.len()) else {
-            return false;
+            return None;
         };
         if self.stop.is_some() || !self.stated_bodies().is_empty() {
-            return false;
+            return None;
         }
         let mut producer = None;
         for (at, feature) in self.features.iter().enumerate() {
@@ -158,13 +220,18 @@ impl History {
             if producer.is_none() && unnamed_producer(feature) {
                 producer = Some(at);
             } else if producer.is_none() || !reshapes(feature) {
-                return false;
+                return None;
             }
         }
-        let Some(fields) = producer
-            .and_then(|at| self.features.get_mut(at))
-            .and_then(Value::as_object_mut)
-        else {
+        Some((producer?, old.clone()))
+    }
+
+    /// States the name of the body [`History::only_unstated_body`] finds, and whether it did.
+    pub(crate) fn state_only_body(&mut self) -> bool {
+        let Some((at, old)) = self.only_unstated_body() else {
+            return false;
+        };
+        let Some(fields) = self.features.get_mut(at).and_then(Value::as_object_mut) else {
             return false;
         };
         let new = "Body 1";
@@ -466,6 +533,28 @@ mod tests {
     }
 
     #[test]
+    fn a_name_given_to_two_bodies_stops_before_a_step_that_means_one() {
+        let made = |id: u64| json!({"id": id, "type": "extrude", "operation": "new_body", "body_names": ["Solid1"]});
+        let used = [
+            json!({"id": 3, "type": "chamfer", "body": "Solid1"}),
+            json!({"id": 3, "type": "remove", "bodies": ["Solid1"]}),
+        ];
+        for step in used {
+            let mut part = mapping(vec![made(1), made(2), step.clone()]);
+            assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::Cut, "{step}");
+            assert_eq!(part.features[2].reason.as_deref(), Some(DOUBLED_BODY));
+        }
+        // A name is free again once its body is gone.
+        let mut part = mapping(vec![
+            made(1),
+            json!({"id": 2, "type": "remove", "bodies": ["Solid1"]}),
+            made(3),
+            json!({"id": 4, "type": "chamfer", "body": "Solid1"}),
+        ]);
+        assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::Kept);
+    }
+
+    #[test]
     fn the_only_body_of_a_part_is_named_without_a_replay() {
         let mut part = mapping(vec![
             json!({"id": 1, "type": "extrude", "operation": "new_body"}),
@@ -492,6 +581,16 @@ mod tests {
         part.result.as_mut().unwrap().replayed_bodies = Some(vec!["Body1".to_owned()]);
         assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::CleanupDropped);
         assert_eq!(part.result.unwrap().replayed_bodies, None);
+    }
+
+    #[test]
+    fn a_numbered_suffix_is_the_parts_own_unless_another_body_has_it() {
+        let part = history(vec![
+            json!({"id": 1, "type": "extrude", "operation": "new_body", "body_names": ["Block"]}),
+        ]);
+        let names = ["Block".to_owned(), "Block (2)".to_owned()];
+        assert!(part.owns_bodies(&names, |_| false));
+        assert!(!part.owns_bodies(&names, |name| name == "Block (2)"));
     }
 
     #[test]

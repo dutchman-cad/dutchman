@@ -3108,6 +3108,19 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     else {
         return generated_body_name(feature, ctx);
     };
+    // The outputs can list bodies that were there before. A name stated for one of them
+    // would go to this step's own body, and SolidCraft's versions rename it differently.
+    let listed = outputs.first().and_then(Value::as_str)?;
+    let outputs: Vec<&Value> = outputs
+        .iter()
+        .filter(|id| {
+            !id.as_str()
+                .is_some_and(|id| output_before(ctx, feature, id))
+        })
+        .collect();
+    if outputs.is_empty() {
+        return name_beside(feature, ctx, listed);
+    }
     let rows: Vec<Option<Value>> = outputs
         .iter()
         .map(|id| Some(ctx.output_body(feature, id.as_str()?)))
@@ -3146,21 +3159,37 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
                 .map(str::to_owned)
         })
         .collect();
-    taken.extend(given.iter().flatten().cloned());
+    let wanted: std::collections::BTreeSet<String> = given.iter().flatten().cloned().collect();
     let mut next = 1;
     let names: Vec<String> = given
         .into_iter()
         .map(|name| {
-            name.unwrap_or_else(|| loop {
-                let candidate = format!("Body {next}");
-                next += 1;
-                if taken.insert(candidate.clone()) {
-                    break candidate;
+            if let Some(name) = name {
+                // A stated name that is taken gets one of SolidCraft's choosing, which
+                // differs between its versions, so it is given a free one here.
+                if taken.insert(name.clone()) {
+                    return name;
                 }
-            })
+                let mut count = 2;
+                loop {
+                    let candidate = format!("{name} ({count})");
+                    count += 1;
+                    if !wanted.contains(&candidate) && taken.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                }
+            } else {
+                loop {
+                    let candidate = format!("Body {next}");
+                    next += 1;
+                    if !wanted.contains(&candidate) && taken.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                }
+            }
         })
         .collect();
-    for ((row, output), name) in rows.iter().zip(outputs).zip(&names) {
+    for ((row, output), name) in rows.iter().zip(&outputs).zip(&names) {
         if let Some(look) = row.as_ref().and_then(|row| row.get("color")).and_then(look) {
             ctx.looks.insert(name.clone(), look);
         }
@@ -3169,6 +3198,50 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         }
     }
     Some(names)
+}
+
+/// A name for the body of a step whose outputs all belong to bodies made before it: two
+/// bodies that are joined later end as one, under one identity, `id`. The body keeps its own
+/// name until then, and the identity goes on meaning the first.
+fn name_beside(feature: &Value, ctx: &mut Context, id: &str) -> Option<Vec<String>> {
+    let at = feature.get("ordinal").and_then(Value::as_u64)?;
+    let row = ctx.row("bodies", id);
+    let first = ctx
+        .named_bodies
+        .iter()
+        .find(|(known, _)| known == id)
+        .map(|(_, name)| name.clone())
+        .or_else(|| row?.get("name")?.as_str().map(str::to_owned))
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Body".to_owned());
+    let name = (2..10_000)
+        .map(|count| format!("{first} ({count})"))
+        .find(|candidate| !ctx.body_name_taken(candidate))?;
+    if let Some(look) = row.and_then(|row| row.get("color")).and_then(look) {
+        ctx.looks.insert(name.clone(), look);
+    }
+    let producer = feature.get("id")?.as_str()?;
+    ctx.generated_bodies
+        .push(((producer.to_owned(), id.to_owned()), name.clone()));
+    ctx.shared_ids.push((id.to_owned(), at));
+    Some(vec![name])
+}
+
+/// Whether a feature before `feature` in the timeline already output the body `id`, so that
+/// `feature` did not make it. The body's identity says so; its name cannot.
+fn output_before(ctx: &Context, feature: &Value, id: &str) -> bool {
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let Some(at) = ordinal(feature) else {
+        return false;
+    };
+    ctx.arena("features").iter().any(|row| {
+        ordinal(row).is_some_and(|earlier| earlier < at)
+            && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && row
+                .get("outputs")
+                .and_then(Value::as_array)
+                .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(id)))
+    })
 }
 
 /// A CADIR color (`{r, g, b, a}`, 0 to 1) as a SolidCraft look.

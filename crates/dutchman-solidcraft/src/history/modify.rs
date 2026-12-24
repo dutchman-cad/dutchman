@@ -59,19 +59,15 @@ fn bodies(
     let mut names = Vec::new();
     for value in members(selection)? {
         let id = value.as_str().ok_or("its body reference is malformed")?;
-        let (_, name) = ctx
-            .named_bodies
-            .iter()
-            .find(|(known, _)| known == id)
+        let name = ctx
+            .body_at(id, source)
             .ok_or(if ctx.removed_bodies.contains(id) {
                 "it selects a body that an earlier step removed"
             } else {
                 "it selects a body that an earlier feature has not named"
-            })?;
-        if ctx.body_name_shared(id, name) {
-            return Err("its body name is not unique".to_owned());
-        }
-        names.push((Some(id.to_owned()), name.clone()));
+            })?
+            .map_err(super::Unsure::selected)?;
+        names.push((Some(id.to_owned()), name.to_owned()));
     }
     if names.is_empty() {
         return Err("it selects no bodies".to_owned());
@@ -120,18 +116,27 @@ fn captured_names(
         if !known || !proven {
             return Err("its generated body is not a captured earlier feature result".into());
         }
-        let matches: Vec<_> = ctx
+        const NONE: &str = "its generated body has no unique earlier name";
+        const SHARED: &str = "its generated body name is not unique";
+        if ctx
             .named_bodies
             .iter()
             .filter(|(id, _)| id == local)
-            .collect();
-        let [(_, name)] = matches.as_slice() else {
-            return Err("its generated body has no unique earlier name".into());
-        };
-        if ctx.body_name_shared(local, name) || names.iter().any(|(_, known)| known == name) {
-            return Err("its generated body name is not unique".into());
+            .count()
+            > 1
+        {
+            return Err(NONE.into());
         }
-        names.push((Some(local.to_owned()), name.clone()));
+        // The identity means what it meant where its producer's result lists it.
+        let name = match ctx.body_at(local, owner).ok_or(NONE)? {
+            Ok(name) => name.to_owned(),
+            Err(super::Unsure::Name) => return Err(SHARED.into()),
+            Err(unsure @ super::Unsure::Body) => return Err(unsure.selected().into()),
+        };
+        if names.iter().any(|(_, known)| *known == name) {
+            return Err(SHARED.into());
+        }
+        names.push((Some(local.to_owned()), name));
     }
     if names.is_empty() {
         return Err("it selects no generated bodies".into());
@@ -168,11 +173,17 @@ fn generated_names(
         // A decoded input identity can alias an already named final body.
         // Legacy whole-body naming needs no scoped-body feature, but still
         // requires the sole-result proof below and a globally unique name.
-        let named_alias = source.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with("onshape:"))
-            && ctx.row("features", feature).and_then(|row| row.get("outputs"))
-                .and_then(Value::as_array).is_some_and(|outputs| {
+        let named_alias = source
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("onshape:"))
+            && ctx
+                .row("features", feature)
+                .and_then(|producer| Some((producer, producer.get("outputs")?)))
+                .and_then(|(producer, outputs)| Some((producer, outputs.as_array()?)))
+                .is_some_and(|(producer, outputs)| {
                     matches!(outputs.as_slice(), [output] if output.as_str().is_some_and(|id| {
-                        ctx.named_bodies.iter().any(|(known, name)| known == id && !ctx.body_name_shared(id, name))
+                        matches!(ctx.body_at(id, producer), Some(Ok(_)))
                     }))
                 });
         let resolved = if let Some((_, name)) = ctx
@@ -244,7 +255,7 @@ pub(super) fn input_state_body(
             if let Ok(named) = bodies(source, &direct, ctx) {
                 return Ok(named);
             }
-            if let Some(named) = held_bodies_by_id(selected, ctx) {
+            if let Some(named) = held_bodies_by_id(source, selected, ctx) {
                 return Ok(named);
             }
         }
@@ -313,6 +324,10 @@ fn made_bodies(
             return None;
         }
         let id = body.as_str()?;
+        // The first of two bodies can have no name, which leaves only the second's here.
+        if ctx.either_of_two(id, source) {
+            return None;
+        }
         let names: std::collections::BTreeSet<_> = ctx
             .generated_bodies
             .iter()
@@ -531,17 +546,24 @@ fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
 /// The names of bodies an input state holds under the ids their producers' results list: a body
 /// a later step consumes has no other name. An id two producers list, or a name two ids share,
 /// leaves the whole selection unresolved.
-fn held_bodies_by_id(selected: &[Value], ctx: &Context) -> Option<Vec<(Option<String>, String)>> {
+fn held_bodies_by_id(
+    source: &Value,
+    selected: &[Value],
+    ctx: &Context,
+) -> Option<Vec<(Option<String>, String)>> {
     let mut found: Vec<(Option<String>, String)> = Vec::new();
     for body in selected {
         let id = body.as_str()?;
-        let mut named = ctx.named_bodies.iter().filter(|(known, _)| known == id);
-        let one = if let Some((_, name)) = named.next() {
-            if named.next().is_some() || ctx.body_name_shared(id, name) {
+        let one = if let Some(named) = ctx.body_at(id, source) {
+            if ctx.named_bodies.iter().filter(|(k, _)| k == id).count() > 1 {
                 return None;
             }
-            (Some(id.to_owned()), name.clone())
+            (Some(id.to_owned()), named.ok()?.to_owned())
         } else {
+            // The first of two bodies can have no name, which leaves only the second's here.
+            if ctx.either_of_two(id, source) {
+                return None;
+            }
             let mut made = ctx
                 .generated_bodies
                 .iter()
@@ -1786,6 +1808,9 @@ fn body_by_id(source: &Value, selection: &Value, ctx: &Context) -> Option<String
             .iter()
             .all(|(id, _)| held.iter().any(|body| body.as_str() == Some(id)));
     let picked = selected_id(selection).filter(|_| matched)?;
+    if ctx.either_of_two(picked, source) {
+        return None;
+    }
     live.iter()
         .find(|(id, _)| *id == picked)
         .map(|(_, name)| (*name).to_owned())
@@ -1851,11 +1876,9 @@ fn stored_target(
     else {
         return Err("splitting several bodies at once is not supported yet".to_owned());
     };
-    if let Some((_, name)) = ctx.named_bodies.iter().find(|(known, _)| known == id) {
-        if ctx.body_name_shared(id, name) {
-            return Err("its body name is not unique".to_owned());
-        }
-        return Ok((id.clone(), name.clone()));
+    if let Some(named) = ctx.body_at(id, source) {
+        let name = named.map_err(super::Unsure::selected)?;
+        return Ok((id.clone(), name.to_owned()));
     }
     match body_names(source, selection, ctx)?.as_slice() {
         [name] => Ok((id.clone(), name.clone())),
@@ -3378,5 +3401,66 @@ mod kept_split_tests {
         )
         .unwrap_err();
         assert!(why.contains("needs SolidCraft 0.69 or newer"), "{why}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod captured_tests {
+    use dutchman_core::Model;
+    use serde_json::json;
+
+    use super::super::Context;
+    use super::{body_by_id, captured_names, held_bodies_by_id};
+
+    #[test]
+    fn a_captured_result_that_can_mean_either_of_two_bodies_picks_neither() {
+        let cube = crate::testing::cube();
+        let mut wire = dutchman_core::ir_wire::to_value(&cube.ir).unwrap();
+        let body = wire["geometry"]["bodies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        wire["model"]["feature_result_topologies"] = json!([{
+            "id": "synthetic:history-result:state#0", "output_of": "f3d:model:feature#3",
+            "members": [{"kind": "body", "id": body}]}]);
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_str(&wire.to_string())
+                .unwrap()
+                .into(),
+            ..cube
+        };
+        let bindings = json!([{"id": body, "name": "Block"}]).to_string();
+        let rows = json!({"features": [{"id": "f3d:model:feature#3", "ordinal": 3,
+            "source_properties": {"historical_bodies": bindings}}]});
+        let mut ctx = Context::testing(&rows);
+        ctx.source = Some(&model);
+        ctx.feature_names
+            .insert("f3d:model:feature#3".to_owned(), "Edit".to_owned());
+        ctx.named_bodies.push((body.clone(), "Block".to_owned()));
+        let selection = json!({"kind": "generated", "value": {"bodies": [
+            {"feature": "f3d:model:feature#3", "local_id": body}]}});
+        assert!(captured_names(&selection, &ctx).is_ok());
+        ctx.shared_ids.push((body.clone(), 2));
+        assert!(captured_names(&selection, &ctx).is_err());
+    }
+
+    #[test]
+    fn a_state_pick_by_a_generated_name_asks_about_the_first_body() {
+        let rows = json!({"features": [], "feature_input_topologies": [
+            {"id": "state", "input_of": "step", "bodies": ["x", "y"]}]});
+        let mut ctx = Context::testing(&rows);
+        ctx.named_bodies.push(("y".to_owned(), "Other".to_owned()));
+        ctx.generated_bodies
+            .push((("b".to_owned(), "x".to_owned()), "Main (2)".to_owned()));
+        let step = json!({"id": "step", "ordinal": 4});
+        let pick = json!({"kind": "historical", "value": {"state": "state", "bodies": ["x"]}});
+        let held = [json!("x")];
+        assert!(held_bodies_by_id(&step, &held, &ctx).is_some());
+        assert_eq!(body_by_id(&step, &pick, &ctx), Some("Main (2)".to_owned()));
+        // The first of the two bodies with this identity has no name of its own.
+        ctx.shared_ids.push(("x".to_owned(), 2));
+        assert_eq!(held_bodies_by_id(&step, &held, &ctx), None);
+        assert_eq!(body_by_id(&step, &pick, &ctx), None);
     }
 }

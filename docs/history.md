@@ -193,6 +193,10 @@ expected to have a volume.
   gives no name, would act on another part's body inside an assembly. Dutchman names the part's
   body where it is certain which one is meant. Where it is not, that part's history stops before
   the step and is kept hidden beside the original.
+- A rebuilt body never takes a name another body of the assembly has: it takes the part's name
+  too.
+  When SolidCraft is available, the final check also reads the names it holds before each step,
+  and leaves out a step that would act on another part's body.
 - A step that mirrors components becomes SolidCraft's own mirrored occurrences (0.69 or newer),
   which follow their sources and the plane, when each copy shows the same part as its source and
   SolidCraft would put it where the file does: the part reversed along one of its axes, through

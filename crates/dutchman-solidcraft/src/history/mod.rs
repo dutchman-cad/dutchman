@@ -958,6 +958,36 @@ fn rename_equations(feature: &mut Map<String, Value>, renamed: &BTreeMap<String,
     }
 }
 
+/// Whether a step makes one body of two.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Joins {
+    Stated,
+    /// It can, and its row does not say whether it did.
+    Unsaid,
+    No,
+}
+
+/// Why the body a step selects by identity has no certain name.
+#[derive(Clone, Copy)]
+enum Unsure {
+    /// Another body has its name too.
+    Name,
+    /// The identity is that of either of two bodies, which are joined later.
+    Body,
+}
+
+impl Unsure {
+    /// Why a step that selects the body is refused.
+    fn selected(self) -> &'static str {
+        match self {
+            Unsure::Name => "its body name is not unique",
+            Unsure::Body => {
+                "it selects one of two bodies that are joined later, and which is not certain"
+            }
+        }
+    }
+}
+
 impl History {
     /// The timeline marker to write: the rollback position when features of the history lie
     /// past it, `None` when the marker would sit at the end.
@@ -1626,6 +1656,28 @@ impl History {
     /// in separate allocation sets, updating features and looks together. Returns whether
     /// automatic cleanup names need another replay after renaming.
     pub(crate) fn rename_bodies(&mut self, label: &str, taken: &mut BodyNames) -> bool {
+        // SolidCraft would rename a default that another body has. A step that names it needs
+        // the new name stated; where none does, the name is left to SolidCraft.
+        let named: BTreeSet<String> = self
+            .features
+            .iter()
+            .flat_map(order::references)
+            .filter_map(|reference| match reference {
+                order::Reference::Body(name) => Some(name.to_owned()),
+                _ => None,
+            })
+            .collect();
+        let mut promoted = BTreeSet::new();
+        self.default_bodies.retain(|name, base| {
+            let taken_elsewhere = taken.imported.contains(base)
+                || taken.explicit.contains(base)
+                || taken.all.contains(base);
+            let keep = !(named.contains(name) && taken_elsewhere);
+            if !keep {
+                promoted.insert(name.clone());
+            }
+            keep
+        });
         let names: std::collections::BTreeSet<String> = self
             .features
             .iter()
@@ -1641,7 +1693,9 @@ impl History {
         {
             let mut new = name.clone();
             let mut n = 2;
-            while taken.explicit.contains(&new) {
+            while taken.explicit.contains(&new)
+                || promoted.contains(name) && taken.all.contains(&new)
+            {
                 new = if n == 2 {
                     format!("{name} ({label})")
                 } else {
@@ -1757,11 +1811,38 @@ impl History {
 /// matched default imports use the names previously allocated by SolidCraft.
 #[derive(Default)]
 pub(crate) struct BodyNames {
+    /// The names of live imported bodies.
+    imported: BTreeSet<String>,
     explicit: BTreeSet<String>,
     all: BTreeSet<String>,
 }
 
 impl BodyNames {
+    /// Holds the name of a live body that an Import brings without stating it, numbered as
+    /// SolidCraft numbers a repeat. A history written later must not state the same name:
+    /// SolidCraft would rename its body, and its steps would act on the imported one.
+    pub(crate) fn reserve(&mut self, base: &str) {
+        let mut name = base.to_owned();
+        let mut n = 2;
+        while self.explicit.contains(&name) {
+            name = format!("{base} ({n})");
+            n += 1;
+        }
+        self.imported.insert(name.clone());
+        self.all.insert(name.clone());
+        self.explicit.insert(name);
+    }
+
+    /// Records that a live Import states `name`.
+    pub(crate) fn hold_imported(&mut self, name: &str) {
+        self.imported.insert(name.to_owned());
+    }
+
+    /// Whether a body of the design already has `name`.
+    pub(crate) fn holds(&self, name: &str) -> bool {
+        self.explicit.contains(name) || self.all.contains(name)
+    }
+
     pub(crate) fn add_defaults(&mut self, names: impl IntoIterator<Item = String>) {
         self.all.extend(names);
     }
@@ -1771,6 +1852,7 @@ impl FromIterator<String> for BodyNames {
     fn from_iter<T: IntoIterator<Item = String>>(iter: T) -> Self {
         let explicit: BTreeSet<_> = iter.into_iter().collect();
         Self {
+            imported: BTreeSet::new(),
             all: explicit.clone(),
             explicit,
         }
@@ -1850,6 +1932,9 @@ pub(crate) struct Context<'a> {
     native_loft_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
+    /// Body identities two bodies have until a later join, with the timeline ordinal of the
+    /// step that made the second.
+    shared_ids: Vec<(String, u64)>,
     /// The bodies written as imports that no later step has changed, by written name, with the
     /// records each was written from.
     imported: BTreeMap<String, std::rc::Rc<cadmpeg_ir::document::Topology>>,
@@ -2056,6 +2141,7 @@ impl<'a> Context<'a> {
             topological_replay_required: false,
             native_loft_replay_required: false,
             named_bodies: Vec::new(),
+            shared_ids: Vec::new(),
             imported: BTreeMap::new(),
             removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
@@ -2171,6 +2257,107 @@ impl<'a> Context<'a> {
                     && state.get("input_of") == id.as_ref()
                     && state.get("selection_at").is_none()
             })
+    }
+
+    /// Whether the step in `row` can make one body of two. The places are those the mappers
+    /// read a step's Boolean from; the thin walls of an extrude say it in their design record.
+    fn joins(&self, row: &Value) -> Joins {
+        let operation = operation(row);
+        let thin = self
+            .design
+            .get("features")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|record| record.get("id").is_some() && record.get("id") == row.get("id"))
+            .and_then(|record| {
+                record.pointer("/definition/operation/value/output/boolean/op/kind")
+            });
+        let said: Vec<&str> = [
+            "/op",
+            "/shape/op",
+            "/result/operation",
+            "/output/boolean/op/kind",
+            "/operation",
+        ]
+        .iter()
+        .filter_map(|at| operation.pointer(at))
+        .chain(thin)
+        .filter_map(Value::as_str)
+        .collect();
+        if said.contains(&"join") {
+            return Joins::Stated;
+        }
+        if said.contains(&"unresolved") {
+            return Joins::Unsaid;
+        }
+        let unsaid = match operation_kind(row) {
+            // A pattern repeats joins, or merges a mirrored body, without saying so.
+            Some("pattern" | "knit_surface" | "sew_bodies" | "sheet_metal_bend") => true,
+            Some("filled_surface") => {
+                operation.get("merge_result").and_then(Value::as_bool) != Some(false)
+            }
+            Some("boundary_fill") => operation.get("operation").is_none(),
+            Some("thicken") => operation.get("result").is_none(),
+            // What a step the source does not name did to its bodies is not known.
+            Some("native" | "unresolved") | None => true,
+            _ => false,
+        };
+        if unsaid {
+            Joins::Unsaid
+        } else {
+            Joins::No
+        }
+    }
+
+    /// Whether the body identity `id`, as `source` selects it, can mean either of two bodies:
+    /// after the second is made and before a join has made one of them.
+    fn either_of_two(&self, id: &str, source: &Value) -> bool {
+        let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+        let until = ordinal(source);
+        self.shared_ids.iter().any(|(shared, made)| {
+            if shared != id || until.is_some_and(|until| until <= *made) {
+                return false;
+            }
+            let Some(until) = until else {
+                return true;
+            };
+            // A join of one of the two with something else outputs the identity too, while
+            // they are still apart, so it is certain only past the last join that does.
+            let mut stated = false;
+            let mut apart = false;
+            for row in self.arena("features") {
+                let Some(at) = ordinal(row).filter(|at| at > made) else {
+                    continue;
+                };
+                if row.get("suppressed").and_then(Value::as_bool) == Some(true)
+                    || !row
+                        .get("outputs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(id)))
+                {
+                    continue;
+                }
+                let joins = self.joins(row);
+                stated |= joins == Joins::Stated;
+                apart |= joins != Joins::No && at >= until;
+            }
+            !stated || apart
+        })
+    }
+
+    /// The name of the body with the identity `id` as `source`, a step, selects it, or why it
+    /// could be another body's. None when no earlier step named it. Every step that finds the
+    /// body it works on by identity asks this, so that none leaves a question out.
+    fn body_at(&self, id: &str, source: &Value) -> Option<Result<&str, Unsure>> {
+        let (_, name) = self.named_bodies.iter().find(|(known, _)| known == id)?;
+        Some(if self.body_name_shared(id, name) {
+            Err(Unsure::Name)
+        } else if self.either_of_two(id, source) {
+            Err(Unsure::Body)
+        } else {
+            Ok(name)
+        })
     }
 
     /// Whether a body the history makes already has this name.
@@ -7880,6 +8067,90 @@ mod tests {
     use crate::testing::{cube, design_with as with};
 
     #[test]
+    fn a_selection_before_the_last_join_of_any_kind_is_not_certain() {
+        let extrude = |op: &str| json!({"kind": "extrude", "value": {"op": op}});
+        let row = |id: &str, ordinal: u64, definition: Value| {
+            json!({"id": id, "ordinal": ordinal, "outputs": ["x"],
+                "definition": {"kind": "operation", "value": definition}})
+        };
+        let thin = json!({"features": [{"id": "last", "definition": {"operation": {"value": {
+            "output": {"boolean": {"op": {"kind": "join"}}}}}}}]});
+        let cases = [
+            (
+                json!({"kind": "sweep", "value": {"shape": {"op": "join"}}}),
+                Value::Null,
+            ),
+            (
+                json!({"kind": "coil", "value": {"result": {"operation": "join"}}}),
+                Value::Null,
+            ),
+            (json!({"kind": "pattern", "value": {}}), Value::Null),
+            (extrude("new_body"), thin),
+            (extrude("join"), Value::Null),
+            (json!({"kind": "native", "value": {}}), Value::Null),
+            (json!({"kind": "unresolved", "value": {}}), Value::Null),
+            (json!({"value": {}}), Value::Null),
+        ];
+        for (last, design) in cases {
+            let model = json!({
+                "bodies": [{"id": "x", "name": "Main"}],
+                "features": [
+                    row("a", 1, extrude("new_body")),
+                    row("b", 2, extrude("new_body")),
+                    row("first", 3, extrude("join")),
+                    row("last", 5, last.clone()),
+                ],
+            });
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            for at in 0..2 {
+                extrude::body_names(&model["features"][at], &mut ctx, "new_body").unwrap();
+            }
+            let selection = json!({"kind": "bodies", "value": ["x"]});
+            let selected = |ordinal: u64| {
+                modify::body_names(
+                    &json!({"id": "by-name", "ordinal": ordinal}),
+                    &selection,
+                    &ctx,
+                )
+            };
+            assert!(selected(4).is_err(), "{last}");
+            assert_eq!(selected(6), Ok(vec!["Main".to_owned()]), "{last}");
+        }
+    }
+
+    #[test]
+    fn two_bodies_joined_later_keep_their_own_names_and_neither_is_picked_silently() {
+        let made = |id: &str, ordinal: u64, op: &str| {
+            json!({"id": id, "ordinal": ordinal, "outputs": ["x"], "definition": {
+                "kind": "operation", "value": {"kind": "extrude", "value": {"op": op}}}})
+        };
+        let model = json!({
+            "bodies": [{"id": "x", "name": "Main"}],
+            "features": [
+                made("a", 1, "new_body"),
+                made("b", 2, "new_body"),
+                made("join", 4, "join"),
+            ],
+        });
+        let mut ctx = Context::testing(&model);
+        let mut name =
+            |at: usize| extrude::body_names(&model["features"][at], &mut ctx, "new_body");
+        assert_eq!(name(0), Some(vec!["Main".to_owned()]));
+        assert_eq!(name(1), Some(vec!["Main (2)".to_owned()]));
+        let selection = json!({"kind": "bodies", "value": ["x"]});
+        let selected = |ordinal: u64| {
+            modify::body_names(
+                &json!({"id": "by-name", "ordinal": ordinal}),
+                &selection,
+                &ctx,
+            )
+        };
+        assert!(selected(3).is_err());
+        assert_eq!(selected(5), Ok(vec!["Main".to_owned()]));
+    }
+
+    #[test]
     fn a_base_face_extrude_needs_a_matching_source_result() {
         let fit = |max| {
             infer::Fit::Matches(infer::Measure {
@@ -8974,6 +9245,24 @@ mod tests {
         // An entirely explicit prefix can still use the textual rename directly.
         history.replayed_bodies = Some(vec!["Body 1 (Panel)".into()]);
         assert!(!history.rename_bodies("Panel", &mut taken));
+    }
+
+    #[test]
+    fn a_history_does_not_take_the_name_of_an_imported_body() {
+        let mut taken = BodyNames::default();
+        taken.reserve("Block");
+        taken.reserve("Block");
+        let mut history = History {
+            features: vec![
+                json!({"type": "extrude", "body_names": ["Block"]}),
+                json!({"type": "chamfer", "body": "Block"}),
+            ],
+            ..History::default()
+        };
+        history.rename_bodies("Later", &mut taken);
+        assert_eq!(history.features[0]["body_names"], json!(["Block (Later)"]));
+        assert_eq!(history.features[1]["body"], "Block (Later)");
+        assert!(taken.explicit.contains("Block (2)"));
     }
 
     #[test]
