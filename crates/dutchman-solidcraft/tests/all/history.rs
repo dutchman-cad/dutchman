@@ -45912,7 +45912,12 @@ fn an_unstated_shell_that_does_not_map_keeps_its_own_reason() {
             })),
     );
     let outcome = report.outcome().unwrap();
-    let shell = outcome.features.iter().find(|f| f.kind == "shell").unwrap();
+    // A step the model cannot state is a native row, so it is found by its name.
+    let shell = outcome
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Face extrude"))
+        .unwrap();
     assert_eq!(
         shell.reason.as_deref(),
         Some("its shell thickness is not resolved"),
