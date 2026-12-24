@@ -877,6 +877,7 @@ fn a_body_named_like_a_stop_is_still_a_refusal() {
         "out of memory",
         "ran out of time after 60 s",
         "body `A`: timed out",
+        "worker `a` crashed in `b`",
     ] {
         assert!(stopped(why), "{why}");
     }

@@ -1106,8 +1106,8 @@ fn refusal(error: &str) -> String {
 
 /// Whether an error of an import says that SolidCraft stopped, not that it refuses the body.
 fn stopped(error: &str) -> bool {
-    // It quotes the body's name, which can be anything.
-    let said = match (error.find('`'), error.rfind('`')) {
+    // It starts with the body's name in quotes, which can be anything.
+    let said = match (error.find('`'), error.rfind("`: ")) {
         (Some(from), Some(to)) if from < to => {
             let (before, after) = (error.get(..from), error.get(to..));
             format!(
