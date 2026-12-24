@@ -60,6 +60,12 @@ pub const HIDDEN_FACES_SHOWN: &str = "sketchup/hidden-faces-shown";
 pub const TAG_FOLDERS_UNREAD: &str = "sketchup/tag-folders-unread";
 /// Code for what the file holds that is not read, such as texts and textures.
 pub const LEFT_OUT: &str = "sketchup/left-out";
+/// Code for faces of an older file that the reader did not reach.
+pub const FACES_UNREAD: &str = "sketchup/faces-unread";
+/// Code for an older file so large that reading it can take minutes.
+pub const OLDER_LARGE: &str = "sketchup/older-large";
+/// The size from which an older file is one of those, in bytes.
+const LARGE: usize = 20_000_000;
 /// Code for faces the reader found a fault in, or could not check for one.
 pub const FACE_FAULTS: &str = "sketchup/face-faults";
 /// Code for bodies that stay surfaces, as their faces do not close.
@@ -83,8 +89,9 @@ macro_rules! id {
     };
 }
 
-/// Reads the file into the neutral model, before Dutchman's own checks.
-pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<CadIr, Error> {
+/// Reads the file into the neutral model, before Dutchman's own checks. `name` is what the design
+/// is called.
+pub(crate) fn read(bytes: &[u8], name: &str, report: &mut Report) -> Result<CadIr, Error> {
     let limits = dutchman_skp::Limits {
         max_bytes: MAX_INPUT_BYTES,
         ..Default::default()
@@ -93,7 +100,41 @@ pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<CadIr, Error> {
     let document = dutchman_skp::read_with(bytes, &limits, &options)
         .and_then(|document| with_rigid_placements(&document, &limits))
         .map_err(refusal)?;
+    if let Some(faces) = document.older_faces {
+        report_older(faces, bytes.len(), name, report);
+    }
     build(&document, report)
+}
+
+/// What to know about a file from before SketchUp 2021: whether the reader reached all its faces,
+/// and that reading a large one takes long.
+fn report_older(faces: dutchman_skp::OlderFaces, size: usize, name: &str, report: &mut Report) {
+    let missing = faces.in_file.saturating_sub(faces.read);
+    if missing > 0 {
+        report.record_missing_geometry(crate::MissingGeometry {
+            name: name.to_owned(),
+            faces_missing: missing as u64,
+            faces: faces.in_file as u64,
+            ..Default::default()
+        });
+        report.push_coded(
+            Severity::Degraded,
+            "faces",
+            FACES_UNREAD,
+            format!(
+                "{} of about {} faces read, so part of the design may be missing. If you have SketchUp, save the file in the format of version 2021 or later and convert that one",
+                faces.read, faces.in_file
+            ),
+        );
+    }
+    if size > LARGE {
+        report.push_coded(
+            Severity::Info,
+            "file",
+            OLDER_LARGE,
+            "reading a file this large from before SketchUp 2021 can take several minutes",
+        );
+    }
 }
 
 /// The document with no scaled placements. Its `thin_faces` are then only those that
@@ -1784,10 +1825,36 @@ mod tests {
     }
 
     #[test]
+    fn faces_the_reader_did_not_reach_make_the_result_partial() {
+        let older = |read, in_file, size| {
+            let mut report = Report::default();
+            let faces = dutchman_skp::OlderFaces { read, in_file };
+            report_older(faces, size, "Bus", &mut report);
+            report
+        };
+        let part = older(612, 1647, LARGE);
+        let said = part.incomplete_message().unwrap();
+        assert!(said.contains("1035 of 1647 faces"), "{said}");
+        assert!(said.contains("Bus"), "{said}");
+        let [note] = details(&part, FACES_UNREAD).try_into().unwrap();
+        assert!(note.starts_with("612 of about 1647 faces read"), "{note}");
+        assert_eq!(part.losses().len(), 1);
+        // Records that only look like faces are not in this count, so more read is no loss.
+        for (read, in_file) in [(6, 6), (7, 6), (0, 0)] {
+            let whole = older(read, in_file, LARGE);
+            assert_eq!(whole.incomplete_message(), None);
+            assert!(whole.losses().is_empty());
+        }
+        let large = older(6, 6, LARGE + 1);
+        assert_eq!(details(&large, OLDER_LARGE).len(), 1);
+        assert_eq!(large.incomplete_message(), None);
+    }
+
+    #[test]
     fn a_damaged_file_says_what_to_do() {
         let mut report = Report::default();
         // The start of a packed file, cut off.
-        let error = read(b"PK\x03\x04", &mut report).unwrap_err();
+        let error = read(b"PK\x03\x04", "Box", &mut report).unwrap_err();
         // The SketchUp reader is our own, so no other project is named.
         assert_eq!((error.kind(), error.upstream()), ("decode", None));
         let error = error.to_string();

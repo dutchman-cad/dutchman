@@ -965,7 +965,7 @@ fn decode_native(
     }
     #[cfg(feature = "import-skp")]
     if format == Format::SketchUp {
-        let mut ir = crate::sketchup::read(bytes, report)?;
+        let mut ir = crate::sketchup::read(bytes, &design_name(path), report)?;
         if ir.geometry.bodies.is_empty() {
             return Err(Error::Decode(no_geometry_message(format)));
         }
