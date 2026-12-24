@@ -612,7 +612,7 @@ fn an_adjusted_pattern_without_a_stored_result_stays_only_where_the_finished_sha
         stored: &[],
     };
     let mut model = design.model();
-    let mut wire = dutchman_core::ir_wire::to_value(&*model.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["design"]["features"][2]["definition"]["operation"]["value"]["seeds"]["method"] =
         json!({"kind": "adjust", "value": {}});
     let source = model.ir.source.clone();
