@@ -724,3 +724,65 @@ fn a_finished_design_that_opens_empty_is_partial_although_no_step_fails() {
     writer.verify_written(&bare, b"design", &mut report, None);
     assert_eq!(report.missing_geometry_message(), None);
 }
+
+#[test]
+fn a_design_of_sketches_alone_may_open_without_a_body() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/design_sketch_constraints.f3d");
+    let format = dutchman_core::Format::FusionArchive;
+    let model = dutchman_core::read(format, &path, &mut Report::default()).unwrap();
+    // It stores a sheet that no STEP file can hold either.
+    assert!(!model.ir.geometry.bodies.is_empty() && !model.ir.geometry.faces.is_empty());
+    let writer = SolidCraftWriter::new().evaluator(Arc::new(ShowsNothing));
+    let mut report = Report::default();
+    writer.verify_written(&model, b"design", &mut report, None);
+    assert_eq!(report.incomplete_message(), None);
+}
+
+#[test]
+fn an_assembly_that_opens_empty_names_the_parts_it_should_show() {
+    let part = |name: &str| Model {
+        name: name.to_owned(),
+        ..historical_profiles::tests::model()
+    };
+    // Holds the parts, each placed once and hidden or not, and no body of its own.
+    let holding = |parts: Vec<(Model, bool)>| {
+        let mut model = part("Whole");
+        model.ir.geometry = Default::default();
+        let placements = parts.iter().enumerate();
+        let placements = placements.map(|(part, (_, hidden))| dutchman_core::Placement {
+            unproven: false,
+            name: None,
+            part,
+            transform: dutchman_core::placement::IDENTITY,
+            hidden: *hidden,
+        });
+        model.assembly = Some(dutchman_core::Assembly {
+            own_part: None,
+            placements: placements.collect(),
+            definitions: Vec::new(),
+            identities: Vec::new(),
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+            parts: parts.into_iter().map(|(part, _)| part).collect(),
+        });
+        model
+    };
+    let writer = SolidCraftWriter::new().evaluator(Arc::new(ShowsNothing));
+    let nested = holding(vec![(part("Inner"), false)]);
+    let shown = holding(vec![(nested, false), (part("Hidden"), true)]);
+    let mut report = Report::default();
+    writer.verify_written(&shown, b"design", &mut report, None);
+    let said = report.missing_geometry_message().unwrap();
+    assert!(said.contains("opens without any body"), "{said}");
+    let names = report.missing_geometry().map(|part| part.name.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["Inner"]);
+    // Nothing of it is shown in the source either.
+    let hidden = holding(vec![(part("Hidden"), true)]);
+    let mut report = Report::default();
+    writer.verify_written(&hidden, b"design", &mut report, None);
+    assert_eq!(report.missing_geometry_message(), None);
+}

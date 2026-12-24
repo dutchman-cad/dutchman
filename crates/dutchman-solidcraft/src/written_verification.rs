@@ -73,7 +73,7 @@ impl SolidCraftWriter {
         let mut failed: Vec<FailedStep> = Vec::new();
         // Why it isn't known whether the design opens the same on another computer.
         let mut unconfirmed: Option<String> = None;
-        let mut empty = false;
+        let mut empty = Vec::new();
         let result = (|| -> Result<(), String> {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
@@ -101,7 +101,9 @@ impl SolidCraftWriter {
                 opened => {
                     let result = opened?;
                     failed = failed_steps(&result);
-                    empty = has_bodies(model) && shows_no_body(&result);
+                    if shows_no_body(&result) {
+                        empty = shown_parts(model);
+                    }
                     accepted(&result)?;
                 }
             }
@@ -232,8 +234,10 @@ impl SolidCraftWriter {
         if !failed.is_empty() {
             report.record_failed_steps(failed);
         }
-        if empty {
-            crate::missing::left_out(model, report);
+        if !empty.is_empty() {
+            for part in empty {
+                crate::missing::left_out(part, report);
+            }
             report.record_opens_empty(true);
         }
         let checked = features
@@ -280,10 +284,27 @@ fn limit_reason(why: String) -> String {
     }
 }
 
-/// Whether the part has bodies with faces that the written design should show.
-fn has_bodies(model: &dutchman_core::Model) -> bool {
+/// The parts whose bodies the written design should show: each part that an assembly shows, at any
+/// depth, or else the model itself. A design of sketches alone can store a sheet that is no body
+/// of it and that no file could hold.
+fn shown_parts(model: &dutchman_core::Model) -> Vec<&dutchman_core::Model> {
+    let mut found = Vec::new();
+    if let Some(assembly) = &model.assembly {
+        let placed: std::collections::BTreeSet<usize> = assembly
+            .placements
+            .iter()
+            .filter(|placement| !placement.hidden)
+            .map(|placement| placement.part)
+            .collect();
+        let parts = placed.iter().filter_map(|part| assembly.parts.get(*part));
+        found.extend(parts.flat_map(shown_parts));
+    }
     let geometry = &model.ir.geometry;
-    !geometry.bodies.is_empty() && !geometry.faces.is_empty()
+    let own = !geometry.bodies.is_empty() && !geometry.faces.is_empty();
+    if found.is_empty() && own && !crate::sketches_only(model) {
+        found.push(model);
+    }
+    found
 }
 
 /// Whether an evaluation says that the design has no body. One that lists none is no answer.

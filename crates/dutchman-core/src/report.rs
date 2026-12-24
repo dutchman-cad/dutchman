@@ -1225,6 +1225,7 @@ impl Report {
             .extend(other.missing_geometry.iter().cloned());
         self.failed_steps.extend(other.failed_steps.iter().cloned());
         self.wrong_bodies.extend(other.wrong_bodies.iter().cloned());
+        self.opens_empty |= other.opens_empty;
         self.add_unchecked_steps(&other);
         self.refused_commands
             .extend(other.refused_commands.iter().cloned());
@@ -1292,6 +1293,8 @@ impl Report {
             });
         }
         self.add_unchecked_steps(&other);
+        // That one member opens empty says nothing of the whole design, so only the geometry it
+        // lacks is said, under its name.
         self.wrong_bodies.extend(other.wrong_bodies.iter().cloned());
         for step in &other.failed_steps {
             self.failed_steps.push(crate::FailedStep {

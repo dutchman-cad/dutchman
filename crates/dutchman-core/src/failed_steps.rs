@@ -132,6 +132,11 @@ mod tests {
         // Also when no step failed.
         report.record_failed_steps(Vec::new());
         assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
+        // A report that takes this one in still says so.
+        let mut whole = Report::default();
+        whole.append(report.clone());
+        let said = whole.incomplete_message().unwrap();
+        assert!(said.contains("opens without any body"), "{said}");
         report.record_opens_empty(false);
         assert_eq!(report.incomplete_message(), None);
     }
