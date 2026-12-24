@@ -2,6 +2,8 @@
 use dutchman_core::Error;
 use serde_json::Value;
 
+use crate::{blends, kinds, more, repeats, shells, threads, wholes};
+
 pub(crate) fn quoted(text: &str) -> Result<String, Error> {
     serde_json::to_string(text).map_err(|error| Error::Encode(error.to_string()))
 }
@@ -108,8 +110,25 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
             ));
         }
         match kind {
-            "sketch" | "extrude" | "revolve" | "loft" | "sweep" | "hole" | "pattern" | "sphere"
-            | "torus" | "coil" => {}
+            "sketch"
+            | "extrude"
+            | "revolve"
+            | "loft"
+            | "sweep"
+            | "hole"
+            | "pattern"
+            | "sphere"
+            | "torus"
+            | "coil"
+            | blends::FILLET
+            | blends::CHAMFER => {}
+            "shell" | "draft" | "offset_face" if row.get(shells::PREPARED).is_some() => {}
+            "thread" if row.get(threads::PREPARED).is_some() => {}
+            _ if bodies && wholes::is_step(kind) => {}
+            "scale" if bodies && more::marked(row) => {}
+            "dome" | "cone" | "wedge" | "pipe" | "import" | "emboss" | "rib"
+                if more::marked(row) => {}
+            _ if kinds::marked(row) => {}
             _ => {
                 return Err(format!(
                     "feature {name:?}: {kind} features are not supported yet in FreeCAD output"
@@ -128,17 +147,27 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
                 "feature {name:?}: sketch size exceeds the macro limit"
             ));
         }
-        if row.get("operation").and_then(Value::as_str) == Some("intersect") {
+        // A saved row marked by `ends` was checked there, and the macro knows what to do.
+        let marked = row.get("ends").is_some();
+        let intersect =
+            kind != "combine" && row.get("operation").and_then(Value::as_str) == Some("intersect");
+        if intersect && (!marked || bodies) {
             return Err(format!(
                 "feature {name:?}: intersect operations are not supported yet in FreeCAD output"
             ));
         }
-        if row.get("orientation").is_some() || row.get("scale").is_some() {
+        if let Some(call) = repeats::emit(row, bodies) {
+            code.push_str(&call?);
+            continue;
+        }
+        // A row marked by `kinds` had its settings checked there.
+        let marked = marked || kinds::marked(row);
+        if !marked && (row.get("orientation").is_some() || row.get("scale").is_some()) {
             return Err(format!(
                 "feature {name:?}: fixed, binormal, or scaled sweeps are not supported yet in FreeCAD output"
             ));
         }
-        if let Some(reason) = unsupported(kind, row) {
+        if let Some(reason) = unsupported(kind, row).filter(|_| !marked) {
             return Err(format!(
                 "feature {name:?}: {reason} are not supported yet in FreeCAD output"
             ));
@@ -171,12 +200,18 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
                 .get("body_names")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
-            if made > 1 {
+            // An extrude of several loops keeps its bodies together in one.
+            let together = kind == "extrude" && more::marked(row);
+            if made > 1 && !wholes::is_step(kind) && !together {
                 return Err(format!(
                     "feature {name:?}: one feature that makes several bodies is not supported yet in FreeCAD output"
                 ));
             }
-            code.push_str("rebuild_bodies(");
+            code.push_str(if shells::is_face_step(kind) || kind == "thread" {
+                "rebuild_faces_in_bodies("
+            } else {
+                "rebuild_bodies("
+            });
             code.push_str(&data(row).map_err(|error| error.to_string())?);
             code.push_str(", states, sketch_rows)\n");
         } else {
@@ -584,7 +619,7 @@ def rebuild(row, body, objects, names, tip):
             obj.DepthType = 'Dimension'
             obj.Depth = quantity(row['depth'])
         else:
-            obj.DepthType = 'Through all'
+            obj.DepthType = 'ThroughAll'
         drilled = row['hole']['type'] == 'drilled'
         obj.DrillPoint = 'Angled' if drilled else 'Flat'
         if drilled:

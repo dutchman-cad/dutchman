@@ -1,10 +1,14 @@
 ' Dutchman SolidWorks rebuild macro. Run it from Tools > Macro > Run.
 ' It opens a new part and rebuilds 2 features from the converted design's history.
+' Original shape: Synthetic-original-0000000000000000.step
 Option Explicit
 
 Dim swApp As Object
 Dim Part As Object
 Dim Made(0 To 1) As Object
+Dim Dropped As Long
+Const VOLUME_TOLERANCE As Double = 0.000001
+Const BOX_TOLERANCE_MM As Double = 0.001
 
 Private Sub Fail(ByVal What As String)
     MsgBox "Dutchman's rebuild stopped: " & What & ". The features before it are kept.", vbExclamation
@@ -84,12 +88,166 @@ Private Function Extrude(ByVal Sketch As Object, ByVal Title As String, ByVal De
     Set Extrude = Feat
 End Function
 
+Private Function MacroFolder() As String
+    Dim Path As String
+    Path = swApp.GetCurrentMacroPathName()
+    MacroFolder = Left(Path, InStrRev(Path, "\"))
+End Function
+
+' Volume (mm3), area (mm2), and tight box (mm) of the visible solid bodies.
+Private Function Measure(ByRef Volume As Double, ByRef Area As Double, ByRef Low() As Double, ByRef High() As Double) As Boolean
+    On Error GoTo Missing
+    Dim Mass As Object
+    Set Mass = Part.Extension.CreateMassProperty2()
+    Mass.UseSystemUnits = True
+    Volume = Mass.Volume * 1000000000#
+    Area = Mass.SurfaceArea * 1000000#
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, True)
+    Dim I As Long
+    Dim K As Long
+    Dim Side As Long
+    Dim X As Double
+    Dim Y As Double
+    Dim Z As Double
+    For I = 0 To UBound(Bodies)
+        Dim Body As Object
+        Set Body = Bodies(I)
+        For K = 0 To 2
+            For Side = -1 To 1 Step 2
+                Body.GetExtremePoint IIf(K = 0, Side, 0), IIf(K = 1, Side, 0), IIf(K = 2, Side, 0), X, Y, Z
+                Dim Reach As Double
+                Reach = 1000 * Choose(K + 1, X, Y, Z)
+                If Side < 0 Then
+                    If I = 0 Or Reach < Low(K) Then Low(K) = Reach
+                Else
+                    If I = 0 Or Reach > High(K) Then High(K) = Reach
+                End If
+            Next Side
+        Next K
+    Next I
+    Measure = True
+Missing:
+End Function
+
+Private Function Agrees(ByVal Found As Double, ByVal Wanted As Double) As Boolean
+    Agrees = Abs(Found - Wanted) <= VOLUME_TOLERANCE * Abs(Wanted) + 0.000001
+End Function
+
+Private Function Reaches(ByVal Found As Double, ByVal Wanted As Double) As Boolean
+    Reaches = Abs(Found - Wanted) <= BOX_TOLERANCE_MM
+End Function
+
+' The number of visible solid bodies, and each one's volume (mm3), smallest first.
+Private Function BodyVolumes(ByRef Sizes() As Double) As Long
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, True)
+    If IsEmpty(Bodies) Then Exit Function
+    ReDim Sizes(0 To UBound(Bodies))
+    Dim I As Long
+    Dim J As Long
+    For I = 0 To UBound(Bodies)
+        Dim Properties As Variant
+        Properties = Bodies(I).GetMassProperties(1#)
+        Dim Volume As Double
+        Volume = Properties(3) * 1000000000#
+        J = I
+        Do While J > 0
+            If Sizes(J - 1) <= Volume Then Exit Do
+            Sizes(J) = Sizes(J - 1)
+            J = J - 1
+        Loop
+        Sizes(J) = Volume
+    Next I
+    BodyVolumes = UBound(Bodies) + 1
+End Function
+
+' Whether each body has the volume of one body of the other shape.
+Private Function SameSizes(ByRef Found() As Double, ByRef Wanted() As Double, ByVal Count As Long) As Boolean
+    Dim I As Long
+    For I = 0 To Count - 1
+        If Not Agrees(Found(I), Wanted(I)) Then Exit Function
+    Next I
+    SameSizes = True
+End Function
+
 Sub main()
     StartPart
+    On Error GoTo Stopped
     Feature1
     Feature2
     FinishPart
+    TellResult
+    Exit Sub
+Stopped:
+    Fail Err.Description
 End Sub
+
+Private Sub TellResult()
+    Dim Message As String
+    Message = "Synthetic-original-0000000000000000.step"
+    Message = Compared(Message)
+    If Dropped > 0 Then Message = Message & vbCrLf & Dropped & " sketch relations, dimensions, or equations could not be added."
+    MsgBox Message, vbInformation
+End Sub
+
+' What to say of the part beside the original shape in a STEP file beside the macro.
+Private Function Compared(ByVal Shape As String) As String
+    Compared = "Every step ran, but nothing was compared: " & Shape & " could not be read and measured. Keep that file beside the macro."
+    On Error GoTo Missing
+    Dim Volume As Double
+    Dim Area As Double
+    Dim Low(2) As Double
+    Dim High(2) As Double
+    If Not Measure(Volume, Area, Low, High) Then
+        Compared = "Every step ran, but the part could not be measured, so nothing was compared."
+        Exit Function
+    End If
+    Dim Sizes() As Double
+    Dim Count As Long
+    Count = BodyVolumes(Sizes)
+    Dim Errors As Long
+    Dim Source As Object
+    Set Source = swApp.LoadFile4(MacroFolder() & Shape, "r", Nothing, Errors)
+    If Source Is Nothing Then Exit Function
+    Dim Kept As Object
+    Set Kept = Part
+    Set Part = Source
+    Dim Wanted As Double
+    Dim Surface As Double
+    Dim Least(2) As Double
+    Dim Most(2) As Double
+    Dim Known As Boolean
+    Known = Measure(Wanted, Surface, Least, Most)
+    Dim Others() As Double
+    Dim Expected As Long
+    If Known Then Expected = BodyVolumes(Others)
+    Set Part = Kept
+    swApp.CloseDoc Source.GetTitle
+    swApp.ActivateDoc3 Part.GetTitle, False, 0, Errors
+    If Not Known Then Exit Function
+    Dim Same As Boolean
+    Same = Agrees(Volume, Wanted) And Agrees(Area, Surface)
+    Dim K As Long
+    For K = 0 To 2
+        Same = Same And Reaches(Low(K), Least(K)) And Reaches(High(K), Most(K))
+    Next K
+    If Count <> Expected Then
+        Same = False
+    ElseIf Count > 1 Then
+        If Not SameSizes(Sizes, Others, Count) Then Same = False
+    End If
+    If Same Then
+        Compared = "The history was rebuilt, and its bodies, volume, area, and box match the original."
+    Else
+        Compared = "The history was rebuilt, but its bodies, volume, area, or box differ from the original."
+    End If
+    Compared = Compared & vbCrLf & "Bodies " & Count & " (original " & Expected & ")."
+    Compared = Compared & vbCrLf & "Volume " & Volume & " mm3 (original " & Wanted & "), area " & Area & " mm2 (original " & Surface & ")."
+    Exit Function
+Missing:
+    If Not Kept Is Nothing Then Set Part = Kept
+End Function
 
 Private Sub Feature1()
     Dim Title As String

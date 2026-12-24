@@ -187,6 +187,15 @@ pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> 
     if !(unchecked && report.get("ok").and_then(Value::as_bool) == Some(true)) {
         return None;
     }
+    // A rebuild script from a design with no finished shape: its reason already says that
+    // nothing was compared, and no STEP file beside the input would change that.
+    let not_compared = report
+        .pointer("/verification/reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| reason.contains(dutchman_freecad::NOT_COMPARED));
+    if not_compared {
+        return None;
+    }
     let message = match (checking_on(report), command_line) {
         (Some(false), true) => UNVERIFIED_MEANING_CLI,
         (Some(false), false) => UNVERIFIED_MEANING_APP,
@@ -3622,6 +3631,10 @@ mod plain_note_tests {
         assert!(app.contains("STEP export of the same design"));
         let cli = unverified_history(&off, true).unwrap();
         assert!(cli.contains("--no-verify") && cli.contains("STEP export"));
+        // With nothing to compare with, the reason says so and there is no advice to add.
+        let alone = json!({"ok": true, "mode": "history", "verify": true, "verification":
+            {"status": "unverified", "reason": dutchman_freecad::NOT_COMPARED}});
+        assert!(unverified_history(&alone, true).is_none());
         // No status at all is unchecked too.
         let bare = json!({"ok": true, "mode": "history", "verify": false});
         assert!(unverified_history(&bare, false).is_some());

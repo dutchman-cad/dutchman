@@ -1,13 +1,40 @@
 //! Rebuild scripts using FreeCAD's public Python scripting API. No FreeCAD code is linked.
 mod assembly;
+mod blends;
 mod bodies;
+mod ends;
+mod formula;
 mod generate;
+mod holes;
+mod joints;
+mod kinds;
+mod looks;
+mod loops;
+mod more;
+mod parameters;
+mod parts;
+mod places;
 mod prefix;
+mod primitives;
+mod repeats;
+mod revolve;
+mod rows;
 pub mod run;
+mod saved;
+mod shells;
+mod threads;
+mod unfinished;
+mod wholes;
 
 use dutchman_core::{
     Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, Report, Severity, Writer,
 };
+
+/// Ends every macro.
+const SHOW: &str = "doc.recompute()\nif App.GuiUp:\n    Gui.activeDocument().activeView().viewAxonometric()\n    Gui.activeDocument().activeView().fitAll()\n";
+
+/// What the check of a rebuild says when there was no finished shape to compare it with.
+pub const NOT_COMPARED: &str = "nothing was compared";
 
 /// The output report's format identifier.
 pub const FORMAT: &str = "freecad-macro/1";
@@ -16,6 +43,10 @@ pub const FORMAT: &str = "freecad-macro/1";
 #[derive(Clone, Debug, Default)]
 pub struct FreeCadWriter {
     import_only: bool,
+    /// The geometry saved with a design, for the history of a saved design.
+    resolved: std::sync::Arc<dutchman_solidcraft::saved::Resolved>,
+    /// How a saved design looks; nothing is added without it.
+    looks: Option<std::sync::Arc<dutchman_solidcraft::saved::SavedLooks>>,
 }
 
 impl FreeCadWriter {
@@ -25,6 +56,13 @@ impl FreeCadWriter {
 
     pub fn import_only(mut self, enabled: bool) -> Self {
         self.import_only = enabled;
+        self
+    }
+
+    /// Gives [`Self::write_history`] the geometry SolidCraft saved with the design
+    /// ([`dutchman_solidcraft::saved::resolved`]), which sketches on faces and the like need.
+    pub fn resolved(mut self, resolved: dutchman_solidcraft::saved::Resolved) -> Self {
+        self.resolved = std::sync::Arc::new(resolved);
         self
     }
 
@@ -90,17 +128,26 @@ impl FreeCadWriter {
             Err("geometry only was requested".to_owned())
         } else if model.ir.geometry.bodies.is_empty() {
             Err("the part has no body to rebuild".to_owned())
-        } else if multi {
-            rows.as_ref()
-                .map_err(Clone::clone)
-                .and_then(|rows| generate::history_bodies(rows))
         } else {
             rows.as_ref()
                 .map_err(Clone::clone)
-                .and_then(|rows| generate::history(rows))
+                .and_then(|rows| rows::prepared(rows, &mapping.parameter_values))
+                .and_then(|rows| {
+                    if multi {
+                        generate::history_bodies(&rows)
+                    } else {
+                        generate::history(&rows)
+                    }
+                })
         };
         let partial = if generated.is_err() && !self.import_only && !multi {
-            prefix::recover(model, rows.ok(), mapping.sketches, &mut features)
+            prefix::recover(
+                model,
+                rows.ok(),
+                mapping.sketches,
+                &mapping.parameter_values,
+                &mut features,
+            )
         } else {
             None
         };
@@ -142,24 +189,10 @@ impl FreeCadWriter {
                 "the FreeCAD parameter table is not written through the design layer yet",
             );
         }
-        script.push_str("original = original_step(");
-        script.push_str(&generate::quoted(&model.name)?);
-        script.push_str(", ");
-        script.push_str(&generate::quoted(&step)?);
-        script.push_str(")\nselected = original\nfallback = None\n");
+        embed_original(script, &model.name, &step)?;
         match generated {
             Ok(code) if multi => bodies::write(script, &model.name, &code)?,
-            Ok(code) => {
-                script.push_str("body = doc.addObject('PartDesign::Body', 'Body')\nbody.Label = ");
-                script.push_str(&generate::quoted(&model.name)?);
-                script.push_str("\nattach(body)\ntry:\n");
-                for line in code.lines() {
-                    script.push_str("    ");
-                    script.push_str(line);
-                    script.push('\n');
-                }
-                script.push_str("    doc.recompute()\n    if body.Shape.isNull() or not body.Shape.isValid():\n        raise RuntimeError('Rebuilt body has no valid shape')\n    compare_original(body.Shape, original.Shape)\n    visible(original, False)\n    selected = body\nexcept Exception as error:\n    fallback = str(error)\n    visible(body, False)\n    visible(original, True)\n    App.Console.PrintWarning('Rebuild failed; original STEP restored: ' + str(error) + '\\n')\n");
-            }
+            Ok(code) => compared_body(script, &model.name, &code)?,
             Err(reason) if partial.is_some() => {
                 if let Some(partial) = partial {
                     partial.write(script, &model.name, report)?;
@@ -178,6 +211,37 @@ impl FreeCadWriter {
         script.push_str(&run::record(&model.name)?);
         Ok(rebuilt)
     }
+}
+
+/// Embeds the original geometry, which a rebuild is compared with and falls back to.
+fn embed_original(script: &mut String, name: &str, step: &str) -> Result<(), Error> {
+    script.push_str("original = original_step(");
+    script.push_str(&generate::quoted(name)?);
+    script.push_str(", ");
+    script.push_str(&generate::quoted(step)?);
+    script.push_str(")\nselected = original\nfallback = None\n");
+    Ok(())
+}
+
+/// Opens the Body that a single-body history is rebuilt in.
+fn open_body(script: &mut String, name: &str) -> Result<(), Error> {
+    script.push_str("body = doc.addObject('PartDesign::Body', 'Body')\nbody.Label = ");
+    script.push_str(&generate::quoted(name)?);
+    script.push_str("\nattach(body)\n");
+    Ok(())
+}
+
+/// A single-body rebuild, compared with the original geometry and replaced by it on failure.
+fn compared_body(script: &mut String, name: &str, code: &str) -> Result<(), Error> {
+    open_body(script, name)?;
+    script.push_str("try:\n");
+    for line in code.lines() {
+        script.push_str("    ");
+        script.push_str(line);
+        script.push('\n');
+    }
+    script.push_str("    doc.recompute()\n    if body.Shape.isNull() or not body.Shape.isValid():\n        raise RuntimeError('Rebuilt body has no valid shape')\n    compare_original(body.Shape, original.Shape)\n    visible(original, False)\n    selected = body\nexcept Exception as error:\n    fallback = str(error)\n    visible(body, False)\n    visible(original, True)\n    App.Console.PrintWarning('Rebuild failed; original STEP restored: ' + str(error) + '\\n')\n");
+    Ok(())
 }
 
 /// Refuses STEP that FreeCAD's reader cannot take. FreeCAD 1.1 crashes the whole application on
@@ -214,7 +278,7 @@ impl Writer for FreeCadWriter {
         script.push_str(run::INIT);
         let mut features = Vec::new();
         let rebuilt = self.part(model, &mut script, report, &mut features, 0)?;
-        script.push_str("doc.recompute()\nif App.GuiUp:\n    Gui.activeDocument().activeView().viewAxonometric()\n    Gui.activeDocument().activeView().fitAll()\n");
+        script.push_str(SHOW);
         // A recovered prefix in which no feature mapped rebuilds nothing; one of sketches alone
         // keeps no body-building feature. Either way, a stop in a source with history is named.
         let mapped = |sketches: bool| {

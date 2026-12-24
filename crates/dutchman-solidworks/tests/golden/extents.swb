@@ -5,6 +5,7 @@ Option Explicit
 Dim swApp As Object
 Dim Part As Object
 Dim Made(0 To 9) As Object
+Dim Dropped As Long
 
 Private Sub Fail(ByVal What As String)
     MsgBox "Dutchman's rebuild stopped: " & What & ". The features before it are kept.", vbExclamation
@@ -115,6 +116,7 @@ End Function
 
 Sub main()
     StartPart
+    On Error GoTo Stopped
     Feature1
     Feature2
     Feature3
@@ -126,6 +128,17 @@ Sub main()
     Feature9
     Feature10
     FinishPart
+    TellResult
+    Exit Sub
+Stopped:
+    Fail Err.Description
+End Sub
+
+Private Sub TellResult()
+    Dim Message As String
+    Message = "Every step ran. Nothing was compared: Dutchman had no measured shape of this design. Check its volume, area, and box against the original."
+    If Dropped > 0 Then Message = Message & vbCrLf & Dropped & " sketch relations, dimensions, or equations could not be added."
+    MsgBox Message, vbInformation
 End Sub
 
 Private Sub Feature1()

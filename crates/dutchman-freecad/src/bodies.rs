@@ -19,7 +19,7 @@ pub(crate) fn write(script: &mut String, name: &str, code: &str) -> Result<(), E
     Ok(())
 }
 
-const FINISH: &str = r#"    doc.recompute()
+pub(crate) const FINISH: &str = r#"    doc.recompute()
     if not states:
         raise RuntimeError('No body was rebuilt')
     shapes = []
@@ -47,7 +47,7 @@ except Exception as error:
 /// to the body holding its features, a cut to every body it removes material from, anything
 /// else to the first body it joins without leaving a separate solid. A feature that fits no
 /// body fails the rebuild, which restores the original STEP.
-const PRELUDE: &str = r#"
+pub(crate) const PRELUDE: &str = r#"
 def body_state(label):
     body = doc.addObject('PartDesign::Body', 'Body')
     body.Label = label

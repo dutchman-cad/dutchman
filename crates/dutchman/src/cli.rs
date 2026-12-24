@@ -374,9 +374,9 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         page: Option<String>,
         /// Convert only this part of the design, by the number `dutchman diagnose` gave it.
-        #[arg(long, value_name = "N")]
+        #[arg(long, value_name = "N", value_parser = dutchman::part_arg)]
         #[arg(verbatim_doc_comment)]
-        part: Option<usize>,
+        part: Option<String>,
         /// With --part: also convert the parts inside it, when it is a sub-assembly.
         #[arg(long, requires = "part")]
         #[arg(verbatim_doc_comment)]
@@ -1303,6 +1303,20 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 }
             }
             options.replace |= force;
+            let part = match part
+                .map(|wanted| dutchman::part_number(&input, &wanted))
+                .transpose()
+            {
+                Ok(part) => part,
+                Err(message) => {
+                    if json {
+                        print_json(&json::failure(json::CONVERT, json::input(&input), &message));
+                    } else {
+                        eprintln!("dutchman: {message}");
+                    }
+                    return ExitCode::from(2);
+                }
+            };
             options.part = part.map(|number| dutchman_core::PartSelection {
                 number,
                 children: with_children,

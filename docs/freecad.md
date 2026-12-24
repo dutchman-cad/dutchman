@@ -396,7 +396,7 @@ This output works independently of the `freecad` feature used to read `.FCStd` i
 The macro makes a Body for each placed part, preserving nested assembly placements. It
 uses Dutchman's existing history mapping and timeline order to rebuild planar sketches
 (lines, circles, arcs, ellipses, and supported B-splines), constraints, pads, and pockets,
-full-turn or symmetric revolves, unguided lofts, sweeps, simple holes, linear and circular
+revolves, unguided lofts, sweeps, simple holes, linear and circular
 feature patterns, spheres, tori, and coils. Numeric feature values are retained; a dimension
 driven by a parameter is built with that parameter's solved value. A parameter object keeps
 evaluated scalar values and source expressions as text; source expressions are never executed. Coils are rebuilt with Part geometry and stored as a feature, with
@@ -410,10 +410,35 @@ kept as reference` (sketches count as features; suppressed and organizational fe
 not). Later body-building features are blocked, with their reasons; later mapped sketches
 remain hidden references. Partial histories are still experimental and unverified.
 
+A one-sided partial revolve keeps the side SolidCraft turns it to: FreeCAD follows the
+right-hand rule about the axis, so the macro's axis points whichever way makes a positive angle
+start toward the sketch normal.
+
 A part that ends as several bodies is rebuilt as one Body per body: a new-body feature opens a
 Body, a pattern goes to the body holding its features, a cut or hole to every body it removes
 material from, and any other feature to the first body it joins without leaving a separate solid.
 A feature that makes several bodies at once, or that fits no body, keeps the part as STEP.
+
+A saved SolidCraft design also rebuilds these steps, each only in the form named here:
+
+- A surface extruded from lines, and its thickening into a new body. Thickening to one side
+  needs the finished shape to compare with.
+- One flat face moved along its normal, or replaced by a parallel plane, between square walls.
+- A chamfer on an outside corner of three straight edges.
+- Lofts with rails that lie on the plain loft, or a centerline through the section centers, and
+  sweeps along one line with a scale or a single straight rail. Lofts and rails need the
+  finished shape.
+- Normal-style dogbones on inside corners of 90 degrees or less, bosses with or without a hole
+  (no draft, fillet, or ribs), boundary fills with flat-faced tools, and shrinking parting
+  drafts on a convex prism.
+- Sheet bases, and flanges positioned inside along a whole, square-ended straight edge.
+- Deleted faces that the faces around them close over, and faces split by a plane.
+- Revolves of two angles about a model axis.
+- Chord fillets on straight edges between flat faces, and two distance fillets between square
+  faces where the finished shape shows which face takes which distance.
+- Straight frame members of the library's round bars, tubes, and rectangular sections that do not
+  meet each other.
+- Embosses and debosses of rectangles on the outside of a cylinder, from a sketch that touches it.
 
 A part whose history cannot be rebuilt is kept as an embedded STEP solid or surface in a
 Body. Examples include unresolved source selections, intersect operations, fixed-orientation,

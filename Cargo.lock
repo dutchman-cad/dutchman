@@ -1787,6 +1787,7 @@ dependencies = [
  "dutchman-core",
  "dutchman-dxf",
  "dutchman-freecad",
+ "dutchman-fusion",
  "dutchman-launcher",
  "dutchman-pilot",
  "dutchman-serve",
@@ -1855,6 +1856,17 @@ dependencies = [
  "dutchman-solidcraft",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "dutchman-fusion"
+version = "0.6.2"
+dependencies = [
+ "cadmpeg-ir",
+ "dutchman-core",
+ "dutchman-solidcraft",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -1973,6 +1985,7 @@ dependencies = [
  "dutchman-core",
  "dutchman-solidcraft",
  "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

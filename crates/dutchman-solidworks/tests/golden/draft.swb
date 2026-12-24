@@ -1,0 +1,342 @@
+' Dutchman SolidWorks rebuild macro. Run it from Tools > Macro > Run.
+' It opens a new part and rebuilds 3 features from the converted design's history.
+Option Explicit
+
+Dim swApp As Object
+Dim Part As Object
+Dim Made(0 To 2) As Object
+Dim Turned As Boolean
+Dim Flips(0 To 2) As Boolean
+Dim Dropped As Long
+Dim LastName As String
+
+Private Sub Fail(ByVal What As String)
+    MsgBox "Dutchman's rebuild stopped: " & What & ". The features before it are kept.", vbExclamation
+    End
+End Sub
+
+Private Sub StartPart()
+    Set swApp = Application.SldWorks
+    Set Part = swApp.NewPart
+    If Part Is Nothing Then Fail "SolidWorks did not open a new part; set a default part template in the system options"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.DisplayWhenAdded = False
+End Sub
+
+Private Sub FinishPart()
+    Part.SketchManager.AddToDB = False
+    Part.SketchManager.DisplayWhenAdded = True
+    Part.ClearSelection2 True
+    Part.ViewZoomtofit2
+End Sub
+
+' The part template's first reference plane, which is its Front plane (normal +Z).
+Private Function FrontPlane() As Object
+    Dim Feat As Object
+    Set Feat = Part.FirstFeature
+    Do While Not Feat Is Nothing
+        If Feat.GetTypeName2 = "RefPlane" Then
+            Set FrontPlane = Feat
+            Exit Function
+        End If
+        Set Feat = Feat.GetNextFeature
+    Loop
+    Fail "the new part has no reference plane to sketch on"
+End Function
+
+Private Sub OpenSketch()
+    Part.ClearSelection2 True
+    If Not FrontPlane().Select2(False, 0) Then Fail "the Front plane could not be selected"
+    Part.SketchManager.InsertSketch True
+End Sub
+
+Private Function CloseSketch(ByVal Title As String) As Object
+    Part.SketchManager.InsertSketch True
+    Dim Feat As Object
+    Set Feat = Part.FeatureByPositionReverse(0)
+    If Feat Is Nothing Then Fail "sketch " & Title & " was not created"
+    Feat.Name = Title
+    Set CloseSketch = Feat
+End Function
+
+Private Sub Placed(ByVal Seg As Object, ByVal Construction As Boolean)
+    If Seg Is Nothing Then Fail "a sketch curve could not be drawn"
+    If Construction Then Seg.ConstructionGeometry = True
+End Sub
+
+Private Sub AddLine(ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateLine(X1, Y1, 0, X2, Y2, 0), Construction
+End Sub
+
+Private Sub AddCircle(ByVal XC As Double, ByVal YC As Double, ByVal R As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateCircleByRadius(XC, YC, 0, R), Construction
+End Sub
+
+' A counterclockwise arc from the first point to the second around the center.
+Private Sub AddArc(ByVal XC As Double, ByVal YC As Double, ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateArc(XC, YC, 0, X1, Y1, 0, X2, Y2, 0, 1), Construction
+End Sub
+
+' A blind extrusion of every closed region of the sketch.
+Private Function Extrude(ByVal Sketch As Object, ByVal Title As String, ByVal Depth As Double, ByVal Reverse As Boolean, ByVal Merge As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureExtrusion2(True, False, Reverse, 0, 0, Depth, 0, False, False, False, False, 0, 0, False, False, False, False, Merge, True, True, 0, 0, False)
+    If Feat Is Nothing Then Fail "extrusion " & Title & " could not be created"
+    Feat.Name = Title
+    Set Extrude = Feat
+End Function
+
+' A reference plane through three points of the model, drawn in a 3D sketch.
+Private Function PlaneThrough(ByVal OX As Double, ByVal OY As Double, ByVal OZ As Double, ByVal PX As Double, ByVal PY As Double, ByVal PZ As Double, ByVal QX As Double, ByVal QY As Double, ByVal QZ As Double) As Object
+    Part.ClearSelection2 True
+    Part.SketchManager.Insert3DSketch True
+    Dim P0 As Object
+    Dim P1 As Object
+    Dim P2 As Object
+    Set P0 = Part.SketchManager.CreatePoint(OX, OY, OZ)
+    Set P1 = Part.SketchManager.CreatePoint(PX, PY, PZ)
+    Set P2 = Part.SketchManager.CreatePoint(QX, QY, QZ)
+    Part.SketchManager.Insert3DSketch True
+    Part.ClearSelection2 True
+    Dim Data As Object
+    Set Data = Part.SelectionManager.CreateSelectData
+    Data.Mark = 0
+    If Not P0.Select4(False, Data) Then Fail "a plane's first point could not be selected"
+    Data.Mark = 1
+    If Not P1.Select4(True, Data) Then Fail "a plane's second point could not be selected"
+    Data.Mark = 2
+    If Not P2.Select4(True, Data) Then Fail "a plane's third point could not be selected"
+    If Part.FeatureManager.InsertRefPlane(4, 0, 4, 0, 4, 0) Is Nothing Then Fail "a reference plane could not be created"
+    Set PlaneThrough = Part.FeatureByPositionReverse(0)
+    Part.ClearSelection2 True
+End Function
+
+' A model point in the open sketch's own coordinates.
+Private Sub ToSketch(ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByRef SX As Double, ByRef SY As Double)
+    Dim Given(2) As Double
+    Given(0) = X
+    Given(1) = Y
+    Given(2) = Z
+    Dim Point As Object
+    Set Point = swApp.GetMathUtility().CreatePoint(Given)
+    Set Point = Point.MultiplyTransform(Part.SketchManager.ActiveSketch.ModelToSketchTransform)
+    Dim Values As Variant
+    Values = Point.ArrayData
+    If Abs(Values(2)) > 0.000001 Then Fail "a sketch plane is not where the design has it"
+    SX = Values(0)
+    SY = Values(1)
+End Sub
+
+' Turned: the sketch is seen from behind the design's plane, so arcs run the other way and
+' extrusions start out against the design's normal.
+Private Sub OpenSketchAt(ByVal OX As Double, ByVal OY As Double, ByVal OZ As Double, ByVal PX As Double, ByVal PY As Double, ByVal PZ As Double, ByVal QX As Double, ByVal QY As Double, ByVal QZ As Double)
+    Dim Plane As Object
+    Set Plane = PlaneThrough(OX, OY, OZ, PX, PY, PZ, QX, QY, QZ)
+    If Not Plane.Select2(False, 0) Then Fail "a reference plane could not be selected"
+    Part.SketchManager.InsertSketch True
+    Dim AX As Double
+    Dim AY As Double
+    Dim BX As Double
+    Dim BY_ As Double
+    Dim CX As Double
+    Dim CY As Double
+    ToSketch OX, OY, OZ, AX, AY
+    ToSketch PX, PY, PZ, BX, BY_
+    ToSketch QX, QY, QZ, CX, CY
+    Turned = (BX - AX) * (CY - AY) - (BY_ - AY) * (CX - AX) < 0
+End Sub
+
+Private Sub AddLineAt(ByVal X1 As Double, ByVal Y1 As Double, ByVal Z1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Z2 As Double, ByVal Construction As Boolean)
+    Dim AX As Double
+    Dim AY As Double
+    Dim BX As Double
+    Dim BY_ As Double
+    ToSketch X1, Y1, Z1, AX, AY
+    ToSketch X2, Y2, Z2, BX, BY_
+    AddLine AX, AY, BX, BY_, Construction
+End Sub
+
+Private Sub AddCircleAt(ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal R As Double, ByVal Construction As Boolean)
+    Dim AX As Double
+    Dim AY As Double
+    ToSketch X, Y, Z, AX, AY
+    AddCircle AX, AY, R, Construction
+End Sub
+
+Private Function ArcSegAt(ByVal XC As Double, ByVal YC As Double, ByVal ZC As Double, ByVal X1 As Double, ByVal Y1 As Double, ByVal Z1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Z2 As Double, ByVal Construction As Boolean) As Object
+    Dim CX As Double
+    Dim CY As Double
+    Dim AX As Double
+    Dim AY As Double
+    Dim BX As Double
+    Dim BY_ As Double
+    ToSketch XC, YC, ZC, CX, CY
+    ToSketch X1, Y1, Z1, AX, AY
+    ToSketch X2, Y2, Z2, BX, BY_
+    Dim Way As Integer
+    Way = 1
+    If Turned Then Way = -1
+    Dim Seg As Object
+    Set Seg = Part.SketchManager.CreateArc(CX, CY, 0, AX, AY, 0, BX, BY_, 0, Way)
+    Placed Seg, Construction
+    Set ArcSegAt = Seg
+End Function
+
+Private Sub AddArcAt(ByVal XC As Double, ByVal YC As Double, ByVal ZC As Double, ByVal X1 As Double, ByVal Y1 As Double, ByVal Z1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Z2 As Double, ByVal Construction As Boolean)
+    Dim Seg As Object
+    Set Seg = ArcSegAt(XC, YC, ZC, X1, Y1, Z1, X2, Y2, Z2, Construction)
+End Sub
+
+Private Function LineSegAt(ByVal X1 As Double, ByVal Y1 As Double, ByVal Z1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Z2 As Double, ByVal Construction As Boolean) As Object
+    Dim AX As Double
+    Dim AY As Double
+    Dim BX As Double
+    Dim BY_ As Double
+    ToSketch X1, Y1, Z1, AX, AY
+    ToSketch X2, Y2, Z2, BX, BY_
+    Dim Seg As Object
+    Set Seg = Part.SketchManager.CreateLine(AX, AY, 0, BX, BY_, 0)
+    Placed Seg, Construction
+    Set LineSegAt = Seg
+End Function
+
+Private Function CircleSegAt(ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal R As Double, ByVal Construction As Boolean) As Object
+    Dim AX As Double
+    Dim AY As Double
+    ToSketch X, Y, Z, AX, AY
+    Dim Seg As Object
+    Set Seg = Part.SketchManager.CreateCircleByRadius(AX, AY, 0, R)
+    Placed Seg, Construction
+    Set CircleSegAt = Seg
+End Function
+
+Private Function AxisLineAt(ByVal X1 As Double, ByVal Y1 As Double, ByVal Z1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Z2 As Double, ByVal Construction As Boolean) As Object
+    Set AxisLineAt = LineSegAt(X1, Y1, Z1, X2, Y2, Z2, Construction)
+End Function
+
+Private Function PointAt(ByVal X As Double, ByVal Y As Double, ByVal Z As Double) As Object
+    Dim AX As Double
+    Dim AY As Double
+    ToSketch X, Y, Z, AX, AY
+    Set PointAt = Part.SketchManager.CreatePoint(AX, AY, 0)
+End Function
+
+' The feature just made, under the design's name.
+Private Function NewFeature(ByVal Title As String) As Object
+    Dim Feat As Object
+    Set Feat = Part.FeatureByPositionReverse(0)
+    If Feat Is Nothing Then Fail Title & " could not be created"
+    If Feat.Name = LastName Then Fail Title & " could not be created"
+    Feat.Name = Title
+    LastName = Title
+    Set NewFeature = Feat
+    Part.ClearSelection2 True
+End Function
+
+Private Sub PickSeed(ByVal Feat As Object, ByVal Mark As Long)
+    If Not Feat.Select2(True, Mark) Then Fail "a step to repeat could not be selected"
+End Sub
+
+Private Function Near(ByVal Entity As Object, ByVal X As Double, ByVal Y As Double, ByVal Z As Double) As Boolean
+    Dim Found As Variant
+    Found = Entity.GetClosestPointOn(X, Y, Z)
+    Near = Abs(Found(0) - X) + Abs(Found(1) - Y) + Abs(Found(2) - Z) < 0.0000003
+End Function
+
+Private Sub PickAt(ByVal Faces As Boolean, ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal Mark As Long)
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, False)
+    Dim Found As Object
+    Dim Count As Long
+    Dim I As Long
+    Dim J As Long
+    For I = 0 To UBound(Bodies)
+        Dim Entities As Variant
+        If Faces Then
+            Entities = Bodies(I).GetFaces()
+        Else
+            Entities = Bodies(I).GetEdges()
+        End If
+        For J = 0 To UBound(Entities)
+            If Near(Entities(J), X, Y, Z) Then
+                Set Found = Entities(J)
+                Count = Count + 1
+            End If
+        Next J
+    Next I
+    If Count <> 1 Then Fail "no single edge or face is where the design picks one"
+    Dim Data As Object
+    Set Data = Part.SelectionManager.CreateSelectData
+    Data.Mark = Mark
+    If Not Found.Select4(True, Data) Then Fail "an edge or face could not be selected"
+End Sub
+
+Private Sub PickEdge(ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal Mark As Long)
+    PickAt False, X, Y, Z, Mark
+End Sub
+
+Private Sub PickFace(ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal Mark As Long)
+    PickAt True, X, Y, Z, Mark
+End Sub
+
+' A neutral plane draft: the plane with mark 1, the faces with mark 2.
+Private Sub MakeDraft(ByVal Title As String, ByVal Degrees As Double, ByVal Flip As Boolean)
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.InsertMultiFaceDraft(Degrees * Atn(1) / 45, Flip, False, 0, False, False)
+    If Feat Is Nothing Then Fail "draft " & Title & " could not be created"
+End Sub
+
+Private Sub PickPlane(ByVal OX As Double, ByVal OY As Double, ByVal OZ As Double, ByVal PX As Double, ByVal PY As Double, ByVal PZ As Double, ByVal QX As Double, ByVal QY As Double, ByVal QZ As Double, ByVal Mark As Long)
+    Dim Plane As Object
+    Set Plane = PlaneThrough(OX, OY, OZ, PX, PY, PZ, QX, QY, QZ)
+    If Not Plane.Select2(True, Mark) Then Fail "a reference plane could not be selected"
+End Sub
+
+Sub main()
+    StartPart
+    On Error GoTo Stopped
+    Feature1
+    Feature2
+    Feature3
+    FinishPart
+    TellResult
+    Exit Sub
+Stopped:
+    Fail Err.Description
+End Sub
+
+Private Sub TellResult()
+    Dim Message As String
+    Message = "Every step ran. Nothing was compared: Dutchman had no measured shape of this design. Check its volume, area, and box against the original."
+    If Dropped > 0 Then Message = Message & vbCrLf & Dropped & " sketch relations, dimensions, or equations could not be added."
+    MsgBox Message, vbInformation
+End Sub
+
+Private Sub Feature1()
+    Dim Title As String
+    OpenSketch
+    AddLine 0, 0, 0.02, 0, False
+    AddLine 0.02, 0, 0.02, 0.01, False
+    AddLine 0.02, 0.01, 0, 0.01, False
+    AddLine 0, 0.01, 0, 0, False
+    Title = "Block sketch"
+    Set Made(0) = CloseSketch(Title)
+End Sub
+
+Private Sub Feature2()
+    Dim Title As String
+    Title = "Block"
+    Set Made(1) = Extrude(Made(0), Title, 0.005, False, False)
+End Sub
+
+Private Sub Feature3()
+    Dim Title As String
+    Part.ClearSelection2 True
+    PickPlane 0, 0, 0, 0.01, 0, 0, 0, 0.01, 0, 1
+    PickFace 0.02, 0.005, 0.0025, 2
+    Title = "Lean"
+    MakeDraft Title, 2, False
+    Set Made(2) = NewFeature(Title)
+End Sub
