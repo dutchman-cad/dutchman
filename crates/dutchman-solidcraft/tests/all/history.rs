@@ -49971,21 +49971,19 @@ fn each_part_and_its_copies_fillet_their_own_unnamed_body() {
 }
 
 #[test]
-fn a_single_part_keeps_its_unnamed_body() {
+fn a_single_part_gives_its_unnamed_body_a_free_name() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamelessBodies));
-    // The source names no body: a name it stores would go to the body of its one extrude.
+    // The source names no body, so the extrude states a free name that the fillet then uses.
     let mut model = unnamed_filleted_part();
     model.ir.geometry.bodies[0].name = None;
     let (document, report) = convert(&model, &writer);
     let features = document["features"].as_array().unwrap();
     let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
-    assert!(extrude.get("body_names").is_none(), "{extrude}");
-    assert!(
-        features.iter().any(|f| f["type"] == "fillet"),
-        "{:?}",
-        report.losses()
-    );
+    assert_eq!(extrude["body_names"], json!(["Body 1"]));
+    let fillet = features.iter().find(|f| f["type"] == "fillet");
+    let fillet = fillet.unwrap_or_else(|| panic!("{:?}", report.losses()));
+    assert_eq!(fillet["body"], "Body 1");
 }
 
 #[test]
