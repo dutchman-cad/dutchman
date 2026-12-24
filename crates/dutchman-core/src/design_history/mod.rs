@@ -670,7 +670,7 @@ fn project_planned<'a>(
         })
         .cloned()
         .collect();
-    for (name, note) in end_body::resolve(ir, &mut plan, &rewritten.flat_ends) {
+    for (name, note) in end_body::resolve(ir, &mut plan, &outputs_index, &rewritten.flat_ends) {
         report.push_coded(Severity::Info, &name, CODE_PLANE_LIMIT_FIXED, note);
     }
     let construction::Constructions {

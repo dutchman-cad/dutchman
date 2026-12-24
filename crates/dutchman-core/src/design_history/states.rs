@@ -1697,6 +1697,16 @@ impl<'a> StateIndex<'a> {
         touched.after = shapes(true);
     }
 
+    /// The state `feature` starts from, when the design stores exactly one there, no stored state
+    /// of its component is out of date, and it leaves no body out.
+    pub(super) fn input_state(&self, feature: &str) -> Option<Rc<ResolvedState>> {
+        let place = self.outputs.places.get(feature)?;
+        if self.evaluations.any_stale(place.scope) {
+            return None;
+        }
+        self.step_state(place, false).ok()
+    }
+
     /// The state just before a step, or just after it. Only steps that never change a body
     /// may lie between the step and the state read.
     fn step_state(&self, place: &Place<'a>, after: bool) -> Result<Rc<ResolvedState>, String> {
@@ -3160,7 +3170,7 @@ pub(super) fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
 }
 
 /// Adds the ids of the faces and edges of `body` in `topology`.
-fn add_entities(topology: &Topology, body: &str, out: &mut BTreeSet<String>) {
+pub(super) fn add_entities(topology: &Topology, body: &str, out: &mut BTreeSet<String>) {
     let faces = faces(topology, body);
     let loops: BTreeSet<&str> = topology
         .loops

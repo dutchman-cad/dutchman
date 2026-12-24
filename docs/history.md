@@ -82,6 +82,11 @@ flat faces, ends at the plane of one face of the body when the profile lies over
   is the sketch plane or a plane parallel to it.
 - The extrusion starts on the sketch plane and has no draft, thin wall or outside cut.
 
+Both kinds of end read the surface body as the file stores it right before the extrusion. Without
+such a state, they use the finished body, and only when no later step may have moved or changed it.
+An offset from the surface body whose side the file does not state, an end at only a part of the
+body, and a body of a component that stands at another place are refused.
+
 The report says that the end no longer follows the surface. Every other end at a surface body is
 refused, and the reason names the condition that failed. SolidCraft ends an extrude on one face,
 not on a surface body, and Dutchman writes no end that splits the result by a surface.
