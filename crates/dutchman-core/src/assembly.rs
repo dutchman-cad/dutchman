@@ -9307,41 +9307,48 @@ mod tests {
     fn a_cut_between_other_components_does_not_stop_an_unrelated_part() {
         use crate::design_history::tests as design;
         let [cube, gone] = [("cube", BLOCK), ("gone", PASTED_INTO)];
+        let pasted = ("pasted", THIRD);
+        let first: Owned = &[cube];
         let before: Owned = &[cube, gone];
-        // The states still hold the body that the step says it takes away.
-        let after: Owned = &[cube, gone, ("pasted", THIRD)];
-        // Nothing is known of the first two steps, which are Block's. Only the state after them
-        // shows that the third, of the other component, made the body.
-        for (states, known) in [
-            (&[(2, &[cube][..]), (3, before), (4, after)][..], true),
-            (&[(3, before), (4, after)][..], false),
+        // The state after the cut still holds the body that the step says it takes away.
+        let after: Owned = &[cube, gone, pasted];
+        let ends: Owned = &[cube, pasted];
+        // Nothing is known of the first two steps, which are Block's.
+        for (states, stops) in [
+            // The finished design has the body in the other component.
+            (&[(2, first), (3, before), (4, after)][..], false),
+            // It does not, and the states show that a step of the other component made it.
+            (&[(2, first), (3, before), (4, after), (5, ends)][..], false),
+            // Nothing shows who made it.
+            (&[(3, before), (4, after), (5, ends)][..], true),
         ] {
             let extrude = design::extrude(3, Some(design::blind(5.0)), design::new_body());
-            let mut made = design::feature(3, "Other", extrude);
-            made["component"] = json!(PASTED_INTO);
             let mut cut = cut_step(Some(body_pick("synthetic:gone:body#0")));
             cut["id"] = json!(design::feature_id(4));
-            cut["component"] = json!(THIRD);
-            let ([block, _], notes) = Pasting {
-                steps: vec![
-                    block_step(),
-                    design::feature(2, "Fillet", design::native("f3d:Fillet")),
-                    made,
-                    cut,
-                ],
-                states,
+            let mut steps = vec![
+                block_step(),
+                design::feature(2, "Fillet", design::native("f3d:Fillet")),
+                design::feature(3, "Other", extrude),
+                cut,
+                design::feature(5, "Later", design::native("f3d:Fillet")),
+            ];
+            let components = [BLOCK, BLOCK, PASTED_INTO, THIRD, PASTED_INTO];
+            for (step, component) in steps.iter_mut().zip(components) {
+                step["component"] = json!(component);
             }
-            .noted_at(30.0);
+            // The last state is the design as it ends.
+            steps.truncate(states.last().unwrap().0 as usize);
+            let ([block, _], notes) = Pasting { steps, states }.noted_at(30.0);
             let step = step_in(&block.unwrap(), 4).map(|(operation, _)| operation.to_string());
             let mut own = notes.iter().filter(|note| note.starts_with("Block: "));
-            if known {
+            if stops {
+                let step = step.unwrap();
+                assert!(step.contains("does not show whether that body"), "{step}");
+            } else {
                 assert_eq!(step, None);
                 let note = own.next().unwrap();
                 assert!(note.contains("Paste takes a body out"), "{note}");
                 assert!(note.contains("may keep an extra body"), "{note}");
-            } else {
-                let step = step.unwrap();
-                assert!(step.contains("does not show whether that body"), "{step}");
             }
             assert_eq!(own.next(), None);
         }

@@ -264,7 +264,11 @@ impl<'a> Pastes<'a> {
                     continue;
                 }
                 lines.insert(body.clone());
-                let (mut worked_on, mut elsewhere) = (false, false);
+                // One that the finished design still has in another component is not lost here.
+                let mut elsewhere = lines
+                    .iter()
+                    .any(|body| part.owners.contains_key(body.as_str()));
+                let mut worked_on = false;
                 for (step, kept) in lines
                     .iter()
                     .filter_map(|line| steps_of.get(line.as_str()))
@@ -335,6 +339,8 @@ impl<'a> Pastes<'a> {
             let all_shown = gone
                 .iter()
                 .all(|body| shown.is_some_and(|shown| shown.contains_key(body)));
+            // What is known of this part's body says more than that the paste is not proven.
+            self.refused.remove(id);
             if all_shown && !missed && !lands_here {
                 self.departed.extend(brought.into_iter().flatten().cloned());
                 self.removed.insert(id, gone.into_iter().collect());

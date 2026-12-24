@@ -183,12 +183,14 @@ pub(super) fn put_back(
     Ok(())
 }
 
-/// A selection of `bodies` in the state before a step.
+/// A selection of `bodies` in the state before a step. cadmpeg takes no two picks of a list that
+/// differ only in what they resolve to, so each states its body as its name too.
 fn picks(bodies: &[String]) -> Value {
     let picks: Vec<Value> = bodies
         .iter()
         .map(|body| {
             json!({"target": {"kind": "native", "value": {}},
+                "native": {"codec": "dutchman", "value": {"kind": "text", "value": body}},
                 "resolved": [{"kind": "body", "value": body}]})
         })
         .collect();
