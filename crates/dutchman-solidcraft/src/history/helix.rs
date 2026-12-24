@@ -450,6 +450,7 @@ fn spiral(
     if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
         return Err("spiral sweeps need SolidCraft 0.69 or newer; choose a newer target".into());
     }
+    let targets = super::targets::listed(feature, definition, ctx)?;
     let c = definition
         .get("construction")
         .ok_or("its spiral construction is missing")?;
@@ -558,6 +559,9 @@ fn spiral(
         fields.insert("whole_curves".to_owned(), json!(true));
         if let Some(names) = names {
             fields.insert("body_names".to_owned(), json!(names));
+        }
+        if let Some(targets) = targets {
+            fields.insert("targets".to_owned(), json!(targets));
         }
     }
     Ok(out)
@@ -768,6 +772,27 @@ mod spiral_tests {
         );
     }
     #[test]
+    fn a_spiral_cut_keeps_its_named_target_bodies() {
+        let model = model();
+        for (held, expected) in [(true, Some(json!(["Body A"]))), (false, None)] {
+            let mut ctx = context(&model);
+            if held {
+                ctx.named_bodies.push(("a".into(), "Body A".into()));
+            }
+            let mut definition = definition();
+            definition["op"] = json!("cut");
+            definition["targets"] = json!({"kind": "historical", "value": {"bodies": ["a"]}});
+            match (mapped(&definition, &mut ctx), expected) {
+                (Ok(out), Some(names)) => assert_eq!(out["targets"], names),
+                (Err(reason), None) => {
+                    assert!(reason.contains("target bodies"), "{reason}");
+                    assert!(ctx.extra.is_empty());
+                }
+                (out, _) => panic!("{held}: {out:?}"),
+            }
+        }
+    }
+    #[test]
     fn unbound_spiral_dimensions_are_reported() {
         let model = model();
         for bound in [true, false] {
@@ -961,7 +986,10 @@ mod carried_arc_tests {
                 let (u, v) = (5.0 + 2.0 * a.cos(), -2.0 + 2.0 * a.sin());
                 let want = [m[0][0] * u + m[0][1] * v, m[1][0] * u + m[1][1] * v];
                 let t = bound(0) + part * (bound(1) - bound(0));
-                let (x, y) = (read("major_radius") * t.cos(), read("minor_radius") * t.sin());
+                let (x, y) = (
+                    read("major_radius") * t.cos(),
+                    read("minor_radius") * t.sin(),
+                );
                 let got = [
                     g["center"]["u"].as_f64().unwrap() + x * turn.cos() - y * turn.sin(),
                     g["center"]["v"].as_f64().unwrap() + x * turn.sin() + y * turn.cos(),
