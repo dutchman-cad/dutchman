@@ -182,48 +182,7 @@ fn project_operation(
             binder,
         ),
         Some("hole") => {
-            let operation = payload(operation);
-            let datum = operation
-                .get("start")
-                .filter(|start| {
-                    start.pointer("/at/kind").and_then(Value::as_str) == Some("input")
-                        && start.get("native").is_none()
-                        && start.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
-                })
-                .and_then(|start| start.pointer("/picks/value"))
-                .and_then(Value::as_array)
-                .filter(|picks| picks.len() == 1)
-                .and_then(|picks| picks.first())
-                .filter(|pick| pick.as_object().is_some_and(|fields| fields.len() == 1))
-                .and_then(|pick| pick.get("target"))
-                .filter(|target| kind(target) == Some("datum"));
-            if let Some(datum) = datum {
-                let source = datum
-                    .pointer("/value/feature")
-                    .and_then(Value::as_str)
-                    .ok_or("its hole start datum has no feature identity")?;
-                if !plan
-                    .positions
-                    .get(source)
-                    .zip(plan.positions.get(feature))
-                    .is_some_and(|(before, current)| before < current)
-                {
-                    return Err("its hole start datum is not an earlier resolved plane".into());
-                }
-                let mut operands = operation.clone();
-                if let Some(fields) = operands.as_object_mut() {
-                    fields.remove("start");
-                }
-                let (mut row, mut dependencies) =
-                    super::hole::project(&operands, feature, plan, sketches, binder)?;
-                if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
-                    fields.insert("start".into(), datum.clone());
-                }
-                dependencies.push(source.to_owned());
-                Ok((row, dependencies))
-            } else {
-                super::hole::project(operation, feature, plan, sketches, binder)
-            }
+            super::hole::project(payload(operation), feature, plan, sketches, binder)
         }
         Some("thread") => super::hole::thread(payload(operation), feature),
         Some("pattern") => {
@@ -6728,7 +6687,8 @@ mod sheet_output_tests {
 
     #[test]
     fn a_surface_that_names_every_input_body_keeps_its_target_list_and_is_refused() {
-        let design = json!({});
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
         let mut plan = super::Plan::new(&design).unwrap();
         plan.input_topologies
             .push(json!({"input_of":"consumer","bodies":["body-a"]}));
