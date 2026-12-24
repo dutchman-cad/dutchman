@@ -22,8 +22,7 @@
 //! complete-boundary replay proof, without creating a profile sketch. Its placement must
 //! lie within the filled face; the proven outward normal signs an unsigned drilling axis.
 
-use std::collections::BTreeSet;
-
+use dutchman_core::design_history::states::FaceEdges;
 use serde_json::{json, Value};
 
 use super::first_face::{first_plane, rectangle, Curve, Depth, Region, Sheet, Stop};
@@ -630,11 +629,11 @@ pub(super) fn interior_points(
 /// Like [`interior_points`], and also a point on a whole cylinder between two circles that
 /// states no seam. Two circles bound other round surfaces too, so the source has to name the
 /// face's surface a cylinder. A face of `healed`, which the stored shapes show removed with its
-/// neighbors closing over it, may also be a band of a cylinder or a cone with other sides.
+/// neighbors closing over it, may also be one of the round faces [`round::point`] knows.
 pub(super) fn removed_points(
     feature: &Value,
     value: &Value,
-    healed: &dyn Fn(&str) -> Option<BTreeSet<String>>,
+    healed: &dyn Fn(&str) -> Option<FaceEdges>,
     ctx: &Context,
 ) -> Result<Vec<V3>, String> {
     let state = value.get("state").cloned().unwrap_or(Value::Null);
@@ -661,9 +660,8 @@ pub(super) fn removed_points(
                     points.push(cylinder_pick(whole)?);
                     continue;
                 }
-                let Some(id) = id
-                    .as_str()
-                    .filter(|id| matches!(named, Some("cylinder" | "cone")))
+                let (Some(id), Some(kind @ ("cylinder" | "cone" | "sphere" | "torus"))) =
+                    (id.as_str(), named)
                 else {
                     return Err(reason);
                 };
@@ -674,7 +672,12 @@ pub(super) fn removed_points(
                     ));
                 };
                 let state = input_state(feature, &one, ctx)?;
-                points.push(round::point(&state, id, &edges).ok_or(reason)?);
+                points.push(round::point(&state, id, &edges).ok_or_else(|| {
+                    format!(
+                        "{reason}, and the stored edges of this part of a {kind} don't show a \
+                         point inside it"
+                    )
+                })?);
             }
         }
     }

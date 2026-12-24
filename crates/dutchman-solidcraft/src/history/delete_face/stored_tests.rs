@@ -499,3 +499,48 @@ fn a_band_with_an_edge_that_has_no_stored_row_is_refused() {
         "not a unique member",
     );
 }
+
+/// The round of radius 1 on the top edge of [`post`].
+fn round() -> Value {
+    json!({"kind": "torus", "center": xyz([0.0, 0.0, 7.0]), "axis": xyz(Z),
+        "ref_direction": xyz(X), "major_radius": 4.0, "minor_radius": 1.0})
+}
+
+#[test]
+fn the_round_of_a_circular_edge_is_deleted_by_a_point_on_its_tube() {
+    let (row, compared) = deleted(stored(&post(round())), &["band"], |_| {});
+    // An eighth of a turn up the tube, whose center is at radius 4 and height 7.
+    let half = FRAC_1_SQRT_2;
+    assert_points(&row.unwrap(), &[[-4.0 - half, 0.0, 7.0 + half]]);
+    assert!(compared);
+}
+
+#[test]
+fn a_round_whose_loops_bound_the_rest_of_the_torus_is_refused() {
+    let [mut before, after] = post(round());
+    before.faces.get_mut("band").unwrap().1 = vec![vec!["-rim"], vec!["lip"]];
+    let result = deleted(stored(&[before, after]), &["band"], |_| {});
+    assert_refused(result, "don't show a point inside it");
+}
+
+#[test]
+fn a_ball_corner_is_deleted_by_a_point_at_its_middle() {
+    let (row, compared) = deleted(stored(&block()), &["ball"], |_| {});
+    let third = 8.0 + 2.0 / 3.0_f64.sqrt();
+    assert_points(&row.unwrap(), &[[third; 3]]);
+    assert!(compared);
+}
+
+#[test]
+fn a_ball_corner_is_refused_without_its_neighbors_or_its_edges() {
+    let [before, mut after] = block();
+    after.faces.get_mut("x1").unwrap().0 = plane([10.5, 0.0, 0.0], X, Y);
+    assert_refused(deleted(stored(&[before, after]), &["ball"], |_| {}), OPEN);
+    let unread = |input: &mut Value| {
+        input["edge_geometry"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["edge"] != id("edge", "px:py"));
+    };
+    assert_refused(deleted(stored(&block()), &["ball"], unread), ROUND);
+}

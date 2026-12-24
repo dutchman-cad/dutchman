@@ -1,22 +1,76 @@
-//! A point inside a band of a cylinder or a cone whose sides need not be lines or arcs, such as
-//! the face a chamfer or a fillet leaves beside an edge it runs into.
+//! A point inside a round face whose boundary is more than the lines and arcs of a cylinder,
+//! such as the face a chamfer or a fillet leaves beside an edge it runs into.
 //!
-//! The band has two circular arcs, or two full circles, about the surface's axis, and two sides
-//! that each run from an end of one to an end of the other; two full circles may instead share
-//! one seam. The point lies halfway between the circles, at the middle angle of the shorter arc.
-//! It is refused when a side comes near that angle, and when an edge of the face has no row.
+//! A band of a cylinder or a cone has two circular arcs, or two full circles, about the surface's
+//! axis, and two sides that each run from an end of one to an end of the other; two full circles
+//! may instead share one seam. The point lies halfway between the circles, at the middle angle of
+//! the shorter arc. It is refused when a side comes near that angle.
+//!
+//! A band of a torus is the same around its axis ([`torus`]), and a part of a sphere lies inside
+//! one loop of arcs ([`sphere`]). Any face is refused when an edge of it has no row.
 
-use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
+use dutchman_core::design_history::states::FaceEdges;
 use serde_json::Value;
 
 use super::{add, cross, dot, norm, scale, sub, unit, v3, NEAR, V3};
 
+mod sphere;
+mod torus;
+
+/// One edge of the face.
+struct Run<'a> {
+    row: &'a Value,
+    /// Its start, middle, and end.
+    at: [V3; 3],
+    /// Whether the face's loop runs it the way of its curve, where it uses it once.
+    along: Option<bool>,
+}
+
+impl Run<'_> {
+    /// The direction in which the face's loop passes the middle of the edge. The edge's own
+    /// direction must run from its start to its end.
+    fn travel(&self) -> Option<V3> {
+        let tangent = unit(v3(self.row.get("tangent"))?)?;
+        let [start, _, end] = self.at;
+        let chord = sub(end, start);
+        if norm(chord) > NEAR && dot(chord, tangent) <= 0.0 {
+            return None;
+        }
+        Some(scale(tangent, if self.along? { 1.0 } else { -1.0 }))
+    }
+
+    /// The edge as an arc or a full circle, when its curve is a circle.
+    fn round(&self) -> Option<super::Edge> {
+        if self.row.get("curve_kind")?.as_str()? != "circle" {
+            return None;
+        }
+        super::edge(self.row)
+            .ok()
+            .filter(|edge| !matches!(edge, super::Edge::Line { .. }))
+    }
+}
+
+/// The axis of a round surface.
+struct Axis {
+    origin: V3,
+    along: V3,
+}
+
+impl Axis {
+    fn height(&self, p: V3) -> f64 {
+        dot(sub(p, self.origin), self.along)
+    }
+
+    /// From the axis to `p`, square to it.
+    fn radial(&self, p: V3) -> V3 {
+        sub(sub(p, self.origin), scale(self.along, self.height(p)))
+    }
+}
+
 /// A circle or an arc of one about the axis.
 struct Rim {
-    height: f64,
-    radius: f64,
     /// The angle of its middle, and how far it reaches to each side of it.
     middle: f64,
     half: f64,
@@ -30,62 +84,100 @@ fn apart(a: f64, b: f64) -> f64 {
 }
 
 /// A point inside the face `id` of the input state `state`, which `bounds` are all the edges
-/// of, or `None` when the face is not such a band.
-pub(super) fn point(state: &Value, id: &str, bounds: &BTreeSet<String>) -> Option<V3> {
-    let surface = state
+/// of, or `None` when the face is none of the kinds above.
+pub(super) fn point(state: &Value, id: &str, bounds: &FaceEdges) -> Option<V3> {
+    let face = state
         .get("face_geometry")?
         .as_array()?
         .iter()
-        .find(|row| row.get("face").and_then(Value::as_str) == Some(id))?
-        .get("surface")?;
-    if !matches!(surface.get("kind")?.as_str()?, "cylinder" | "cone") {
-        return None;
-    }
-    let origin = v3(surface.get("origin"))?;
-    let axis = unit(v3(surface.get("axis"))?)?;
-    let height = |p: V3| dot(sub(p, origin), axis);
-    let radial = |p: V3| sub(sub(p, origin), scale(axis, height(p)));
-    let mut edges = Vec::new();
-    let mut read = BTreeSet::new();
+        .find(|row| row.get("face").and_then(Value::as_str) == Some(id))?;
+    let mut read = FaceEdges::new();
+    let mut runs = Vec::new();
     for row in state.get("edge_geometry")?.as_array()? {
         let on_face = row
             .get("faces")
             .and_then(Value::as_array)
             .is_some_and(|faces| faces.iter().any(|face| face.as_str() == Some(id)));
         if on_face {
-            read.insert(row.get("edge")?.as_str()?.to_owned());
-            edges.push([
-                v3(row.get("start"))?,
-                v3(row.get("interior"))?,
-                v3(row.get("end"))?,
-            ]);
+            let name = row.get("edge")?.as_str()?;
+            let along = *bounds.get(name)?;
+            read.insert(name.to_owned(), along);
+            runs.push(Run {
+                row,
+                at: [
+                    v3(row.get("start"))?,
+                    v3(row.get("interior"))?,
+                    v3(row.get("end"))?,
+                ],
+                along,
+            });
         }
     }
     // An edge without a row could bound a hole the point falls in.
-    if read != *bounds || edges.len() != bounds.len() {
+    if read.len() != bounds.len() || runs.len() != bounds.len() {
         return None;
     }
-    let size = edges
+    match face.pointer("/surface/kind")?.as_str()? {
+        "cylinder" | "cone" => straight(face.get("surface")?, &runs),
+        "sphere" => sphere::point(face, &runs),
+        "torus" => torus::point(face, &runs),
+        _ => None,
+    }
+}
+
+/// A point inside a band of a cylinder or a cone.
+fn straight(surface: &Value, runs: &[Run]) -> Option<V3> {
+    let axis = Axis {
+        origin: v3(surface.get("origin"))?,
+        along: unit(v3(surface.get("axis"))?)?,
+    };
+    let radius = |p: V3| norm(axis.radial(p));
+    let size = runs
         .iter()
-        .flatten()
-        .map(|p| norm(radial(*p)))
+        .flat_map(|run| run.at)
+        .map(radius)
         .fold(1.0, f64::max);
     let near = NEAR * size;
     let level = |[start, mid, end]: &[V3; 3]| {
         [start, end].into_iter().all(|p| {
-            (height(*p) - height(*mid)).abs() <= near
-                && (norm(radial(*p)) - norm(radial(*mid))).abs() <= near
+            (axis.height(*p) - axis.height(*mid)).abs() <= near
+                && (radius(*p) - radius(*mid)).abs() <= near
         })
     };
-    let (rims, sides): (Vec<_>, Vec<_>) = edges.iter().partition(|edge| level(edge));
+    let (rims, sides): (Vec<&[V3; 3]>, Vec<&[V3; 3]>) =
+        runs.iter().map(|run| &run.at).partition(|run| level(run));
     let [low, high] = rims.as_slice() else {
         return None;
     };
+    let (from, to) = (axis.height(low[1]), axis.height(high[1]));
+    let (narrow, wide) = (radius(low[1]), radius(high[1]));
+    if (to - from).abs() <= near || narrow <= near || wide <= near {
+        return None;
+    }
+    // Every stored point lies on the one surface the two circles span.
+    let radius_at = |h: f64| narrow + (wide - narrow) * (h - from) / (to - from);
+    if runs
+        .iter()
+        .flat_map(|run| run.at)
+        .any(|p| (radius(p) - radius_at(axis.height(p))).abs() > near)
+    {
+        return None;
+    }
+    let spoke = spoke(&axis, [low, high], &sides, near)?;
+    Some(add(
+        add(axis.origin, scale(axis.along, (from + to) / 2.0)),
+        scale(spoke, (narrow + wide) / 2.0),
+    ))
+}
+
+/// The direction from the axis to a point between two circles about it, or arcs of them, that is
+/// clear of the sides joining them.
+fn spoke(axis: &Axis, [low, high]: [&[V3; 3]; 2], sides: &[&[V3; 3]], near: f64) -> Option<V3> {
     // Angles are measured from the middle of the first arc.
-    let u = unit(radial(low[1]))?;
-    let w = cross(axis, u);
+    let u = unit(axis.radial(low[1]))?;
+    let w = cross(axis.along, u);
     let angle = |p: V3| {
-        let r = radial(p);
+        let r = axis.radial(p);
         dot(r, w).atan2(dot(r, u))
     };
     let rim = |[start, mid, end]: &[V3; 3]| {
@@ -97,29 +189,13 @@ pub(super) fn point(state: &Value, id: &str, bounds: &BTreeSet<String>) -> Optio
             apart(angle(*start), middle)
         };
         // The stored interior point of an arc is its middle.
-        (closed || (apart(angle(*end), middle) - half).abs() <= 1e-6).then(|| Rim {
-            height: height(*mid),
-            radius: norm(radial(*mid)),
+        (closed || (apart(angle(*end), middle) - half).abs() <= 1e-6).then_some(Rim {
             middle,
             half,
             closed,
         })
     };
     let (first, second) = (rim(low)?, rim(high)?);
-    let rise = second.height - first.height;
-    if rise.abs() <= near || first.radius <= near || second.radius <= near {
-        return None;
-    }
-    // Every stored point lies on the one surface the two circles span.
-    let radius_at =
-        |h: f64| first.radius + (second.radius - first.radius) * (h - first.height) / rise;
-    if edges
-        .iter()
-        .flatten()
-        .any(|p| (norm(radial(*p)) - radius_at(height(*p))).abs() > near)
-    {
-        return None;
-    }
     let (narrow, wide) = if first.half <= second.half {
         (&first, &second)
     } else {
@@ -142,7 +218,7 @@ pub(super) fn point(state: &Value, id: &str, bounds: &BTreeSet<String>) -> Optio
             .flat_map(|side| side.iter())
             .all(|p| apart(angle(*p), theta) >= clear)
     };
-    let theta = match sides.as_slice() {
+    let theta = match sides {
         [] if first.closed && second.closed => narrow.middle,
         // The seam of two full circles: take the angle opposite it.
         [seam] if first.closed && second.closed => {
@@ -162,12 +238,7 @@ pub(super) fn point(state: &Value, id: &str, bounds: &BTreeSet<String>) -> Optio
     if !wide.closed && apart(theta, wide.middle) > wide.half - narrow.half / 2.0 + 1e-9 {
         return None;
     }
-    let h = (first.height + second.height) / 2.0;
-    let spoke = add(scale(u, theta.cos()), scale(w, theta.sin()));
-    Some(add(
-        add(origin, scale(axis, h)),
-        scale(spoke, (first.radius + second.radius) / 2.0),
-    ))
+    Some(add(scale(u, theta.cos()), scale(w, theta.sin())))
 }
 
 #[cfg(test)]
@@ -194,8 +265,11 @@ mod tests {
                 edge("b", p(3.0, 90.0, 0.0), p(2.5, 90.0, 0.5), p(2.0, 90.0, 1.0))]})
     }
 
-    fn bounds(edges: &[&str]) -> BTreeSet<String> {
-        edges.iter().map(|edge| (*edge).to_owned()).collect()
+    fn bounds(edges: &[&str]) -> FaceEdges {
+        edges
+            .iter()
+            .map(|edge| ((*edge).to_owned(), Some(true)))
+            .collect()
     }
 
     const BAND: [&str; 4] = ["low", "high", "a", "b"];

@@ -2888,11 +2888,49 @@ fn healed_faces_need_every_kept_face_on_its_old_surface() {
         });
         super::StateIndex::new(&ir)
             .healed_faces(&feature_id(2))
-            .map(|faces| faces.values().map(BTreeSet::len).collect::<Vec<_>>())
+            .map(|faces| faces.values().map(|edges| edges.len()).collect::<Vec<_>>())
     };
     // One face of a cube is gone, with the four edges that bounded it.
     assert_eq!(healed(false), Some(vec![4]));
     assert_eq!(healed(true), None);
+}
+
+#[test]
+fn the_edges_of_a_face_say_which_way_its_loop_runs_them() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let cube = ir.geometry.clone();
+    let edges = super::face_edges(&cube, "synthetic:cube:face#top").unwrap();
+    assert_eq!(edges.len(), 4);
+    assert!(
+        edges.values().all(|along| *along == Some(true)),
+        "{edges:?}"
+    );
+    // The loop of the floor turns the other way.
+    let edges = super::face_edges(&cube, "synthetic:cube:face#bottom").unwrap();
+    assert_eq!(edges.len(), 4);
+    assert!(
+        edges.values().all(|along| *along == Some(false)),
+        "{edges:?}"
+    );
+
+    // A seam bounds its face on both sides, so it has no one direction.
+    let mut seamed = cube.clone();
+    let seam = seamed
+        .coedges
+        .iter()
+        .find(|coedge| coedge.id.as_str() == "synthetic:cube:coedge#top:0")
+        .unwrap()
+        .edge
+        .clone();
+    let other = seamed
+        .coedges
+        .iter_mut()
+        .find(|coedge| coedge.id.as_str() == "synthetic:cube:coedge#top:1")
+        .unwrap();
+    other.edge = seam.clone();
+    let edges = super::face_edges(&seamed, "synthetic:cube:face#top").unwrap();
+    assert_eq!(edges.len(), 3);
+    assert_eq!(edges[seam.as_str()], None);
 }
 
 #[test]

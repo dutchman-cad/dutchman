@@ -10,8 +10,9 @@
 //! states show the step removed ([`super::remedy`]).
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
+use dutchman_core::design_history::states::FaceEdges;
 use serde_json::{json, Map, Value};
 
 use super::{face_profile, name, remedy::Remedy, Context};
@@ -22,7 +23,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         Some("historical") => {
             let picked = selection.get("value").unwrap_or(&Value::Null);
             // Read only for a face the pick fails on, and then once for the step.
-            let healed: OnceCell<Option<BTreeMap<String, BTreeSet<String>>>> = OnceCell::new();
+            let healed: OnceCell<Option<BTreeMap<String, FaceEdges>>> = OnceCell::new();
             let edges_of = |face: &str| {
                 healed
                     .get_or_init(|| {

@@ -2173,7 +2173,7 @@ impl<'a> StateIndex<'a> {
     /// [`StateIndex::removed_faces`], when each face the body keeps also lies on the surface it
     /// had, facing the same way: the neighbors close the gap, and no surface is new or changed.
     /// Each removed face comes with every edge that bounded it before the step.
-    pub fn healed_faces(&self, feature: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
+    pub fn healed_faces(&self, feature: &str) -> Option<BTreeMap<String, FaceEdges>> {
         let removed = self.removed_faces(feature)?;
         let body = self.changed_body(feature).ok()?;
         let place = self.outputs.places.get(feature)?;
@@ -3300,14 +3300,19 @@ fn surfaces_kept(before: &Topology, after: &Topology, faces: &BTreeSet<String>) 
         .all(|face| old.get(face).is_some() && old.get(face) == new.get(face))
 }
 
+/// The edges around a face, and whether its loops run each one the way of the edge's curve.
+/// Loops run counterclockwise around the face's own normal. `None` stands for an edge the face
+/// uses twice, as a seam, and for a use that has a curve of its own.
+pub type FaceEdges = BTreeMap<String, Option<bool>>;
+
 /// The edges of every loop of the face `id`, each once. `None` when a loop is not fully stated
 /// or bounds the face by anything but edges.
-fn face_edges(records: &Topology, id: &str) -> Option<BTreeSet<String>> {
+fn face_edges(records: &Topology, id: &str) -> Option<FaceEdges> {
     let face = records.faces.iter().find(|face| face.id.as_str() == id)?;
     if face.loops.is_partial() {
         return None;
     }
-    let mut edges = BTreeSet::new();
+    let mut edges = FaceEdges::new();
     for listed in face.loops.stated() {
         let ring = records.loops.iter().find(|ring| ring.id == *listed)?;
         if ring.coedges().is_empty() {
@@ -3315,7 +3320,14 @@ fn face_edges(records: &Topology, id: &str) -> Option<BTreeSet<String>> {
         }
         for coedge in ring.coedges() {
             let coedge = records.coedges.iter().find(|found| found.id == *coedge)?;
-            edges.insert(coedge.edge.as_str().to_owned());
+            let along = coedge
+                .use_curve
+                .is_none()
+                .then_some(coedge.sense == Sense::Forward);
+            edges
+                .entry(coedge.edge.as_str().to_owned())
+                .and_modify(|used| *used = None)
+                .or_insert(along);
         }
     }
     Some(edges)
