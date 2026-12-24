@@ -233,6 +233,13 @@ center, with volume breaking ties. When the evaluator gives no box for a pair, t
 | `flattened` | The source has a feature history and no body-building prefix of it could be retained, including a history cadmpeg keeps entirely in native form or holds only in its design layer. The reason says why. The design keeps the imported geometry and mapped sketches with resolved planes, hidden for reference. |
 | `not_applicable` | The source has no feature history to write (none, or only stored base bodies), or `--import-only`. A source with a history never reports this: when nothing of it is rebuilt, the status is `flattened`. |
 
+Bodies can match while the check could not confirm them, because time ran out, SolidCraft listed no
+faces, or a surface may lie in a free-form face. The history is then `unverified`, and its steps stay.
+A step that needs the check to confirm it counts as not checked then. A sweep along a 3D path, a
+join onto a pattern copy, and an extrude that runs back from a face are left out. A pattern whose set
+of instances the check has to confirm falls back as when the replay differs. A resized thread, a
+sheet-metal step, or a loft that needs the check stays hidden beside the original.
+
 The check of the finished design has a time limit. To open the design, Dutchman first asks
 SolidCraft for its measurements alone, and opens it a second time only when that gave no usable
 answer. Both starts share one limit, and the design isn't opened again once the time has run out.

@@ -533,6 +533,10 @@ fn list(
                 .get("faces")
                 .and_then(Value::as_array)
                 .ok_or(unreadable)?;
+            // Two empty lists would agree without anything having been compared.
+            if rows.is_empty() {
+                return Err("SolidCraft listed no faces");
+            }
             if rows.len() > MAX_FACES {
                 return Err("the body has more than 5,000 faces");
             }
@@ -1138,6 +1142,25 @@ mod tests {
         assert_eq!(said[0]["status"], "not_checked");
         assert_eq!(said[0]["body"], "Plate");
         assert_eq!(said[0]["reason"], "SolidCraft did not list the faces");
+    }
+
+    #[test]
+    fn empty_lists_of_faces_are_not_checked() {
+        for (original, history) in [
+            (vec![], vec![]),
+            (vec![flat(0.0, 1.0)], vec![]),
+            (vec![], vec![flat(0.0, 1.0)]),
+        ] {
+            let cli = Lists {
+                original,
+                history,
+                broken: None,
+            };
+            let (first, said) = checked(&cli, &["Plate"], "exact", MINUTE);
+            assert_eq!(first, None);
+            assert_eq!(said[0]["status"], "not_checked");
+            assert_eq!(said[0]["reason"], "SolidCraft listed no faces");
+        }
     }
 
     #[test]

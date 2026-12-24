@@ -25,6 +25,12 @@ mod thin_ring;
 
 const SKETCH: &str = "f3d:model:sketch#1";
 
+/// What a scripted host answers when it is asked for the faces of a body: one flat face.
+fn one_face(command: &Value) -> Value {
+    json!({"body": command["params"]["body"], "faces": [{"name": "top", "area": 100.0,
+        "point": [5.0, 5.0, 10.0], "plane_normal": [0.0, 0.0, 1.0]}]})
+}
+
 /// The projected document with every topology row whole, for a test that edits the rows.
 fn unshared_value(ir: &cadmpeg_ir::CadIr) -> Result<Value, serde_json::Error> {
     let mut document = dutchman_core::ir_wire::to_value(ir)?;
@@ -481,7 +487,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for SweptBox {
                 if command["command"] != "model.faces" {
                     return Err("scripted host without other commands".to_owned());
                 }
-                Ok(json!({"body": command["params"]["body"], "faces": []}))
+                Ok(one_face(command))
             })
             .collect()
     }
@@ -15099,6 +15105,32 @@ fn contour_flanges_keep_arc_entities_in_source_order() {
         "{report:?}"
     );
     assert_eq!(document["features"][1]["curves"], json!(["l1", "a1"]));
+}
+
+/// The bodies of both histories match the original by volume, area, and center of mass. Whether
+/// that counts depends on whether the check could also compare their surfaces.
+#[test]
+fn a_step_that_needs_the_check_is_not_shown_when_the_check_could_not_confirm_it() {
+    let _integration_test = crate::parallel_test();
+    // The last angle repeats the first, so one instance fewer is written.
+    let turns = patterned(json!({"kind": "circular_angles",
+        "axis_origin": {"x": -20.0, "y": 0.0, "z": 0.0},
+        "axis_dir": {"x": 0.0, "y": 0.0, "z": 1.0}, "angles": [0.0, std::f64::consts::TAU]}));
+    let flange = contour_flange_model(json!({"direction": {"x": 1.0, "y": 0.0, "z": 1.0}}));
+    for (name, model) in [("pattern", &turns), ("flange", &flange)] {
+        for (faces, shown) in [(None, true), (Some("timed out"), false)] {
+            let writer = SolidCraftWriter::new()
+                .evaluator(std::sync::Arc::new(SweptBox { swept: 10.0, faces }));
+            let (_, report) = convert(model, &writer);
+            let outcome = report.outcome().unwrap();
+            assert_eq!(outcome.mode == Mode::History, shown, "{name}: {report:?}");
+            assert_eq!(
+                outcome.check == Check::Verified,
+                shown,
+                "{name}: {report:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -30650,7 +30682,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
                     "document.inspect" => {
                         json!({"bodies": [{"name": "unit cube"}], "timeline": []})
                     }
-                    "model.faces" => json!({"body": command["params"]["body"], "faces": []}),
+                    "model.faces" => one_face(command),
                     "model.edges" => json!({"body": "unit cube", "edges": [{
                         "name": "front|left", "start": [0, 0, 0], "end": [0, 0, 10],
                         "mid": [0, 0, 5], "length": 10.0
@@ -33730,7 +33762,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
             .map(|command| {
                 Ok(match command["command"].as_str().unwrap() {
                     "timeline.suppress" => json!({"suppressed": false}),
-                    "model.faces" => json!({"body": command["params"]["body"], "faces": []}),
+                    "model.faces" => one_face(command),
                     "inspect.compare" => json!({
                         "a": {"faces": (!self.missing_face_counts).then_some(if self.faces && !first { 7 } else { 6 })},
                         "b": {"faces": (!self.missing_face_counts).then_some(6), "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}},
