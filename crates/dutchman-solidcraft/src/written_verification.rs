@@ -58,14 +58,17 @@ impl SolidCraftWriter {
             .collect();
         let allowance = self.opening_timeout.unwrap_or(self.timeout);
         let mut started = dutchman_core::time::Instant::now();
-        let _checking = progress.map(|p| {
-            p.step(
-                StepKind::Checking,
-                Some("saved design"),
-                Some(allowance),
-                Some(crate::work::TRANSPORT_STOP),
-            )
-        });
+        let announce = || {
+            progress.map(|p| {
+                p.step(
+                    StepKind::Checking,
+                    Some("saved design"),
+                    Some(allowance),
+                    Some(crate::work::TRANSPORT_STOP),
+                )
+            })
+        };
+        let mut checking = announce();
         let mut step = "saved design".to_owned();
         let mut failed: Vec<FailedStep> = Vec::new();
         // Why it isn't known whether the design opens the same on another computer.
@@ -103,6 +106,8 @@ impl SolidCraftWriter {
             if rolls {
                 // The steps have a time of their own, whatever the opening took.
                 started = dutchman_core::time::Instant::now();
+                drop(checking.take());
+                checking = announce();
                 for chunk in features.chunks_mut(BATCH) {
                     step = format!(
                         "checkpoint batch starting at {}",
@@ -163,6 +168,7 @@ impl SolidCraftWriter {
             }
             Ok(())
         })();
+        drop(checking);
         let limit = result.as_ref().err().map(|why| {
             if why.starts_with("time limit") {
                 CheckLimit::Time
