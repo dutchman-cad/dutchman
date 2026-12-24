@@ -92,7 +92,7 @@ fn another_source_still_needs_a_complete_include() {
 
 #[test]
 fn a_curve_a_fusion_sketch_cannot_hold_is_left_out_alone() {
-    for family in ["ellipse", "parabola"] {
+    for family in ["hyperbola", "parabola"] {
         let mut design = fusion_design();
         let mut curve = design["spatial_sketch_entities"][0].clone();
         curve["id"] = json!("curve");
@@ -187,6 +187,95 @@ fn parameter_dimensions_keep_their_spatial_operands() {
     }
 }
 
+fn ellipse_curve(range: Option<Value>) -> Value {
+    let mut out = json!({"kind":"bounded","value":{"carrier":{"kind":"ellipse",
+        "center":{"x":1.0,"y":2.0,"z":3.0},"axis":{"x":1.0,"y":0.0,"z":0.0},
+        "major_direction":{"x":0.0,"y":0.0,"z":1.0},"major_radius":8.0,"minor_radius":5.0}}});
+    if let Some(range) = range {
+        out["value"]["range"] = range;
+    }
+    out
+}
+
+#[test]
+fn ellipses_keep_their_axes_and_interval() {
+    let full = curve(&ellipse_curve(None)).unwrap();
+    assert_eq!(full["kind"], "ellipse");
+    assert_eq!(full["normal"], json!({"x":1.0,"y":0.0,"z":0.0}));
+    assert_eq!(full["major_direction"], json!({"x":0.0,"y":0.0,"z":1.0}));
+    assert_eq!(full["major_radius"], 8.0);
+    assert_eq!(full["minor_radius"], 5.0);
+    assert!(full.get("start_angle").is_none());
+    let part = curve(&ellipse_curve(Some(json!([0.5, 2.0])))).unwrap();
+    assert_eq!(part["start_angle"], 0.5);
+    assert_eq!(part["end_angle"], 2.0);
+    for range in [json!([2.0, 0.5]), json!([0.5]), json!(["a", 1.0])] {
+        assert!(curve(&ellipse_curve(Some(range))).is_err());
+    }
+}
+
+#[test]
+fn a_trimmed_spline_states_its_interval() {
+    let carrier = json!({"kind":"nurbs","degree":1,"knots":[0.0,0.0,1.0,1.0],
+        "poles":{"kind":"polynomial","points":[]},"periodic":false});
+    let whole = curve(&json!({"kind":"bounded","value":{"carrier":carrier}})).unwrap();
+    assert!(whole.get("range").is_none());
+    let part =
+        curve(&json!({"kind":"bounded","value":{"carrier":carrier,"range":[0.25,0.5]}})).unwrap();
+    assert_eq!(part["range"], json!([0.25, 0.5]));
+    assert_eq!(part["curve"], whole["curve"]);
+}
+
+#[test]
+fn a_spline_through_fit_points_is_the_curve_it_was_solved_to() {
+    for family in ["interpolated", "conic"] {
+        let mut source = design();
+        let mut spline = source["spatial_sketch_entities"][0].clone();
+        spline["id"] = json!("spline");
+        spline["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":family,"value":{}},"solved":ellipse_curve(None)}});
+        let mut fit = source["spatial_sketch_entities"][0].clone();
+        fit["id"] = json!("fit");
+        fit["definition"] = json!({"kind":"free","value":{"kind":"point","value":[1,2,3]}});
+        fit["roles"] = json!([{"of":"spline","role":{"kind":"fit","value":0}}]);
+        let rows = source["spatial_sketch_entities"].as_array_mut().unwrap();
+        rows.push(spline);
+        rows.push(fit);
+        let (_, entities, _) = project(&source, "s").unwrap();
+        assert_eq!(entities[1]["geometry"]["kind"], "ellipse", "{family}");
+        assert!(entities[1].get("frozen").is_none());
+        assert_eq!(entities[2]["geometry"]["kind"], "point");
+
+        // Without the solved curve, its points do not say which curve was drawn.
+        source["spatial_sketch_entities"][1]["definition"]["value"]["solved"] = Value::Null;
+        assert!(project(&source, "s")
+            .unwrap_err()
+            .contains("without its solved shape"));
+    }
+}
+
+#[test]
+fn a_straight_distance_between_two_points_keeps_its_parameter() {
+    let mut source = related();
+    let mut second = source["spatial_sketch_entities"][1].clone();
+    second["id"] = json!("q");
+    source["spatial_sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    source["spatial_sketch_constraints"][1]["relation"]["value"]["b"]["value"] = json!("q");
+    let (_, _, constraints) = project(&source, "s").unwrap();
+    assert_eq!(
+        constraints[1]["definition"],
+        json!({"kind":"point_distance","first":"p","second":"q","parameter":"d"})
+    );
+    // A distance along one axis is not the straight one.
+    source["spatial_sketch_constraints"][1]["relation"]["value"]["along"] =
+        json!({"kind":"horizontal"});
+    let (_, _, constraints) = project(&source, "s").unwrap();
+    assert_eq!(constraints[1]["definition"], json!({"kind":"distance"}));
+}
+
 #[test]
 fn full_circles_retain_their_parameter_zero() {
     let direction = json!({"x":0.0,"y":-1.0,"z":0.0});
@@ -241,7 +330,7 @@ fn unknown_construction_is_profile_when_picked_and_construction_when_unused() {
 
 #[test]
 fn refused_spatial_carriers_name_the_curve_kind() {
-    for family in ["ellipse", "parabola", "hyperbola", "nurbs"] {
+    for family in ["parabola", "hyperbola"] {
         let source = json!({"kind":"bounded","value":{
             "carrier":{"kind":family},"range":[0.,1.]}});
         let reason = curve(&source).unwrap_err();

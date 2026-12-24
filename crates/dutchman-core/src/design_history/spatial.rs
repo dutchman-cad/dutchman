@@ -58,9 +58,16 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
         })
         .filter_map(|row| text(row, "id"))
         .collect();
+    let points: BTreeSet<&str> = rows
+        .iter()
+        .filter(|row| row.get("geometry").and_then(kind) == Some("point"))
+        .filter_map(|row| text(row, "id"))
+        .collect();
     let constraints = super::json::rows(design, "spatial_sketch_constraints")
         .filter(|r| text(r, "sketch") == Some(id))
         .map(|r| {
+            let straight = straight_distance(r, &points);
+            let r = straight.as_ref().unwrap_or(r);
             if fusion {
                 constraint_row(r, id, &ids).or_else(|_| uncarried(r, id))
             } else {
@@ -171,7 +178,19 @@ fn entity_row(
         }
         if !matches!(
             role.get("role").and_then(kind),
-            Some("start" | "end" | "center")
+            Some(
+                "start"
+                    | "end"
+                    | "center"
+                    | "apex"
+                    | "focus"
+                    | "major_axis"
+                    | "minor_axis"
+                    | "fit"
+                    | "pole"
+                    | "knot"
+                    | "handle"
+            )
         ) {
             return Err("this spatial entity role is not supported yet".into());
         }
@@ -199,6 +218,27 @@ fn entity_row(
                         "geometry".into(),
                         json!({"kind":"native","native_kind":native_kind}),
                     );
+                }
+                return Ok(row);
+            }
+            // A spline through fit points and a conic arc state the curve they were solved to.
+            // Without it, the points alone do not say which curve the source drew.
+            if let Some(family @ ("interpolated" | "conic")) = kind(form) {
+                let geometry = match body.get("solved").filter(|v| !v.is_null()) {
+                    Some(solved) => curve_row(solved, fusion)?,
+                    None => {
+                        let why = format!("a 3D sketch {family} curve without its solved shape is not supported yet");
+                        if !fusion {
+                            return Err(why);
+                        }
+                        json!({"kind":"not_carried","why":why})
+                    }
+                };
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("geometry".into(), geometry);
+                    if !roles.is_empty() {
+                        fields.insert("design_roles".into(), json!(roles));
+                    }
                 }
                 return Ok(row);
             }
@@ -313,6 +353,27 @@ fn carried_or_counted(
         }
         json!({"id":id,"sketch":sketch,"definition":definition})
     }))
+}
+
+/// `row` without the axis of its distance, when it is the straight distance between two points
+/// of the sketch. That is what a distance with no axis means. A distance to a line or a curve
+/// keeps its axis, and so stays a relation that is reported.
+fn straight_distance(row: &Value, points: &BTreeSet<&str>) -> Option<Value> {
+    let relation = row.get("relation").filter(|r| kind(r) == Some("distance"))?;
+    let body = payload(relation);
+    let along = body.get("along")?;
+    if kind(along) != Some("aligned") {
+        return None;
+    }
+    for field in ["a", "b"] {
+        let operand = body.get(field).filter(|o| kind(o) == Some("entity"))?;
+        payload(operand).as_str().filter(|id| points.contains(id))?;
+    }
+    let mut out = row.clone();
+    out.pointer_mut("/relation/value")?
+        .as_object_mut()?
+        .remove("along");
+    Some(out)
 }
 
 /// Relation fields that hold sketch entity ids without an operand tag.
@@ -483,19 +544,24 @@ fn scalar(body: &Value, field: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("a spatial curve's {field} is missing"))
 }
 
+/// The two finite, increasing bounds of a curve's own parameter.
+fn interval(range: &[Value]) -> Result<[f64; 2], String> {
+    let [start, end] = range else {
+        return Err("a spatial curve interval does not have two bounds".into());
+    };
+    start
+        .as_f64()
+        .zip(end.as_f64())
+        .filter(|(a, b)| a.is_finite() && b.is_finite() && a < b)
+        .map(|(a, b)| [a, b])
+        .ok_or_else(|| "a spatial curve interval is not increasing".into())
+}
+
 /// The geometry row of one solved curve. A curve that cannot be written does not take
 /// a Fusion sketch with it: its row says why, and the writer leaves out that one curve.
 fn curve_row(solved: &Value, fusion: bool) -> Result<Value, String> {
     match curve(solved) {
-        Err(why) if fusion => {
-            let carrier = payload(solved).get("carrier").and_then(kind);
-            let why = if carrier == Some("ellipse") {
-                "ellipses and elliptical arcs in a 3D sketch are not supported yet".into()
-            } else {
-                why
-            };
-            Ok(json!({"kind":"not_carried","why":why}))
-        }
+        Err(why) if fusion => Ok(json!({"kind":"not_carried","why":why})),
         row => row,
     }
 }
@@ -556,12 +622,29 @@ fn curve(curve: &Value) -> Result<Value, String> {
                     }
                     Ok(row)
                 }
-                Some("nurbs") if range.is_none() => {
+                Some("ellipse") => {
+                    let mut row = json!({"kind":"ellipse","center":point(carrier,"center")?,
+                        "normal":point(carrier,"axis")?,
+                        "major_direction":point(carrier,"major_direction")?,
+                        "major_radius":scalar(carrier,"major_radius")?,
+                        "minor_radius":scalar(carrier,"minor_radius")?});
+                    if let (Some(range), Some(fields)) = (range, row.as_object_mut()) {
+                        let [start, end] = interval(range)?;
+                        fields.insert("start_angle".into(), json!(start));
+                        fields.insert("end_angle".into(), json!(end));
+                    }
+                    Ok(row)
+                }
+                Some("nurbs") => {
                     let mut curve = carrier.clone();
                     if let Some(fields) = curve.as_object_mut() {
                         fields.remove("kind");
                     }
-                    Ok(json!({"kind":"nurbs","curve":curve}))
+                    let mut row = json!({"kind":"nurbs","curve":curve});
+                    if let (Some(range), Some(fields)) = (range, row.as_object_mut()) {
+                        fields.insert("range".into(), json!(interval(range)?));
+                    }
+                    Ok(row)
                 }
                 _ => Err(format!(
                     "a spatial {} curve with {} interval is not supported yet",
