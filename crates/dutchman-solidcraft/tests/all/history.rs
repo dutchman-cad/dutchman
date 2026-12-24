@@ -49843,7 +49843,10 @@ fn each_part_and_its_copies_fillet_their_own_unnamed_body() {
 fn a_single_part_keeps_its_unnamed_body() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamelessBodies));
-    let (document, report) = convert(&unnamed_filleted_part(), &writer);
+    // The source names no body: a name it stores would go to the body of its one extrude.
+    let mut model = unnamed_filleted_part();
+    model.ir.geometry.bodies[0].name = None;
+    let (document, report) = convert(&model, &writer);
     let features = document["features"].as_array().unwrap();
     let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
     assert!(extrude.get("body_names").is_none(), "{extrude}");
